@@ -69,6 +69,7 @@ export const modeNames: Record<Mode, string> = {
   script: '固定脚本',
   hybrid: '脚本与 Hermes 协作',
   hermes: 'Hermes 自主执行',
+  workbuddy: 'WorkBuddy 桌面版',
 }
 export const kinds = Object.keys(templates) as Kind[]
 export const platforms = [...new Set(Object.values(templates).map((t) => t.platform))]

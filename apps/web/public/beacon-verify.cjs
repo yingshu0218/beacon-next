@@ -7,7 +7,11 @@ const os = require('node:os')
 const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const key = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEADZJmgWNWvOOsMbMl+32/nTM1DVfx8cYavUa/Vd7hAGI=\n-----END PUBLIC KEY-----\n'
-const baseline = '4b4d04705d2d7212c703a6dc17557dffb223660cfb4c9c86da717ba384a1958f'
+const baselines = {
+  '1.0.1': '4b4d04705d2d7212c703a6dc17557dffb223660cfb4c9c86da717ba384a1958f',
+  '1.0.2': 'dca4fdecd7ec9134cfb26c479dc2aff6c17053d9f243b54938988a987989393d',
+  '1.0.3': '6fec31f35f83216f72cd1d403a5034b7411f5ebea374920b436aef8907911943',
+}
 const report = { platform: process.platform, scope: '安装文件和隔离执行器，不含真实站点', checks: [] }
 let stage = '查找 Beacon 数据目录'
 const load = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -24,8 +28,8 @@ function inspect(root) {
   assert.equal(pack.version, version)
   report.signed = true
   report.sha256 = crypto.createHash('sha256').update(payload).digest('hex')
-  stage = '确认组件与 1.0.1 验收基准一致，不执行其他版本'
-  assert.equal(report.sha256, baseline)
+  stage = '确认组件与当前版本的验收基准一致，不执行未登记的版本'
+  assert.equal(report.sha256, baselines[version])
   const files = Object.entries(pack.files)
   for (const [name, base64] of files) {
     stage = '核对 ' + name

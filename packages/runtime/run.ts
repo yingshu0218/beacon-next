@@ -30,7 +30,7 @@ function list(v: unknown): string[] {
 }
 function pick(value: unknown, max: number) {
   if (!Array.isArray(value) || value.some((x) => !Number.isInteger(x) || x < 0 || x >= max))
-    throw Error('Hermes 选择的对象超出本轮范围')
+    throw Error('执行器选择的对象超出本轮范围')
   return new Set<number>(value)
 }
 const fallbackIntent = [
@@ -85,7 +85,9 @@ export async function run(opts: RunOptions) {
   const { order: o, signal, folder } = opts
   const { kind, limit, mode } = o.task,
     p = o.task.params as Result
+  if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
   const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal)
+  const executor = mode === 'workbuddy' ? 'WorkBuddy' : 'Hermes'
   const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego))
   const stats: Record<string, number> = {
     read: 0,
@@ -122,14 +124,14 @@ export async function run(opts: RunOptions) {
   }
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
-  if (model && mode === 'hermes') {
+  if (model && (mode === 'hermes' || mode === 'workbuddy')) {
     const choices = Array.from(new Set([keyword, ...o.project.keywords].filter(Boolean)))
     const plan = await model(
       '在授权范围内决定本轮执行量和检索词，返回 {"count":1,"keyword":"候选词"}。无需检索时省略 keyword。',
       { choices, maximum: limit, kind, write: o.write },
     )
     if (!Number.isInteger(plan.count) || Number(plan.count) < 1 || Number(plan.count) > limit)
-      throw Error('Hermes 计划超出授权数量')
+      throw Error(executor + ' 计划超出授权数量')
     budget = Number(plan.count)
     if (plan.keyword) {
       if (!choices.includes(String(plan.keyword))) throw Error('超出项目词库')
@@ -173,7 +175,7 @@ export async function run(opts: RunOptions) {
         text: String(r.text).slice(0, 4000),
         url: origin.href,
         keyword,
-        reason: model ? 'Hermes 判断有初步需求' : '命中意向词',
+        reason: model ? executor + ' 判断有初步需求' : '命中意向词',
         context: String(n.title || '').slice(0, 500),
       }))
       stats.discarded += comments.length - rows.length

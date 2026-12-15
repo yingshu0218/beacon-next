@@ -19,7 +19,7 @@
         <div class="intro">
           <img src="mark.png" width="48" height="48" alt="" />
           <h1>将这台电脑接入 Beacon</h1>
-          <p>填写中台地址，在网页的「设备」中核对短码。</p>
+          <p>填写中台地址。测试站将自动接入，其他站点按提示核对短码。</p>
         </div>
         <form id="connect">
           <label>中台地址<input id="url" required spellcheck="false" /></label
@@ -65,13 +65,23 @@
       <form id="options">
         <h1>运行设置</h1>
         <p>任务、Profile 和并发上限由中台分配。</p>
+        <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
+        <section class="buddy">
+          <div class="bar">
+            <b>WorkBuddy 桌面版</b>
+            <button type="button" id="buddyToggle">接入 WorkBuddy</button>
+          </div>
+          <p id="buddyState" role="status"></p>
+          <p id="buddyGuide">接入时仅向本机 WorkBuddy 的 mcp.json 添加 beacon-local 连接器。</p>
+          <button type="button" id="buddyCopy" class="text" hidden>复制接单指令</button>
+        </section>
         <label>Ego 命令路径<input name="ego" placeholder="自动检测 ego-browser" /></label>
         <label>本机 Hermes API 地址<input name="url" required /></label>
         <div class="row">
           <label>Bot 列表<input name="bots" placeholder="default, research" /></label
           ><label>模型名<input name="model" placeholder="沿用 Hermes 配置" /></label>
         </div>
-        <label>API 密钥<input name="key" type="password" autocomplete="new-password" /></label>
+        <label>Hermes API 密钥<input name="key" type="password" autocomplete="new-password" /></label>
         <div class="row">
           <label><input name="clear" type="checkbox" /> 清除密钥</label
           ><label><input name="startup" type="checkbox" /> 开机启动</label>

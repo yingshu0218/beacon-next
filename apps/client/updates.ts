@@ -12,6 +12,9 @@ export function read<T>(file: string, initial: T): T {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : initial
 }
 export const versionPattern = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+)?$/
+export function supportsMacTest(folder: string) {
+  return read(join(folder, 'package.json'), { beaconMacTest: false }).beaconMacTest === true
+}
 export function unpack(box: Envelope, version: string) {
   if (
     !versionPattern.test(version) ||

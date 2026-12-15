@@ -91,7 +91,7 @@ for (const folder of ['components/ego', 'docs/operations', 'dist/component', 'ap
     files[name] = readFileSync(folder + '/' + name, 'base64')
   }
 }
-files['package.json'] = Buffer.from('{"type":"module"}').toString('base64')
+files['package.json'] = Buffer.from('{"type":"module","beaconMacTest":true}').toString('base64')
 files['actions.json'] = Buffer.from(
   JSON.stringify(Object.fromEntries(scenarios.map((s) => [s, standardFor(s)]))),
 ).toString('base64')

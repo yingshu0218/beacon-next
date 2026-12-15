@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   templates,
   online,
+  hasExecutor,
   type Device,
   type NodeSpec,
   type Order,
@@ -44,7 +45,7 @@ const taskSchema = z.object({
   projectId: key,
   kind: z.enum(Object.keys(templates) as [keyof typeof templates]),
   name: key,
-  mode: z.enum(['script', 'hybrid', 'hermes']).default('hybrid'),
+  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy']).default('hybrid'),
   bot: ident.default('default'),
   limit: z.int().min(1).max(500).default(10),
   params: z.record(z.string(), z.unknown()).default({}),
@@ -132,6 +133,12 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
     s.components.find((c) => c.active),
     '当前没有已发布的执行组件',
   ).version
+  const version = device && !device.autoUpdate ? device.component || component : component
+  if (task.mode === 'workbuddy')
+    need(
+      s.components.find((c) => c.version === version)?.files.includes('workbuddy-mcp.cjs'),
+      '执行组件不支持 WorkBuddy，请切换到支持的版本',
+    )
   const deadline = p.start + p.minutes * 60_000
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || !task.kind.endsWith('leads'), '评论采集只允许读取')
@@ -150,7 +157,7 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
     deadline,
     conflict: p.conflict,
     dependsOn: p.dependsOn,
-    component: device && !device.autoUpdate ? device.component || component : component,
+    component: version,
     status: p.start > now ? 'scheduled' : 'queued',
     step: 0,
     stats: {},
@@ -327,7 +334,7 @@ function eligible(o: Order, d: Device, all: Order[], now: number) {
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
   if (d.profiles.length && !d.profiles.includes(o.account.profile)) return false
-  if (o.task.mode !== 'script' && !d.bots.includes(o.task.bot)) return false
+  if (!hasExecutor(d, o.task)) return false
   const inUse = all.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
   if (
     inUse.some(

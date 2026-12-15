@@ -1,11 +1,13 @@
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
-import { Agent, defaults, type Settings } from './agent.ts'
-import { atomic, read } from './updates.ts'
+import { Agent, defaults } from './agent.ts'
+import { atomic, supportsMacTest } from './updates.ts'
+import { openSettings, testEndpoint } from './settings.ts'
 import { endpoint } from '../../packages/runtime/hermes.ts'
 import { startLocal } from './local.ts'
-const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, shell, nativeImage, dialog } = require('electron')
-export function start(folder: string, version: string, ready: () => void) {
+import { configureDesktop, workBuddyPrompt } from './workbuddy.ts'
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage, dialog, clipboard } = require('electron')
+export function start(folder: string, version: string, ready: () => void, macTest = false) {
   let win: any,
     tray: any,
     quitting = false
@@ -21,16 +23,10 @@ export function start(folder: string, version: string, ready: () => void) {
   void app
     .whenReady()
     .then(async () => {
-      const file = join(folder, 'settings.json')
-      const config = structuredClone(defaults)
-      const saved = read(file, { encrypted: '' })
-      if (saved.encrypted)
-        Object.assign(config, JSON.parse(safeStorage.decryptString(Buffer.from(saved.encrypted, 'base64'))))
-      const persist = () => {
-        if (!safeStorage.isEncryptionAvailable()) throw Error('本机凭据存储不可用')
-        atomic(file, { encrypted: safeStorage.encryptString(JSON.stringify(config)).toString('base64') })
-      }
+      const { config, persist } = openSettings(folder, defaults, macTest, () => require('electron').safeStorage)
       const agent = new Agent(folder, config, version, persist, (target) => {
+        if (macTest && !supportsMacTest(join(folder, 'versions', target)))
+          throw Error('该版本不支持 Mac 测试配置，已保留当前组件')
         atomic(join(folder, 'active.json'), target)
         app.relaunch()
         app.quit()
@@ -65,6 +61,7 @@ export function start(folder: string, version: string, ready: () => void) {
         autoHideMenuBar: true,
         backgroundColor: '#f6f7fa',
         webPreferences: {
+          ...(macTest ? { partition: 'beacon-local-test' } : {}),
           preload: join(__dirname, 'preload.cjs'),
           contextIsolation: true,
           sandbox: true,
@@ -81,7 +78,7 @@ export function start(folder: string, version: string, ready: () => void) {
       })
       ipcMain.handle('beacon', async (e: any, action: string, body: any) => {
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
-        if (action === 'connect') await agent.connect(String(body))
+        if (action === 'connect') await agent.connect(macTest ? testEndpoint(String(body)) : String(body))
         if (action === 'open')
           await shell.openExternal(config.url + (body === 'downloads' ? '#downloads' : '#devices'))
         if (action === 'pause') {
@@ -94,6 +91,16 @@ export function start(folder: string, version: string, ready: () => void) {
           await agent.cycle()
         }
         if (action === 'logs') await shell.openPath(folder)
+        if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
+        if (action === 'buddy-enable' || action === 'buddy-disable') {
+          const enabled = action === 'buddy-enable'
+          configureDesktop(enabled, join(__dirname, 'workbuddy-mcp.cjs'), folder)
+          config.workbuddy = enabled
+          if (!enabled) agent.buddy.disconnect()
+          persist()
+          agent.lastProbe = 0
+          void agent.cycle()
+        }
         if (action === 'save') {
           const bots: string[] = String(body.bots || 'default')
             .split(/[,，\s]+/)
@@ -115,7 +122,7 @@ export function start(folder: string, version: string, ready: () => void) {
           persist()
           agent.lastProbe = 0
         }
-        return { ...agent.view(), shell: appVersion }
+        return { ...agent.view(), shell: appVersion, macTest }
       })
       await win.loadFile(join(__dirname, 'index.html'))
       show()

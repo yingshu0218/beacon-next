@@ -653,6 +653,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [projectId, project] = useState(initial?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
   const [name, rename] = useState(initial?.name || templates[kind].name)
+  const [mode, setMode] = useState<Mode>(initial?.mode || 'hybrid')
   const [nodes, setNodes] = useState<NodeSpec[]>(initial?.nodes || [{ type: 'run', label: nodeNames.run }])
   const t = templates[kind]
   const fields = paramsFor(kind)
@@ -746,7 +747,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
             </Field>
             <div className="cols">
               <Field label="执行方式">
-                <select name="mode" defaultValue={initial?.mode || 'hybrid'}>
+                <select name="mode" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
                   {Object.entries(modeNames).map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
@@ -766,14 +767,22 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>
             </div>
-            <Field label="Hermes 实例">
-              <input name="bot" list="bots" pattern="[A-Za-z0-9_\-]{1,80}" defaultValue={initial?.bot || 'default'} />
-              <datalist id="bots">
-                {[...new Set(s.devices.flatMap((d) => d.bots))].map((b) => (
-                  <option key={b}>{b}</option>
-                ))}
-              </datalist>
-            </Field>
+            {mode === 'workbuddy' && (
+              <div className="banner info">
+                WorkBuddy 判断执行量和业务内容，Beacon 调用 Ego 并核对回执。
+                <a href="#downloads" target="_blank" rel="noreferrer">查看接入步骤</a>
+              </div>
+            )}
+            {(mode === 'hybrid' || mode === 'hermes') && (
+              <Field label="Hermes 实例">
+                <input name="bot" list="bots" pattern="[A-Za-z0-9_\-]{1,80}" defaultValue={initial?.bot || 'default'} />
+                <datalist id="bots">
+                  {[...new Set(s.devices.flatMap((d) => d.bots))].map((b) => (
+                    <option key={b}>{b}</option>
+                  ))}
+                </datalist>
+              </Field>
+            )}
             {fields.map((k) => (
               <Field key={kind + k} label={paramNames[k]}>
                 <input

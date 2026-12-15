@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { claim, command, report } from '../../packages/core/domain.ts'
-import { templates, type State, type Asset } from '../../packages/core/model.ts'
+import { hasExecutor, templates, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { rpc } from './mcp.ts'
 
@@ -19,6 +19,7 @@ const environment = z.object({
   env: z.record(clean, z.string().max(250)),
   profiles: z.array(clean).max(100),
   bots: z.array(clean).max(50),
+  workbuddy: z.literal('desktop').optional(),
   component: z.string().max(64),
 })
 const fail = (message: string, code = 400): never => {
@@ -300,6 +301,7 @@ export function makeServer(opts: Options) {
       Object.assign(d, {
         env: env.env,
         bots: env.bots,
+        workbuddy: env.workbuddy,
         version: env.version,
         profiles: env.profiles,
         lastSeen: Date.now(),
@@ -338,13 +340,12 @@ export function makeServer(opts: Options) {
       return (
         p?.accounts.some(
           (a) => a.platform === templates[t.kind].platform && a.deviceId === id && d.profiles.includes(a.profile),
-        ) &&
-        (t.mode === 'script' || d.bots.includes(t.bot))
+        ) && hasExecutor(d, t)
       )
     })
   }
   api.get('/api/device/tasks', async (r) =>
-    assigned(db.data.state, device(r)).map(({ id, name, kind, bot }) => ({ id, name, kind, bot })),
+    assigned(db.data.state, device(r)).map(({ id, name, kind, bot, mode }) => ({ id, name, kind, bot, mode })),
   )
   api.post('/api/device/request', async (r) => {
     const id = device(r),

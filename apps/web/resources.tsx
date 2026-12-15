@@ -31,7 +31,9 @@ function CopyValue({ text }: { text: string }) {
 }
 
 export function Downloads() {
-  const publicDebug = useApp()?.s.publicDebug
+  const state = useApp()?.s
+  const publicDebug = state?.publicDebug
+  const activeComponent = state?.components.find((c) => c.active)
   const [assets, set] = useState<Asset[] | null>(null)
   const [failed, fail] = useState(false),
     [reload, retry] = useState(0)
@@ -62,6 +64,10 @@ export function Downloads() {
         <div className="box pad stack">
           <h2>客户端与运行依赖</h2>
           <p>Windows 在本页下载 Beacon、Ego 和 Hermes。Beacon 自带运行时和业务脚本，无需安装 Git 或访问 GitHub。</p>
+          {activeComponent && <p>当前默认执行组件为 {activeComponent.version}。安装包版本可以早于组件版本，已开启自动更新的客户端会在连接中台且队列清空后自动升级。</p>}
+          {assets?.some((a) => a.url.endsWith('-test-mac-arm64.zip')) && (
+            <p>Mac 测试版使用独立目录，不需要系统钥匙串。首次使用需连接一次，Hermes 密钥仅在本次启动期间有效。</p>
+          )}
           {failed ? (
             <p className="red">无法读取中台下载清单，请稍后刷新。</p>
           ) : !assets ? (
@@ -126,9 +132,10 @@ export function Downloads() {
           <div className="instruction">
             <b>4</b>
             <div>
-              <h3>连接本机 Hermes</h3>
-              <p>固定脚本可跳过这一步。协作和自主模式需要在 Hermes 选择可用模型、开启 API Server 并启动网关。</p>
-              <p>在客户端「运行设置」填写本机 API 地址、API_SERVER_KEY 和 Bot 名称。默认 Bot 为 default，多个名称用逗号分开。模型服务凭据只在 Hermes 设置。</p>
+              <h3>选择执行方式</h3>
+              <p>固定脚本可跳过这一步。Windows 和 macOS 客户端从组件 1.0.2 起自动检测 WorkBuddy 桌面版。</p>
+              <p><b>WorkBuddy 桌面版</b>　在客户端「运行设置」点「接入 WorkBuddy」，再刷新 WorkBuddy 的 MCP 连接器或重启应用。点「复制接单指令」，发给 WorkBuddy 新会话。在「设备」看到「接单中」后，即可派发 WorkBuddy 任务。</p>
+              <p><b>Hermes</b>　在 Hermes 选择模型、开启 API Server 并启动网关。在客户端「运行设置」填写本机 API 地址、API_SERVER_KEY 和 Bot 名称。默认 Bot 为 default，多个名称用逗号分开。</p>
               <CopyValue text="http://127.0.0.1:8642" />
             </div>
           </div>
@@ -291,11 +298,12 @@ export function Devices() {
                 {Object.entries(d.env).map(([k, v]) => (
                   <div className="kv-item" key={k}>
                     <dt>{k}</dt>
-                    <dd className={/失败|断开|异常|未|过期/.test(v) ? 'warn' : ''}>{v}</dd>
+                    <dd className={/失败|断开|异常|未|过期|等待/.test(v) ? 'warn' : ''}>{v}</dd>
                   </div>
                 ))}
               </dl>
               {!Object.keys(d.env).length && <p>尚未收到环境检查结果</p>}
+              {d.env.WorkBuddy && !d.workbuddy && <p><a href="#downloads">查看 WorkBuddy 接入步骤</a></p>}
               <h3>当前执行单</h3>
               {work.map((o) => (
                 <div key={o.id}>

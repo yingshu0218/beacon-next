@@ -34,6 +34,18 @@ export function fixture() {
   }
   return { s, now, run, create }
 }
+test('WorkBuddy 要求兼容组件和接单会话，不能由已连接的 Hermes 代领', () => {
+  const { s, now, create } = fixture()
+  const taskId = create()
+  s.tasks[0].mode = 'workbuddy'
+  assert.throws(() => command(s, { op: 'run', taskId, start: now }, now), /不支持 WorkBuddy/)
+  s.components[0].files.push('workbuddy-mcp.cjs')
+  command(s, { op: 'run', taskId, start: now }, now)
+  assert.equal(claim(s, 'win', now), undefined)
+  s.devices[0].workbuddy = 'desktop'
+  s.devices[0].bots = []
+  assert.equal(claim(s, 'win', now)?.task.mode, 'workbuddy')
+})
 test('同 Profile 跨平台并行，账号互斥，领取只发生一次', () => {
   const { s, now, run } = fixture()
   const a = run(),

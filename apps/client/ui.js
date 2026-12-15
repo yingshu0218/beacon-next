@@ -12,6 +12,16 @@ function render(d) {
   current = d
   label('name', d.name)
   label('version', 'v' + d.version)
+  get('macTest').hidden = !d.macTest
+  label('buddyState', (d.env.env.WorkBuddy || '正在检测') + ' · ' + d.buddyStatus)
+  label('buddyToggle', d.workbuddy ? '断开接入' : '接入 WorkBuddy')
+  get('buddyCopy').hidden = !d.workbuddy
+  label(
+    'buddyGuide',
+    d.workbuddy
+      ? '请在 WorkBuddy 中刷新连接器或重启应用，再把接单指令发给新会话。接单期间会收到任务相关的业务数据。'
+      : '接入时仅向本机 WorkBuddy 的 mcp.json 添加 beacon-local 连接器。',
+  )
   const online = d.lastSeen && Date.now() - d.lastSeen < 30000
   label('sync', d.message + (online ? ' · ' + new Date(d.lastSeen).toLocaleTimeString('zh-CN') : ''))
   get('sync').className = online ? 'online' : ''
@@ -42,11 +52,16 @@ function render(d) {
     jobs.push(empty)
   }
   get('jobs').replaceChildren(...jobs)
-  const env = { ...d.env.env, Profile: d.env.profiles.join('、') || '未检测到', 执行组件: d.version }
+  const env = {
+    ...d.env.env,
+    'WorkBuddy 接单': d.buddyStatus,
+    Profile: d.env.profiles.join('、') || '未检测到',
+    执行组件: d.version,
+  }
   get('env').replaceChildren(
     ...Object.entries(env).map(([name, value]) => {
       const div = el('div', name, 'item')
-      div.append(el('span', value, /已就绪|已连接/.test(value) ? 'ok' : ''))
+      div.append(el('span', value, /已就绪|已连接|已运行|接单中/.test(value) ? 'ok' : ''))
       return div
     }),
   )
@@ -77,7 +92,7 @@ get('setup').onclick = () => {
   f.model.value = current.model.model || ''
   f.clear.checked = false
   f.startup.checked = !!current.startup
-  f.key.placeholder = current.model.keySet ? '已保存，留空保持不变' : '填写本机 API_SERVER_KEY'
+  f.key.placeholder = current.model.keySet ? '已设置，留空保持不变' : '填写本机 API_SERVER_KEY'
   label('formError', '')
   get('settings').showModal()
 }
@@ -86,6 +101,17 @@ get('options').onsubmit = async (e) => {
   if (await act('save', Object.fromEntries(new FormData(e.target)))) get('settings').close()
 }
 get('logs').onclick = () => get('history').showModal()
+get('buddyToggle').onclick = async () => {
+  get('buddyToggle').disabled = true
+  await act(current.workbuddy ? 'buddy-disable' : 'buddy-enable')
+  get('buddyToggle').disabled = false
+}
+get('buddyCopy').onclick = async () => {
+  if (await act('buddy-prompt')) {
+    label('buddyCopy', '已复制')
+    setTimeout(() => label('buddyCopy', '复制接单指令'), 2200)
+  }
+}
 get('folder').onclick = () => act('logs')
 for (const name of ['pause', 'refresh', 'stop']) get(name).onclick = () => act(name)
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()))

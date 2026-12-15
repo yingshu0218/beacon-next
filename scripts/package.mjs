@@ -8,15 +8,20 @@ import {
   renameSync,
   mkdirSync,
   mkdtempSync,
+  rmSync,
   readdirSync,
   existsSync,
 } from 'node:fs'
 import { resolve, join } from 'node:path'
-import { homedir } from 'node:os'
-const build = mkdtempSync(resolve('dist/pack-'))
+import { homedir, tmpdir } from 'node:os'
 const downloads = resolve('release/downloads')
 const app = resolve('dist/app')
+const macTest = process.argv.includes('--mac-test')
+if (macTest && (process.platform !== 'darwin' || process.argv.includes('--win')))
+  throw Error('--mac-test 仅适用于 macOS 测试包')
 const version = JSON.parse(JSON.parse(readFileSync(join(app, 'builtin.json'), 'utf8')).payload).version
+// Keep intermediate .app bundles out of the project and Spotlight's application results.
+const build = mkdtempSync(join(tmpdir(), 'beacon-pack-'))
 const sh = (cmd, args, cwd = build, env = {}) =>
   execFileSync(cmd, args, { cwd, stdio: 'inherit', env: { ...process.env, ...env } })
 const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
@@ -69,6 +74,7 @@ function mac() {
   const contents = join(bundle, 'Contents'),
     rs = join(contents, 'Resources')
   cpSync(app, join(rs, 'app'), { recursive: true })
+  if (macTest) writeFileSync(join(rs, 'app', 'mac-test.json'), '{"test":true}')
   for (const f of ['LICENSE', 'LICENSES.chromium.html'])
     if (existsSync(join(build, f))) copyFileSync(join(build, f), join(rs, f))
   for (const [k, v] of Object.entries({
@@ -89,12 +95,19 @@ function mac() {
   writeFileSync(join(rs, 'electron.icns'), Buffer.concat([header, png]))
   sh('codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', bundle])
   sh('codesign', ['--verify', '--deep', '--strict', bundle])
-  const name = 'Beacon-' + version + '-mac-arm64.zip'
+  const name = 'Beacon-' + version + (macTest ? '-test' : '') + '-mac-arm64.zip'
   sh('ditto', ['-c', '-k', '--keepParent', bundle, join(downloads, name)])
-  asset('Beacon 客户端', 'macOS · Apple 芯片', name)
+  asset(macTest ? 'Beacon 测试客户端（无需钥匙串）' : 'Beacon 客户端', 'macOS · Apple 芯片', name)
 }
-if (!process.argv.includes('--mac')) windows()
-if (process.platform === 'darwin' && !process.argv.includes('--win')) mac()
-writeFileSync('release/downloads.json', JSON.stringify(entries, null, 2))
-writeFileSync('dist/latest-build', build)
-console.log(entries.map((a) => a.url))
+try {
+  if (macTest && existsSync('release/downloads.json'))
+    entries.push(
+      ...JSON.parse(readFileSync('release/downloads.json', 'utf8')).filter((a) => !a.platform.startsWith('macOS')),
+    )
+  if (!process.argv.includes('--mac') && !macTest) windows()
+  if (process.platform === 'darwin' && !process.argv.includes('--win')) mac()
+  writeFileSync('release/downloads.json', JSON.stringify(entries, null, 2))
+  console.log(entries.map((a) => a.url))
+} finally {
+  rmSync(build, { recursive: true, force: true })
+}

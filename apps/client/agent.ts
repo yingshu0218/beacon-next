@@ -8,6 +8,8 @@ import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
 import { atomic, read, install, checkPack, versionPattern } from './updates.ts'
+import { WorkBuddy } from './workbuddy.ts'
+import { probeWorkBuddy } from './workbuddy-probe.ts'
 
 export const os = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
 export function origin(address: string) {
@@ -27,6 +29,7 @@ export type Settings = {
   approved?: boolean
   ego?: string
   model: ModelSettings
+  workbuddy?: boolean
   pause?: boolean
   startup?: boolean
 }
@@ -61,6 +64,9 @@ export async function probe(folder: string, config: Settings): Promise<Probe> {
     } catch {}
   })
   checks.push(
+    probeWorkBuddy().then((status) => {
+      env.WorkBuddy = status
+    }),
     (async () => {
       try {
         const res = await invokeEgo(
@@ -90,6 +96,7 @@ export class Agent {
   message = '等待连接'
   paused = false
   localMcp = false
+  readonly buddy = new WorkBuddy()
   busy = false
   private active = new Map<string, AbortController>()
   private queueFile: string
@@ -203,6 +210,8 @@ export class Agent {
     const timer = setTimeout(() => ctrl.abort('expired'), Math.max(0, order.deadline - Date.now()))
     try {
       const scripts = checkPack(this.versions, order.component)
+      if (order.task.mode === 'workbuddy' && !this.config.workbuddy)
+        throw Error('请在本机运行设置中接入 WorkBuddy')
       const lib = createRequire(join(scripts, 'package.json'))(join(scripts, 'runner.cjs'))
       this.push(job, 'running', '开始执行 · v' + order.component)
       const options: RunOptions = {
@@ -211,6 +220,7 @@ export class Agent {
         signal: ctrl.signal,
         folder: this.folder,
         model: this.config.model,
+        decide: order.task.mode === 'workbuddy' ? this.buddy.decide(order, ctrl.signal) : undefined,
         ego: this.config.ego,
         connected: () => Date.now() - this.lastSeen < 30000,
         progress: async (p) => {
@@ -257,22 +267,37 @@ export class Agent {
       void this.execute(j)
     }
   }
+  buddyStatus() {
+    if (!this.config.workbuddy) return '未接入'
+    if (!this.localMcp) return '本机 MCP 未启动'
+    if (this.buddy.size) return '等待判断 · ' + this.buddy.size
+    return this.buddy.ready ? '接单中' : '已配置 · 等待会话'
+  }
   async cycle() {
-    if (this.busy || !this.config.pair) return
+    if (this.busy) return
     this.busy = true
     try {
+      if (!this.config.pair) {
+        if (Date.now() - this.lastProbe > 60000) {
+          this.lastProbe = Date.now()
+          this.env.env.WorkBuddy = await probeWorkBuddy()
+        }
+        return
+      }
       if (!this.config.approved) {
         const state = await this.request('pair/status', {})
         if (!state.approved) return
         this.config.approved = true
+        this.lastProbe = 0
         this.persist()
         this.log('设备已授权')
       }
       if (Date.now() - this.lastProbe > 60000) {
         this.lastProbe = Date.now()
         this.env = await probe(this.folder, this.config)
-        this.env.env['本地 MCP'] = this.localMcp ? '已就绪' : '未启动'
       }
+      this.env.env['本地 MCP'] = this.localMcp ? '已就绪' : '未启动'
+      this.env.env['WorkBuddy 接单'] = this.buddyStatus()
       await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       const result = await this.request('device/poll', {
@@ -281,6 +306,7 @@ export class Agent {
         version: this.version,
         component: this.version,
         ...this.env,
+        workbuddy: this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
         known,
         accept: !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
       })
@@ -341,6 +367,8 @@ export class Agent {
       name: this.name,
       code: approved ? undefined : pair?.code,
       approved,
+      workbuddy: !!this.config.workbuddy,
+      buddyStatus: this.buddyStatus(),
       ego,
       pause,
       startup,

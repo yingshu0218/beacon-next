@@ -10,7 +10,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { hasExecutor, online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import {
   active,
   dateLabel,
@@ -804,13 +804,25 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               ? '离线'
                               : d.profiles.length && !d.profiles.includes(account.profile)
                                 ? '缺少浏览器环境'
-                                : task.mode !== 'script' && !d.bots.includes(task.bot)
-                                  ? '缺少 Hermes 实例'
+                                : !hasExecutor(d, task)
+                                  ? task.mode === 'workbuddy'
+                                    ? 'WorkBuddy 未接单'
+                                    : '缺少 Hermes 实例'
                                   : '在线'}
                         </option>
                       ))}
                     </select>
                   </Field>
+                  {task.mode === 'workbuddy' &&
+                    !s.devices.some(
+                      (d) =>
+                        (deviceId ? d.id === deviceId : !group || d.group === group) &&
+                        d.profiles.includes(account.profile) && !d.paused && online(d, s.now) && hasExecutor(d, task),
+                    ) && (
+                      <div className="banner warn">
+                        目前没有匹配的 WorkBuddy 会话。请核对设备和 Profile，并在执行电脑上启动接单会话。
+                      </div>
+                    )}
                   {!deviceId && s.devices.some((d) => d.group) && (
                     <Field label="设备组">
                       <select value={group} onChange={(e) => pickGroup(e.target.value)}>

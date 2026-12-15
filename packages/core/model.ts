@@ -38,7 +38,7 @@ export const templates = {
 } as const
 export type Kind = keyof typeof templates
 export type Platform = (typeof templates)[Kind]['platform']
-export type Mode = 'script' | 'hybrid' | 'hermes'
+export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy'
 export type Status =
   | 'scheduled'
   | 'queued'
@@ -71,6 +71,7 @@ export type Device = {
   component: string
   env: Record<string, string>
   bots: string[]
+  workbuddy?: 'desktop'
   profiles: string[]
 }
 export type NodeSpec = {
@@ -183,3 +184,8 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
+export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot'>) {
+  if (task.mode === 'script') return true
+  if (task.mode === 'workbuddy') return !!device.workbuddy
+  return device.bots.includes(task.bot)
+}

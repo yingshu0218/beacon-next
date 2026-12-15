@@ -235,6 +235,21 @@ dialog .bar {
   justify-content: flex-end;
   margin-top: 14px;
 }
+.buddy {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid #dddff3;
+  border-radius: 9px;
+  background: #f7f7ff;
+}
+.buddy .bar {
+  margin: 0 0 6px;
+  justify-content: space-between;
+}
+.buddy p + p,
+.buddy .text {
+  margin-top: 5px;
+}
 #history {
   width: 660px;
 }
