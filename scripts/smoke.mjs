@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const url = process.env.BEACON_ORIGIN || 'https://test.fpigeon.fun'
+const publicDebug = url === (process.env.BEACON_PUBLIC_DEBUG_ORIGIN ?? 'https://test.fpigeon.fun')
 assert.equal(new URL(url).protocol, 'https:')
 let cookie = ''
 async function request(path, body, headers = {}) {
@@ -19,7 +20,8 @@ async function request(path, body, headers = {}) {
 }
 const health = await request('/api/health')
 assert.equal(health.status, 200)
-assert.equal((await request('/api/state')).status, 401)
+const initial = await request('/api/state')
+assert.equal(initial.status, publicDebug ? 200 : 401)
 const assets = await (await request('/api/downloads')).json()
 assert.ok(assets.length >= 4)
 for (const a of assets) {
@@ -32,6 +34,16 @@ for (const a of assets) {
     .toString('ascii')
   assert.equal(first, a.url.endsWith('.exe') ? 'MZ' : 'PK')
   console.log(a.name, a.size, 'OK')
+}
+if (publicDebug) {
+  const state = await initial.json()
+  assert.equal(state.publicDebug, true)
+  assert.ok(state.components.some((c) => c.active && c.files.includes('runner.cjs')))
+  assert.equal((await request('/api/export.csv')).status, 200)
+  const tools = await (await request('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()
+  assert.ok(tools.result.tools.some((t) => t.name === 'beacon_status'))
+  console.log('TLS, downloads, public workspace, export, MCP catalog OK')
+  process.exit(0)
 }
 const password = process.env.BEACON_PASSWORD || readFileSync('.local/deploy.env', 'utf8').split('=')[1].trim()
 const login = await request('/api/login', { password })

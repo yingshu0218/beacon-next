@@ -475,19 +475,12 @@ main {
 .pilot.on {
   background: #38a329;
 }
-.connection .sample i {
-  background: #e09520;
-}
 .connection .red i {
   background: var(--bad);
 }
-.connection span + span,
-.connection .link {
+.connection span + span {
   border-left: 1px solid var(--border);
   padding-left: 1.15rem;
-}
-.connection .exit {
-  font-size: 0.96rem;
 }
 .updated {
   color: #3c4150;
@@ -758,8 +751,7 @@ body:has(dialog[open]) {
   .page {
     padding-top: 1.4rem;
   }
-  .connection span + span,
-  .connection .link {
+  .connection span + span {
     padding-left: 0.65rem;
   }
   .topbar {
@@ -781,9 +773,7 @@ body:has(dialog[open]) {
     --bar: 4rem;
   }
   .crumb,
-  .scope svg:first-child,
-  .connection .link svg,
-  .connection .exit {
+  .scope svg:first-child {
     display: none;
   }
   .topbar {

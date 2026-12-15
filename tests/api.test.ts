@@ -5,11 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeServer } from '../apps/server/api.ts'
 
-test('登录、审批、客户端领单、消息重放、管理工具和数据库重启', async (t) => {
+function testWorkspace() {
   const folder = mkdtempSync(join(tmpdir(), 'beacon-api-'))
   mkdirSync(join(folder, 'components'))
   const payload = JSON.stringify({ version: '1', published: Date.now(), files: {} })
   writeFileSync(join(folder, 'components/1.json'), JSON.stringify({ payload }))
+  return folder
+}
+
+test('登录、审批、客户端领单、消息重放、管理工具和数据库重启', async (t) => {
+  const folder = testWorkspace()
   const options = { folder, password: crypto.randomUUID(), release: folder }
   let server = makeServer(options)
   t.after(async () => server.close())
@@ -87,4 +92,83 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
   cookie = await login()
   assert.equal((await state()).leads.length, 1)
   assert.equal((await poll()).statusCode, 200)
+})
+
+test('指定测试站免登录，真机自动接入，业务记录和原有设备在切换后保留', async (t) => {
+  const folder = testWorkspace()
+  const origin = 'https://test.example'
+  const config = { folder, release: folder, origin, password: crypto.randomUUID() }
+  const debug = { ...config, publicDebugOrigin: origin, password: '' }
+  let server = makeServer(config)
+  t.after(async () => server.close())
+  const host = { host: 'test.example', 'x-forwarded-proto': 'https' }
+  const get = (url: string) => server.inject({ url, headers: host })
+  const post = (url: string, payload: object, token = '', cookie = '') =>
+    server.inject({
+      method: 'POST',
+      url,
+      headers: { ...host, cookie, origin, authorization: 'Bearer ' + token },
+      payload,
+    })
+  const request = { name: '设备', os: 'Windows' }
+  const cookie = String((await post('/api/login', { password: config.password })).headers['set-cookie']).split(';')[0]
+  const original = (await post('/api/pair', request)).json()
+  assert.equal((await post('/api/command', { op: 'approve', id: original.id }, '', cookie)).statusCode, 200)
+  assert.equal((await post('/api/pair/status', {}, original.token)).json().approved, true)
+  const originalKey = (await post('/api/key', {}, '', cookie)).json().token
+  await server.close()
+  server = makeServer(debug)
+  const state = async () => (await get('/api/state')).json()
+  assert.equal((await state()).publicDebug, true)
+  assert.equal((await state()).devices[0].id, original.id)
+  assert.equal((await post('/api/login', { password: '' })).statusCode, 404)
+  assert.equal((await post('/api/pair/status', {}, original.token)).json().approved, true)
+  const device = (await post('/api/pair', request)).json()
+  assert.equal(device.code, '')
+  assert.deepEqual((await state()).pending, [])
+  for (let i = 0; i < 2; i++) assert.equal((await post('/api/pair/status', {}, device.token)).json().approved, true)
+  assert.equal((await state()).devices.length, 2)
+  const cmd = async (command: object) => {
+    const res = await post('/api/command', command)
+    assert.equal(res.statusCode, 200, res.body.slice(0, 200))
+    assert.equal(res.json().publicDebug, true)
+    return res.json()
+  }
+  const project = await cmd({
+    op: 'project',
+    project: { name: '测试', accounts: [{ profile: 'A', account: 'a', platform: '小红书', deviceId: device.id }] },
+  })
+  const tasks = await cmd({ op: 'task', task: { projectId: project.projects[0].id, name: '采集', kind: 'xhs_leads' } })
+  const taskId = tasks.tasks[0].id
+  const history = '/api/tasks/' + taskId + '/versions'
+  assert.equal((await get(history)).json()[0].id, taskId)
+  const order = (await cmd({ op: 'run', taskId })).orders[0]
+  const details = { ...request, accept: true, version: '1', component: '', env: {}, bots: ['default'], profiles: ['A'] }
+  const poll = (token: string) => post('/api/device/poll', details, token)
+  assert.equal((await poll('')).statusCode, 401)
+  assert.equal((await poll(device.token)).json().order.id, order.id)
+  await cmd({ op: 'sync', target: '' })
+  assert.equal((await get('/api/export.csv')).statusCode, 200)
+  const rpc = { id: 1, method: 'tools/list' }
+  assert.equal((await post('/mcp', rpc)).statusCode, 200)
+  const debugKey = (await post('/api/key', {})).json().token
+  assert.ok(debugKey)
+  assert.equal((await post('/api/releases', {})).statusCode, 401)
+  assert.equal((await post('/api/releases', {}, debugKey)).statusCode, 400)
+  assert.equal((await server.inject({ url: '/api/state', headers: { ...host, host: 'other.example' } })).statusCode, 401)
+  assert.equal((await server.inject({ url: '/api/state', headers: { host: host.host } })).statusCode, 401)
+  const other = { ...host, origin: 'https://other.example' }
+  assert.equal((await server.inject({ url: '/api/state', headers: other })).statusCode, 403)
+  assert.equal((await server.inject({ url: '/missing.js', headers: other })).statusCode, 404)
+  await server.close()
+  server = makeServer({ ...config, publicDebugOrigin: 'https://other.example' })
+  for (const path of ['/api/state', history, '/api/export.csv']) assert.equal((await get(path)).statusCode, 401)
+  for (const path of ['/api/key', '/api/command', '/mcp']) assert.equal((await post(path, {})).statusCode, 401)
+  assert.equal((await post('/mcp', rpc, debugKey)).statusCode, 401)
+  assert.equal((await post('/mcp', rpc, originalKey)).statusCode, 200)
+  assert.equal((await poll(device.token)).statusCode, 401)
+  assert.equal((await poll(original.token)).statusCode, 200)
+  const pending = (await post('/api/pair', request)).json()
+  assert.match(pending.code, /^\d{6}$/)
+  assert.equal((await post('/api/pair/status', {}, pending.token)).json().approved, false)
 })

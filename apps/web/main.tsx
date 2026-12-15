@@ -1,5 +1,5 @@
 import { api, HttpError, localKey } from './api'
-import { useState, useRef, useEffect, useLayoutEffect, type FormEvent } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import {
@@ -15,27 +15,22 @@ import {
   Settings,
   RefreshCw,
   Menu,
-  LogIn,
   Download,
   ChevronDown,
   X,
-  LogOut,
 } from 'lucide-react'
-import type { State } from '../../packages/core/model'
 import {
   Context,
   type AppContext,
+  type WebState,
   type Page,
   type Route,
   type Command,
   type Editor,
   time,
-  Sheet,
-  Field,
   go,
   ProjectSelect,
 } from './ui'
-import { example, simulate } from './demo'
 import { Today, Schedule, RunForm } from './calendar'
 import { Orders, Data } from './results'
 import { Tasks, Projects, ProjectForm, TaskForm } from './business'
@@ -70,49 +65,6 @@ function readRoute(): Route {
     })
   return { page: Object.hasOwn(pages, page) ? (page as Page) : 'today', id, tab }
 }
-function Login({ close, complete }: { close: () => void; complete: (s: State) => void }) {
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
-  async function login(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const password = new FormData(e.currentTarget).get('password')
-    setBusy(true)
-    setError('')
-    try {
-      await api('login', { password })
-      complete(await api<State>('state'))
-    } catch (err) {
-      setError(err instanceof HttpError ? err.message : '中台暂时无法连接，请稍后重试')
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Sheet compact title="登录 Beacon 中台" close={() => !busy && close()}>
-      <form onSubmit={login}>
-        <div className="pad stack">
-          <p>登录后将切换到真实工作台，演示中的更改不会上传。</p>
-          <Field label="管理密码">
-            <input name="password" autoComplete="current-password" type="password" autoFocus required />
-          </Field>
-          {error && (
-            <p className="red" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <footer className="actions">
-          <button disabled={busy} type="button" onClick={close} className="btn">
-            继续演示
-          </button>
-          <button className="primary" disabled={busy}>
-            {busy ? '正在登录…' : '登录中台'}
-          </button>
-        </footer>
-      </form>
-    </Sheet>
-  )
-}
 function Notice({ message }: { message: string }) {
   const [parent, setParent] = useState<Element>(document.body)
   useLayoutEffect(() => {
@@ -126,19 +78,16 @@ function Notice({ message }: { message: string }) {
   )
 }
 function App() {
-  const [s, setState] = useState<State | null>(null),
-    [demo, setDemo] = useState(true),
-    [connected, setConnected] = useState(false)
+  const [s, setState] = useState<WebState | null>(null),
+    [problem, setProblem] = useState('')
   const [route, setRoute] = useState(readRoute),
     [projectId, scope] = useState(''),
     [editor, edit] = useState<Editor | null>(null)
   const [busy, setBusy] = useState(false),
-    [fetching, setFetching] = useState(false),
-    [login, setLogin] = useState(false)
+    [fetching, setFetching] = useState(false)
   const [collapsed, toggle] = useState(false),
     [menu, openMenu] = useState(false)
-  const [msg, flash] = useState(''),
-    [epoch, restart] = useState(0)
+  const [msg, flash] = useState('')
   const reading = useRef(false),
     seq = useRef(0),
     timer = useRef<number>(0),
@@ -150,54 +99,36 @@ function App() {
     flash(text)
     timer.current = window.setTimeout(() => flash(''), 4200)
   }
-  function enter(real: State | null, home = true) {
-    ++seq.current
-    lastRun.current = null
-    setDemo(!real)
-    setConnected(!!real)
-    setState(real || example())
+  function accessDenied(error: unknown) {
+    if (!(error instanceof HttpError) || (error.code !== 401 && error.code !== 403)) return false
+    setState(null)
     edit(null)
     scope('')
-    flash('')
-    setFetching(false)
-    restart((n) => n + 1)
-    setLogin(false)
     openMenu(false)
-    if (home) go(real && ['devices', 'downloads'].includes(route.page) ? route.page : 'today')
+    flash('')
+    lastRun.current = null
+    setProblem('当前访问没有中台管理权限')
+    return true
   }
-  function expired() {
-    enter(null)
-    setLogin(true)
-  }
-  async function refresh(initial = false, quiet = false) {
+  async function refresh(quiet = false) {
     if (lock.current || reading.current) return
-    if (!initial && demo) {
-      notify('本地演示使用固定时间，登录后可读取实时数据')
-      return
-    }
     const token = ++seq.current
     reading.current = true
     if (!quiet) setFetching(true)
     try {
-      const data = await api<State>('state')
+      const data = await api<WebState>('state')
       if (token !== seq.current) return
-      if (initial) enter(data, false)
-      else {
-        setState(data)
-        setConnected(true)
-      }
+      setState(data)
+      setProblem('')
     } catch (error) {
-      if (token !== seq.current) return
-      if (initial) enter(null, false)
-      else if (error instanceof HttpError && error.code === 401) expired()
-      else setConnected(false)
+      if (token === seq.current && !accessDenied(error)) setProblem('无法连接中台，请检查网络后重试')
     } finally {
       reading.current = false
       if (token === seq.current) setFetching(false)
     }
   }
   useEffect(() => {
-    void refresh(true)
+    void refresh()
     function routeChanged() {
       setRoute(readRoute())
       openMenu(false)
@@ -211,9 +142,8 @@ function App() {
     document.title = title + ' · Beacon'
   }, [title])
   useEffect(() => {
-    if (demo) return
     function sync() {
-      if (!document.hidden && !fetching) void refresh(false, true)
+      if (!document.hidden) void refresh(true)
     }
     const id = setInterval(sync, 5000)
     document.addEventListener('visibilitychange', sync)
@@ -221,61 +151,65 @@ function App() {
       clearInterval(id)
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [demo, fetching])
+  }, [])
   async function command(cmd: Command, success = '已保存') {
     if (!s || lock.current) return null
+    if (problem) {
+      notify('中台连接中断，请刷新后再试')
+      return null
+    }
     lock.current = true
     setBusy(true)
     setFetching(false)
     const token = ++seq.current
     try {
       let key: string | undefined
-      if (!demo && cmd.op === 'run') {
+      if (cmd.op === 'run') {
         const body = JSON.stringify(cmd)
         if (lastRun.current?.body !== body) lastRun.current = { body, key: localKey() }
         key = lastRun.current.key
       }
-      const next = demo ? simulate(s, cmd) : await api<State>('command', cmd, key)
+      const next = await api<WebState>('command', cmd, key)
       if (seq.current !== token) return null
       lastRun.current = null
       setState(next)
-      setConnected(!demo)
-      notify((demo ? '本地演示 · ' : '') + success)
+      notify(success)
       return next
     } catch (e) {
-      if (e instanceof HttpError && e.code === 401) expired()
-      else notify(e instanceof HttpError ? e.message : '操作结果未确认，请刷新后核对')
+      if (!accessDenied(e)) notify(e instanceof HttpError ? e.message : '操作结果未确认，请刷新后核对')
       return null
     } finally {
       setBusy(false)
       lock.current = false
     }
   }
-  async function logout() {
-    if (lock.current) return
-    lock.current = true
-    setBusy(true)
-    ++seq.current
-    try {
-      await api('logout', {})
-      enter(null)
-    } catch {
-      notify('退出失败，请检查连接后重试')
-    } finally {
-      setBusy(false)
-      lock.current = false
-    }
-  }
-  if (!s)
+  if (!s) {
+    if (problem && route.page === 'downloads')
+      return (
+        <main className="page">
+          <Downloads />
+        </main>
+      )
     return (
       <div className="splash">
-        <img src="/mark.svg" alt="" width="38" />
-        正在连接 Beacon…
+        <img src="/mark.svg" alt="Beacon" width="38" />
+        {problem ? (
+          <>
+            <p role="alert">{problem}</p>
+            <button className="primary" disabled={fetching} onClick={() => refresh()}>
+              <RefreshCw className={fetching ? 'spin' : ''} />
+              重新连接
+            </button>
+            <a href="#downloads">下载客户端</a>
+          </>
+        ) : (
+          <span role="status">正在连接 Beacon…</span>
+        )}
       </div>
     )
+  }
   const ctx: AppContext = {
     s,
-    demo,
     busy,
     route,
     projectId,
@@ -283,10 +217,7 @@ function App() {
     edit,
     notify,
     command,
-    login: () => setLogin(true),
-    logout,
     refresh: () => refresh(),
-    reset: () => enter(null),
   }
   const nav = (k: Page) => {
     const [, name, Icon] = pages[k]
@@ -308,7 +239,7 @@ function App() {
 
   return (
     <Context.Provider value={ctx}>
-      <div key={epoch} className={'shell' + (collapsed ? ' collapsed' : '') + (menu ? ' expanded' : '')}>
+      <div className={'shell' + (collapsed ? ' collapsed' : '') + (menu ? ' expanded' : '')}>
         {menu && <button className="veil" aria-label="关闭导航" onClick={() => openMenu(false)} />}
         <aside className="sidebar">
           <a className="brand" href="#today">
@@ -351,38 +282,20 @@ function App() {
               <ChevronDown />
             </div>
             <div className="connection">
-              {demo ? (
-                <>
-                  <span className="sample">
-                    <i />
-                    本地演示
-                  </span>
-                  <button className="link" onClick={ctx.login}>
-                    <LogIn />
-                    登录中台
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span className={connected ? 'online' : 'red'}>
-                    <i />
-                    {connected ? '中台已连接' : '刷新失败'}
-                  </span>
-                  <span className="updated">{time(s.now)} 更新</span>
-                  <button
-                    className="icon"
-                    title="刷新"
-                    aria-label="刷新"
-                    disabled={fetching || busy}
-                    onClick={ctx.refresh}
-                  >
-                    <RefreshCw className={fetching ? 'spin' : ''} />
-                  </button>
-                  <button className="icon exit" title="退出登录" aria-label="退出登录" disabled={busy} onClick={logout}>
-                    <LogOut />
-                  </button>
-                </>
-              )}
+              <span className={problem ? 'red' : 'online'} role="status">
+                <i />
+                {problem ? '刷新失败' : s.publicDebug ? '公开测试 · 已连接' : '中台已连接'}
+              </span>
+              <span className="updated">{time(s.now)} 更新</span>
+              <button
+                className="icon"
+                title="刷新"
+                aria-label="刷新"
+                disabled={fetching || busy}
+                onClick={ctx.refresh}
+              >
+                <RefreshCw className={fetching ? 'spin' : ''} />
+              </button>
             </div>
           </div>
           <section className="page">
@@ -397,7 +310,6 @@ function App() {
           ) : (
             <RunForm editor={editor} close={close} />
           ))}
-        {login && <Login close={() => setLogin(false)} complete={(data) => enter(data)} />}
         {msg && <Notice message={msg} />}
       </div>
     </Context.Provider>

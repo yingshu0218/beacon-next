@@ -5,12 +5,12 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
-import { claim, command, report, tick } from '../../packages/core/domain.ts'
+import { claim, command, report } from '../../packages/core/domain.ts'
 import { templates, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { rpc } from './mcp.ts'
 
-type Options = { folder: string; release: string; password: string; origin?: string }
+type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string }
 const clean = z.string().trim().min(1).max(100)
 const environment = z.object({
   version: clean,
@@ -27,15 +27,30 @@ const fail = (message: string, code = 400): never => {
 const bearer = (r: FastifyRequest) => r.headers.authorization?.replace(/^Bearer /, '') || ''
 const cookie = (r: FastifyRequest) => hash(r.headers.cookie?.match(/(?:^|; )beacon=([a-f0-9]{64})/)?.[1] || '')
 export function makeServer(opts: Options) {
-  if (opts.password.length < 14) throw Error('需要设置至少 14 位的 BEACON_PASSWORD')
+  const debugOrigin = opts.publicDebugOrigin === opts.origin ? opts.publicDebugOrigin : undefined
+  if (!debugOrigin && opts.password.length < 14) throw Error('需要设置至少 14 位的 BEACON_PASSWORD')
   const api = Fastify({ bodyLimit: 1024 * 1024, trustProxy: 'loopback', logger: false })
   const db = openStore(opts.folder),
     sessions = new Map<string, number>()
   const limits = new Map<string, number[]>()
-  const requiresLogin = (r: FastifyRequest) => {
-    if ((sessions.get(cookie(r)) || 0) < Date.now()) fail('请先登录中台', 401)
+  // 精确匹配独立配置的测试站和实际请求。换域名、未配置或配置不一致时均要求管理会话。
+  const publicDebug = (r: FastifyRequest) => !!debugOrigin && debugOrigin === r.protocol + '://' + r.headers.host
+  const webAccess = (r: FastifyRequest) => {
+    if (!publicDebug(r) && (sessions.get(cookie(r)) || 0) <= Date.now()) fail('中台需要管理会话', 401)
   }
-  const device = (r: FastifyRequest) => db.data.credentials[hash(bearer(r))] || fail('设备尚未授权', 401)
+  const webState = (r: FastifyRequest, state: State) => ({
+    ...state,
+    now: Date.now(),
+    publicDebug: publicDebug(r),
+  })
+  // 测试站新发的凭据不带到正式站。此前配好的电脑仍使用原凭据。
+  const tokenHash = (r: FastifyRequest, raw: string) =>
+    publicDebug(r) ? 'debug:' + hash(debugOrigin + '/' + raw) : hash(raw)
+  const deviceId = (r: FastifyRequest) => {
+    const raw = bearer(r)
+    return db.data.credentials[hash(raw)] || (publicDebug(r) && db.data.credentials[tokenHash(r, raw)])
+  }
+  const device = (r: FastifyRequest) => deviceId(r) || fail('设备尚未授权', 401)
   const rate = (r: FastifyRequest, limit: number) => {
     const key = r.ip + '/' + r.url.split('?')[0],
       now = Date.now()
@@ -66,6 +81,8 @@ export function makeServer(opts: Options) {
   db.tx(({ state }) => releases(state))
   api.addHook('onRequest', async (r, rep) => {
     rep.header('Cache-Control', 'no-store')
+    // 本机和 Nginx 一样独立提供静态文件，即使 API 不可访问也能显示错误和下载入口。
+    if (r.routeOptions.url === '/*') return
     if (r.headers.origin && r.headers.origin !== (opts.origin || r.protocol + '://' + r.host))
       fail('来源不匹配', 403)
     if (r.method === 'POST' && !r.headers['content-type']?.startsWith('application/json'))
@@ -110,6 +127,7 @@ export function makeServer(opts: Options) {
     return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : []
   })
   api.post('/api/login', async (r, rep) => {
+    if (debugOrigin) fail('公开测试站无需登录', 404)
     rate(r, 12)
     const { password } = z.object({ password: z.string().max(500) }).parse(r.body)
     if (!same(opts.password, password)) fail('登录密码不正确', 401)
@@ -130,19 +148,21 @@ export function makeServer(opts: Options) {
     return { ok: true }
   })
   api.get('/api/state', async (r) => {
-    requiresLogin(r)
-    return { ...db.data.state, now: Date.now() }
+    webAccess(r)
+    return webState(r, db.data.state)
   })
   api.post('/api/key', async (r) => {
-    requiresLogin(r)
+    webAccess(r)
     const token = secret()
     db.tx((t) => {
-      t.management = hash(token)
+      if (publicDebug(r)) t.debugManagement = tokenHash(r, token)
+      else t.management = hash(token)
     })
     return { token }
   })
   api.post('/api/releases', { bodyLimit: 16 * 1024 * 1024 }, async (r) => {
-    if (!db.data.management || !same(db.data.management, hash(bearer(r)))) fail('管理密钥无效', 401)
+    const management = publicDebug(r) ? db.data.debugManagement : db.data.management
+    if (!management || !same(management, tokenHash(r, bearer(r)))) fail('管理密钥无效', 401)
     const box = z.object({ payload: z.string(), signature: z.string() }).parse(r.body)
     const version = z.string().regex(versionPattern).parse(JSON.parse(box.payload).version)
     unpack(box, version)
@@ -151,6 +171,23 @@ export function makeServer(opts: Options) {
     db.tx((t) => releases(t.state))
     return { version, active: false }
   })
+  function register(s: State, p: { id: string; name: string; os: string }) {
+    s.devices.push({
+      id: p.id,
+      name: p.name,
+      os: p.os,
+      capacity: 1,
+      group: '',
+      paused: false,
+      lastSeen: 0,
+      version: '—',
+      autoUpdate: true,
+      component: s.components.find((c) => c.active)?.version || '',
+      env: {},
+      bots: [],
+      profiles: [],
+    })
+  }
   function mutate(b: unknown, k?: string) {
     return db.tx((t) => {
       const input = z.looseObject({ op: clean }).parse(b)
@@ -167,21 +204,7 @@ export function makeServer(opts: Options) {
         s.pending = s.pending.filter((x) => x.id !== p.id)
         if (input.op === 'approve') {
           pair.approved = true
-          s.devices.push({
-            id: p.id,
-            name: p.name,
-            os: p.os,
-            capacity: 1,
-            group: '',
-            paused: false,
-            lastSeen: 0,
-            version: '—',
-            autoUpdate: true,
-            component: s.components.find((c) => c.active)?.version || '',
-            env: {},
-            bots: [],
-            profiles: [],
-          })
+          register(s, p)
         } else pair.expires = 0
       } else if (input.op === 'sync') {
         const target = z.enum(['飞书', '腾讯文档', '']).parse(input.target)
@@ -212,21 +235,22 @@ export function makeServer(opts: Options) {
     })
   }
   api.get('/api/tasks/:id/versions', async (r) => {
-    requiresLogin(r)
+    webAccess(r)
     return db.data.versions[(r.params as any).id] || []
   })
   api.post('/api/command', async (r) => {
-    requiresLogin(r)
-    return mutate(r.body, r.headers['idempotency-key']?.toString())
+    webAccess(r)
+    return webState(r, mutate(r.body, r.headers['idempotency-key']?.toString()))
   })
   api.post('/mcp', async (r, rep) => {
-    if (!db.data.management || !same(db.data.management, hash(bearer(r)))) fail('管理密钥无效', 401)
+    if (!publicDebug(r) && (!db.data.management || !same(db.data.management, hash(bearer(r)))))
+      fail('管理密钥无效', 401)
     const output = rpc(r.body, db.data.state, (b) => mutate(b, r.headers['idempotency-key']?.toString()))
     if (!output) return rep.code(202).send()
     return output
   })
   api.get('/api/export.csv', async (r, rep) => {
-    requiresLogin(r)
+    webAccess(r)
     const csv = (v: string) => '"' + (/^\s*[=+@\-\t\r]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"'
     const rows = db.data.state.leads.map((l) =>
       [l.platform, l.nickname, l.text, l.keyword, l.url, new Date(l.found).toISOString(), l.orderId]
@@ -239,27 +263,29 @@ export function makeServer(opts: Options) {
   api.post('/api/pair', async (r) => {
     rate(r, 10)
     const { name, os } = z.object({ name: clean, os: clean }).parse(r.body)
+    const auto = publicDebug(r) ? { name, os } : undefined
     const token = secret(),
       id = crypto.randomUUID(),
-      code = String(randomInt(100000, 1000000)),
+      code = auto ? '' : String(randomInt(100000, 1000000)),
       expires = Date.now() + 600000
     db.tx((t) => {
-      t.state.pending.unshift({ name, os, code, id, expires })
-      t.pairs[hash(token)] = { id, expires, approved: false }
+      if (!auto) t.state.pending.unshift({ name, os, code, id, expires })
+      t.pairs[tokenHash(r, token)] = { id, expires, approved: false, auto }
     })
     return { token, id, code, expires }
   })
   api.post('/api/pair/status', async (r) => {
-    const key = hash(bearer(r))
-    if (db.data.credentials[key]) return { approved: true }
+    const key = tokenHash(r, bearer(r))
+    if (deviceId(r)) return { approved: true }
     const p = db.data.pairs[key]
     if (!p || p.expires <= Date.now()) fail('申请已失效，请重新连接', 410)
-    if (p.approved)
-      db.tx((t) => {
-        t.credentials[key] = p.id
-        delete t.pairs[key]
-      })
-    return { approved: p.approved }
+    if (!p.approved && !p.auto) return { approved: false }
+    db.tx((t) => {
+      if (p.auto) register(t.state, { id: p.id, ...p.auto })
+      t.credentials[key] = p.id
+      delete t.pairs[key]
+    })
+    return { approved: true }
   })
   api.post('/api/device/poll', async (r) => {
     const id = device(r),

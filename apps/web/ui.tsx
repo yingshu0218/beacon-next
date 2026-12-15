@@ -28,6 +28,7 @@ export type Page =
   | 'downloads'
 export type Route = { page: Page; id?: string; tab?: string }
 export type Command = { op: string; [key: string]: unknown }
+export type WebState = State & { publicDebug: boolean }
 export type Editor = {
   type: 'order' | 'plan' | 'task' | 'project'
   id?: string
@@ -39,8 +40,7 @@ export type Editor = {
   deviceId?: string
 }
 export type AppContext = {
-  s: State
-  demo: boolean
+  s: WebState
   busy: boolean
   projectId: string
   route: Route
@@ -48,10 +48,7 @@ export type AppContext = {
   edit: (e: Editor | null) => void
   notify: (message: string) => void
   command: (c: Command, msg?: string) => Promise<State | null>
-  login: () => void
-  logout: () => void
   refresh: () => void
-  reset: () => void
 }
 export const Context = createContext<AppContext | null>(null)
 export const useApp = () => useContext(Context)!

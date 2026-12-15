@@ -16,7 +16,7 @@ export async function api<T>(path: string, body?: object, key?: string): Promise
   })
   const result = await r.json().catch(() => null)
   if (!r.ok || !result)
-    throw new HttpError(result?.error || (r.status === 401 ? '请登录中台' : '中台暂时无法连接，请稍后重试'), r.status)
+    throw new HttpError(result?.error || '中台暂时无法连接，请稍后重试', r.status)
   return result
 }
 

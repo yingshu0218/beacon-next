@@ -1,6 +1,10 @@
 # Web 对接协议
 
-从 ../../packages/core/model.ts 导入类型、templates 和 emptyState。所有接口 JSON 同源，GET /api/state 需要会话，POST /api/login {password}、POST /api/logout {} 返回 {ok:true}，出错 HTTP 4xx {error:string}。未登录可 GET /api/downloads 获取 Asset[]，url 为相对站点根目录的路径。建议真实中台每 5 秒刷新，禁用轮询期间表单重置。
+从 `packages/core/model.ts` 导入类型、templates 和 emptyState。网页使用同源 JSON，每 5 秒读取 GET /api/state。GET /api/downloads 公开返回 Asset[]，url 为相对站点根目录的路径。错误返回 HTTP 4xx {error:string}。
+
+公开测试站无需会话，访问网页、调用 /mcp 和接入设备均无需人工校验。GET /api/state 与 POST /api/command 在真实 State 上附加 publicDebug 布尔值。客户端 POST /api/pair 后携带返回的 token 轮询 /api/pair/status，测试站首次轮询即接入，不产生待审批记录。凭据仅用于对应设备，不会写入 Web 状态。
+
+关闭公开测试时，管理访问使用 POST /api/login {password}、POST /api/logout {} 和 HttpOnly 会话。设备走短码审批，管理 MCP 验证 Bearer 密钥。
 
 POST /api/command 直接返回最新 State。请求如下，保存对象没 id 就创建。仅任务、文档保存时版本号自动递增，文档同 id 的各版本都在 documents；tasks 只列最新版本。空 projectId 表示全局资料。时间为 epoch ms。
 
@@ -12,6 +16,6 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 - {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,capacity?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等
 - {op:'doc',doc:Doc} 文档保存。{op:'component',version} 选中已签名版本作默认
 - {op:'sync',target:'飞书'|'腾讯文档'|'' ,url:string} 设置业务表单接收地址（HTTPS）。{op:'retrySync',id?} 指定 lead.id 或全部未同步
-- GET /api/export.csv 下载线索（需登录）。POST /api/key {} 返回 {token}，仅显示一次，用于外接管理 MCP /mcp，重新生成覆盖旧值。
+- GET /api/export.csv 下载线索。POST /api/key {} 返回 {token}，仅显示一次。公开测试站的密钥用于发布签名组件，与正式站密钥独立。
 - stats 常用键 read（已读笔记/视频/简历等）、comments、duplicates、discarded、leads、sent、posted。step 从 0 开始，对应 templates[kind].steps 的下标。设备 env 形如 {"Ego Browser":"已就绪","Hermes":"已连接"}。
-- State 仅含真实数据。演示由前端本地构造，登录连接后不再使用。真实中台首次使用可从零创建，任何演示操作不得提交到真实 API。
+- 页面只展示中台真实数据。初始请求失败时显示重试入口，不回退到样例数据。

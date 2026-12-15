@@ -12,8 +12,9 @@ export type Store = {
   state: State
   credentials: Record<string, string>
   management?: string
+  debugManagement?: string
   sink?: string
-  pairs: Record<string, { id: string; expires: number; approved: boolean }>
+  pairs: Record<string, { id: string; expires: number; approved: boolean; auto?: { name: string; os: string } }>
   seen: Record<string, number>
   versions: Record<string, State['tasks']>
 }

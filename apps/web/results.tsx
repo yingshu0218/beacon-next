@@ -318,7 +318,7 @@ function OrderDetail({ o }: { o: Order }) {
 }
 const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' }
 export function Data() {
-  const { s, route, projectId, demo, busy, command } = useApp()
+  const { s, route, projectId, busy, command } = useApp()
   const [date, setDate] = useState(route.tab?.match(/^\d{4}-\d\d-\d\d$/)?.[0] || '')
   const [order, byOrder] = useState(route.tab?.startsWith('order-') ? route.tab.slice(6) : '')
   const [platform, choose] = useState(''),
@@ -353,12 +353,10 @@ export function Data() {
         }
       >
         <a href="#settings">同步设置</a>
-        {!demo && (
-          <a className="btn" href="/api/export.csv" download>
-            <Download />
-            导出全部线索
-          </a>
-        )}
+        <a className="btn" href="/api/export.csv" download>
+          <Download />
+          导出全部线索
+        </a>
       </Heading>
       <div className="stack">
         <div className="tools">
@@ -466,7 +464,7 @@ export function Data() {
                 {lead.url ? (
                   <External href={lead.url}>查看原文</External>
                 ) : (
-                  <small>{demo ? '演示样例无外部链接' : '原文链接未记录'}</small>
+                  <small>原文链接未记录</small>
                 )}
                 <a href={'#orders/' + lead.orderId}>返回执行单</a>
               </div>

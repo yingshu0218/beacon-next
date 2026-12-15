@@ -315,7 +315,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
 }
 
 export function Tasks() {
-  const { s, edit, route, projectId, demo } = useApp()
+  const { s, edit, route, projectId } = useApp()
   const [filter, setFilter] = useState('')
   const [versionList, setVersions] = useState<Task[] | null>(null)
   const [history, setHistory] = useState<Task | null>(null)
@@ -325,19 +325,17 @@ export function Tasks() {
     let active = true
     setFailed(false)
     setVersions(null)
-    if (demo) setVersions([history])
-    else
-      api<Task[]>('tasks/' + history.id + '/versions')
-        .then((v) => {
-          if (active) setVersions(v)
-        })
-        .catch(() => {
-          if (active) setFailed(true)
-        })
+    api<Task[]>('tasks/' + history.id + '/versions')
+      .then((v) => {
+        if (active) setVersions(v)
+      })
+      .catch(() => {
+        if (active) setFailed(true)
+      })
     return () => {
       active = false
     }
-  }, [demo, history])
+  }, [history])
   const tasks = s.tasks.filter(
     (t) => (!projectId || t.projectId === projectId) && (!filter || templates[t.kind].platform === filter),
   )
@@ -466,7 +464,6 @@ export function Tasks() {
                     </details>
                   ))
                 : '读取中…'}
-            {demo && <p>演示仅展示当前版本</p>}
           </div>
         </Sheet>
       )}

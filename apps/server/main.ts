@@ -5,6 +5,7 @@ const app = makeServer({
   release: env.BEACON_RELEASE || 'release',
   password: env.BEACON_PASSWORD || '',
   origin: env.BEACON_ORIGIN,
+  publicDebugOrigin: env.BEACON_PUBLIC_DEBUG_ORIGIN,
 })
 app
   .listen({ port: Number(env.PORT || 9601), host: '127.0.0.1' })

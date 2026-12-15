@@ -31,7 +31,7 @@ function CopyValue({ text }: { text: string }) {
 }
 
 export function Downloads() {
-  const { demo, login } = useApp()
+  const publicDebug = useApp()?.s.publicDebug
   const [assets, set] = useState<Asset[] | null>(null)
   const [failed, fail] = useState(false),
     [reload, retry] = useState(0)
@@ -108,8 +108,12 @@ export function Downloads() {
           <div className="instruction">
             <b>2</b>
             <div>
-              <h3>核对设备短码</h3>
-              <p>登录 Web 中台，在「设备」中核对电脑名称和客户端显示的六位短码，再确认授权。</p>
+              <h3>{publicDebug ? '查看已连接的电脑' : '核对设备短码'}</h3>
+              <p>
+                {publicDebug
+                  ? '点击客户端的「申请连接」，等待几秒即可在「设备」中查看这台电脑。测试站自动接入，无需核对短码。'
+                  : '打开中台「设备」，核对电脑名称和客户端显示的六位短码，再确认授权。'}
+              </p>
             </div>
           </div>
           <div className="instruction">
@@ -136,15 +140,9 @@ export function Downloads() {
             </div>
           </div>
           <div className="tools">
-            {demo ? (
-              <button className="btn" onClick={login}>
-                登录中台
-              </button>
-            ) : (
-              <a href="#devices" className="btn">
-                前往设备管理
-              </a>
-            )}
+            <a href="#devices" className="btn">
+              前往设备管理
+            </a>
           </div>
         </div>
       </div>
@@ -153,7 +151,7 @@ export function Downloads() {
 }
 
 export function Devices() {
-  const { s, route, demo, command, busy, refresh, login } = useApp()
+  const { s, route, command, busy, refresh } = useApp()
   const [editing, set] = useState<Device | null>(null)
   const [q, query] = useState('')
   const list = s.devices.filter((d) => (d.name + d.group + d.os).toLowerCase().includes(q.trim().toLowerCase()))
@@ -169,31 +167,20 @@ export function Devices() {
           ' / ' +
           s.devices.length +
           ' 台在线 · ' +
-          pending.length +
-          ' 台待授权'
+          (s.publicDebug ? '新设备自动接入' : pending.length + ' 台待授权')
         }
       >
-        {!demo && (
-          <button className="btn" disabled={busy} onClick={refresh}>
-            <RefreshCw />
-            刷新
-          </button>
-        )}
+        <button className="btn" disabled={busy} onClick={refresh}>
+          <RefreshCw />
+          刷新
+        </button>
         <button className="primary" onClick={() => go('downloads')}>
           <Download />
           下载客户端
         </button>
       </Heading>
       <div className="stack">
-        {demo && (
-          <div className="banner info bar">
-            本地演示中的短码不会授权真实设备。
-            <button className="link" onClick={login}>
-              登录中台
-            </button>
-          </div>
-        )}
-        {!!pending.length && (
+        {!s.publicDebug && !!pending.length && (
           <div className="box pad stack">
             <h3>待授权设备</h3>
             {pending.map((p) => (
@@ -255,7 +242,7 @@ export function Devices() {
           </div>
           {!d ? (
             <Empty action={!q && <a href="#downloads">查看接入步骤</a>}>
-              {q ? '没有匹配的设备' : '请在执行电脑上连接中台，新的接入请求会显示在这里。'}
+              {q ? '没有匹配的设备' : '请在执行电脑上连接中台，设备会显示在这里。'}
             </Empty>
           ) : (
             <div className="box pad stack">
@@ -557,7 +544,7 @@ export function Knowledge() {
 }
 
 export function Preferences() {
-  const { s, demo, command, notify, busy, login, logout, reset } = useApp()
+  const { s, command, notify, busy } = useApp()
   const [target, choose] = useState(s.syncTarget),
     [secret, setSecret] = useState('')
   const failures = s.leads.filter((l) => l.sync === 'failed').length
@@ -568,22 +555,7 @@ export function Preferences() {
   }
   return (
     <>
-      <Heading title="设置" sub={demo ? '当前为本地演示，退出或刷新会清空修改。' : '已连接 Beacon 中台'}>
-        {demo ? (
-          <>
-            <button className="btn" onClick={reset}>
-              重置演示
-            </button>
-            <button className="primary" onClick={login}>
-              登录中台
-            </button>
-          </>
-        ) : (
-          <button className="btn" disabled={busy} onClick={logout}>
-            退出登录
-          </button>
-        )}
-      </Heading>
+      <Heading title="设置" sub="配置线索同步和管理 MCP" />
       <div className="detail-grid">
         <form className="box stack pad" onSubmit={sync}>
           <h2>线索同步</h2>
@@ -599,11 +571,8 @@ export function Preferences() {
             </select>
           </Field>
           {target && (
-            <Field
-              label="自动化 Webhook 地址"
-              hint={demo ? '请勿在演示中输入真实地址。' : '仅使用对应平台的 HTTPS 地址。保存后不回显。'}
-            >
-              <input type="url" name="url" required={!demo} autoComplete="off" placeholder="https://" />
+            <Field label="自动化 Webhook 地址" hint="仅使用对应平台的 HTTPS 地址。保存后不回显。">
+              <input type="url" name="url" required autoComplete="off" placeholder="https://" />
             </Field>
           )}
           <p>{target ? '保存后，中台将把各项目待同步的线索发送至此目标。' : '关闭后不再向外部文档发送新线索。'}</p>
@@ -626,27 +595,27 @@ export function Preferences() {
         <div className="box pad stack">
           <h2>管理 MCP</h2>
           <CopyValue text={location.origin + '/mcp'} />
-          <p>管理密钥用于授权外部 Agent 访问中台，请妥善保存。</p>
-          {!demo ? (
-            <Confirm
-              title="生成新密钥"
-              danger
-              action={async () => {
-                try {
-                  const data = await api<{ token: string }>('key', {})
-                  setSecret(data.token)
-                  return true
-                } catch {
-                  notify('生成失败，请检查登录状态')
-                  return false
-                }
-              }}
-            >
-              旧密钥将立即失效。新密钥只会显示一次，已连接的 Agent 需要重新配置。
-            </Confirm>
-          ) : (
-            <p>登录后可管理密钥。</p>
-          )}
+          <p>
+            {s.publicDebug
+              ? '测试站允许 Hermes 直接连接此地址，无需密钥。发布签名组件时才需要测试密钥。'
+              : '管理密钥用于授权外部 Agent 访问中台，请妥善保存。'}
+          </p>
+          <Confirm
+            title={s.publicDebug ? '生成测试密钥' : '生成新密钥'}
+            danger
+            action={async () => {
+              try {
+                const data = await api<{ token: string }>('key', {})
+                setSecret(data.token)
+                return true
+              } catch {
+                notify('密钥生成失败，请检查中台连接和权限')
+                return false
+              }
+            }}
+          >
+            旧密钥将立即失效。新密钥只会显示一次，请及时保存。
+          </Confirm>
         </div>
       </div>
       {!!secret && (

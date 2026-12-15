@@ -299,9 +299,7 @@ export function Metrics({ o }: { o: Order }) {
   )
 }
 export function Steps({ o }: { o: Order }) {
-  const { demo } = useApp()
-  const labels =
-    demo && o.task.kind === 'xhs_leads' ? ['核对账号', '搜索笔记', '采集与初筛', '汇总'] : templates[o.task.kind].steps
+  const labels = templates[o.task.kind].steps
   const current = Math.min(labels.length - 1, o.step)
   return (
     <div className="steps">
@@ -650,7 +648,7 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
 }
 
 export function RunForm({ editor: e, close }: { editor: Editor; close: () => void }) {
-  const { s, edit, projectId: scope, command, notify, demo } = useApp()
+  const { s, edit, projectId: scope, command, notify } = useApp()
   const plan = e.type === 'plan'
   const [existing] = useState(() => s.plans.find((p) => p.id === e.id))
   const original = s.tasks.find((t) => t.id === (existing?.taskId || e.taskId))
@@ -686,7 +684,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     )
   const readonly = !task || isLeads(task.kind)
   const needSetup = !project || !task || !account
-  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') : demo ? '模拟下发' : '下发执行单'
+  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
@@ -722,7 +720,6 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     <Sheet title={plan ? (existing ? '编辑执行计划' : '新建执行计划') : '新建执行单'} close={close}>
       <form onSubmit={save}>
         <div className="pad stack">
-          {demo && <div className="banner info">本地演示 · 所有操作仅在此页面模拟，不会下发到设备。</div>}
           <Field label="项目">
             <ProjectSelect
               value={projectId}
