@@ -107,6 +107,8 @@ export function makeServer(opts: Options) {
     const path = r.url.split('?')[0]
     const mime: Record<string, string> = {
       js: 'application/javascript',
+      cjs: 'application/octet-stream',
+      txt: 'text/plain; charset=utf-8',
       css: 'text/css',
       svg: 'image/svg+xml',
       html: 'text/html',

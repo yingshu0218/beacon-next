@@ -374,7 +374,12 @@ export function Components() {
   const devices = s.devices.filter((d) => d.autoUpdate)
   return (
     <>
-      <Heading title="组件库" sub="管理已签名的组件版本，已下发的执行单保留原版本" />
+      <Heading title="组件库" sub="管理已签名的组件版本，已下发的执行单保留原版本">
+        <a className="btn" href="/beacon-agent.txt" target="_blank" rel="noreferrer">
+          <ShieldCheck />
+          Windows 验证指令
+        </a>
+      </Heading>
       {!c ? (
         <Empty>还没有可用的组件版本。发布组件后刷新查看。</Empty>
       ) : (
