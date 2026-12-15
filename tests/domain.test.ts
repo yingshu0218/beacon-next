@@ -1,0 +1,94 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { claim, command, report, tick } from '../packages/core/domain.ts'
+import { emptyState, type Kind } from '../packages/core/model.ts'
+
+export function fixture() {
+  const s = emptyState(),
+    now = Date.now()
+  s.components.push({ version: '1', active: true, files: [], published: now })
+  s.devices.push({
+    id: 'win',
+    name: 'Windows',
+    os: 'win32',
+    capacity: 2,
+    version: '1',
+    lastSeen: now,
+    bots: ['default'],
+    profiles: ['A'],
+    env: {},
+    autoUpdate: true,
+    component: '1',
+    paused: false,
+    group: '',
+  })
+  const accounts = ['小红书', '抖音', '诚猎通'].map((platform) => ({ platform, account: 'abc', profile: 'A' }))
+  command(s, { op: 'project', project: { name: 'test', accounts, keywords: ['音乐'] } })
+  const create = (kind: Kind = 'xhs_leads') => {
+    command(s, { op: 'task', task: { projectId: s.projects[0].id, kind, name: kind } })
+    return s.tasks[0].id
+  }
+  const run = (kind: Kind = 'xhs_leads', opts = {}) => {
+    command(s, { op: 'run', start: now, taskId: create(kind), ...opts }, now)
+    return s.orders[0]
+  }
+  return { s, now, run, create }
+}
+test('同 Profile 跨平台并行，账号互斥，领取只发生一次', () => {
+  const { s, now, run } = fixture()
+  const a = run(),
+    b = run(),
+    c = run('dy_leads')
+  assert.equal(claim(s, 'win', now), a)
+  assert.equal(claim(s, 'win', now), c)
+  assert.equal(claim(s, 'win', now), undefined)
+  assert.equal(b.status, 'queued')
+  assert.throws(
+    () => command(s, { op: 'project', project: { name: '冲突', accounts: s.projects[0].accounts } }),
+    /其他项目/,
+  )
+})
+test('一人三条意向，重传和重读的同一条不重复累计', () => {
+  const { s, now, run } = fixture()
+  const o = run()
+  claim(s, 'win', now)
+  const leads = ['a', 'b', 'c', 'b'].map((commentId) => ({
+    commentId,
+    nickname: '同一人',
+    text: '怎么报名',
+    url: 'https://www.xiaohongshu.com/explore/abc',
+  }))
+  const evt = { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'done', message: '完成', leads, step: 4 }
+  assert.throws(() => report(s, 'mac', evt))
+  report(s, 'win', evt)
+  report(s, 'win', evt)
+  assert.equal(s.leads.length, 3)
+  assert.equal(o.stats.duplicates, 1)
+  assert.equal(o.attempts[0].logs.length, 1)
+})
+test('执行单冻结模板，离线只允许指定设备，超时不重新派发', () => {
+  const { s, now, run } = fixture()
+  assert.throws(() => run('xhs_leads', { write: true }))
+  assert.throws(() => run('screen', { offline: true }))
+  const o = run('screen', { offline: true, deviceId: 'win', start: now + 10000 })
+  s.tasks[0].version++
+  assert.equal(claim(s, 'win', now)!.task.version, 1)
+  tick(s, o.deadline + 1)
+  assert.equal(o.control, 'stop')
+  assert.equal(o.status, 'running')
+})
+test('周期计划幂等，暂停须设备确认后才能恢复', () => {
+  const { s, now, create } = fixture()
+  command(s, { op: 'plan', plan: { start: now, taskId: create(), repeat: 'daily' } }, now)
+  tick(s, now + 1)
+  assert.equal(s.orders.length, 1)
+  const o = claim(s, 'win', now)!
+  command(s, { op: 'control', action: 'pause', id: o.id })
+  assert.equal(o.status, 'running')
+  assert.throws(() => command(s, { op: 'control', action: 'resume', id: o.id }))
+  report(s, 'win', { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'paused', step: 1, message: '暂停' })
+  command(s, { op: 'control', action: 'resume', id: o.id })
+  assert.equal(claim(s, 'win', now)?.attempts.length, 2)
+  tick(s, now + 86400000)
+  assert.equal(s.orders.length, 2)
+})

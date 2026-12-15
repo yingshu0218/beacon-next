@@ -1,0 +1,15 @@
+# Ego 业务组件
+
+本目录是随签名版本发布的真实执行脚本。旧项目的 DSH 宿主已由 Beacon 客户端替换。文件中的部分历史注释仍提到原宿主。
+
+| 文件 | 用途 |
+| --- | --- |
+| ops.js、ops.json、publish-flow.js、events.mjs | 诚猎通岗位上架的动作词汇、填表读回、提交前标记和回执 |
+| human.js、locate.js | 拟人移动、真实鼠标与键盘输入、目标定位和遮挡判断 |
+| screen-flow.js | 每日岗位轮换、简历去重、额度与冷却、开聊及跟进回执 |
+| chat-flow.js | 未读会话、收件人与职位核对、话术及发送读回 |
+| liepin-account.js | 诚猎通登录身份核验 |
+| xhs-actions.js、xhs-actions.json、xhs-human.json、xhs-ledger.js、xhs-flow.js | 小红书动作、站点节奏、台账、评论与私信互关入口 |
+| dy-flow.js | 新增抖音评论读取及指定对象关注和私信 |
+
+动作清单来自 [standard.ts](../../packages/runtime/standard.ts)，随组件生成 actions.json。签名包也含三份[操作说明](../../docs/operations)。旧版公开留言函数保留用于历史回归，当前评论采集的可执行动作白名单不包含该入口。浏览器脚本中的占位符由[客户端执行模块](../../packages/runtime/ego.ts)在内存中单次替换，按 JSON 转义。不能将文件直接作为普通 Node.js 程序执行。

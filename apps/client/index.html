@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Beacon</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'none'"
+    />
+    <link rel="stylesheet" href="client.css" />
+  </head>
+  <body>
+    <header>
+      <img src="mark.png" alt="" width="30" height="30" /><b>Beacon</b><i></i><strong id="name">本机</strong
+      ><span class="grow"></span><span id="sync"></span><button id="setup">运行设置</button>
+    </header>
+    <main>
+      <section id="pair" hidden>
+        <div class="intro">
+          <img src="mark.png" width="48" height="48" alt="" />
+          <h1>将这台电脑接入 Beacon</h1>
+          <p>填写中台地址，在网页的「设备」中核对短码。</p>
+        </div>
+        <form id="connect">
+          <label>中台地址<input id="url" required spellcheck="false" /></label
+          ><button class="primary">申请连接</button>
+        </form>
+        <div id="codeArea" hidden>
+          <small>设备确认码 · 10 分钟内有效</small>
+          <div id="code"></div>
+          <button class="text" data-go="devices">打开中台核对短码 ↗</button>
+        </div>
+        <p class="help"><button class="text" data-go="downloads">下载 Ego Browser 和 Hermes ↗</button></p>
+      </section>
+      <section id="desk" hidden>
+        <div class="bar">
+          <div>
+            <h1>本机队列</h1>
+            <p id="count"></p>
+          </div>
+          <span class="grow"></span><button id="pause">暂停接单</button>
+        </div>
+        <div class="columns">
+          <article>
+            <h2>执行任务</h2>
+            <div id="jobs"></div>
+          </article>
+          <article>
+            <h2>运行环境<button class="text" id="refresh">重新检测</button></h2>
+            <div id="env"></div>
+            <div class="bottom">
+              <button class="text" data-go="downloads">安装依赖 ↗</button
+              ><button class="text" data-go="devices">设备管理 ↗</button>
+            </div>
+          </article>
+        </div>
+      </section>
+      <div id="error" role="alert"></div>
+    </main>
+    <footer>
+      <button id="logs">查看日志</button><span id="version"></span><span class="grow"></span
+      ><button class="danger" id="stop">■　紧急停止</button>
+    </footer>
+    <dialog id="settings">
+      <form id="options">
+        <h1>运行设置</h1>
+        <p>任务、Profile 和并发上限由中台分配。</p>
+        <label>Ego 命令路径<input name="ego" placeholder="自动检测 ego-browser" /></label>
+        <label>本机 Hermes API 地址<input name="url" required /></label>
+        <div class="row">
+          <label>Bot 列表<input name="bots" placeholder="default, research" /></label
+          ><label>模型名<input name="model" placeholder="沿用 Hermes 配置" /></label>
+        </div>
+        <label>API 密钥<input name="key" type="password" autocomplete="new-password" /></label>
+        <div class="row">
+          <label><input name="clear" type="checkbox" /> 清除密钥</label
+          ><label><input name="startup" type="checkbox" /> 开机启动</label>
+        </div>
+        <p id="formError" role="alert"></p>
+        <div class="bar">
+          <button type="button" data-close>取消</button><button class="primary">保存设置</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="history">
+      <h2>本机日志<button data-close>关闭</button></h2>
+      <pre id="logText"></pre>
+      <button id="folder">打开数据目录</button>
+    </dialog>
+    <script src="ui.js"></script>
+  </body>
+</html>

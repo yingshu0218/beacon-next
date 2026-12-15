@@ -1,0 +1,933 @@
+import { useState, type FormEvent } from 'react'
+import {
+  AlertTriangle,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Monitor,
+  Plus,
+  Pause,
+} from 'lucide-react'
+import { online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import {
+  active,
+  dateLabel,
+  dateTime,
+  day,
+  Empty,
+  ended,
+  Field,
+  go,
+  Heading,
+  isLeads,
+  offsetDay,
+  progress,
+  quantity,
+  ProjectSelect,
+  Sheet,
+  stamp,
+  StatusTag,
+  Submit,
+  Tabs,
+  time,
+  unit,
+  useApp,
+  weekday,
+  type Editor,
+} from './ui'
+const minute = 60000
+const end = (o: Order) => o.start + o.minutes * minute
+const shortTask = (o: Order) => o.task.name.replace(templates[o.task.kind].platform, '').trim()
+const pct = (o: Order) => Math.min(100, Math.round((progress(o) / Math.max(o.task.limit, 1)) * 100))
+const canMove = (o: Order) => ['scheduled', 'queued'].includes(o.status) && !o.attempts.length
+const repeats = { once: '仅一次', daily: '每天', weekdays: '工作日' }
+
+function Timeline({
+  date,
+  setDate,
+  orders,
+  selected,
+  select,
+  full = false,
+  move,
+}: {
+  date: string
+  setDate: (v: string) => void
+  orders: Order[]
+  selected?: string
+  select: (o: Order) => void
+  full?: boolean
+  move?: (o: Order, start: number) => void
+}) {
+  const { s, projectId } = useApp()
+  const zero = stamp(date)
+  const isToday = date === day(s.now)
+  const now = (s.now - zero) / minute
+  const points = orders
+    .filter((o) => end(o) > zero && o.start < zero + 86400000)
+    .flatMap((o) => [(o.start - zero) / minute, (end(o) - zero) / minute])
+  if (isToday) points.push(now)
+  const first = points.length ? Math.min(...points) : 540
+  const last = points.length ? Math.max(...points) : 660
+  let low = Math.max(0, Math.floor(first / 30) * 30 - 30)
+  const high = Math.min(1440, Math.max(Math.ceil(last / 30) * 30 + 30, low + 150))
+  low = Math.max(0, Math.min(low, high - 150))
+  const span = high - low
+  const tick = span <= 180 ? 30 : span <= 420 ? 60 : span <= 780 ? 120 : 180
+  const ticks = Array.from({ length: Math.floor(span / tick) + 1 }, (_, i) => low + i * tick)
+  const x = (value: number) => ((value - low) / span) * 100 + '%'
+  const rows: { id: string; name: string; device?: Device }[] = s.devices.map((d) => ({
+    id: d.id,
+    name: d.name,
+    device: d,
+  }))
+  if (orders.some((o) => !rows.some((d) => d.id === o.deviceId))) rows.push({ id: '', name: '待分配设备' })
+  return (
+    <div className="box timeline">
+      <div className="time-head">
+        <h2>设备时间轴</h2>
+        <div className="date-control">
+          <button className="icon" aria-label="前一天" onClick={() => setDate(offsetDay(date, -1))}>
+            <ChevronLeft />
+          </button>
+          <label>
+            <Calendar />
+            {dateLabel(date)}（{weekday(date)}）<ChevronDown />
+            <input
+              type="date"
+              aria-label="选择日期"
+              value={date}
+              onClick={(e) => {
+                try {
+                  e.currentTarget.showPicker()
+                } catch {}
+              }}
+              onChange={(e) => {
+                if (e.target.value) setDate(e.target.value)
+              }}
+            />
+          </label>
+          <button className="icon" aria-label="后一天" onClick={() => setDate(offsetDay(date, 1))}>
+            <ChevronRight />
+          </button>
+          {!isToday && (
+            <button className="link" onClick={() => setDate(day(s.now))}>
+              今天
+            </button>
+          )}
+        </div>
+        <div className="legend">
+          <span>
+            <i />
+            执行中
+          </span>
+          <span>
+            <i />
+            待人工
+          </span>
+          <span>
+            <i />
+            已安排
+          </span>
+          <span>
+            <i />
+            空闲
+          </span>
+        </div>
+      </div>
+      {!rows.length ? (
+        <Empty
+          action={
+            <button className="primary" onClick={() => go('devices')}>
+              接入设备
+            </button>
+          }
+        >
+          还没有执行设备，先安装客户端并核对接入短码。
+        </Empty>
+      ) : (
+        <div className="tracks">
+          <div className="gridlines">
+            {ticks.map((t) => (
+              <span key={t} style={{ left: x(t) }}>
+                <b>{t === 1440 ? '24:00' : time(zero + t * minute)}</b>
+              </span>
+            ))}
+            {isToday && (
+              <div className="cursor" style={{ left: x(now) }}>
+                <b>{time(s.now)}</b>
+              </div>
+            )}
+          </div>
+          <div className="ruler" />
+          {rows.map(({ id, device: d, name }) => {
+            const list = orders
+              .filter((o) => o.deviceId === id || (!id && !s.devices.some((d) => d.id === o.deviceId)))
+              .sort((a, b) => a.start - b.start)
+            const lanes: number[] = []
+            const items = list.map((o) => {
+              let lane = lanes.findIndex((v) => v <= o.start)
+              if (lane < 0) lane = lanes.length
+              lanes[lane] = end(o)
+              return { o, lane }
+            })
+            const used = s.orders.filter((o) => o.deviceId === id && active(o)).length
+            return (
+              <div className="track" key={id}>
+                <button className="device-line" onClick={() => go(id ? 'devices' : 'orders', id)}>
+                  <Monitor />
+                  <span>
+                    <b>
+                      <i className={'pilot ' + (d && online(d, s.now) ? 'on' : '')} />
+                      {name}
+                    </b>
+                    <small>
+                      {d
+                        ? online(d, s.now)
+                          ? used +
+                            ' / ' +
+                            d.capacity +
+                            '（占用 ' +
+                            used +
+                            '，空闲 ' +
+                            Math.max(0, d.capacity - used) +
+                            '）'
+                          : '离线'
+                        : '自动分配'}
+                    </small>
+                  </span>
+                </button>
+                <div
+                  className="lane"
+                  style={{ minHeight: 'calc(' + Math.max(1, lanes.length) + ' * var(--lane) + var(--lane-pad))' }}
+                  onDragOver={(e) => {
+                    if (move) e.preventDefault()
+                  }}
+                  onDrop={(e) => {
+                    const item = list.find((o) => o.id === e.dataTransfer.getData('text/plain'))
+                    if (!move || !item || !canMove(item)) return
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    move(
+                      item,
+                      zero + minute * Math.round((low + ((e.clientX - rect.left) / rect.width) * span) / 5) * 5,
+                    )
+                  }}
+                >
+                  {items.map(({ o, lane }) => {
+                    const begin = Math.min(high - 2, Math.max(low, (o.start - zero) / minute))
+                    const width = (Math.max(1, Math.min(high, (end(o) - zero) / minute) - begin) / span) * 100
+                    return (
+                      <button
+                        key={o.id}
+                        className={'block ' + o.status + (selected === o.id ? ' selected' : '')}
+                        aria-pressed={o.id === selected}
+                        title={o.project.name + ' · ' + o.task.name + ' ' + time(o.start) + ' – ' + time(end(o))}
+                        draggable={full && canMove(o)}
+                        onDragStart={(e) => e.dataTransfer.setData('text/plain', o.id)}
+                        style={{
+                          left: x(begin),
+                          width: width + '%',
+                          top: 'calc(' + lane + ' * var(--lane) + var(--lane-pad))',
+                        }}
+                        onClick={() => select(o)}
+                      >
+                        <span>
+                          <b>
+                            {templates[o.task.kind].platform} · {shortTask(o)}
+                          </b>
+                          <small>
+                            {time(o.start)} – {time(end(o))}
+                            {o.status === 'waiting' && (
+                              <em>
+                                <Pause />
+                                待人工
+                              </em>
+                            )}
+                          </small>
+                        </span>
+                        {o.status === 'running' && o.stats.read != null && (
+                          <span className="percent">
+                            {pct(o)}%
+                            <i>
+                              <b style={{ width: pct(o) + '%' }} />
+                            </i>
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                  {!list.length && <span className="idle">{projectId ? '该项目暂无安排' : '暂无安排'}</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Metrics({ o }: { o: Order }) {
+  const lead = isLeads(o.task.kind)
+  const metrics: [string, number | undefined, string][] = [
+    [
+      o.task.kind === 'xhs_leads' ? '已读笔记' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
+      quantity(o),
+      unit(o.task.kind),
+    ],
+    lead ? ['已读取评论', o.stats.comments, '条'] : ['执行记录', o.attempts.length, '次'],
+    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : ['计划时长', o.minutes, '分钟'],
+  ]
+  return (
+    <div className="metrics">
+      {metrics.map(([name, n, u], i) => (
+        <div key={name}>
+          <small>{name}</small>
+          {n == null ? (
+            <p>尚未回报</p>
+          ) : (
+            <div>
+              <strong>{n}</strong>
+              {!i && <> / {o.task.limit}</>} <span>{u}</span>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+export function Steps({ o }: { o: Order }) {
+  const { demo } = useApp()
+  const labels =
+    demo && o.task.kind === 'xhs_leads' ? ['核对账号', '搜索笔记', '采集与初筛', '汇总'] : templates[o.task.kind].steps
+  const current = Math.min(labels.length - 1, o.step)
+  return (
+    <div className="steps">
+      {labels.map((name, i) => {
+        const done = o.status === 'done' || i < current
+        return (
+          <div key={name} className={done ? 'complete' : i === current && active(o) ? 'current ' + o.status : ''}>
+            <span>{done && <Check />}</span>
+            {name}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+export function Today() {
+  const { s, projectId, edit } = useApp()
+  const today = day(s.now)
+  const [chosen, setDate] = useState(''),
+    [selected, select] = useState('')
+  const date = chosen || today
+  const orders = s.orders.filter(
+    (o) =>
+      (!projectId || projectId === o.project.id) &&
+      ((o.start < stamp(date) + 86400000 && end(o) > stamp(date)) || (date === today && active(o))),
+  )
+  const leads = s.leads
+    .filter((l) => (!projectId || projectId === l.projectId) && day(l.found) === date)
+    .sort((a, b) => b.found - a.found)
+  const waiting = orders.filter((o) => o.status === 'waiting')
+  const running = orders.filter((o) => o.status === 'running')
+  const current = orders.find((o) => o.id === selected) || running[0] || waiting[0] || orders[0]
+  const onlineCount = s.devices.filter((d) => online(d, s.now)).length
+  const toOrder = () => edit({ type: 'order', date })
+  const wait = waiting[0]
+  return (
+    <div className="today">
+      <header className="today-head">
+        <h1>
+          {date === today ? '今日' : '日程'}
+          <span>
+            {dateLabel(date)}&nbsp; {weekday(date)}
+          </span>
+        </h1>
+        <div className="summary">
+          {onlineCount} 台在线 <i /> {running.length} 单执行中 <i /> {waiting.length} 单待人工 <i /> 新增 {leads.length}{' '}
+          条线索
+        </div>
+        <button className="primary" onClick={toOrder}>
+          <Plus />
+          新建执行单
+        </button>
+      </header>
+      <Timeline date={date} setDate={setDate} orders={orders} selected={current?.id} select={(o) => select(o.id)} />
+      <div className="dashboard">
+        <div className="box focus-panel">
+          <div className="panel-title">
+            <h2>当前执行单</h2>
+            {current && (
+              <a href={'#orders/' + current.id}>
+                查看执行详情 <ChevronRight />
+              </a>
+            )}
+          </div>
+          {current ? (
+            <>
+              <h2 className="job-title">
+                {current.project.name} · {current.task.name}
+              </h2>
+              <div className="job-meta">
+                <StatusTag order={current} />
+                <span>
+                  ID {current.id} <span>·</span>{' '}
+                  {s.devices.find((d) => d.id === current.deviceId)?.name || '待分配设备'}
+                </span>
+              </div>
+              <Metrics o={current} />
+              <Steps o={current} />
+            </>
+          ) : (
+            <Empty
+              action={
+                <button className="btn" onClick={!s.projects.length ? () => edit({ type: 'project' }) : toOrder}>
+                  {!s.projects.length ? '新建项目' : '新建执行单'}
+                </button>
+              }
+            >
+              {!s.projects.length ? '还没有项目，先添加业务资料和平台账号。' : '当天还没有执行单'}
+            </Empty>
+          )}
+        </div>
+        <div className="right-stack">
+          <div className="box waiting-panel">
+            <div className="panel-title">
+              <h2>
+                <AlertTriangle />
+                待人工 <span>{waiting.length}</span>
+              </h2>
+              {waiting.length > 1 && (
+                <a href="#orders//waiting">
+                  查看全部
+                  <ChevronRight />
+                </a>
+              )}
+            </div>
+            {wait ? (
+              <>
+                <div className="bar">
+                  <h3>
+                    {wait.project.name} · {wait.task.name}
+                  </h3>
+                  <a href={'#orders/' + wait.id}>
+                    查看执行单
+                    <ChevronRight />
+                  </a>
+                </div>
+                <p>{wait.message || '等待人工处理'}</p>
+              </>
+            ) : (
+              <p>暂无需要人工处理的执行单</p>
+            )}
+          </div>
+          <div className="box lead-panel">
+            <div className="panel-title">
+              <h2>最新线索</h2>
+              <a href={'#data//' + date}>
+                查看全部 {leads.length} 条<ChevronRight />
+              </a>
+            </div>
+            {leads.slice(0, 2).map((l) => (
+              <button className="lead-line" key={l.id} onClick={() => go('data', l.id, date)}>
+                <span>“ {l.text} ”</span>
+                <time>{time(l.found)}</time>
+              </button>
+            ))}
+            {!leads.length && <p>当天还没有新增线索</p>}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function Schedule() {
+  const { s, edit, projectId, command, route } = useApp()
+  const [date, setDate] = useState(day(s.now)),
+    [moving, setMove] = useState<{ id: string; start: number } | null>(null)
+  const plans = s.plans.filter((p) => !projectId || s.tasks.find((t) => t.id === p.taskId)?.projectId === projectId)
+  const orders = s.orders
+    .filter(
+      (o) => (!projectId || o.project.id === projectId) && end(o) > stamp(date) && o.start < stamp(date) + 86400000,
+    )
+    .sort((a, b) => a.start - b.start)
+  const move = (o: Order, start = o.start) => setMove({ id: o.id, start })
+  const movingOrder = s.orders.find((o) => o.id === moving?.id)
+  const tab = route.tab === 'plans' ? 'plans' : 'timeline'
+  return (
+    <>
+      <Heading title="日程" sub="按北京时间安排工作 · UTC+8">
+        <button className="btn" onClick={() => edit({ type: 'order', date })}>
+          新建执行单
+        </button>
+        <button className="primary" onClick={() => edit({ type: 'plan', date })}>
+          <Plus />
+          新建计划
+        </button>
+      </Heading>
+      <Tabs items={{ timeline: '当天安排', plans: '执行计划' }} value={tab} change={(v) => go('schedule', '', v)} />
+      {tab === 'timeline' ? (
+        <div className="stack">
+          <Timeline
+            date={date}
+            setDate={setDate}
+            orders={orders}
+            select={(o) => (canMove(o) ? move(o) : go('orders', o.id))}
+            full
+            move={move}
+          />
+          <p>拖动同一设备上尚未领取的执行单调整时间，也可以点「调整时间」。</p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>执行单</th>
+                  <th>项目</th>
+                  <th>设备</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.map((o) => (
+                  <tr key={o.id}>
+                    <td>
+                      {time(o.start)} – {time(end(o))}
+                    </td>
+                    <td>
+                      <a href={'#orders/' + o.id}>{o.task.name}</a>
+                    </td>
+                    <td>{o.project.name}</td>
+                    <td>{s.devices.find((d) => d.id === o.deviceId)?.name || '自动分配'}</td>
+                    <td>
+                      <StatusTag order={o} />
+                    </td>
+                    <td>
+                      {canMove(o) ? (
+                        <button className="link" onClick={() => move(o)}>
+                          调整时间
+                        </button>
+                      ) : (
+                        <a href={'#orders/' + o.id}>查看详情</a>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!orders.length && <Empty>当天没有执行单</Empty>}
+          </div>
+        </div>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>项目任务</th>
+                <th>首次执行</th>
+                <th>频率</th>
+                <th>设备</th>
+                <th>权限</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plans.map((p) => (
+                <tr key={p.id}>
+                  <td>{s.tasks.find((t) => t.id === p.taskId)?.name}</td>
+                  <td>{dateTime(p.start)}</td>
+                  <td>{repeats[p.repeat]}</td>
+                  <td>{s.devices.find((d) => d.id === p.deviceId)?.name || p.group || '自动分配'}</td>
+                  <td>{p.write ? '允许对外提交' : '只读'}</td>
+                  <td>{p.enabled ? '已启用' : '已停用'}</td>
+                  <td>
+                    <div className="row">
+                      <button className="link" onClick={() => edit({ type: 'plan', id: p.id })}>
+                        编辑计划
+                      </button>
+                      {p.enabled ? (
+                        <button
+                          className="link"
+                          onClick={() =>
+                            command({ op: 'plan', plan: { ...p, enabled: false } }, '已停用计划，已下发的执行单保留')
+                          }
+                        >
+                          停用
+                        </button>
+                      ) : null}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!plans.length && <Empty>还没有执行计划</Empty>}
+        </div>
+      )}
+      {moving && movingOrder && <MoveOrder order={movingOrder} start={moving.start} close={() => setMove(null)} />}
+    </>
+  )
+}
+function MoveOrder({ order: o, start, close }: { order: Order; start: number; close: () => void }) {
+  const { s, edit, command } = useApp()
+  const [date, setDate] = useState(day(start)),
+    [clock, setClock] = useState(time(start))
+  const at = stamp(date, clock)
+  const collision = s.orders.filter(
+    (x) =>
+      x.id !== o.id &&
+      o.deviceId &&
+      x.deviceId === o.deviceId &&
+      !ended(x) &&
+      x.start < at + o.minutes * minute &&
+      end(x) > at,
+  )
+  const next = Math.max(...collision.map(end)) + 5 * minute
+  return (
+    <Sheet compact title="调整执行时间" close={close}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          if (await command({ op: 'move', id: o.id, start: at }, '已调整本次执行时间')) close()
+        }}
+      >
+        <div className="pad stack">
+          <h3>{o.task.name}</h3>
+          <div className="cols">
+            <Field label="日期">
+              <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            <Field label="时间（北京时间）">
+              <input type="time" required value={clock} onChange={(e) => setClock(e.target.value)} />
+            </Field>
+          </div>
+          {at < s.now && <p className="red">请选择未来的时间</p>}
+          {!!collision.length && (
+            <div className="banner warn">
+              与「{collision[0].task.name}」时段重叠。请核对设备并发数。
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  setDate(day(next))
+                  setClock(time(next))
+                }}
+              >
+                调整到 {dateTime(next)}
+              </button>
+            </div>
+          )}
+          {o.planId && (
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                close()
+                edit({ type: 'plan', id: o.planId })
+              }}
+            >
+              修改整个计划
+            </button>
+          )}
+        </div>
+        <footer className="actions">
+          <button type="button" className="btn" onClick={close}>
+            取消
+          </button>
+          <button className="primary" disabled={!at || at < s.now || !canMove(o)}>
+            只改这一次
+          </button>
+        </footer>
+      </form>
+    </Sheet>
+  )
+}
+
+export function RunForm({ editor: e, close }: { editor: Editor; close: () => void }) {
+  const { s, edit, projectId: scope, command, notify, demo } = useApp()
+  const plan = e.type === 'plan'
+  const [existing] = useState(() => s.plans.find((p) => p.id === e.id))
+  const original = s.tasks.find((t) => t.id === (existing?.taskId || e.taskId))
+  const [projectId, pickProject] = useState(original?.projectId || e.projectId || scope || s.projects[0]?.id || '')
+  const project = s.projects.find((p) => p.id === projectId)
+  const tasks = s.tasks.filter((t) => t.projectId === projectId)
+  const [taskId, pickTask] = useState(original?.id || tasks[0]?.id || '')
+  const task = tasks.find((t) => t.id === taskId)
+  const account = task && project?.accounts.find((a) => a.platform === templates[task.kind].platform)
+  const [device, pickDevice] = useState(existing?.deviceId || e.deviceId || '')
+  const deviceId = account?.deviceId || device
+  const [group, pickGroup] = useState(existing?.group || '')
+  const [date, setDate] = useState(
+    existing ? day(existing.start) : e.date && e.date !== day(s.now) ? e.date : day(s.now + 10 * minute),
+  )
+  const [clock, setClock] = useState(
+    existing
+      ? time(existing.start)
+      : e.time || (day(s.now + 10 * minute) === date ? time(s.now + 10 * minute) : '09:00'),
+  )
+  const [asap, immediate] = useState(!plan && (!e.date || e.date === day(s.now)))
+  const [minutes, duration] = useState(existing?.minutes || 60)
+  const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || 'once')
+  const [enabled, enable] = useState(existing?.enabled ?? true)
+  const [write, allowWrite] = useState(false)
+  const [offline, allowOffline] = useState(existing?.offline ?? false)
+  const start = asap ? s.now : stamp(date, clock)
+  const current = s.devices.find((d) => d.id === deviceId)
+  const conflict = s.orders
+    .filter((o) => o.planId !== existing?.id || !existing)
+    .filter(
+      (o) => deviceId && o.deviceId === deviceId && !ended(o) && o.start < start + minutes * minute && end(o) > start,
+    )
+  const readonly = !task || isLeads(task.kind)
+  const needSetup = !project || !task || !account
+  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') : demo ? '模拟下发' : '下发执行单'
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fd = new FormData(event.currentTarget)
+    if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
+    if (needSetup) return
+    if (write && task.kind.endsWith('mutual') && !task.params.message)
+      return notify('请先编辑任务，填写已批准的私信内容')
+    if (write && task.kind === 'chat' && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
+    const params = {
+      taskId,
+      deviceId,
+      group: deviceId ? '' : group,
+      minutes,
+      conflict: fd.get('conflict'),
+      dependsOn: fd.get('dependsOn') || '',
+      write: !readonly && write,
+      offline: !!deviceId && offline,
+    }
+    const payload = plan
+      ? { op: 'plan', plan: { ...params, id: existing?.id || '', start, repeat, enabled } }
+      : { op: 'run', ...params, start: asap ? undefined : start }
+    const next = await command(payload, plan ? '执行计划已保存' : '执行单已创建')
+    if (!next) return
+    close()
+    if (plan) go('schedule', '', 'plans')
+    else
+      go(
+        'orders',
+        next.orders.find((o) => o.task.id === taskId && !o.planId && !s.orders.some((x) => x.id === o.id))?.id,
+      )
+  }
+  return (
+    <Sheet title={plan ? (existing ? '编辑执行计划' : '新建执行计划') : '新建执行单'} close={close}>
+      <form onSubmit={save}>
+        <div className="pad stack">
+          {demo && <div className="banner info">本地演示 · 所有操作仅在此页面模拟，不会下发到设备。</div>}
+          <Field label="项目">
+            <ProjectSelect
+              value={projectId}
+              required
+              set={(p) => {
+                pickProject(p)
+                pickTask(s.tasks.find((t) => t.projectId === p)?.id || '')
+                pickDevice('')
+                allowWrite(false)
+              }}
+            />
+          </Field>
+          {!project ? (
+            <button type="button" className="btn" onClick={() => edit({ type: 'project' })}>
+              先创建项目
+            </button>
+          ) : (
+            <>
+              <Field label="项目任务">
+                <select
+                  required
+                  value={taskId}
+                  onChange={(e) => {
+                    pickTask(e.target.value)
+                    pickDevice('')
+                    allowWrite(false)
+                  }}
+                >
+                  <option value="">选择任务</option>
+                  {tasks.map((t) => (
+                    <option value={t.id} key={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {!task ? (
+                <button type="button" className="btn" onClick={() => edit({ type: 'task', projectId })}>
+                  创建项目任务
+                </button>
+              ) : !account ? (
+                <div className="banner warn">
+                  请先为项目绑定{templates[task.kind].platform}账号。{' '}
+                  <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId })}>
+                    配置账号
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="banner">
+                    <b>
+                      {account.platform} · {account.account}
+                    </b>
+                    　{account.profile}
+                    <br />
+                    {task.name} · 目标 {task.limit} {unit(task.kind)}
+                    {isLeads(task.kind) && (
+                      <>
+                        <br />
+                        检索词　{String(task.params.keyword || project.keywords[0] || '未配置')}
+                      </>
+                    )}
+                  </div>
+                  <Field
+                    label="执行设备"
+                    hint={
+                      account.deviceId
+                        ? '此账号已绑定执行设备'
+                        : current
+                          ? '指定的设备会在就绪后领取。'
+                          : '中台按登录环境、执行能力及可用资源分配。'
+                    }
+                  >
+                    <select value={deviceId} disabled={!!account.deviceId} onChange={(e) => pickDevice(e.target.value)}>
+                      <option value="">自动分配</option>
+                      {s.devices.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ·{' '}
+                          {d.paused
+                            ? '已暂停接单'
+                            : !online(d, s.now)
+                              ? '离线'
+                              : d.profiles.length && !d.profiles.includes(account.profile)
+                                ? '缺少浏览器环境'
+                                : task.mode !== 'script' && !d.bots.includes(task.bot)
+                                  ? '缺少 Hermes 实例'
+                                  : '在线'}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {!deviceId && s.devices.some((d) => d.group) && (
+                    <Field label="设备组">
+                      <select value={group} onChange={(e) => pickGroup(e.target.value)}>
+                        <option value="">全部设备</option>
+                        {[...new Set(s.devices.map((d) => d.group).filter(Boolean))].map((g) => (
+                          <option key={g}>{g}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  {!plan && (
+                    <label className="check">
+                      <input type="checkbox" checked={asap} onChange={(e) => immediate(e.target.checked)} />
+                      立即开始
+                    </label>
+                  )}
+                  {!asap && (
+                    <div className="cols">
+                      <Field label={plan ? '起始日期' : '日期'}>
+                        <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+                      </Field>
+                      <Field label="开始时间（北京时间）">
+                        <input type="time" required value={clock} onChange={(e) => setClock(e.target.value)} />
+                      </Field>
+                    </div>
+                  )}
+                  <div className="cols">
+                    <Field label="执行窗口（分钟）" hint={start ? '截止 ' + dateTime(start + minutes * minute) : ''}>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        max={1440}
+                        value={minutes || ''}
+                        onChange={(e) => duration(Number(e.target.value))}
+                      />
+                    </Field>
+                    {plan && (
+                      <Field label="重复">
+                        <select value={repeat} onChange={(e) => setRepeat(e.target.value as Plan['repeat'])}>
+                          {Object.entries(repeats).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
+                  </div>
+                  {conflict.length > 0 && (
+                    <div className="banner warn">
+                      此时段有 {conflict.length} 张执行单占用该设备，资源不足时将按冲突策略处理。
+                    </div>
+                  )}
+                  <details className="advanced">
+                    <summary>资源冲突、前置执行单与离线授权</summary>
+                    <div className="stack">
+                      <Field label="资源冲突">
+                        <select name="conflict" defaultValue={existing?.conflict}>
+                          <option value="queue">在窗口内排队</option>
+                          <option value="skip">跳过本次</option>
+                        </select>
+                      </Field>
+                      <Field label="等待前置执行单完成">
+                        <select name="dependsOn" defaultValue={existing?.dependsOn}>
+                          <option value="">无</option>
+                          {s.orders
+                            .filter((o) => o.project.id === projectId || o.id === existing?.dependsOn)
+                            .map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.task.name} · {dateTime(o.start)} · {o.id.slice(0, 8)}
+                              </option>
+                            ))}
+                        </select>
+                      </Field>
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          disabled={!deviceId}
+                          checked={!!deviceId && offline}
+                          onChange={(e) => allowOffline(e.target.checked)}
+                        />
+                        允许指定设备在执行窗口内离线运行
+                      </label>
+                      <small>离线期间无法保证立即远程叫停。需指定设备。</small>
+                    </div>
+                  </details>
+                  {plan && (
+                    <label className="check">
+                      <input type="checkbox" checked={enabled} onChange={(e) => enable(e.target.checked)} />
+                      启用计划，按排程自动生成执行单。已下发的单据不受影响。
+                    </label>
+                  )}
+                  {readonly ? (
+                    <div className="banner info">只读取评论并初筛，不发送消息。</div>
+                  ) : (
+                    <div className="banner warn">
+                      <label className="check">
+                        <input type="checkbox" checked={write} onChange={(e) => allowWrite(e.target.checked)} />
+                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{account.account}」真实提交
+                        {templates[task.kind].name}操作
+                      </label>
+                      <small>
+                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}未勾选时只读，不对外提交。
+                      </small>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </div>
+        {!needSetup && <Submit cancel={close}>{button}</Submit>}
+      </form>
+    </Sheet>
+  )
+}

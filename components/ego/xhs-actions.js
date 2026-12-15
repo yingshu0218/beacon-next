@@ -1,0 +1,1259 @@
+/* 小红书站点动作（ego 侧）
+ *
+ * 一个动作 = 一个可独立调用、可回读的页面操作。动作只描述「做什么」和「做到什么算成功」，
+ * 像人怎么点、怎么输入、停多久，全部复用猎聘的 vendor/human.js + vendor/locate.js：
+ *   - humanClickLocator：贝塞尔轨迹 + Fitts 时长 + 过冲回修 + 按住/悬停停顿；
+ *   - humanDelay：对数正态间隔（browse / act 两套 profile 来自 xhs-human.json）；
+ *   - locate.resolve：css / text / xpath 定位，失败码 noMatch / multiMatch / notVisible / covered。
+ *
+ * 约束（与 docs/xiaohongshu-human-ops.md 一致）：
+ *   - 只走 CDP 鼠标/键盘，不用 el.click()、fill()、setValue、dispatchEvent、scrollTo；
+ *   - 写动作（回复留言）先核对目标，再输入，发送后必须回读；
+ *   - 失败即返回结构化失败码，由调用方决定跳过还是停，动作本身不猜、不重试。
+ */
+
+const SCRIPTS = new URL('.', import.meta.url).href;
+const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
+const { resolve } = await import(`${SCRIPTS}locate.js`);
+
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+const rnd = (min, max) => min + Math.random() * (max - min);
+const rint = (min, max) => Math.round(rnd(min, max));
+const norm = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+const ORIGIN = 'https://www.xiaohongshu.com';
+const REPLY_ICON = '.reply .reply-icon';
+const REPLY_BAR = '.engage-bar.active';
+const REPLY_TEXT = '#content-textarea';
+
+const profileOf = (ctx, name) => ctx?.human?.profiles?.[name];
+
+async function pause(ctx, name = 'browse') {
+  await humanDelay(profileOf(ctx, name));
+}
+
+function fail(op, code, extra = {}) {
+  return { op, ok: false, code, ...extra };
+}
+
+async function visible(page, selector) {
+  return page.evaluate((value) => {
+    const el = document.querySelector(value);
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  }, selector);
+}
+
+async function waitVisible(page, selector, timeoutMs = 10_000) {
+  try {
+    await page.waitForSelector(selector, { state: 'visible', timeout: timeoutMs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitGone(page, selector, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await visible(page, selector))) return true;
+    await sleep(300);
+  }
+  return false;
+}
+
+async function readText(page, selector) {
+  const value = await page.evaluate((sel) => document.querySelector(sel)?.innerText ?? null, selector);
+  return value == null ? null : norm(value);
+}
+
+/* ---------------- 纯函数（可单测） ---------------- */
+
+/** 回复图标和数字是两个不同入口：图标进入回复，数字只展开子评论。 */
+export function buildReplyLocators(commentId) {
+  const id = 'comment-' + String(commentId || '').replace(/^comment-/, '');
+  return {
+    comment: `#${id}`,
+    icon: { kind: 'css', value: `#${id} ${REPLY_ICON}` },
+    count: { kind: 'css', value: `#${id} .reply .count` },
+    bar: REPLY_BAR,
+    editor: REPLY_TEXT,
+    submit: `${REPLY_BAR} .btn.submit`,
+    cancel: `${REPLY_BAR} .btn.cancel`,
+  };
+}
+
+/** 回复条写的「回复 昵称」和引用的原文，必须和我们要回的那条一致。 */
+export function replyTargetMatches(label, quoted, nickname, text) {
+  const wantName = norm(nickname);
+  const gotLabel = norm(label).replace(/^回复\s*/, '');
+  if (!wantName || (gotLabel !== wantName && gotLabel.replace(/\s*[:：]$/, '') !== wantName)) return false;
+
+  const wantText = norm(text);
+  const gotText = norm(quoted);
+  if (!wantText) return true;
+  if (!gotText) return false;
+  if (gotText === wantText) return true;
+  // 引用区可能被截断：短文本按前缀比，长文本至少比前 20 个字
+  const head = wantText.slice(0, Math.min(20, wantText.length));
+  return gotText.startsWith(head) || wantText.startsWith(gotText);
+}
+
+/** 站点异常分类。顺序很重要：验证码优先于登录，频控不能靠刷新解决。 */
+export function classifyRisk(input = {}) {
+  const href = String(input.href || '');
+  const text = norm(`${input.title || ''} ${input.bodyText || ''} ${input.toast || ''}`);
+  const onXhs = /xiaohongshu\.com/.test(href);
+
+  if (onXhs && (input.hasCaptcha || /captcha|安全验证|滑动验证|拖动滑块|请完成验证/i.test(href + ' ' + text))) {
+    return 'captcha';
+  }
+  if (input.hasLoginContainer || /website-login|\/login(?:[/?#]|$)/.test(href)) return 'login';
+  if (/操作频繁|请求过于频繁|操作过快|稍后再试|系统繁忙|访问频繁/.test(text)) return 'rate';
+  if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(text)) return 'noteUnavailable';
+  if (!onXhs) return 'network';
+  if (input.readyState && input.readyState !== 'complete' && norm(input.bodyText || '').length < 20) return 'network';
+  return null;
+}
+
+export function riskCode(risk) {
+  if (risk === 'login') return 'loginRequired';
+  if (risk === 'captcha' || risk === 'rate') return 'blocked';
+  if (risk === 'noteUnavailable') return 'notFound';
+  if (risk === 'network') return 'networkError';
+  return null;
+}
+
+
+/** 本次执行的停止闸门：时间、动作数、留言数、连续失败、人工 STOP 文件。 */
+export function budgetGate(input = {}) {
+  const config = input.config || {};
+  const now = Number(input.now) || Date.now();
+  const startedAt = Number(input.startedAt) || 0;
+  const ops = Number(input.ops) || 0;
+  const writes = Number(input.writes) || 0;
+  const failures = Number(input.failures) || 0;
+
+  if (input.stopped) return { ok: false, code: 'stopped', reason: 'STOP 文件存在' };
+  if (startedAt && config.maxDurationMs && now - startedAt >= config.maxDurationMs) {
+    return { ok: false, code: 'budgetExceeded', reason: '本次执行超过时间预算' };
+  }
+  if (config.maxOps && ops >= config.maxOps) return { ok: false, code: 'opsLimit', reason: '动作数达到上限' };
+  if (config.maxWrites && writes >= config.maxWrites) return { ok: false, code: 'writesLimit', reason: '留言数达到上限' };
+  if (config.maxConsecutiveFailures && failures >= config.maxConsecutiveFailures) {
+    return { ok: false, code: 'consecutiveFailures', reason: '连续失败达到上限' };
+  }
+  return { ok: true };
+}
+
+export function budgetSnapshot(input = {}) {
+  const config = input.config || {};
+  const now = Number(input.now) || Date.now();
+  const startedAt = Number(input.startedAt) || 0;
+  const elapsedMs = startedAt ? Math.max(0, now - startedAt) : 0;
+  return {
+    elapsedMs,
+    remainingMs: config.maxDurationMs ? Math.max(0, config.maxDurationMs - elapsedMs) : null,
+    ops: Number(input.ops) || 0,
+    maxOps: config.maxOps ?? null,
+    writes: Number(input.writes) || 0,
+    maxWrites: config.maxWrites ?? null,
+    failures: Number(input.failures) || 0,
+  };
+}
+
+/* ---------------- 页面观察 ---------------- */
+
+async function probe(page) {
+  const href = await page.url();
+  const title = await page.title();
+  const dom = await page.evaluate(() => {
+    const bodyText = (document.body?.innerText || '').slice(0, 1600);
+    const toast = [...document.querySelectorAll('.reds-toast, [class*="toast"]')]
+      .map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
+    return {
+      readyState: document.readyState,
+      bodyText,
+      toast,
+      hasProfileLink: Boolean(document.querySelector('a[href^="/user/profile/"]')),
+      hasLoginContainer: Boolean(document.querySelector('.login-container, .login-modal, #login-btn')),
+      hasCaptcha: Boolean(document.querySelector('#captcha, .captcha, iframe[src*="captcha"]')),
+    };
+  });
+  const risk = classifyRisk({ href, title, ...dom });
+  return { href, title, ...dom, risk };
+}
+
+async function readSelf(page, ctx) {
+  const href = await page.evaluate(() => {
+    const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
+    const self = links.find(a => a.closest('.side-bar, .sidebar, nav, .user.side-bar-component'))
+      || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item, .comment-item, #noteContainer'));
+    return self?.getAttribute('href') || null;
+  });
+  if (!href) return null;
+  const own = await ctx.task.newPage();
+  try {
+    await own.goto(ORIGIN + href, { timeout: 30_000 });
+    await own.waitForTimeout(rint(800, 1500));
+    const name = await own.evaluate(() => (document.querySelector('.user-name, .user-nickname')?.innerText || '').trim() || null);
+    const id = new URL(await own.url()).pathname.match(/^\/user\/profile\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
+    return name && id ? { name, id } : null;
+  } finally {
+    await own.close().catch(() => {});
+  }
+}
+
+/* ---------------- 动作 ---------------- */
+
+async function open(page, params) {
+  const url = String(params.url || '');
+  if (!/^https?:\/\//.test(url)) return fail('open', 'badParams', { url });
+  let host = '';
+  try { host = new URL(url).hostname; } catch { return fail('open', 'badParams', { url }); }
+  if (!/(^|\.)xiaohongshu\.com$/.test(host)) return fail('open', 'badUrl', { url });
+  await page.goto(url, { timeout: 30_000, waitUntil: 'domcontentloaded' });
+  await sleep(rint(700, 1400));
+  return { op: 'open', ok: true, url: await page.url(), title: await page.title() };
+}
+
+async function reload(page, params, ctx) {
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await sleep(rint(800, 1500));
+  await pause(ctx, 'browse');
+  return { op: 'reload', ok: true, url: await page.url() };
+}
+
+async function recover(page, params, ctx) {
+  const attempts = Math.max(1, Math.min(2, Number(params.attempts) || 2));
+  let last = await probe(page);
+  for (let i = 0; i < attempts; i += 1) {
+    if (!/xiaohongshu\.com/.test(last.href)) {
+      await page.goto(`${ORIGIN}/explore`, { timeout: 30_000, waitUntil: 'domcontentloaded' }).catch(() => {});
+    } else {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    }
+    await sleep(rint(900, 1600));
+    await pause(ctx, 'browse');
+    last = await probe(page);
+    if (!last.risk && last.hasProfileLink) {
+      return { op: 'recover', ok: true, attempts: i + 1, url: last.href, risk: null };
+    }
+    if (i < attempts - 1) await sleep(rint(5000, 15000));
+  }
+  return fail('recover', riskCode(last.risk) || 'recoverFailed', {
+    attempts, risk: last.risk, href: last.href, toast: last.toast,
+  });
+}
+
+// Use the discovery-header variants observed by the deployed comment workflow.
+// Only return fixed selectors and booleans. Editor contents stay on the page.
+export function readMutualSearch({keyword,point}={}) {
+  const missing = {stage:'search_missing'};
+  if (location.origin !== 'https://www.xiaohongshu.com') return missing;
+  const searchArea='[class*="search" i],[role="search"],#search-input';
+  const value = [
+    'input#search-input','input.search-input','input[type="search"]','input[role="searchbox"]',
+    'input[placeholder*="搜索"]','input[aria-label*="搜索"]','header .input-box input',
+    '[class*="search" i] input','input[class*="search" i]','[role="search"] input',
+    'textarea','[contenteditable]:not([contenteditable="false"])',
+  ].join(', ');
+  const nodes = [...document.querySelectorAll(value)];
+  const visible = nodes.filter(el=>{
+    if (el.disabled || el.readOnly ||
+        el.closest('[role="dialog"],.chat-container,.message-list,#noteContainer,.comment-item,.note-item,[aria-hidden="true"]')) return false;
+    const r=el.getBoundingClientRect(), style=getComputedStyle(el);
+    const editor=el.tagName==='TEXTAREA'||el.isContentEditable;
+    if (editor ? (!el.closest(searchArea) || r.width<100 || el.closest('button,a,[role="button"]'))
+      : !['text','search'].includes(el.type)) return false;
+    const x=r.left+r.width/2,y=r.top+r.height/2;
+    return r.width>=32 && r.height>=10 && y>=0 && y<Math.min(190,innerHeight) && x>=0 && x<innerWidth
+      && style.visibility!=='hidden' && style.display!=='none' && style.opacity!=='0';
+  });
+  if (!visible.length) {
+    const expand='header button.min-width-search-icon, header .search-trigger, header button[aria-label="搜索"], header [role="button"][title="搜索"], .top-bar .search-trigger';
+    const all=[...document.querySelectorAll(expand)];
+    const triggers=all.filter(el=>{
+      const r=el.getBoundingClientRect(), style=getComputedStyle(el);
+      return !el.disabled && !el.closest('form,[role="dialog"]') && r.width>=12 && r.height>=12
+        && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth
+        && style.visibility!=='hidden' && style.display!=='none' && style.opacity!=='0'
+        && el.contains(document.elementFromPoint(point?.x??r.left+r.width/2,point?.y??r.top+r.height/2));
+    });
+    if (triggers.length===1) return {kind:'expand',value:expand,nth:all.indexOf(triggers[0])};
+    return triggers.length ? {stage:'search_multiple'} : missing;
+  }
+  if (visible.length!==1) return {stage:'search_multiple'};
+  const el=visible[0], r=el.getBoundingClientRect();
+  const hit=document.elementFromPoint(point?.x??r.left+r.width/2,point?.y??r.top+r.height/2);
+  if (!hit || (hit!==el && !el.contains?.(hit))) return {stage:'search_covered'};
+  return {kind:'input',value,nth:nodes.indexOf(el),focused:document.activeElement===el,
+    matches:(el.isContentEditable?el.innerText:el.value)===keyword && typeof keyword==='string'};
+}
+
+async function search(page, params, ctx) {
+  const keyword = String(params.keyword || '').trim();
+  if (!keyword) return fail('search', 'badParams');
+
+  const before = await page.url();
+  if (!/xiaohongshu\.com\/explore/.test(before) || /search_result/.test(before)) {
+    await page.goto(`${ORIGIN}/explore`, { timeout: 30_000 });
+    await sleep(rint(700, 1400));
+  }
+  const click = ctx?.previewClick || ((selector) => humanClickLocator(page, { kind: 'css', value: selector }, profileOf(ctx, 'browse')));
+  const measured = ctx?.measured || ((_name, fn) => fn());
+  let box = {value:'#search-input'};
+  if (!(await waitVisible(page, '#search-input', ctx?.mutual ? 2500 : 10_000))) {
+    const p = await probe(page);
+    if (p.risk || !ctx?.mutual)
+      return fail('search', riskCode(p.risk) || 'searchInputMissing', { risk: p.risk, href: p.href });
+    box=await page.evaluate(readMutualSearch);
+    if (box.kind==='expand') {
+      const expanded=await measured('expand',()=>click(box.value,box.nth));
+      if (!expanded.ok) return fail('search','searchInputMissing',{stage:'expand'});
+      await pause(ctx);
+      box=await page.evaluate(readMutualSearch);
+    }
+    if (box.kind!=='input') return fail('search','searchInputMissing',{stage:box.stage});
+  }
+
+  const focus = await measured('focus', () => click(box.value,box.nth));
+  if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
+  await sleep(rint(300, 600));
+
+  const focused = () => page.evaluate(({value,nth}) => document.activeElement===document.querySelectorAll(value)[nth??0],box);
+  if (ctx?.previewClick && !(await focused())) return fail('search', 'searchFocusFailed');
+  await measured('type', async () => {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type(keyword, { delay: rint(50, 110) });
+  });
+  if (ctx?.previewClick) await sleep(rint(200, 500));
+
+  const typed = await page.evaluate(function readSearchText({value,nth}) {
+    const el=document.querySelectorAll(value)[nth??0];
+    return (el?.isContentEditable?el.innerText:el?.value) || '';
+  },box);
+  if (norm(typed) !== norm(keyword)) return fail('search', 'valueNotStuck', { wrote: keyword, readback: typed });
+
+  await sleep(rint(300, 800));
+  if (ctx?.previewClick && !await page.evaluate(({value,nth,word}) => {
+    const el=document.activeElement;
+    return el===document.querySelectorAll(value)[nth??0] && (el?.isContentEditable?el.innerText:el?.value)===word;
+  }, {...box,word:keyword})) return fail('search', 'valueNotStuck');
+  await measured('enter', () => page.keyboard.press('Enter'));
+  await page.waitForURL(/search_result/, { timeout: 20_000 }).catch(() => {});
+  if (!(await waitVisible(page, ctx?.mutual ? 'section.note-item >> nth=0' : 'section.note-item', 20_000))
+      && !(ctx?.mutual && await page.evaluate(()=>location.pathname==='/search_result' &&
+        !!document.querySelector('section.note-item, #channel-container #user')))) {
+    const p = await probe(page);
+    return fail('search', riskCode(p.risk) || 'noResult', { risk: p.risk, href: p.href });
+  }
+
+  if (params.tab && ['all', 'image', 'video', 'user'].includes(params.tab)) {
+    if (ctx?.previewClick) await pause(ctx);
+    const tab = await measured('tab', () => click(`#channel-container #${params.tab}`));
+    if (ctx?.previewClick && !tab.ok) return fail('search', 'tabMissing');
+    if (tab.ok) await sleep(rint(1200, 2000));
+  }
+
+  await pause(ctx, 'browse');
+  const count = await page.evaluate(() => document.querySelectorAll('section.note-item[data-note-id]').length);
+  return { op: 'search', ok: true, keyword, url: await page.url(), count };
+}
+
+async function list_notes(page, params) {
+  const max = Math.max(1, Math.min(50, Number(params.max) || 20));
+  const notes = await page.evaluate((limit) => {
+    const normText = (value) => (value || '').replace(/\s+/g, ' ').trim();
+    return [...document.querySelectorAll('section.note-item[data-note-id]')].slice(0, limit).map((card) => ({
+      note_id: card.getAttribute('data-note-id'),
+      href: card.querySelector('a.cover')?.getAttribute('href') || null,
+      title: normText(card.querySelector('.footer .title')?.innerText),
+      author: normText(card.querySelector('.footer .author .name')?.innerText),
+      likes: normText(card.querySelector('.footer .like-wrapper .count')?.innerText),
+      video: Boolean(card.querySelector('.play-icon, [class*="play"]')),
+    }));
+  }, max);
+  return { op: 'list_notes', ok: true, count: notes.length, notes };
+}
+
+async function open_note(page, params, ctx) {
+  const href = String(params.href || '');
+  if (!href) return fail('open_note', 'badParams');
+  let url;
+  try {
+    const parsed = new URL(href, ORIGIN);
+    if (!/(^|\.)xiaohongshu\.com$/.test(parsed.hostname)) return fail('open_note', 'badUrl', { href });
+    url = parsed.href;
+  } catch {
+    return fail('open_note', 'badParams', { href });
+  }
+
+  await page.goto(url, { timeout: 30_000, waitUntil: 'domcontentloaded' });
+  const ok = await waitVisible(page, '#noteContainer', 20_000) || await waitVisible(page, '.note-content', 2_000);
+  if (!ok) {
+    const p = await probe(page);
+    return fail('open_note', riskCode(p.risk) || 'notFound', { risk: p.risk, href: p.href });
+  }
+  await waitVisible(page, '#noteContainer .title', 8_000);
+  await sleep(rint(800, 1600));
+  await pause(ctx, 'browse');
+
+  const title = await readText(page, '#noteContainer .title');
+  const finalUrl = await page.url();
+  const noteId = (finalUrl.match(/\/(?:explore|search_result)\/([0-9a-f]{24})/) || [])[1] || null;
+  return { op: 'open_note', ok: true, note_id: noteId, title, url: finalUrl };
+}
+
+async function read_note(page) {
+  const note = await page.evaluate(() => {
+    const root = document.querySelector('#noteContainer');
+    if (!root) return null;
+    const normText = (value) => (value || '').replace(/\s+/g, ' ').trim();
+    const q = (selector) => root.querySelector(selector);
+    const author = q('.author-wrapper .author a.name');
+    return {
+      title: normText(q('.title')?.innerText),
+      desc: normText(q('.desc')?.innerText),
+      tags: [...root.querySelectorAll('.desc a.tag')].map((a) => normText(a.innerText)).filter(Boolean),
+      author: normText(author?.innerText),
+      author_id: author?.getAttribute('data-user-id') || null,
+      author_href: author?.getAttribute('href') || null,
+      date: normText(q('.date')?.innerText),
+      likes: normText(q('.interact-container .like-wrapper .count')?.innerText),
+      collects: normText(q('.interact-container .collect-wrapper .count')?.innerText),
+      comment_count: normText(q('.interact-container .chat-wrapper .count')?.innerText),
+    };
+  });
+  if (!note) return fail('read_note', 'notOnNote', { url: await page.url() });
+  return { op: 'read_note', ok: true, note, url: await page.url() };
+}
+
+async function read_comments(page, params, ctx) {
+  const max = Math.max(1, Math.min(100, Number(params.max) || 50));
+  const data = await page.evaluate(({ limit, selfName }) => {
+    const root = document.querySelector('.comments-container');
+    if (!root) return null;
+    const normText = (value) => (value || '').replace(/\s+/g, ' ').trim();
+    // 子评论在 .parent-comment > .reply-container 里，不是父评论的 DOM 子节点
+    const mainOf = (el) => {
+      if (!el.classList.contains('comment-item-sub')) return null;
+      const wrapper = el.closest('.parent-comment');
+      const main = wrapper?.querySelector('.comment-item:not(.comment-item-sub)');
+      return main && main !== el ? main : null;
+    };
+
+    const ours = new Set();
+    if (selfName) {
+      root.querySelectorAll('.comment-item-sub').forEach((sub) => {
+        if (normText(sub.querySelector('.author .name')?.innerText) === selfName) {
+          const main = mainOf(sub);
+          if (main?.id) ours.add(main.id);
+        }
+      });
+    }
+
+    const items = [...root.querySelectorAll('.comment-item')].slice(0, limit);
+    return {
+      total: root.querySelectorAll('.comment-item').length,
+      comments: items.map((el) => {
+        const nameEl = el.querySelector('.author-wrapper .author a.name') || el.querySelector('.author .name');
+        const dayEl = el.querySelector('.info .date');
+        const spans = dayEl ? [...dayEl.querySelectorAll('span')].map((s) => normText(s.innerText)).filter(Boolean) : [];
+        const isSub = el.classList.contains('comment-item-sub');
+        const parent = mainOf(el);
+        const replyLabel = normText(el.querySelector('.reply .count')?.innerText);
+        return {
+          comment_id: (el.id || '').replace(/^comment-/, ''),
+          is_sub: isSub,
+          parent_comment_id: (parent?.id || '').replace(/^comment-/, '') || null,
+          user_id: nameEl?.getAttribute('data-user-id') || null,
+          nickname: normText(nameEl?.innerText),
+          author_href: nameEl?.getAttribute('href') || null,
+          text: normText(el.querySelector('.content .note-text')?.innerText),
+          date: spans[0] || null,
+          location: spans[1] || null,
+          likes: normText(el.querySelector('.info .interactions .like-wrapper .count')?.innerText),
+          reply_count: /^\d+$/.test(replyLabel || '') ? Number(replyLabel) : 0,
+          is_author: /作者/.test(el.querySelector('.author-wrapper')?.innerText || ''),
+          has_our_reply: ours.has(el.id),
+        };
+      }),
+    };
+  }, { limit: max, selfName: ctx?.selfName || null });
+
+  if (!data) return fail('read_comments', 'commentClosed', { url: await page.url() });
+  return { op: 'read_comments', ok: true, total: data.total, comments: data.comments };
+}
+
+async function expand_replies(page, params, ctx) {
+  const commentId = String(params.comment_id || '').replace(/^comment-/, '');
+  if (!commentId) return fail('expand_replies', 'badParams');
+  const loc = buildReplyLocators(commentId);
+  const label = await readText(page, loc.count.value);
+  if (!/^\d+$/.test(label || '')) return { op: 'expand_replies', ok: true, expanded: false, count: 0 };
+
+  const clicked = await humanClickLocator(page, loc.count, profileOf(ctx, 'browse'));
+  if (!clicked.ok) return fail('expand_replies', clicked.code || 'clickFailed');
+  // 子评论在 .parent-comment > .reply-container 里，不是评论元素的子节点
+  let count = 0;
+  const deadline = Date.now() + 6_000;
+  while (Date.now() < deadline) {
+    count = await page.evaluate((id) => {
+      const main = document.getElementById('comment-' + id);
+      const wrap = main?.closest('.parent-comment');
+      return wrap ? wrap.querySelectorAll('.reply-container .comment-item-sub').length : 0;
+    }, commentId);
+    if (count > 0) break;
+    await sleep(300);
+  }
+  return { op: 'expand_replies', ok: true, expanded: true, count };
+}
+
+async function cancelReply(page, ctx) {
+  if (!(await visible(page, REPLY_BAR))) return true;
+  const clicked = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} .btn.cancel` }, profileOf(ctx, 'act'));
+  if (!clicked.ok) return false;
+  await sleep(rint(300, 700));
+  return !(await visible(page, REPLY_BAR));
+}
+
+// 整个函数传给浏览器。只取选中的评论及当前账号的回复，原文与核对用的规范化文本分开。
+export function readReplySnapshot({ commentId, selfUserId }) {
+  const node = document.getElementById('comment-' + commentId);
+  const note_id = location.pathname.match(/^\/(?:explore|search_result)\/([0-9a-f]{24})\/?$/)?.[1];
+  if (!node || !note_id) return null;
+  const textOf = el => {
+    const content = el.querySelector('.content .note-text');
+    if (!content) return '';
+    if (!content.querySelector('img[alt], br')) {
+      return content.querySelector('div, p') ? content.innerText : content.textContent ?? '';
+    }
+    const copy = content.cloneNode(true);
+    for (const img of copy.querySelectorAll('img[alt]')) img.replaceWith(img.alt);
+    for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+    return copy.textContent ?? '';
+  };
+  const author = node.querySelector('.author .name');
+  const group = node.closest('.parent-comment') || node;
+  const main = node.classList.contains('comment-item-sub') ? group.querySelector('.comment-item:not(.comment-item-sub)') : null;
+  const replies = [];
+  for (const sub of group.querySelectorAll('.reply-container .comment-item-sub')) {
+    if (!selfUserId || sub.querySelector('.author .name')?.getAttribute('data-user-id') !== selfUserId) continue;
+    const id = sub.id?.replace(/^comment-/, '');
+    if (id) replies.push({ comment_id: id, text: textOf(sub) });
+  }
+  return {
+    note_id, note_title: document.querySelector('#noteContainer .title')?.innerText ?? '',
+    target: {
+      comment_id: commentId, user_id: author?.getAttribute('data-user-id') || null, nickname: author?.innerText?.trim() || '',
+      parent_comment_id: main?.id?.replace(/^comment-/, '') || null, comment_text: textOf(node),
+      comment_date_text: node.querySelector('.info .date span')?.innerText?.trim() || null,
+    },
+    replies,
+  };
+}
+
+export function newReply(before, after, text) {
+  if (!after || after.note_id !== before.note_id || after.target.comment_id !== before.target.comment_id
+      || after.target.parent_comment_id !== before.target.parent_comment_id
+      || after.target.user_id !== before.target.user_id || after.target.comment_text !== before.target.comment_text) return null;
+  const old = new Set(before.replies.map(r => r.comment_id));
+  const matches = after.replies.filter(r => !old.has(r.comment_id) && norm(r.text) === norm(text));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+async function reply_comment(page, params, ctx) {
+  const commentId = String(params.comment_id || '').replace(/^comment-/, '');
+  const text = String(params.text || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !text) return fail('reply_comment', 'badParams');
+
+  const loc = buildReplyLocators(commentId);
+  const target = await resolve(page, { kind: 'css', value: loc.comment });
+  if (target.code !== 'ok') return fail('reply_comment', 'notFound', { detail: target.code });
+  const snapshot = () => page.evaluate(readReplySnapshot, { commentId, selfUserId: params.selfUserId });
+  const before = await snapshot();
+  if (!before || (params.armed && (!params.selfUserId || before.note_id !== params.expectedNoteId
+      || !before.target.user_id || before.target.user_id === params.selfUserId))) return fail('reply_comment', 'targetMismatch');
+  const targetText = before.target.comment_text;
+  if (!targetText.trim()) return fail('reply_comment', 'notFound', { reason: 'emptyComment' });
+
+  const nickname = before.target.nickname;
+  if (!nickname || (params.nickname && norm(params.nickname) !== norm(nickname))) return fail('reply_comment', 'targetMismatch');
+
+  // 像人一样先看一眼这条评论，再移到回复图标
+  await humanMove(page, { x: target.rect.x, y: target.rect.y }, profileOf(ctx, 'act'));
+  await sleep(rint(200, 500));
+
+  const icon = await humanClickLocator(page, loc.icon, profileOf(ctx, 'act'));
+  if (!icon.ok) return fail('reply_comment', 'replyIconMissing', { detail: icon.code });
+  if (!(await waitVisible(page, REPLY_BAR, 6_000))) {
+    const p = await probe(page);
+    return fail('reply_comment', riskCode(p.risk) || 'replyBarMissing', { risk: p.risk, toast: p.toast });
+  }
+
+  const bar = await page.evaluate((selector) => {
+    const root = document.querySelector(selector);
+    if (!root) return null;
+    return {
+      label: root.querySelector('.reply-content .reply')?.innerText || '',
+      quoted: root.querySelector('.reply-content .content')?.innerText || '',
+    };
+  }, REPLY_BAR);
+
+  if (!bar || !replyTargetMatches(bar.label, bar.quoted, nickname, targetText)) {
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'targetMismatch', {
+      expected: { nickname, text: targetText }, got: bar,
+    });
+  }
+
+  const editor = await humanClickLocator(page, { kind: 'css', value: REPLY_TEXT }, profileOf(ctx, 'act'));
+  if (!editor.ok) {
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'editorMissing', { detail: editor.code });
+  }
+  await sleep(rint(300, 600));
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type(text, { delay: rint(50, 110) });
+
+  const typed = await page.evaluate((selector) => document.querySelector(selector)?.innerText ?? '', REPLY_TEXT);
+  if (norm(typed) !== norm(text)) {
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'valueNotStuck', { wrote: text, readback: typed });
+  }
+
+  if (params.armed !== true) {
+    const canceled = await cancelReply(page, ctx);
+    return {
+      op: 'reply_comment', ok: true, code: 'dryRun', prepared: true, canceled,
+      armed: false, target: { comment_id: commentId, nickname, text: targetText }, reply_text: text,
+    };
+  }
+
+  await sleep(rint(1000, 3000));
+  const baseline = await snapshot();
+  if (!baseline || baseline.note_id !== before.note_id || baseline.target.user_id !== before.target.user_id
+      || baseline.target.comment_text !== targetText || baseline.target.nickname !== nickname) {
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'targetMismatch');
+  }
+  const submit = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} .btn.submit` }, profileOf(ctx, 'act'));
+  if (!submit.ok) {
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'submitFailed', { detail: submit.code });
+  }
+  await sleep(rint(500, 1000));
+
+  if (!(await waitGone(page, REPLY_BAR, 8_000))) {
+    const p = await probe(page);
+    await cancelReply(page, ctx);
+    return fail('reply_comment', 'submitUnconfirmed', { risk: p.risk, toast: p.toast, sentText: text });
+  }
+
+  // 发送后回读：先直接找，找不到再展开一次子评论，仍找不到就交给调用方刷新核对
+  const ourReply = async () => newReply(baseline, await snapshot().catch(() => null), text);
+  let found = null;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && !found) {
+    found = await ourReply();
+    if (found) break;
+    await sleep(800);
+  }
+  if (!found) {
+    const countLoc = loc.count;
+    await humanClickLocator(page, countLoc, profileOf(ctx, 'browse')).catch(() => {});
+    await sleep(rint(800, 1200));
+    found = await ourReply();
+  }
+  if (!found) {
+    // 可能是网络慢或审核延迟：刷新一次再核对，避免立刻判失败/重发
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    await sleep(rint(1500, 2500));
+    if (await waitVisible(page, '#noteContainer', 15_000)) {
+      await sleep(rint(1000, 1800));
+      const deadlineReload = Date.now() + 8_000;
+      while (Date.now() < deadlineReload && !found) {
+        found = await ourReply();
+        if (!found) await sleep(800);
+      }
+    }
+  }
+  if (!found) return fail('reply_comment', 'submitUnconfirmed', { needs_check: true, reloaded: true, sentText: text });
+
+  // Return promptly so the flow can persist the ledger and the plugin can sync before waiting.
+  const posted_at = new Date().toISOString();
+  const wait_after_ms = await humanDelay(profileOf(ctx, 'act'), { noWait: true });
+  return {
+    op: 'reply_comment', ok: true, code: 'ok', posted: true,
+    our_comment_id: found.comment_id, reply_text: found.text, posted_at, wait_after_ms,
+    note_id: baseline.note_id, note_title: baseline.note_title, target: baseline.target,
+  };
+}
+
+async function cancel_reply(page, params, ctx) {
+  const canceled = await cancelReply(page, ctx);
+  return { op: 'cancel_reply', ok: canceled, canceled, code: canceled ? 'ok' : 'cancelFailed' };
+}
+
+async function scroll(page, params, ctx) {
+  const size = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+  const by = Number(params.by) || 700;
+  const steps = Math.max(1, Math.min(10, Number(params.steps) || 3));
+  // 先把指针用拟人轨迹移到视口中心，再发滚轮
+  await humanMove(page, { x: size.w / 2, y: size.h / 2 }, profileOf(ctx, 'browse'));
+  const positions = [];
+  for (let i = 0; i < steps; i += 1) {
+    await page.mouse.wheel(0, by);
+    await sleep(rint(250, 400));
+    positions.push(await page.evaluate(() => window.scrollY));
+  }
+  return { op: 'scroll', ok: true, by, steps, positions };
+}
+
+async function screenshot(page, params) {
+  const path = String(params.path || '');
+  if (!path) return fail('screenshot', 'badParams');
+  await page.screenshot({ path, ...(params.fullPage ? { fullPage: true } : {}) });
+  return { op: 'screenshot', ok: true, path };
+}
+
+async function check(page, params, ctx) {
+  let p = await probe(page);
+  // 新空间默认停在 chrome://new-tab-page，先落到发现页再判断登录/风控
+  if (!/xiaohongshu\.com/.test(p.href)) {
+    await page.goto(`${ORIGIN}/explore`, { timeout: 30_000, waitUntil: 'domcontentloaded' });
+    await sleep(rint(800, 1500));
+    p = await probe(page);
+  }
+  if (p.risk) {
+    return fail('check', riskCode(p.risk) || 'blocked', {
+      risk: p.risk, href: p.href, toast: p.toast, title: p.title,
+    });
+  }
+  if (!p.hasProfileLink) {
+    return fail('check', 'loginRequired', { href: p.href, title: p.title });
+  }
+  const self = await readSelf(page, ctx);
+  const selfName = self?.name ?? null;
+  if (selfName) ctx.selfName = selfName;
+  return { op: 'check', ok: true, loggedIn: true, selfName, self_user_id: self?.id ?? null, risk: null, href: p.href };
+}
+
+export const ACTIONS = {
+  open, reload, recover, search, list_notes, open_note, read_note, read_comments,
+  expand_replies, reply_comment, cancel_reply, scroll, screenshot, check,
+};
+
+// Only retain the first route segment when it looks like a static page name.
+// Ignore query values, fragments and the rest of the route.
+export function readMutualPage(keyword) {
+  const site=location.origin==='https://www.xiaohongshu.com';
+  const parts=location.pathname.split('/').filter(Boolean);
+  const first=parts[0]??'';
+  const staticName=/^[a-z][a-z_-]{0,27}$/.test(first) && !/^[a-f]{16,}$/.test(first);
+  const route=site&&staticName?first:'~';
+  const param=new URL(location.href).searchParams.get('keyword');
+  let matches=typeof keyword==='string' && param===keyword;
+  if (param && keyword && !matches) {
+    try { matches=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
+  }
+  const tabs=document.querySelector('#channel-container');
+  return {site,route,depth:Math.min(parts.length,32),
+    notes:document.querySelectorAll('section.note-item').length, users:document.querySelectorAll('.user-list-item').length,
+    tab:!tabs?'none':document.querySelector('#channel-container #user.active')?'user':'note',
+    keyword:!param?'absent':matches?'matched':'mismatch'};
+}
+
+// These page functions are self-contained. Candidate keys stay inside EGO.
+export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
+  const users = tab === 'user';
+  if (location.origin !== 'https://www.xiaohongshu.com') return {ok:false,stage:'list_route'};
+  const fieldSelector='input.search-input, input[placeholder*="搜索"], input[aria-label*="搜索"], header input[type="search"], input[role="searchbox"]';
+  const fields=[...document.querySelectorAll('input#search-input, '+fieldSelector)];
+  if (!fields.length) fields.push(document.querySelector('#search-input') || document.querySelector(fieldSelector));
+  const values=fields.filter(el=>el && (!el.getBoundingClientRect || el.getBoundingClientRect().width>0)
+    && !el.closest?.('[role="dialog"],.chat-container,.message-list')).map(el=>el.value).filter(Boolean);
+  const param=new URL(location.href).searchParams.get('keyword');
+  let urlMatch=param===keyword;
+  if (param && !urlMatch) {
+    try { urlMatch=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
+  }
+  const path=location.pathname.replace(/\/$/,'');
+  const channel=document.querySelector('#channel-container');
+  // An alternate same-site address must still show the actual results surface
+  // and carry the exact submitted keyword. The discovery feed never qualifies.
+  const alternate=path!=='/explore' && !!channel && urlMatch && !document.querySelector('#noteContainer');
+  if (path!=='/search_result' && !alternate) return {ok:false,stage:'list_route'};
+  // XHS can render a collapsed field. Only a matching query AND title can replace an empty field.
+  if ((param && !urlMatch) || (values.length ? !values.every(v=>v===keyword)
+    : !(confirmedEditor || (urlMatch && document.title?.includes(keyword)))))
+    return {ok:false,stage:'list_keyword'};
+  if (Boolean(document.querySelector('#channel-container #user.active')) !== users) return {ok:false,stage:'list_tab'};
+  const scope = users ? '.user-list-item' : 'section.note-item';
+  const selector = users ? 'a[href*="/user/profile/"]' : 'a.author[href*="/user/profile/"]';
+  const top = channel?.getBoundingClientRect()?.bottom || 0;
+  const clean = s => (s || '').replace(/\s+/g,'').toLowerCase();
+  const cards = [...document.querySelectorAll(scope)];
+  const candidates = [];
+  const seen = new Set(), skipped = [];
+  for (const card of cards) {
+    const a = card.querySelector(selector);
+    if (!a || a.target !== '_blank') continue;
+    // On the user tab the entire row is an anchor, including the follow button.
+    // Restrict both the locator and the final pointer check to the avatar.
+    const nested=!!a.querySelector('button,[role="button"],.follow-button,.follow-btn');
+    const suffix=users && nested?' .avatar-container':'';
+    const region=suffix?a.querySelector('.avatar-container'):a;
+    if (!region || (nested && !suffix) || region.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
+    const rect = region.getBoundingClientRect();
+    if (rect.width < 5 || rect.height < 5 || rect.left < 0 || rect.right > innerWidth
+      || rect.top < top || rect.bottom > innerHeight) continue;
+    const hit = document.elementFromPoint(rect.left + rect.width/2, rect.top + rect.height/2);
+    if (!hit || !region.contains(hit) || !a.contains(hit) || hit.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
+    const url = new URL(a.href);
+    const id = url.pathname.match(/^\/user\/profile\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
+    if (url.origin !== location.origin || !id || seen.has(id)) continue;
+    seen.add(id);
+    const visible = clean(card.innerText);
+    if (id === self || !visible.includes(clean(keyword)) || /谢绝私信|请勿私信|勿扰/.test(visible)) {
+      skipped.push(id);
+      continue;
+    }
+    // A card can be virtualized between observing it and moving the pointer.
+    // nth disambiguates two notes by the same author. Recheck the href at mouse-down.
+    const href = a.getAttribute('href');
+    const value = scope + ' ' + selector + '[href=' + JSON.stringify(href) + ']'+suffix;
+    const nth = [...document.querySelectorAll(value)].indexOf(region);
+    candidates.push({ id, value, nth });
+  }
+  const end = /没有更多|已经到底|到底了|暂无相关|没有找到相关|(?:^|\n)\s*-?\s*THE END\s*-?\s*(?:$|\n)/i.test(document.body.innerText.slice(-250));
+  const bottom = scrollY + innerHeight >= document.scrollingElement.scrollHeight - 2;
+  if (!cards.length && !end) return {ok:false,stage:'list_cards'};
+  return { ok:cards.length > 0 || end, candidates, skipped, end:end && bottom, y:scrollY };
+}
+
+export function readMutualHome(input) {
+  const {target,action,point}=typeof input==='string'?{target:input}:input;
+  if (location.origin !== 'https://www.xiaohongshu.com'
+    || location.pathname.replace(/\/$/,'') !== '/user/profile/' + target) return {ok:false};
+  const value = '.user-page-header button, .user-page-header [role="button"], .user-info button, .user-info [role="button"], '
+    + '.user-info .follow-button, .user-info .follow-btn, .user-info .message-btn, .user-info .chat-btn, '
+    + '.user-page .interaction button, .user-page .interaction .follow-button, .user-page .interaction .follow-btn, '
+    + '.user-page .user .interaction-container button, .user-page .user .interaction-container .follow-button, '
+    + '.user-page .user .follow-btn, .user-page .user .follow-button, .user-page .user .chat-btn, '
+    + '.user-page .user .interaction-container [role="button"], .user-page .user .message-btn, '
+    + '.user-page .user .follow-container button, .user-page .user .follow-container .follow-button, '
+    + '.user-page .user-actions button, .user-page .user-actions [role="button"]';
+  const controls = [...document.querySelectorAll(value)];
+  const buttons = controls.filter(el => {
+    if ([...controls].some(other => other !== el && el.contains?.(other))) return false;
+    const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+      && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity!=='0';
+  });
+  const name=el=>(el.innerText||el.getAttribute?.('aria-label')||'').replace(/\s+/g,'');
+  const states = buttons.filter(el => /^(?:[+＋]?关注|已关注|互相关注|回关)$/.test(name(el)));
+  const relation = states.length !== 1 ? 'unknown' :
+    /^(?:[+＋]?关注|回关)$/.test(name(states[0])) ? 'unfollowed' : 'followed';
+  const chats=buttons.filter(el=>/^(私信|发私信|发消息)$/.test(name(el)));
+  const result={ok:true,relation,entrance:chats.length===1};
+  if (!action) return result;
+  const bio=document.querySelector('.user-page-header .desc,.user-info .user-desc,.user-page .user .user-desc')?.innerText;
+  if (/谢绝私信|请勿私信|勿扰/.test(bio||'')) return result;
+  const el=action==='follow' && relation==='unfollowed'?states[0]:
+    action==='chat' && relation==='followed' && chats.length===1?chats[0]:null;
+  if (!el || el.disabled || el.getAttribute?.('aria-disabled')==='true'
+      || (point && !el.contains(document.elementFromPoint(point.x,point.y)))) return result;
+  return {...result,loc:{kind:'css',value,nth:controls.indexOf(el),preventScroll:true}};
+}
+
+// Only inspect the active chat with a verifiable peer. Return no message text or identifiers.
+export function readMutualChat({target,action,point,track}) {
+  const unknown={skip:'unverified'};
+  if (location.origin!=='https://www.xiaohongshu.com') return unknown;
+  const visible=el=>{
+    const r=el.getBoundingClientRect(), style=getComputedStyle(el);
+    return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth
+      && style.display!=='none' && style.visibility!=='hidden' && style.opacity!=='0';
+  };
+  const scope='.chat-container,.private-chat,.chat-dialog,[role="dialog"][data-peer-id],.chat-panel';
+  const roots=[...document.querySelectorAll(scope)].filter(visible);
+  if (roots.length!==1) return unknown;
+  const root=roots[0];
+  const peer=root.getAttribute('data-peer-id');
+  const link=root.querySelector('.chat-header a[href*="/user/profile/"],.chat-title a[href*="/user/profile/"]');
+  if ((!peer&&!link) || (peer && peer!==target) || (link &&
+    (link.origin!==location.origin || link.pathname.replace(/\/$/,'')!=='/user/profile/'+target))) return unknown;
+  const list=root.querySelector('.message-list,.chat-history,[role="log"]');
+  if (!list || !visible(list) || root.querySelector('[aria-busy="true"],.loading,.load-error,.chat-disabled')) return unknown;
+  const messages=[...list.querySelectorAll('[data-message-id],.message-item,.chat-message,.msg-item')];
+  if (action==='receipt') {
+    if (messages.length!==1) return unknown;
+    const msg=messages[0], body=msg.querySelector('.message-text,.message-content,.msg-content');
+    const status=msg.getAttribute('data-status')||msg.querySelector('.message-status,.send-status')?.innerText?.trim();
+    const outgoing=msg.getAttribute('data-direction')==='outgoing'||msg.matches('.is-self,.outgoing,.from-me');
+    if (!msg.getAttribute('data-message-id') || !outgoing || !visible(msg) || body?.innerText!==track
+        || !/^(?:sent|success|delivered|已发送|发送成功|已送达)$/.test(status||'')
+        || msg.querySelector('.failed,.sending,.error')) return unknown;
+    return {confirmed:true,matched:true,outgoing:true};
+  }
+  if (messages.length) return {skip:'history'};
+  const empty=list.querySelector('.empty-state,.no-message,[data-empty="true"]');
+  if (list.getAttribute('data-loaded')==='false' || (!empty && (list.getAttribute('data-loaded')!=='true'
+      || list.children.length!==0 || list.innerText.trim())) || (empty && (!visible(empty)
+      || list.innerText.trim()!==empty.innerText.trim() || list.querySelector('img,video,audio')))) return unknown;
+  const editorSelector='textarea,[contenteditable="true"]';
+  const fields=[...root.querySelectorAll(editorSelector)].filter(visible);
+  if (fields.length!==1 || fields[0].disabled || fields[0].readOnly) return unknown;
+  const field=fields[0], typed=field.value??field.innerText;
+  if (action==='send') {
+    if (!track || typed!==track || document.activeElement!==field) return unknown;
+  } else if (typed!=='' && typed!=='\n') return {skip:'draft'};
+  const value=action==='send'?'button,[role="button"],.send-btn':editorSelector;
+  const buttons=action==='send'?[...root.querySelectorAll(value)].filter(el=>visible(el)&&el.innerText.trim()==='发送'):fields;
+  const el=buttons[0];
+  if (buttons.length!==1 || el.disabled || el.getAttribute('aria-disabled')==='true'
+    || (point && !el.contains(document.elementFromPoint(point.x,point.y)))) return unknown;
+  const nth=[...document.querySelectorAll(value)].indexOf(el);
+  if (nth<0) return unknown;
+  return {loc:{kind:'css',value,nth,preventScroll:true},focused:document.activeElement===field};
+}
+
+// Mutual actions stay outside ACTIONS, the comment op table.
+export async function previewMutual(page, cfg, ctx) {
+  const timing = [];
+  const stats = { visited:0, eligible:0, followed:0, unknown:0, entrances:0, skipped:0 };
+  let stage = 'login', last = performance.now();
+  const measured = async (action, fn) => {
+    const start = performance.now();
+    try { return await fn(); }
+    finally {
+      const end = performance.now();
+      timing.push({action, gap:Math.round(start-last), duration:Math.round(end-start),endedAt:Date.now()});
+      last = end;
+    }
+  };
+  let pageEvidence;
+  const capturePage=async()=>{
+    const view=await page.evaluate(readMutualPage,cfg.keyword).catch(()=>null);
+    if (!view?.route) return;
+    const control=await page.evaluate(readMutualSearch).catch(()=>null);
+    pageEvidence={...view,search:control?.kind??control?.stage};
+  };
+  const stop = code => ({ok:false, code, stage, timing,...stats,...(pageEvidence?{page:pageEvidence}:{})});
+  const done = reason => ({ok:true, reason, ...stats, timing});
+  const risk = value => ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
+    network:'NETWORK_ERROR'})[value] || 'SITE_CHANGED';
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' });
+  const current = async () => {
+    if (day.format() !== cfg.date) throw Error('day');
+    if (await ctx.stopped()) throw Error('stopped');
+  };
+  const verify = async p => {
+    await current();
+    const view = await probe(p);
+    if (view.risk) return risk(view.risk);
+    if (new URL(view.href).origin !== ORIGIN) return 'SITE_CHANGED';
+    if (cfg.identity) {
+      const same = await p.evaluate(id => {
+        const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
+        const me = links.find(a => a.closest('.side-bar,.sidebar,nav,.user.side-bar-component'))
+          || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item,.comment-item,#noteContainer'));
+        return me?.pathname?.replace(/\/$/,'') === '/user/profile/' + id;
+      },cfg.identity);
+      if (!same) return 'SESSION_UNAVAILABLE';
+    }
+  };
+  try {
+    await current();
+    if (!ctx.human?.profiles?.browse) return stop('EXECUTOR_ERROR');
+    if (cfg.op === 'check') {
+      const result = await measured('check', () => check(page,{},ctx));
+      if (!result.ok) return stop(result.code === 'loginRequired' ? 'LOGIN_EXPIRED' : risk(result.risk));
+      if (!result.self_user_id || !result.selfName) return stop('SESSION_UNAVAILABLE');
+      return {ok:true,spaceId:ctx.task.spaceId,identity:result.self_user_id,timing};
+    }
+    const directed=cfg.directed===true;
+    const live=cfg.mutualWrite===true && ['follow','message','follow_home'].includes(cfg.op);
+    if (!cfg.identity || (cfg.op!=='observe' && !cfg.keyword) || (!directed && !live && (cfg.op!=='preview' ||
+        !Number.isInteger(cfg.limit) || cfg.limit<1 || cfg.limit>3))) return stop('EXECUTOR_ERROR');
+    const guardedClick=async (p,read,input,loc) => {
+      const beforePress=async point=>{
+        const code=await verify(p);
+        if (code) throw Object.assign(Error('interrupted'),{code});
+        const checked=await p.evaluate(read,{...input,point});
+        return !!checked.loc && checked.loc.value===loc.value && checked.loc.nth===loc.nth;
+      };
+      return humanClickLocator(p,loc,{...ctx.human.profiles.browse,beforePress});
+    };
+    const ownedHome=async label=>{
+      if (!label || label==='p1') return;
+      const home=(await ctx.task.pages()).find(p=>p.label===label);
+      if (home && home.spaceId===ctx.task.spaceId && home.openedBy!=='unknown') return home;
+    };
+    const followConfirmed=async(home,choice,state)=>{
+      stage='follow';
+      const pressed=await measured('follow',()=>guardedClick(home,readMutualHome,choice,state.loc));
+      if (!pressed.ok) return stop('SITE_CHANGED');
+      stage='follow_receipt';
+      await sleep(rint(...ctx.human.dwellMs.card));
+      const blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const after=await home.evaluate(readMutualHome,choice.target);
+      if (!after.ok || after.relation!=='followed') return stop('SITE_CHANGED');
+      return {ok:true,target:choice.target,before:state.relation,after:after.relation,timing};
+    };
+    if (directed && ['follow_home','leave_home'].includes(cfg.op)) {
+      stage='profile';
+      if (!cfg.target || cfg.target===cfg.identity || (cfg.op==='follow_home'&&!live)) return stop('EXECUTOR_ERROR');
+      const home=await ownedHome(cfg.label);
+      if (!home) return stop('SPACE_UNAVAILABLE');
+      await pause(ctx);
+      const blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const choice={target:cfg.target,action:'follow'};
+      const state=await home.evaluate(readMutualHome,choice);
+      if (!state.ok) return stop('SITE_CHANGED');
+      if (cfg.op==='leave_home') {
+        stage='return';
+        await measured('back',()=>home.close());
+        return {ok:true,target:cfg.target,timing};
+      }
+      if (state.relation!=='unfollowed' || !state.loc) return stop('SITE_CHANGED');
+      return await followConfirmed(home,choice,state);
+    }
+    if (live && cfg.op==='message') {
+      const {target,label,track}=cfg;
+      stage='chat';
+      if (!target || target===cfg.identity || !label || label==='p1' || !track || /[\r\n]/.test(track))
+        return stop('EXECUTOR_ERROR');
+      const home=await ownedHome(label);
+      if (!home) return stop('SPACE_UNAVAILABLE');
+      const skip=async reason=>{
+        stage='return';
+        await current();
+        await measured('back',()=>home.close());
+        return {ok:true,target,sent:false,skip:reason,timing};
+      };
+      await pause(ctx);
+      let blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const choice={target,action:'chat'};
+      const state=await home.evaluate(readMutualHome,choice);
+      if (!state.ok || state.relation!=='followed') return stop('SITE_CHANGED');
+      if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
+      const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,state.loc));
+      if (!open.ok) return stop('SITE_CHANGED');
+      await pause(ctx);
+      blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const chat=action=>({target,track,action});
+      const read=action=>home.evaluate(readMutualChat,chat(action));
+      stage='editor';
+      const editor=await read('editor');
+      if (!editor.loc) return await skip(editor.skip||'unverified');
+      const focus=await measured('editor',()=>guardedClick(home,readMutualChat,chat('editor'),editor.loc));
+      if (!focus.ok) return stop('SITE_CHANGED');
+      await sleep(rint(300,600));
+      blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const blank=await read('editor');
+      if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
+      stage='compose';
+      await measured('compose',()=>home.keyboard.type(track,{delay:rint(50,110)}));
+      await sleep(rint(...ctx.human.dwellMs.beforeSend));
+      blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const ready=await read('send');
+      if (!ready.loc) return stop('SITE_CHANGED');
+      stage='send';
+      const submit=await measured('send',()=>guardedClick(home,readMutualChat,chat('send'),ready.loc));
+      if (!submit.ok) return stop('SITE_CHANGED');
+      stage='send_receipt';
+      await sleep(rint(...ctx.human.dwellMs.afterSend));
+      blocked=await verify(home);
+      if (blocked) return stop(blocked);
+      const receipt=await read('receipt');
+      if (!receipt.confirmed) return stop('SITE_CHANGED');
+      return {ok:true,target,sent:true,...receipt,timing};
+    }
+    if (!['note','user'].includes(cfg.tab) || (live && !Array.isArray(cfg.seen))) return stop('EXECUTOR_ERROR');
+    const click = async (value, nth) => {
+      await current();
+      const loc = {kind:'css',value,nth,preventScroll:true};
+      const beforePress = async point => {
+        await current();
+        if (value.includes('header .input-box input') || value.includes('min-width-search-icon')) {
+          const current=await page.evaluate(readMutualSearch,{point});
+          return current?.value===value && current.nth===nth;
+        }
+        return page.evaluate(({point,loc}) => {
+          if (location.origin !== 'https://www.xiaohongshu.com') return false;
+          const nodes = document.querySelectorAll(loc.value);
+          const el = loc.nth == null ? nodes.length === 1 && nodes[0] : nodes[loc.nth];
+          const hit = document.elementFromPoint(point.x,point.y);
+          if (!el || !hit || !el.contains(hit)) return false;
+          if (el.tagName==='INPUT') return ['search','text'].includes(el.type) && !el.disabled && !el.readOnly &&
+            el.matches('input#search-input, input.search-input, input[placeholder*="搜索"], input[aria-label*="搜索"], header input[type="search"], input[role="searchbox"]');
+          if (el.id === 'user') return el.innerText.trim() === '用户' && !!el.closest('#channel-container');
+          if (loc.value.includes('.search-trigger')) return !el.disabled && !el.closest('form,[role="dialog"]');
+          const link=el.tagName==='A'?el:el.matches('.avatar-container')?el.closest('.user-list-item a[href*="/user/profile/"]'):null;
+          return !!link && link.target === '_blank' && link.origin === location.origin
+            && /^\/user\/profile\/[a-zA-Z0-9_-]+\/?$/.test(link.pathname)
+            && !hit.closest('button,[role="button"],.follow-button,.follow-btn');
+        }, {point,loc});
+      };
+      return humanClickLocator(page,loc,{ ...ctx.human.profiles.browse,beforePress });
+    };
+    if (directed && cfg.op==='observe') {
+      stage='identity';
+      const blocked=await verify(page);
+      if (blocked) return stop(blocked);
+      const view=await measured('observe',async()=>{
+        await capturePage();
+        const search=await page.evaluate(readMutualSearch);
+        const layout=await page.evaluate(()=>({
+          page:location.pathname==='/explore'?'explore':location.pathname==='/search_result'?'results':'other',
+          ready:document.readyState==='complete',
+          width:innerWidth,height:innerHeight,
+          cards:document.querySelectorAll('section.note-item').length,
+          users:document.querySelectorAll('.user-list-item').length,
+        }));
+        return {...layout,search:search?.kind||search?.stage};
+      });
+      return {ok:true,view,timing,page:pageEvidence};
+    }
+    const openCandidate=async next=>{
+      stage='link';
+      if (next.nth<0) return {issue:stop('SITE_CHANGED')};
+      const popup=page.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
+      const pressed=await measured('profile',()=>click(next.value,next.nth));
+      if (!pressed.ok) return {issue:stop('SITE_CHANGED')};
+      const home=await popup;
+      if (!home || home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown') return {issue:stop('SPACE_UNAVAILABLE')};
+      stage='profile';
+      await home.waitForURL(/\/user\/profile\//,{timeout:12_000}).catch(()=>{});
+      await pause(ctx);
+      const blocked=await verify(home);
+      if (blocked) return {issue:stop(blocked)};
+      return {home};
+    };
+    stage = 'identity';
+    await pause(ctx);
+    if (live && cfg.resume && cfg.previous) {
+      const old=(await ctx.task.pages()).find(p=>p.label===cfg.previous);
+      if (!old || old.label==='p1' || old.spaceId!==ctx.task.spaceId || old.openedBy==='unknown')
+        return stop('SPACE_UNAVAILABLE');
+      await current();
+      await measured('back',()=>old.close());
+      await pause(ctx);
+    }
+    let problem = await verify(page);
+    if (problem) return stop(problem);
+    stage = 'search';
+    const found = (live && cfg.resume) || (directed && cfg.op!=='search_batch') ? {ok:true} : await search(page,{keyword:cfg.keyword, tab:cfg.tab === 'user' ? 'user' : undefined},
+      {...ctx,mutual:true,previewClick:click,measured});
+    if (!found.ok) {
+      if (directed) await capturePage();
+      if (found.code === 'tabMissing') stage = 'tab';
+      else if (found.stage) stage = found.stage;
+      else if (found.code === 'valueNotStuck') stage = 'input';
+      else if (found.code === 'noResult') stage = 'results';
+      else if (!found.risk) stage = 'focus';
+      return stop(risk(found.risk));
+    }
+    const seen = new Set(live?cfg.seen:[]), skipped = new Set(), observed=[];
+    const args = { keyword:cfg.keyword, tab:cfg.tab, self:cfg.identity };
+    const readList=async()=>{
+      const current=await page.evaluate(readMutualSearch,{keyword:cfg.keyword});
+      return page.evaluate(readMutualList,{...args,confirmedEditor:current?.matches===true});
+    };
+    if (directed) {
+      stage='list_site';
+      await capturePage();
+      const frame=await readList();
+      if (!frame.ok) { stage=frame.stage||'list';return stop('SITE_CHANGED'); }
+      if (cfg.op==='search_batch') return {ok:true,timing,page:pageEvidence};
+      if (cfg.op==='scan') return {ok:true,candidates:frame.candidates.filter(c=>c.nth>=0).slice(0,20).map(c=>c.id),end:frame.end,timing,page:pageEvidence};
+      if (cfg.op==='scroll_results') {
+        stage='scroll';
+        await measured('scroll',()=>scroll(page,{steps:1},ctx));
+        await capturePage();
+        const after=await readList();
+        if (!after.ok) { stage=after.stage||'list'; return stop('SITE_CHANGED'); }
+        return {ok:true,moved:after.y!==frame.y,timing,page:pageEvidence};
+      }
+      if (cfg.op!=='open_home') return stop('EXECUTOR_ERROR');
+      const next=frame.candidates.find(c=>c.id===cfg.target);
+      if (!next) return stop('SITE_CHANGED');
+      const opened=await openCandidate(next);
+      if (opened.issue) return opened.issue;
+      const home=opened.home;
+      if (!home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
+      const state=await home.evaluate(readMutualHome,{target:next.id,action:'follow'});
+      if (!state.ok) return stop('SITE_CHANGED');
+      return {ok:true,target:next.id,label:home.label,relation:state.relation,entrance:state.entrance,timing};
+    }
+    let previousY;
+    while (live || stats.visited < cfg.limit) {
+      stage = 'list_site';
+      let frame;
+      const until=Date.now()+6000;
+      do {
+        problem = await verify(page);
+        if (problem) return stop(problem);
+        frame = await readList();
+        if (frame.ok || frame.stage==='list_route' || Date.now()>=until) break;
+        await sleep(350);
+      } while (true);
+      if (!frame.ok) { stage=frame.stage||'list'; return stop('SITE_CHANGED'); }
+      for (const id of frame.skipped) skipped.add(id);
+      stats.skipped = skipped.size;
+      const next = frame.candidates.find(row => !seen.has(row.id));
+      if (!next) {
+        if (frame.end) return done('end');
+        if (previousY === frame.y) { stage='list_scroll'; return stop('SITE_CHANGED'); }
+        previousY = frame.y;
+        stage = 'scroll';
+        await current();
+        await measured('scroll', () => scroll(page,{steps:1},ctx));
+        await pause(ctx);
+        continue;
+      }
+      seen.add(next.id);
+      if (live) observed.push(next.id);
+      const opened=await openCandidate(next);
+      if (opened.issue) return opened.issue;
+      const home=opened.home;
+      const choice={target:next.id,action:'follow'};
+      const state = await home.evaluate(readMutualHome,live?choice:next.id);
+      if (!state.ok) return stop('SITE_CHANGED');
+      stats.visited++;
+      if (state.relation === 'unfollowed' && (!live || state.loc)) stats.eligible++;
+      else if (state.relation === 'followed') stats.followed++;
+      else stats.unknown++;
+      if (state.entrance) stats.entrances++;
+      if (live && state.relation==='unfollowed' && state.loc) {
+        stage='follow';
+        if (!home.label || home.label==='p1' || next.id===cfg.identity) return stop('SPACE_UNAVAILABLE');
+        const result=await followConfirmed(home,choice,state);
+        if (!result.ok) return result;
+        return {...done('followed'),...result,label:home.label,observed};
+      }
+      stage = 'return';
+      await measured('back', () => home.close());
+      if (!live && stats.visited >= cfg.limit) break;
+      await pause(ctx);
+    }
+    return done('limit');
+  } catch (error) {
+    if (error?.message === 'day' && cfg.op === 'preview') return done('day');
+    if (error?.message==='interrupted') return stop(error.code);
+    return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');
+  }
+}

@@ -1,0 +1,28 @@
+[Unit]
+Description=Beacon automation control plane
+After=network.target
+
+[Service]
+User=beacon-next
+Group=beacon-next
+WorkingDirectory=/opt/beacon-next/current
+EnvironmentFile=/etc/beacon-next.env
+Environment=NODE_ENV=production
+Environment=BEACON_DATA=/var/lib/beacon-next
+Environment=BEACON_ORIGIN=https://test.fpigeon.fun
+Environment=PORT=9601
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/local/bin/node dist/server.cjs
+StateDirectory=beacon-next
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

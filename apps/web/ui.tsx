@@ -1,0 +1,282 @@
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  CalendarDays,
+  Check,
+  CircleAlert,
+  CircleDashed,
+  CirclePause,
+  Clock3,
+  ExternalLink,
+  Pause,
+  Play,
+  Square,
+  X,
+} from 'lucide-react'
+import { templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
+
+export type Page =
+  | 'today'
+  | 'schedule'
+  | 'orders'
+  | 'projects'
+  | 'tasks'
+  | 'data'
+  | 'devices'
+  | 'components'
+  | 'knowledge'
+  | 'settings'
+  | 'downloads'
+export type Route = { page: Page; id?: string; tab?: string }
+export type Command = { op: string; [key: string]: unknown }
+export type Editor = {
+  type: 'order' | 'plan' | 'task' | 'project'
+  id?: string
+  taskId?: string
+  projectId?: string
+  kind?: Kind
+  date?: string
+  time?: string
+  deviceId?: string
+}
+export type AppContext = {
+  s: State
+  demo: boolean
+  busy: boolean
+  projectId: string
+  route: Route
+  scope: (id: string) => void
+  edit: (e: Editor | null) => void
+  notify: (message: string) => void
+  command: (c: Command, msg?: string) => Promise<State | null>
+  login: () => void
+  logout: () => void
+  refresh: () => void
+  reset: () => void
+}
+export const Context = createContext<AppContext | null>(null)
+export const useApp = () => useContext(Context)!
+export function go(page: Page, id = '', tab = '') {
+  location.hash = [page, id, tab].map(encodeURIComponent).join('/').replace(/\/+$/, '')
+}
+const dayMs = 86400000
+export const day = (n: number) => new Date(n + 8 * 3600000).toISOString().slice(0, 10)
+export const time = (n: number) => new Date(n + 8 * 3600000).toISOString().slice(11, 16)
+export const stamp = (date: string, clock = '00:00') => Date.parse(date + 'T' + clock + ':00+08:00')
+export const offsetDay = (date: string, days: number) => day(stamp(date) + days * dayMs)
+export const dateLabel = (date: string) => Number(date.slice(5, 7)) + ' 月 ' + Number(date.slice(-2)) + ' 日'
+export const weekday = (date: string) => '周' + '日一二三四五六'[new Date(date).getUTCDay()]
+export const dateTime = (n: number) => (n ? day(n).slice(5) + ' ' + time(n) : '尚未回报')
+export const unit = (k: Kind) =>
+  ({ xhs_leads: '篇', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人' })[k]
+export const modeNames: Record<Mode, string> = {
+  script: '固定脚本',
+  hybrid: '脚本与 Hermes 协作',
+  hermes: 'Hermes 自主执行',
+}
+export const kinds = Object.keys(templates) as Kind[]
+export const platforms = [...new Set(Object.values(templates).map((t) => t.platform))]
+export const splitList = (v: string) =>
+  v
+    .split(/[,，、\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+export const isLeads = (k: Kind) => k === 'dy_leads' || k === 'xhs_leads'
+export const active = (o: Order) => ['running', 'waiting', 'paused'].includes(o.status)
+export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped'].includes(o.status)
+export const quantity = (o: Order) =>
+  !o.write || isLeads(o.task.kind) ? o.stats.read : o.task.kind === 'post' ? o.stats.posted : o.stats.sent
+export const progress = (o: Order) => quantity(o) ?? 0
+export const statuses: Record<Status, [string, typeof Check]> = {
+  scheduled: ['已安排', CalendarDays],
+  queued: ['排队中', Clock3],
+  running: ['执行中', Play],
+  paused: ['已暂停', CirclePause],
+  waiting: ['待人工', Pause],
+  done: ['已完成', Check],
+  failed: ['失败', CircleAlert],
+  stopped: ['已停止', Square],
+  skipped: ['已跳过', CircleDashed],
+}
+export function StatusTag({ order: o }: { order: Order }) {
+  const [name, Icon] = statuses[o.status]
+  const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达' : name
+  return (
+    <span className={'status ' + (o.control ? 'waiting' : o.status)}>
+      <span>
+        <Icon size={13} fill={Icon === Play || Icon === Pause ? 'currentColor' : 'none'} />
+      </span>
+      {text}
+    </span>
+  )
+}
+export function Heading({ title, sub, children }: { title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+  return (
+    <header className="heading">
+      <div>
+        <h1>{title}</h1>
+        {sub && <div className="subtitle">{sub}</div>}
+      </div>
+      <div className="tools">{children}</div>
+    </header>
+  )
+}
+export function Tabs<T extends string>({
+  items,
+  value,
+  change,
+}: {
+  items: Record<T, string>
+  value: T
+  change: (id: T) => void
+}) {
+  return (
+    <nav className="tabs">
+      {(Object.keys(items) as T[]).map((k) => (
+        <button key={k} aria-pressed={k === value} onClick={() => change(k)}>
+          {items[k]}
+        </button>
+      ))}
+    </nav>
+  )
+}
+export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <label className="field">
+      {label}
+      {children}
+      {hint && <small>{hint}</small>}
+    </label>
+  )
+}
+export function Empty({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      {children}
+      {action}
+    </div>
+  )
+}
+export function External({ href, children }: { href: string; children: ReactNode }) {
+  if (!/^https?:\/\//i.test(href)) return <span className="muted">暂无链接</span>
+  return (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+      <ExternalLink size={14} />
+    </a>
+  )
+}
+export function ProjectSelect({
+  value,
+  set,
+  all = '',
+  required = false,
+}: {
+  value: string
+  set: (id: string) => void
+  all?: string
+  required?: boolean
+}) {
+  const { s } = useApp()
+  return (
+    <select aria-label="项目" required={required} value={value} onChange={(e) => set(e.target.value)}>
+      <option value="">{all || (required ? '选择项目' : '全部项目')}</option>
+      {s.projects.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </select>
+  )
+}
+export function Sheet({
+  title,
+  children,
+  close,
+  compact = false,
+}: {
+  title: string
+  children: ReactNode
+  close: () => void
+  compact?: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      className={compact ? 'modal' : 'drawer'}
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+    >
+      <div className="sheet-title">
+        <h2>{title}</h2>
+        <button className="icon" type="button" aria-label="关闭" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+export function Submit({ children, cancel }: { children: ReactNode; cancel: () => void }) {
+  const { busy } = useApp()
+  return (
+    <footer className="actions">
+      <button type="button" className="btn" onClick={cancel}>
+        取消
+      </button>
+      <button type="submit" className="primary" disabled={busy}>
+        {busy ? '正在保存…' : children}
+      </button>
+    </footer>
+  )
+}
+export function Confirm({
+  title,
+  children,
+  action,
+  danger = false,
+  label = title,
+}: {
+  title: string
+  children: ReactNode
+  action: () => Promise<unknown>
+  danger?: boolean
+  label?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const { busy } = useApp()
+  return (
+    <>
+      <button className={danger ? 'btn red' : 'btn'} disabled={busy} onClick={() => setOpen(true)}>
+        {label}
+      </button>
+      {open && (
+        <Sheet compact title={title} close={() => setOpen(false)}>
+          <div className="pad">{children}</div>
+          <footer className="actions">
+            <button className="btn" onClick={() => setOpen(false)}>
+              取消
+            </button>
+            <button
+              disabled={busy}
+              className={danger ? 'primary danger' : 'primary'}
+              onClick={async () => {
+                if (await action()) setOpen(false)
+              }}
+            >
+              确认{title}
+            </button>
+          </footer>
+        </Sheet>
+      )}
+    </>
+  )
+}

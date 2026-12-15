@@ -1,0 +1,52 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { emptyState, type State } from '../../packages/core/model.ts'
+import { tick } from '../../packages/core/domain.ts'
+export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+export const secret = () => randomBytes(32).toString('hex')
+export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
+
+export type Store = {
+  state: State
+  credentials: Record<string, string>
+  management?: string
+  sink?: string
+  pairs: Record<string, { id: string; expires: number; approved: boolean }>
+  seen: Record<string, number>
+  versions: Record<string, State['tasks']>
+}
+/** 单进程中台。同步事务内不允许跨网络等待，防止并发设备覆盖对方的状态。 */
+export function openStore(folder: string) {
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(folder, 'beacon.sqlite'))
+  db.exec(
+    'PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, data TEXT NOT NULL)',
+  )
+  const save = db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)')
+  const row = db.prepare('SELECT data FROM workspace WHERE id=1').get()
+  let live: Store = row
+    ? JSON.parse(row.data as string)
+    : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
+  function tx<T>(fn: (s: Store) => T): T {
+    const next = structuredClone(live)
+    const now = Date.now()
+    tick(next.state, now)
+    for (const [k, v] of Object.entries(next.pairs)) if (v.expires <= now) delete next.pairs[k]
+    for (const [k, v] of Object.entries(next.seen)) if (v < now - 86400000) delete next.seen[k]
+    const result = fn(next)
+    if (result instanceof Promise) throw Error('异步操作不允许占用数据库事务')
+    save.run(JSON.stringify(next))
+    live = next
+    return result
+  }
+  return {
+    tx,
+    get data() {
+      return live
+    },
+    close: () => db.close(),
+  }
+}
+export type Workspace = ReturnType<typeof openStore>

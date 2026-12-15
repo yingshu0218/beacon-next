@@ -1,0 +1,489 @@
+import { useState } from 'react'
+import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
+import { templates, online, type Order, type Lead } from '../../packages/core/model'
+import {
+  Confirm,
+  dateTime,
+  day,
+  Empty,
+  External,
+  go,
+  Heading,
+  isLeads,
+  modeNames,
+  platforms,
+  quantity,
+  statuses,
+  StatusTag,
+  time,
+  useApp,
+} from './ui'
+import { Metrics, Steps } from './calendar'
+
+export function Orders() {
+  const { s, projectId, route, edit } = useApp()
+  const [state, setState] = useState(route.tab || '')
+  const [device, setDevice] = useState('')
+  const [date, setDate] = useState('')
+  const [q, search] = useState('')
+  const list = s.orders.filter(
+    (o) =>
+      (!projectId || o.project.id === projectId) &&
+      (!date || day(o.start) === date) &&
+      (!device || o.deviceId === device) &&
+      (!state || state === o.status) &&
+      (o.task.name + o.project.name + o.id).includes(q.trim()),
+  )
+  const order = s.orders.find((o) => o.id === route.id)
+  if (order) return <OrderDetail key={order.id} o={order} />
+  return (
+    <>
+      <Heading title="执行中心" sub={'共 ' + list.length + ' 张执行单'}>
+        <button className="primary" onClick={() => edit({ type: 'order' })}>
+          <Plus />
+          新建执行单
+        </button>
+      </Heading>
+      <div className="stack">
+        <div className="tools">
+          <input
+            type="search"
+            aria-label="搜索执行单"
+            value={q}
+            onChange={(e) => search(e.target.value)}
+            placeholder="搜索任务、项目或单号"
+          />
+          <select aria-label="设备" value={device} onChange={(e) => setDevice(e.target.value)}>
+            <option value="">全部设备</option>
+            {s.devices.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+          <select aria-label="执行状态" value={state} onChange={(e) => setState(e.target.value)}>
+            <option value="">全部状态</option>
+            {Object.entries(statuses).map(([id, [name]]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <input type="date" aria-label="执行日期" value={date} onChange={(e) => setDate(e.target.value)} />
+          <button
+            className="link"
+            onClick={() => {
+              setDate('')
+              setState('')
+              setDevice('')
+              search('')
+            }}
+          >
+            清除筛选
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>任务 / 项目</th>
+                <th>设备</th>
+                <th>计划时间</th>
+                <th>当前步骤</th>
+                <th>业务进度</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((o) => (
+                <tr key={o.id}>
+                  <td>
+                    <a href={'#orders/' + o.id}>{o.task.name}</a>
+                    <small>{o.project.name}</small>
+                  </td>
+                  <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
+                  <td>{dateTime(o.start)}</td>
+                  <td>
+                    {o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {o.message && <small>{o.message}</small>}
+                  </td>
+                  <td>
+                    {quantity(o) ?? '—'} / {o.task.limit}
+                  </td>
+                  <td>
+                    <StatusTag order={o} />
+                  </td>
+                  <td>
+                    <a href={'#orders/' + o.id}>
+                      详情
+                      <ChevronRight />
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!list.length && <Empty>没有符合条件的执行单</Empty>}
+        </div>
+      </div>
+    </>
+  )
+}
+function OrderDetail({ o }: { o: Order }) {
+  const { s, command, busy, edit } = useApp()
+  const [selected, pick] = useState('')
+  const attempt = o.attempts.find((a) => a.id === selected) || o.attempts.at(-1)
+  const d = s.devices.find((x) => x.id === o.deviceId)
+  const uncertain = o.write && o.stats.uncertain === 1
+  const canStop = ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
+  const retry = ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
+  const change = (action: string) => command({ op: 'control', id: o.id, action }, '已提交操作，请核对最新状态')
+  const counts: Record<string, string> = {
+    comments: '读取评论',
+    duplicates: '重复',
+    discarded: '无意向',
+    leads: '有效线索',
+    sent: '已发送',
+    posted: '已上架',
+    read: '已读',
+    followed: '已关注',
+    selected: '已筛选',
+    quota: '剩余额度',
+    uncertain: '提交待核对',
+  }
+  return (
+    <div className="stack">
+      <div>
+        <a href="#orders">
+          <ArrowLeft />
+          执行中心
+        </a>
+      </div>
+      <Heading
+        title={o.task.name}
+        sub={
+          <>
+            {o.project.name} · <code>{o.id}</code>
+          </>
+        }
+      >
+        {canStop && !o.control && (
+          <>
+            {o.status === 'paused' ? (
+              <button className="btn" disabled={busy || uncertain} onClick={() => change('resume')}>
+                恢复执行
+              </button>
+            ) : (
+              <button className="btn" disabled={busy} onClick={() => change('pause')}>
+                暂停
+              </button>
+            )}
+            <Confirm danger title="停止本单" action={() => change('stop')}>
+              只停止当前执行单。已完成的操作不能撤销，周期计划将保留。设备离线时可能无法立即停止。
+            </Confirm>
+          </>
+        )}
+        {retry && !uncertain && (
+          <Confirm title="重试" action={() => change('retry')}>
+            将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
+          </Confirm>
+        )}
+        <button className="btn" onClick={() => edit({ type: 'order', taskId: o.task.id })}>
+          新建执行单
+        </button>
+      </Heading>
+      <div className="detail-grid">
+        <div className="stack">
+          <div className="box pad">
+            <div className="bar">
+              <StatusTag order={o} />
+              <span>
+                {dateTime(o.start)} – {time(o.deadline)} · 北京时间
+              </span>
+            </div>
+            <Metrics o={o} />
+            <Steps o={o} />
+          </div>
+          <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
+            {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' : o.message || '等待回报'}
+            {d && !online(d, s.now) && (
+              <p>
+                设备离线，最后于 {dateTime(d.lastSeen)} 回报。{o.control ? '设备可能仍在执行，请在本机确认。' : ''}
+              </p>
+            )}
+          </div>
+          <section className="box pad stack">
+            <div className="bar">
+              <h2>执行记录</h2>
+              {attempt && (
+                <select value={attempt.id} onChange={(e) => pick(e.target.value)} aria-label="切换执行记录">
+                  {o.attempts.map((a, i) => (
+                    <option key={a.id} value={a.id}>
+                      第 {i + 1} 次 · {dateTime(a.start)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {attempt ? (
+              <>
+                <p>
+                  {s.devices.find((d) => d.id === attempt.deviceId)?.name} · {statuses[attempt.status][0]} ·{' '}
+                  {time(attempt.start)} {attempt.end ? '– ' + time(attempt.end) : ''}
+                </p>
+                {attempt.logs.map((l, i) => (
+                  <div className="log" key={i}>
+                    <time>{time(l.at)}</time>
+                    <div>
+                      <b>{templates[o.task.kind].steps[l.step] || '执行回报'}</b>
+                      <p>{l.message}</p>
+                    </div>
+                  </div>
+                ))}
+                {!attempt.logs.length && <p>等待设备回传步骤记录</p>}
+              </>
+            ) : (
+              <p>尚未开始执行</p>
+            )}
+          </section>
+        </div>
+        <aside className="stack">
+          <div className="box pad stack">
+            <h3>执行环境</h3>
+            <dl className="kv">
+              <dt>执行设备</dt>
+              <dd>{d ? <a href={'#devices/' + d.id}>{d.name}</a> : o.group || '自动分配'}</dd>
+              <dt>账号</dt>
+              <dd>
+                {o.account.platform} · {o.account.account}
+              </dd>
+              <dt>Profile</dt>
+              <dd>{o.account.profile}</dd>
+              <dt>执行方式</dt>
+              <dd>{modeNames[o.task.mode]}</dd>
+              <dt>任务版本</dt>
+              <dd>v{o.task.version}</dd>
+              <dt>组件版本</dt>
+              <dd>{o.component || '未记录'}</dd>
+              <dt>权限</dt>
+              <dd>
+                {o.write ? '允许对外提交' : '只读'} · {o.offline ? '允许离线' : '仅在线'}
+              </dd>
+              {o.dependsOn && (
+                <>
+                  <dt>前置单</dt>
+                  <dd>
+                    <a href={'#orders/' + o.dependsOn}>查看前置执行单</a>
+                  </dd>
+                </>
+              )}
+            </dl>
+            <details className="advanced">
+              <summary>流程与输入</summary>
+              <pre>
+                {JSON.stringify(
+                  {
+                    流程: o.task.nodes,
+                    参数: o.task.params,
+                    资料: o.documents?.map((d) => d.title + ' v' + d.version),
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </details>
+          </div>
+          <div className="box pad stack">
+            <h3>业务结果</h3>
+            {Object.entries(o.stats)
+              .filter(([k, v]) => !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
+              .map(([k, n]) => (
+                <div className="bar" key={k}>
+                  {counts[k] || k}
+                  <b>{n}</b>
+                </div>
+              ))}
+            {isLeads(o.task.kind) && (
+              <a href={'#data//order-' + o.id}>
+                查看 {s.leads.filter((l) => l.orderId === o.id).length} 条线索 <ChevronRight />
+              </a>
+            )}
+            {!Object.keys(o.stats).length && <p>暂无数量回报</p>}
+          </div>
+        </aside>
+      </div>
+    </div>
+  )
+}
+const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' }
+export function Data() {
+  const { s, route, projectId, demo, busy, command } = useApp()
+  const [date, setDate] = useState(route.tab?.match(/^\d{4}-\d\d-\d\d$/)?.[0] || '')
+  const [order, byOrder] = useState(route.tab?.startsWith('order-') ? route.tab.slice(6) : '')
+  const [platform, choose] = useState(''),
+    [sync, filter] = useState(''),
+    [query, search] = useState('')
+  const rows = s.leads
+    .filter(
+      (l) =>
+        (!projectId || l.projectId === projectId) &&
+        (!date || day(l.found) === date) &&
+        (!order || l.orderId === order) &&
+        (!platform || l.platform === platform) &&
+        (!sync || l.sync === sync) &&
+        (!query || (l.text + l.nickname + l.keyword).includes(query)),
+    )
+    .sort((a, b) => b.found - a.found)
+  const lead = rows.find((l) => l.id === route.id) || rows[0]
+  const count = (v: Lead['sync']) => rows.filter((l) => l.sync === v).length
+  return (
+    <>
+      <Heading
+        title="数据中心"
+        sub={
+          rows.length +
+          ' 条有效线索 · 已同步 ' +
+          count('synced') +
+          ' 条 · 待同步 ' +
+          count('pending') +
+          ' 条 · 失败 ' +
+          count('failed') +
+          ' 条'
+        }
+      >
+        <a href="#settings">同步设置</a>
+        {!demo && (
+          <a className="btn" href="/api/export.csv" download>
+            <Download />
+            导出全部线索
+          </a>
+        )}
+      </Heading>
+      <div className="stack">
+        <div className="tools">
+          <input
+            aria-label="搜索线索"
+            placeholder="搜索评论、昵称、关键词"
+            type="search"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          <select aria-label="平台" value={platform} onChange={(e) => choose(e.target.value)}>
+            <option value="">全部平台</option>
+            {platforms.slice(0, 2).map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+          <select aria-label="同步状态" value={sync} onChange={(e) => filter(e.target.value)}>
+            <option value="">全部同步状态</option>
+            {Object.entries(syncNames).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <input aria-label="发现日期" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <button
+            className="link"
+            onClick={() => {
+              byOrder('')
+              setDate('')
+              filter('')
+              choose('')
+              search('')
+              go('data')
+            }}
+          >
+            清除筛选
+          </button>
+        </div>
+        {order && (
+          <p>
+            来自执行单　<a href={'#orders/' + order}>{order}</a>
+          </p>
+        )}
+        {!lead ? (
+          <Empty>当前条件下没有线索</Empty>
+        ) : (
+          <div className="detail-grid data-grid">
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>评论原文</th>
+                    <th>昵称</th>
+                    <th>发现时间</th>
+                    <th>同步状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((l) => (
+                    <tr
+                      key={l.id}
+                      className={lead.id === l.id ? 'chosen' : ''}
+                      onClick={() => go('data', l.id, route.tab)}
+                    >
+                      <td>
+                        <button className="comment">{l.text}</button>
+                        <small>
+                          {l.platform} · {l.keyword}
+                        </small>
+                      </td>
+                      <td>{l.nickname}</td>
+                      <td>{dateTime(l.found)}</td>
+                      <td className={l.sync === 'synced' ? 'good' : l.sync === 'failed' ? 'red' : 'warn'}>
+                        {syncNames[l.sync]}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="box pad stack lead-info">
+              <div className="bar">
+                <h3>{lead.nickname}</h3>
+                <small>{dateTime(lead.found)}</small>
+              </div>
+              <h2>“{lead.text}”</h2>
+              <p>{lead.context}</p>
+              <hr />
+              <dl className="kv">
+                <dt>所属项目</dt>
+                <dd>{s.projects.find((p) => p.id === lead.projectId)?.name}</dd>
+                <dt>平台</dt>
+                <dd>{lead.platform}</dd>
+                <dt>关键词</dt>
+                <dd>{lead.keyword}</dd>
+                <dt>初筛依据</dt>
+                <dd>{lead.reason || '未记录'}</dd>
+                <dt>同步目标</dt>
+                <dd>{s.syncTarget || '未设置'}</dd>
+                <dt>同步状态</dt>
+                <dd>{syncNames[lead.sync]}</dd>
+              </dl>
+              <div className="tools">
+                {lead.url ? (
+                  <External href={lead.url}>查看原文</External>
+                ) : (
+                  <small>{demo ? '演示样例无外部链接' : '原文链接未记录'}</small>
+                )}
+                <a href={'#orders/' + lead.orderId}>返回执行单</a>
+              </div>
+              {lead.sync === 'failed' && s.syncTarget && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => command({ op: 'retrySync', id: lead.id }, '已重新排队')}
+                >
+                  <RefreshCw />
+                  重试同步
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}

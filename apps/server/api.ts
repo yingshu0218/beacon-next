@@ -1,0 +1,378 @@
+import Fastify, { type FastifyRequest } from 'fastify'
+import { z } from 'zod'
+import { randomInt } from 'node:crypto'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { createReadStream, mkdirSync } from 'node:fs'
+import { atomic, unpack, versionPattern } from '../client/updates.ts'
+import { claim, command, report, tick } from '../../packages/core/domain.ts'
+import { templates, type State, type Asset } from '../../packages/core/model.ts'
+import { hash, secret, same, openStore, type Store } from './store.ts'
+import { rpc } from './mcp.ts'
+
+type Options = { folder: string; release: string; password: string; origin?: string }
+const clean = z.string().trim().min(1).max(100)
+const environment = z.object({
+  version: clean,
+  os: clean,
+  name: clean,
+  env: z.record(clean, z.string().max(250)),
+  profiles: z.array(clean).max(100),
+  bots: z.array(clean).max(50),
+  component: z.string().max(64),
+})
+const fail = (message: string, code = 400): never => {
+  throw Object.assign(Error(message), { statusCode: code })
+}
+const bearer = (r: FastifyRequest) => r.headers.authorization?.replace(/^Bearer /, '') || ''
+const cookie = (r: FastifyRequest) => hash(r.headers.cookie?.match(/(?:^|; )beacon=([a-f0-9]{64})/)?.[1] || '')
+export function makeServer(opts: Options) {
+  if (opts.password.length < 14) throw Error('需要设置至少 14 位的 BEACON_PASSWORD')
+  const api = Fastify({ bodyLimit: 1024 * 1024, trustProxy: 'loopback', logger: false })
+  const db = openStore(opts.folder),
+    sessions = new Map<string, number>()
+  const limits = new Map<string, number[]>()
+  const requiresLogin = (r: FastifyRequest) => {
+    if ((sessions.get(cookie(r)) || 0) < Date.now()) fail('请先登录中台', 401)
+  }
+  const device = (r: FastifyRequest) => db.data.credentials[hash(bearer(r))] || fail('设备尚未授权', 401)
+  const rate = (r: FastifyRequest, limit: number) => {
+    const key = r.ip + '/' + r.url.split('?')[0],
+      now = Date.now()
+    const hits = (limits.get(key) || []).filter((t) => t > now - 60000)
+    if (hits.length >= limit) fail('请求频繁，请稍后再试', 429)
+    limits.set(key, [...hits, now])
+  }
+  const folder = join(opts.release, 'components')
+  const uploaded = join(opts.folder, 'components')
+  mkdirSync(uploaded, { recursive: true, mode: 0o700 })
+  const componentFile = (file: string) =>
+    existsSync(join(folder, file)) ? join(folder, file) : join(uploaded, file)
+  function releases(s: State) {
+    const names = new Set([...(existsSync(folder) ? readdirSync(folder) : []), ...readdirSync(uploaded)])
+    const versions = [...names]
+      .filter((f) => /^[\w.-]+\.json$/.test(f))
+      .map((f) => {
+        const { payload } = JSON.parse(readFileSync(componentFile(f), 'utf8'))
+        const { version, published, files } = JSON.parse(payload)
+        return { version, published, files: Object.keys(files), active: false }
+      })
+      .sort((a, b) => b.published - a.published)
+    const current = s.components.find((c) => c.active)
+    const version =
+      current && versions.some((c) => c.version === current.version) ? current.version : versions[0]?.version
+    s.components = versions.map((c) => ({ ...c, active: c.version === version }))
+  }
+  db.tx(({ state }) => releases(state))
+  api.addHook('onRequest', async (r, rep) => {
+    rep.header('Cache-Control', 'no-store')
+    if (r.headers.origin && r.headers.origin !== (opts.origin || r.protocol + '://' + r.host))
+      fail('来源不匹配', 403)
+    if (r.method === 'POST' && !r.headers['content-type']?.startsWith('application/json'))
+      fail('需要 JSON 请求', 415)
+  })
+  api.setErrorHandler((err: Error & { statusCode?: number }, _, rep) => {
+    const error =
+      err instanceof z.ZodError
+        ? '参数有误 ' +
+          err.issues
+            .slice(0, 3)
+            .map((i) => i.path.join('.') + ' ' + i.message)
+            .join('、')
+        : err.message.match(/SQLITE|ENOENT|EACCES|EPERM/)
+          ? '数据存储或组件不可用'
+          : err.message
+    rep.code(err.statusCode || 400).send({ error })
+  })
+  api.get('/api/health', async () => ({ ok: true, version: '1.0.0' }))
+  // 本机联调使用单端口。线上大文件及静态资源由 Nginx 直接服务。
+  api.get('/*', async (r, rep) => {
+    const path = r.url.split('?')[0]
+    const mime: Record<string, string> = {
+      js: 'application/javascript',
+      css: 'text/css',
+      svg: 'image/svg+xml',
+      html: 'text/html',
+      exe: 'application/octet-stream',
+      zip: 'application/zip',
+      msixbundle: 'application/msixbundle',
+    }
+    const file = path === '/' ? 'index.html' : path.slice(1)
+    if (!/^(?:assets\/|downloads\/)?[\w.-]+\.[a-z]+$/.test(file))
+      return rep.code(404).send({ error: '找不到资源' })
+    const dir = file.startsWith('downloads/') ? opts.release : 'dist/web'
+    const type = mime[file.split('.').at(-1)!]
+    if (!type || !existsSync(join(dir, file))) return rep.code(404).send({ error: '找不到资源' })
+    return rep.type(type).send(createReadStream(join(dir, file)))
+  })
+  api.get('/api/downloads', async (): Promise<Asset[]> => {
+    const path = join(opts.release, 'downloads.json')
+    return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : []
+  })
+  api.post('/api/login', async (r, rep) => {
+    rate(r, 12)
+    const { password } = z.object({ password: z.string().max(500) }).parse(r.body)
+    if (!same(opts.password, password)) fail('登录密码不正确', 401)
+    const raw = secret()
+    sessions.set(hash(raw), Date.now() + 86400000 * 7)
+    rep.header(
+      'Set-Cookie',
+      'beacon=' +
+        raw +
+        '; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800' +
+        (opts.origin?.startsWith('https:') ? '; Secure' : ''),
+    )
+    return { ok: true }
+  })
+  api.post('/api/logout', async (r, rep) => {
+    sessions.delete(cookie(r))
+    rep.header('Set-Cookie', 'beacon=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict')
+    return { ok: true }
+  })
+  api.get('/api/state', async (r) => {
+    requiresLogin(r)
+    return { ...db.data.state, now: Date.now() }
+  })
+  api.post('/api/key', async (r) => {
+    requiresLogin(r)
+    const token = secret()
+    db.tx((t) => {
+      t.management = hash(token)
+    })
+    return { token }
+  })
+  api.post('/api/releases', { bodyLimit: 16 * 1024 * 1024 }, async (r) => {
+    if (!db.data.management || !same(db.data.management, hash(bearer(r)))) fail('管理密钥无效', 401)
+    const box = z.object({ payload: z.string(), signature: z.string() }).parse(r.body)
+    const version = z.string().regex(versionPattern).parse(JSON.parse(box.payload).version)
+    unpack(box, version)
+    if (existsSync(componentFile(version + '.json'))) fail('版本号已使用，请发布新版本', 409)
+    atomic(join(uploaded, version + '.json'), box)
+    db.tx((t) => releases(t.state))
+    return { version, active: false }
+  })
+  function mutate(b: unknown, k?: string) {
+    return db.tx((t) => {
+      const input = z.looseObject({ op: clean }).parse(b)
+      if (k) {
+        const key = hash(k),
+          seen = t.seen[key]
+        if (seen) return t.state
+        t.seen[key] = Date.now()
+      }
+      const s = t.state
+      if (['approve', 'reject'].includes(input.op)) {
+        const p = s.pending.find((p) => p.id === input.id) || fail('此请求已过期')
+        const pair = Object.values(t.pairs).find((x) => x.id === p.id) || fail('请重新申请')
+        s.pending = s.pending.filter((x) => x.id !== p.id)
+        if (input.op === 'approve') {
+          pair.approved = true
+          s.devices.push({
+            id: p.id,
+            name: p.name,
+            os: p.os,
+            capacity: 1,
+            group: '',
+            paused: false,
+            lastSeen: 0,
+            version: '—',
+            autoUpdate: true,
+            component: s.components.find((c) => c.active)?.version || '',
+            env: {},
+            bots: [],
+            profiles: [],
+          })
+        } else pair.expires = 0
+      } else if (input.op === 'sync') {
+        const target = z.enum(['飞书', '腾讯文档', '']).parse(input.target)
+        if (target) {
+          const u = new URL(z.url().parse(input.url))
+          if (
+            u.protocol !== 'https:' ||
+            u.port ||
+            u.username ||
+            u.password ||
+            !(target === '飞书' ? /(^|\.)feishu\.cn$/ : /(^|\.)docs\.qq\.com$/).test(u.hostname)
+          )
+            fail('请使用对应平台的 HTTPS 自动化 Webhook 地址')
+          t.sink = u.href
+        } else delete t.sink
+        s.syncTarget = target
+      } else if (input.op === 'retrySync') {
+        if (!t.sink) fail('请先设置同步地址')
+        for (const l of s.leads) if (l.sync === 'failed' && (!input.id || l.id === input.id)) l.sync = 'pending'
+      } else {
+        command(s, b)
+        if (input.op === 'task') {
+          const task = s.tasks.find((x) => x.id === (input.task as any)?.id) || s.tasks[0]
+          ;(t.versions[task.id] ??= []).unshift(structuredClone(task))
+        }
+      }
+      return s
+    })
+  }
+  api.get('/api/tasks/:id/versions', async (r) => {
+    requiresLogin(r)
+    return db.data.versions[(r.params as any).id] || []
+  })
+  api.post('/api/command', async (r) => {
+    requiresLogin(r)
+    return mutate(r.body, r.headers['idempotency-key']?.toString())
+  })
+  api.post('/mcp', async (r, rep) => {
+    if (!db.data.management || !same(db.data.management, hash(bearer(r)))) fail('管理密钥无效', 401)
+    const output = rpc(r.body, db.data.state, (b) => mutate(b, r.headers['idempotency-key']?.toString()))
+    if (!output) return rep.code(202).send()
+    return output
+  })
+  api.get('/api/export.csv', async (r, rep) => {
+    requiresLogin(r)
+    const csv = (v: string) => '"' + (/^\s*[=+@\-\t\r]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"'
+    const rows = db.data.state.leads.map((l) =>
+      [l.platform, l.nickname, l.text, l.keyword, l.url, new Date(l.found).toISOString(), l.orderId]
+        .map(csv)
+        .join(','),
+    )
+    rep.type('text/csv; charset=utf-8').header('Content-Disposition', 'attachment; filename=beacon-leads.csv')
+    return '\ufeff平台,昵称,评论,关键词,来源,发现时间,执行单\r\n' + rows.join('\r\n')
+  })
+  api.post('/api/pair', async (r) => {
+    rate(r, 10)
+    const { name, os } = z.object({ name: clean, os: clean }).parse(r.body)
+    const token = secret(),
+      id = crypto.randomUUID(),
+      code = String(randomInt(100000, 1000000)),
+      expires = Date.now() + 600000
+    db.tx((t) => {
+      t.state.pending.unshift({ name, os, code, id, expires })
+      t.pairs[hash(token)] = { id, expires, approved: false }
+    })
+    return { token, id, code, expires }
+  })
+  api.post('/api/pair/status', async (r) => {
+    const key = hash(bearer(r))
+    if (db.data.credentials[key]) return { approved: true }
+    const p = db.data.pairs[key]
+    if (!p || p.expires <= Date.now()) fail('申请已失效，请重新连接', 410)
+    if (p.approved)
+      db.tx((t) => {
+        t.credentials[key] = p.id
+        delete t.pairs[key]
+      })
+    return { approved: p.approved }
+  })
+  api.post('/api/device/poll', async (r) => {
+    const id = device(r),
+      env = environment.parse(r.body)
+    const { accept, known } = z
+      .object({ accept: z.boolean(), known: z.array(clean).max(2000).optional() })
+      .parse(r.body)
+    return db.tx(({ state: s }) => {
+      const d = s.devices.find((x) => x.id === id)!
+      Object.assign(d, {
+        env: env.env,
+        bots: env.bots,
+        version: env.version,
+        profiles: env.profiles,
+        lastSeen: Date.now(),
+      })
+      if (d.autoUpdate) d.component = env.component
+      // 领取响应可能在传输中丢失。只向原设备补发同一批次，避免重复派单。
+      const recovery =
+        known &&
+        s.orders.find((o) => o.status === 'running' && o.deviceId === id && !known.includes(o.attempts.at(-1)!.id))
+      const order = recovery || (accept ? claim(s, id) : undefined)
+      const controls = s.orders
+        .filter((o) => o.deviceId === id && o.control)
+        .map((o) => ({ id: o.id, action: o.control }))
+      return {
+        order,
+        controls,
+        now: Date.now(),
+        name: d.name,
+        capacity: d.capacity,
+        paused: d.paused,
+        autoUpdate: d.autoUpdate,
+        version: d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
+      }
+    })
+  })
+  api.post('/api/device/report', async (r) => {
+    const id = device(r)
+    db.tx(({ state }) => report(state, id, r.body))
+    return { ok: true }
+  })
+  // 本机员工可以请求所属设备明确绑定的只读工作，决定权和调度仍在中台。
+  const assigned = (s: State, id: string) => {
+    const d = s.devices.find((x) => x.id === id)!
+    return s.tasks.filter((t) => {
+      const p = s.projects.find((x) => x.id === t.projectId)
+      return (
+        p?.accounts.some(
+          (a) => a.platform === templates[t.kind].platform && a.deviceId === id && d.profiles.includes(a.profile),
+        ) &&
+        (t.mode === 'script' || d.bots.includes(t.bot))
+      )
+    })
+  }
+  api.get('/api/device/tasks', async (r) =>
+    assigned(db.data.state, device(r)).map(({ id, name, kind, bot }) => ({ id, name, kind, bot })),
+  )
+  api.post('/api/device/request', async (r) => {
+    const id = device(r),
+      { taskId } = z.object({ taskId: clean }).parse(r.body)
+    rate(r, 30)
+    return db.tx(({ state }) => {
+      if (!assigned(state, id).some((t) => t.id === taskId)) fail('任务未绑定本机', 403)
+      const open = state.orders.find(
+        (o) => o.task.id === taskId && o.deviceId === id && ['queued', 'running'].includes(o.status),
+      )
+      if (open) return { id: open.id, status: open.status }
+      command(state, { op: 'run', deviceId: id, taskId, write: false })
+      return { id: state.orders[0].id, status: state.orders[0].status }
+    })
+  })
+  api.get('/api/components/:version', async (r, rep) => {
+    device(r)
+    const { version } = z.object({ version: clean.regex(/^[a-zA-Z0-9_.-]+$/) }).parse(r.params)
+    if (!db.data.state.components.some((c) => c.version === version)) fail('没有此版本', 404)
+    return rep.type('application/json').send(readFileSync(componentFile(version + '.json')))
+  })
+  let sending = false
+  async function sync() {
+    if (sending || !db.data.sink) return
+    const lead = db.data.state.leads.findLast((l) => l.sync === 'pending')
+    if (!lead) return
+    sending = true
+    let ok = false
+    try {
+      const res = await fetch(db.data.sink, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': lead.id },
+        body: JSON.stringify(lead),
+      })
+      const info = (await res.json()) as { code?: number; errcode?: number; success?: boolean }
+      ok = res.ok && (info.code === 0 || info.errcode === 0 || info.success === true)
+    } catch {
+    } finally {
+      sending = false
+      db.tx(({ state }) => {
+        const l = state.leads.find((x) => x.id === lead.id)
+        if (l) l.sync = ok ? 'synced' : 'failed'
+      })
+    }
+  }
+  const timer = setInterval(() => {
+    db.tx(() => {})
+    void sync()
+    for (const [key, expiry] of sessions) if (expiry < Date.now()) sessions.delete(key)
+    for (const [k, v] of limits) if (v.at(-1)! < Date.now() - 60000) limits.delete(k)
+  }, 5000).unref()
+  api.addHook('onClose', async () => {
+    clearInterval(timer)
+    db.close()
+  })
+  return api
+}

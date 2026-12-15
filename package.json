@@ -1,0 +1,40 @@
+{
+  "name": "beacon-next",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "tsx watch apps/server/main.ts",
+    "web": "vite apps/web --host 127.0.0.1",
+    "build": "node scripts/build.mjs",
+    "start": "node dist/server.cjs",
+    "client": "tsx apps/client/cli.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "check": "tsc --noEmit",
+    "package": "node scripts/package.mjs",
+    "test:e2e": "BEACON_E2E=1 node --import tsx --test tests/client.test.ts"
+  },
+  "dependencies": {
+    "fastify": "5.12.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "1.91.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "@types/node": "26.4.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "tsx": "4.23.15",
+    "vite": "8.4.1"
+  }
+}

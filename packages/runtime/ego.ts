@@ -1,0 +1,185 @@
+import { spawn } from 'node:child_process'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { createHash } from 'node:crypto'
+import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
+import type { Order } from '../core/model.ts'
+export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+export function renderScreeningScript(
+  source: string,
+  workspace: string,
+  op: object,
+  scripts: string,
+  state: string,
+) {
+  const vars: Record<string, unknown> = {
+    WORKSPACE: workspace,
+    STATE: state,
+    SCRIPTS_URL: pathToFileURL(scripts).href,
+    OP: op,
+    SPEC: op,
+  }
+  // 每处替换只发生一次，职位正文和用户数据中的占位符始终是纯数据。
+  return source.replace(/["']__BEACON_(WORKSPACE|STATE|SCRIPTS_URL)__["']|__BEACON_(OP|SPEC)__/g, (_, a, b) =>
+    JSON.stringify(vars[a || b]),
+  )
+}
+export type Result = Record<string, any>
+export type Tool = (op: string, params?: Record<string, unknown>) => Promise<Result>
+// 部分 ego lite 版本将 console.log 路由到 stderr，尾部还可能追加版本或空间提示。
+// 只接受完整的顶层 JSON 对象，不把诊断输出、网页原文或其他进程日志传回中台。
+export function resultFrom(stdout: string, stderr: string): Result | undefined {
+  for (const stream of [stdout, stderr]) {
+    const lines = stream.trim().split(/\r?\n/)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].startsWith('{')) continue
+      let next = i
+      while (next < lines.length && !lines[next].endsWith('}')) next++
+      for (let j = next; j < lines.length; j++) {
+        if (j > i && !lines[j].startsWith('}')) continue
+        try {
+          const value = JSON.parse(lines.slice(i, j + 1).join('\n'))
+          if (value && typeof value === 'object' && !Array.isArray(value)) return value
+        } catch {}
+      }
+    }
+  }
+}
+export function invokeEgo(
+  source: string,
+  work: string,
+  signal: AbortSignal,
+  executable?: string,
+  timeout = 240000,
+): Promise<Result> {
+  const command = assertRunnableCommand(resolveEgoCommand(executable))
+  return new Promise((resolve, reject) => {
+    let stdout = '',
+      stderr = '',
+      tooLarge = false
+    const child = spawn(command, ['nodejs'], {
+      env: egoLaunchEnv(),
+      cwd: work,
+      windowsHide: true,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    for (const stream of [child.stdout, child.stderr])
+      stream.setEncoding('utf8').on('data', (chunk) => {
+        if (stream === child.stdout) stdout += chunk
+        else stderr += chunk
+        if (stdout.length + stderr.length > 4_000_000) {
+          tooLarge = true
+          child.kill()
+        }
+      })
+    child.on('error', () => reject(Error('Ego 运行中断，请检查客户端与浏览器')))
+    child.stdin.on('error', () => {})
+    child.stdin.end(source + '\n')
+    child.on('close', (code) => {
+      const output = code === 0 && !tooLarge && resultFrom(stdout, stderr)
+      if (output) return resolve(output)
+      reject(Error('Ego 没有返回有效结果，请检查页面和运行日志'))
+    })
+  })
+}
+const ops: Record<string, string[]> = {
+  xhs_leads: ['check', 'search', 'list_notes', 'open_note', 'read_comments', 'end'],
+  xhs_mutual: [
+    'check',
+    'preview',
+    'search_batch',
+    'scan',
+    'open_home',
+    'leave_home',
+    'follow_home',
+    'message',
+    'end',
+  ],
+  dy_leads: ['check', 'search', 'read_comments', 'end'],
+  dy_mutual: ['check', 'profile', 'follow', 'message', 'end'],
+  post: ['publish'],
+  screen: ['quota', 'scan', 'greetById', 'end'],
+  chat: ['list', 'open', 'send', 'end'],
+}
+export const writeOps = new Set(['follow_home', 'message', 'follow', 'greetById', 'send'])
+export async function createTool(
+  o: Order,
+  base: string,
+  scripts: string,
+  signal: AbortSignal,
+  executable?: string,
+): Promise<Tool> {
+  const attempt = o.attempts.at(-1)!.id
+  const work = join(base, 'work', attempt),
+    state = join(base, 'accounts', digest(o.account.platform + ':' + o.account.account))
+  const content = join(state, 'content')
+  const kind = o.task.kind,
+    p = o.task.params
+  const file = kind.startsWith('xhs') ? 'xhs' : kind.startsWith('dy') ? 'dy' : kind === 'post' ? 'publish' : kind
+  const source = await readFile(join(scripts, file + '-flow.js'), 'utf8')
+  await Promise.all(
+    [work, content, join(state, 'ledger'), join(state, 'scans'), join(work, 'data', 'screening')].map((dir) =>
+      mkdir(dir, { recursive: true, mode: 0o700 }),
+    ),
+  )
+  if (kind === 'screen')
+    await writeFile(join(content, 'screening.job-companies.json'), JSON.stringify({ jobs: p.companies || {} }))
+  if (kind === 'chat') {
+    await writeFile(join(content, 'chat.jobs.json'), JSON.stringify({ jobs: p.jobs || {} }))
+    await writeFile(join(content, 'chat.reply-templates.json'), JSON.stringify({ templates: { reply: p.reply } }))
+  }
+  const ledgerFile = join(state, 'ledger', 'xiaohongshu.json')
+  const runState = kind === 'xhs_leads' ? work : state
+  const session: Result = {}
+  return async (op, params = {}) => {
+    if (!ops[kind].includes(op) || (!o.write && writeOps.has(op))) throw Error('动作未在执行单中授权')
+    const closing = op === 'end'
+    if (!closing) signal.throwIfAborted()
+    const cfg: Result = {
+      ...params,
+      ...session,
+      op,
+      profile: o.account.profile,
+      profileId: o.account.profile,
+      accountId: o.account.account,
+      spaceName: 'Beacon ' + attempt,
+      guarded: true,
+      projectSpace: true,
+      ledgerFile,
+      scanDir: join(state, 'scans'),
+      stopFile: join(work, 'STOP'),
+      dryRun: !o.write,
+      armed: false,
+    }
+    if (kind === 'xhs_mutual') {
+      Object.assign(cfg, {
+        mutualPreview: true,
+        directed: true,
+        mutualWrite: o.write,
+        date: new Date(Date.now() + 28800000).toISOString().slice(0, 10),
+      })
+    }
+    if (kind === 'post' && o.write) {
+      const journal = join(work, 'posting.jsonl')
+      await writeFile(journal, '', { flag: 'a', mode: 0o600 })
+      cfg.beacon = { journal, position: 1, total: 1, runKey: attempt }
+    }
+    const rendered = renderScreeningScript(source, work, cfg, scripts, runState)
+    const raw = await invokeEgo(
+      rendered,
+      work,
+      closing ? AbortSignal.timeout(15000) : signal,
+      executable,
+      kind === 'post' ? 600000 : 300000,
+    )
+    const result = raw.mutualPreview ? raw.report : raw
+    if (result.spaceId) session.spaceId = result.spaceId
+    if (result.identity) session.identity = result.identity
+    if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
+      throw Error(String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100) + '，请人工核对')
+    }
+    return result
+  }
+}
