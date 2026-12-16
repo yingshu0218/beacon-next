@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { command, claim } from '../packages/core/domain.ts'
 import { dshOptions, emptyState, type Device } from '../packages/core/model.ts'
 import { normalizeWorkDir } from '../packages/core/workspace.ts'
-import { ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
+import { dshProjectFolder, ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
 import { createTool } from '../packages/runtime/ego.ts'
 import { hermes } from '../packages/runtime/hermes.ts'
 import { WorkBuddy } from '../apps/client/workbuddy.ts'
@@ -187,6 +187,35 @@ test('目录在重试时复用，尝试文件隔离，本机根目录和目录�
   assert.throws(() => prepareWorkspace(home, undefined, o), /无法准备/)
   o.workDir = o.task.workDir = '..\\other'
   assert.throws(() => prepareWorkspace(home, root, o))
+})
+
+test('DSH 同项目跨任务和重试复用首次指定的目录，跨项目或切换本机根目录不混用', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-workspace-')))
+  const { s } = fixture('团队/指定项目/任务甲')
+  const order = claim(s, 'pc')!
+  const first = prepareWorkspace(home, undefined, order)
+  const project = dshProjectFolder(home, order, first)
+  assert.equal(project, join(home, 'workspaces', '团队', '指定项目'))
+  order.attempts.push({ ...order.attempts[0], id: 'retry' })
+  assert.throws(() => dshProjectFolder(home, order, first), /不一致/)
+  const retry = prepareWorkspace(home, undefined, order)
+  assert.notEqual(retry.runDir, first.runDir)
+  assert.equal(dshProjectFolder(home, order, retry), project)
+  order.task.id = 'another'
+  order.task.workDir = order.workDir = '其他/任务乙'
+  order.project.name = '改过的项目名'
+  assert.equal(dshProjectFolder(home, order, prepareWorkspace(home, undefined, order)), project)
+  order.project.id = order.task.projectId = 'different'
+  order.task.workDir = order.workDir = '团队/指定项目/任务丙'
+  assert.notEqual(dshProjectFolder(home, order, prepareWorkspace(home, undefined, order)), project)
+  const otherRoot = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-other-')))
+  assert.equal(dshProjectFolder(home, order, prepareWorkspace(home, otherRoot, order, true)),
+    join(otherRoot, '团队', '指定项目'))
+  const legacy = claim(fixture('').s, 'pc')!
+  legacy.workDir = 'tasks/' + legacy.task.id
+  legacy.task.workDir = legacy.task.autoWorkDir = undefined
+  assert.equal(dshProjectFolder(home, legacy, prepareWorkspace(home, undefined, legacy)),
+    join(home, 'workspaces', legacy.project.name))
 })
 
 test('Ego 子进程、Hermes 和 WorkBuddy 取得同一个本机目录，并发执行不改变父进程 cwd',

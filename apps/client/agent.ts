@@ -1,6 +1,6 @@
 import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/core/profile-check.ts'
 import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
-import { prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
+import { dshProjectFolder, prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
 import { folderDecide, writeProgress } from './folder-agent.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
@@ -63,6 +63,7 @@ type Job = {
   message: string
   scripts?: string
   workspace?: Workspace
+  dshTitle?: string
 }
 type Queue = {
   diagnostic?: DiagnosticReceipt
@@ -300,10 +301,16 @@ export class Agent {
         ? prepareWorkspace(this.folder, this.config.workspaceParent, order, this.config.workspaceDirect)
         : undefined
       job.workspace = workspace
-      if (order.task.mode === 'dsh' && order.task.dshModel) this.push(job, 'running', '正在核对 DSH 模型 · ' + order.task.dshModel)
-      const auto = order.task.mode === 'dsh' && order.task.dshModel
-        ? await dshDecide(order, ctrl.signal, this.cli, () => this.dshEnabled)
-        : undefined
+      let auto
+      if (order.task.mode === 'dsh' && order.task.dshModel) {
+        if (!workspace) throw Error('DSH 执行单缺少运行目录，请重新下发')
+        this.push(job, 'running', '正在核对 DSH 模型并创建项目对话 · ' + order.task.dshModel)
+        auto = await dshDecide(order, ctrl.signal, this.cli, () => this.dshEnabled, {
+          projectDir: dshProjectFolder(this.folder, order, workspace), runDir: workspace.runDir, scripts,
+        })
+        job.dshTitle = auto.title
+        this.log('DSH 已新建对话 · ' + auto.title)
+      }
       ctrl.signal.throwIfAborted()
       if (!auto && order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
       const local = !auto && (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
@@ -657,6 +664,7 @@ export class Agent {
         name: j.order.task.name,
         mode: j.order.task.mode,
         dshModel: j.order.task.dshModel,
+        dshTitle: j.dshTitle,
         workspace: j.workspace,
         project: j.order.project.name,
         step: j.message,

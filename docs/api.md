@@ -74,7 +74,11 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 - 任务或 `beacon_task_create` 提供 `dshModel` 时，按 `服务商/模型标识` 自动调用。设备在本机启用后通过轮询上报 `dshModels` 和 `dshDefault`。后者仅用于新任务预选。关闭或默认模型不可用时撤销模型清单。设备必须有 `canWorkspace`、`dshAgent` 及对应模型，签名组件须有 `taskWorkspace`、`dshAgent`、`dshAuto`。下发、领取和本机执行分别核对，重试仍用原单快照。
 - 不提供 `dshModel` 的存量任务和执行单继续使用手动文件通道。设备和组件需支持 `dshAgent`，执行电脑需打开 DSH，再复制队列指令给 DSH。
 
-自动调用从本机 DSH 的 desktop、headless 配置读取显式模型列表，优先使用桌面配置。中台不接收命令路径、服务地址、密钥或额外参数。客户端使用 [DSH 无界面模式](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials) 的临时覆盖文件和本机凭据插件，通过标准输入传递项目摘要、相关知识和待判断内容。每步新建独立会话，禁用外部工具和 MCP。最多等待 5 分钟，取消或到期时结束子进程。只接收完成事件内符合当前步骤的 JSON，异常或请求人工处理时停止，不换模型。
+自动调用从本机 DSH 的 desktop、headless 配置读取显式模型列表，优先使用桌面配置。中台不接收命令路径、服务地址、密钥或额外参数。客户端使用 [DSH 无界面模式](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials) 的临时覆盖文件和本机凭据插件，通过标准输入传递项目摘要、相关知识和待判断内容。禁用外部工具和 MCP。每步最多等待 5 分钟，取消或到期时结束子进程。只接收完成事件内符合当前步骤的 JSON，异常或请求人工处理时停止，不换模型。
+
+Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客户端在本机 `dsh-projects.json` 中按运行根目录和项目 ID 绑定首次使用的任务父目录，单层路径使用该目录。旧版 `tasks/<id>` 或已由其他项目绑定的目录会改用按项目名生成的独立目录。DSH 按规范路径复用已有工作区并保留原名称。
+
+开始业务操作前，客户端串行调用 [DSH 工作区接口](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/workspace.md) 新建、命名并关联会话，不发起推理。每步从项目目录使用 `--session-id` 续接，核对会话和路径。工作区登记或续接失败时停止，不切换到临时对话。DSH 历史保存在本机，`runs/<尝试 ID>/dsh.json` 只记录 `workspaceId`、`sessionId` 和 `title`，不用于恢复会话，不上传中台。重试会分配新尝试和新会话。
 
 只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
 

@@ -122,6 +122,7 @@ function render(d) {
     div.append(el('b', j.name), el('p', j.project + ' · ' + j.step))
     if (j.workspace) div.append(el('p', j.workspace.cwd))
     if (j.mode === 'dsh' && j.dshModel) div.append(el('p', 'DSH · ' + j.dshModel))
+    if (j.dshTitle) div.append(el('p', 'DSH 对话 · ' + j.dshTitle))
     if ((j.mode === 'folder' || (j.mode === 'dsh' && !j.dshModel)) && j.status === 'started' && j.workspace) {
       const id = j.workspace.attemptId
       const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'text')

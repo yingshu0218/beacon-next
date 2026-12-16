@@ -9,7 +9,8 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Order } from '../../packages/core/model.ts'
-import { normalizeWorkDir, taskDirectory, type Workspace } from '../../packages/core/workspace.ts'
+import { normalizeWorkDir, projectTaskDirectory, taskDirectory, type Workspace } from '../../packages/core/workspace.ts'
+import { atomic, read } from './updates.ts'
 
 export function workspaceRoot(folder: string, parent?: string, direct = false) {
   if (parent && direct) return parent
@@ -116,5 +117,37 @@ export function prepareWorkspace(
     return Object.freeze({ ...info, cwd, runDir })
   } catch {
     throw Error('无法准备运行目录，请在客户端检查磁盘、权限、目录联接及同名文件')
+  }
+}
+
+// 同一项目可以有多个任务，甚至分别指定不同的子目录。首次使用时在本机固定项目目录。
+// 路径按运行根目录隔离，不能从中台或任务目录中的文件指定要续接的 DSH 会话。
+type ProjectFolder = { root: string; projectId: string; path: string }
+export function dshProjectFolder(folder: string, order: Order, workspace: Workspace) {
+  const projectId = order.project.id
+  if (!projectId || projectId !== order.task.projectId || !order.workDir ||
+      workspace.attemptId !== order.attempts.at(-1)?.id || workspace.orderId !== order.id ||
+      workspace.taskId !== order.task.id || order.workDir !== taskDirectory(order.task))
+    throw Error('DSH 执行单的项目或目录不一致')
+  try {
+    const parts = order.workDir.split('/')
+    const root = resolve(workspace.cwd, ...parts.map(() => '..'))
+    if (relative(join(root, ...parts), workspace.cwd) || relative(root, realpathSync.native(root))) throw Error()
+    const file = join(folder, 'dsh-projects.json')
+    const records = read<ProjectFolder[]>(file, [])
+    const here = records.filter(row => !relative(row.root, root))
+    const known = here.find(row => row.projectId === projectId)
+    let path = known?.path || parts.slice(0, Math.max(1, parts.length - 1)).join('/')
+    // 旧任务的 tasks/<id> 不是项目目录。不同项目共用自定义父目录时也要分组。
+    if (!known && (parts[0].toLowerCase() === 'tasks' ||
+        here.some(row => row.path.toLowerCase() === path.toLowerCase()))) {
+      path = projectTaskDirectory(order.project, 'task', here.map(row => ({ ...row, automatic: false }))).split('/')[0]
+    }
+    if (!path || normalizeWorkDir(path) !== path) throw Error()
+    const cwd = path.split('/').reduce(child, root)
+    if (!known) atomic(file, [...records, { root, projectId, path }])
+    return cwd
+  } catch {
+    throw Error('DSH 项目目录不可用，请检查本机运行根目录和项目目录映射')
   }
 }
