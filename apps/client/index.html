@@ -80,6 +80,16 @@
         <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
         <section class="buddy">
           <div class="bar">
+            <b>DeepSeek Harness（DSH）</b>
+            <button type="button" id="dshRefresh" class="text">重新检测模型</button>
+          </div>
+          <p id="dshState" role="status"></p>
+          <label><input type="checkbox" name="dshAuto" /> 允许中台自动调用本机 DSH</label>
+          <label>默认模型<select name="dshModel"></select></label>
+          <p>开启后，中台可选择下列任一模型。公开测试站的访客也能派单。判断内容将发送至模型服务商，可能消耗额度。</p>
+        </section>
+        <section class="buddy">
+          <div class="bar">
             <b>WorkBuddy 桌面版</b>
             <button type="button" id="buddyToggle">接入 WorkBuddy</button>
           </div>

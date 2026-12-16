@@ -15,6 +15,7 @@ body {
   height: 100vh;
 }
 button,
+select,
 input {
   font: inherit;
   color: inherit;
@@ -169,7 +170,8 @@ label {
   margin-top: 9px;
   flex: 1;
 }
-input:not([type='checkbox']) {
+input:not([type='checkbox']),
+select {
   width: 100%;
   display: block;
   margin-top: 4px;
@@ -247,6 +249,7 @@ dialog .bar {
   justify-content: space-between;
 }
 .buddy p + p,
+.buddy label + p,
 .buddy .text {
   margin-top: 5px;
 }

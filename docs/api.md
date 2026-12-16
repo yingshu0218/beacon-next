@@ -69,7 +69,12 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 客户端 POST /api/device/poll 增加 canDiagnose、diagnosticReady 以及可选的 diagnosticReceipt（仅含 id、passed 和可选 error 枚举）。中台按持有设备凭据的原设备下发 diagnostic。领取响应丢失时重发原 ID，客户端持久化进度，收不到确认时补报。诊断中重启转 interrupted，过期、切换组件或变更相关项目时终止，终态保持不变。旧客户端无需提交这些字段。
 
-设备和签名组件同时支持 `dshAgent` 且 DSH 进程已运行时，`mode: "dsh"` 使用本地文件通道。客户端不自动启动会话，也不切换为其他模型。需在本机将队列指令交给 DSH。设备环境中的应用状态和命令行可用性独立显示。
+`mode: "dsh"` 有两种执行方式。
+
+- 任务或 `beacon_task_create` 提供 `dshModel` 时，按 `服务商/模型标识` 自动调用。设备在本机启用后通过轮询上报 `dshModels` 和 `dshDefault`。后者仅用于新任务预选。关闭或默认模型不可用时撤销模型清单。设备必须有 `canWorkspace`、`dshAgent` 及对应模型，签名组件须有 `taskWorkspace`、`dshAgent`、`dshAuto`。下发、领取和本机执行分别核对，重试仍用原单快照。
+- 不提供 `dshModel` 的存量任务和执行单继续使用手动文件通道。设备和组件需支持 `dshAgent`，执行电脑需打开 DSH，再复制队列指令给 DSH。
+
+自动调用从本机 DSH 的 desktop、headless 配置读取显式模型列表，优先使用桌面配置。中台不接收命令路径、服务地址、密钥或额外参数。客户端使用 [DSH 无界面模式](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials) 的临时覆盖文件和本机凭据插件，通过标准输入传递项目摘要、相关知识和待判断内容。每步新建独立会话，禁用外部工具和 MCP。最多等待 5 分钟，取消或到期时结束子进程。只接收完成事件内符合当前步骤的 JSON，异常或请求人工处理时停止，不换模型。
 
 只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
 

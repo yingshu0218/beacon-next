@@ -10,7 +10,7 @@ import {
   go,
   Heading,
   isLeads,
-  modeNames,
+  executorLabel,
   platforms,
   quantity,
   statuses,
@@ -292,7 +292,7 @@ function OrderDetail({ o }: { o: Order }) {
               <dt>Profile</dt>
               <dd>{o.account.profile}</dd>
               <dt>执行方式</dt>
-              <dd>{modeNames[o.task.mode]}</dd>
+              <dd>{executorLabel(o.task)}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
               <dt>任务子目录</dt>

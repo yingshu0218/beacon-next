@@ -38,7 +38,7 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
   const state = async () => (await server.inject({ url: '/api/state', headers: { cookie } })).json()
   assert.equal((await server.inject({ url: '/api/state' })).statusCode, 401)
   const p = (await post('/api/pair', { name: 'sample', os: 'Windows' })).json()
-  const poll = () =>
+  const poll = (extra: object = {}) =>
     post(
       '/api/device/poll',
       {
@@ -50,6 +50,7 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
         bots: ['default'],
         profiles: ['a'],
         accept: true,
+        ...extra,
       },
       p.token,
     )
@@ -57,6 +58,15 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
   assert.equal((await state()).pending[0].code, p.code)
   await cmd({ op: 'approve', id: p.id })
   assert.ok((await post('/api/pair/status', {}, p.token)).json().approved)
+  const choice = 'demo/flash'
+  assert.equal((await poll({ dshAgent: true, dshModels: ['--bad'] })).statusCode, 400)
+  assert.equal((await poll({ dshAgent: true, dshModels: [choice, choice], dshDefault: choice })).statusCode, 200)
+  const dsh = (await state()).devices[0]
+  assert.deepEqual(dsh.dshModels, [choice])
+  assert.equal(dsh.dshDefault, choice)
+  await poll()
+  assert.equal((await state()).devices[0].dshModels, undefined)
+  assert.equal((await state()).devices[0].dshDefault, undefined)
   const projectId = (
     await cmd({
       op: 'project',

@@ -62,9 +62,29 @@ function profileRows(d) {
     return row
   }))
 }
+function renderDsh(d, reset = false) {
+  const f = get('options').elements
+  const { models, preferred, status } = d.dsh
+  if (reset) f.dshAuto.checked = !!d.dshDefault
+  const value = (!reset && f.dshModel.value) || d.dshDefault || preferred || models[0] || ''
+  const stale = value && !models.includes(value)
+  const key = JSON.stringify([models, value, preferred])
+  if (reset || f.dshModel.dataset.key !== key) {
+    f.dshModel.dataset.key = key
+    const options = models.map(id => new Option(id + (id === preferred ? '（DSH 默认）' : ''), id))
+    if (stale) options.unshift(new Option(value + '（不可用）', value))
+    if (!options.length) options.push(new Option('暂无可选模型', ''))
+    f.dshModel.replaceChildren(...options)
+    f.dshModel.value = value
+  }
+  label('dshState', status + (stale ? ' · 原模型已不可用，请重新选择' : ''))
+  f.dshAuto.disabled = !models.length && !f.dshAuto.checked
+  f.dshModel.disabled = !models.length && !value
+}
 function render(d) {
   if (!current) get('url').value = d.url
   current = d
+  if (get('settings').open) renderDsh(d)
   profileRows(d)
   label('name', d.name)
   label('version', 'v' + d.version)
@@ -101,7 +121,8 @@ function render(d) {
     const div = el('div', '', 'item')
     div.append(el('b', j.name), el('p', j.project + ' · ' + j.step))
     if (j.workspace) div.append(el('p', j.workspace.cwd))
-    if ((j.mode === 'folder' || j.mode === 'dsh') && j.status === 'started' && j.workspace) {
+    if (j.mode === 'dsh' && j.dshModel) div.append(el('p', 'DSH · ' + j.dshModel))
+    if ((j.mode === 'folder' || (j.mode === 'dsh' && !j.dshModel)) && j.status === 'started' && j.workspace) {
       const id = j.workspace.attemptId
       const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'text')
       copy.onclick = async () => {
@@ -157,6 +178,7 @@ get('connect').onsubmit = async (e) => {
 }
 get('setup').onclick = () => {
   const f = get('options').elements
+  renderDsh(current, true)
   f.directoryMode.value = ''
   get('newDirectoryRow').hidden = true
   f.newDirectory.value = 'BeaconWork'
@@ -173,6 +195,11 @@ get('setup').onclick = () => {
   get('settings').showModal()
 }
 get('openWorkspace').onclick = () => act('open-workspace')
+get('dshRefresh').onclick = async () => {
+  get('dshRefresh').disabled = true
+  await act('refresh')
+  get('dshRefresh').disabled = false
+}
 get('chooseWorkspace').onclick = () => chooseWorkspace('selected')
 get('createWorkspace').onclick = () => chooseWorkspace('create')
 async function chooseWorkspace(mode) {

@@ -78,8 +78,11 @@ export const modeNames: Record<Mode, string> = {
   hybrid: '脚本与 Hermes 协作',
   hermes: 'Hermes 自主执行',
   workbuddy: 'WorkBuddy 桌面版',
-  dsh: 'DeepSeek Harness（DSH · 文件）',
+  dsh: 'DeepSeek Harness（DSH）',
   folder: '本地 Agent（文件）',
+}
+export function executorLabel(task: { mode: Mode; dshModel?: string }) {
+  return task.mode === 'dsh' ? 'DSH · ' + (task.dshModel || '手动文件') : modeNames[task.mode]
 }
 export const kinds = Object.keys(templates) as Kind[]
 export const platforms = [...new Set(Object.values(templates).map((t) => t.platform))]

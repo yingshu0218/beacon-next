@@ -3,7 +3,7 @@ import { Check, ChevronLeft } from 'lucide-react'
 import { online, profileLabel } from '../../packages/core/model'
 import { acquisitionSetup } from '../../packages/core/acquisition'
 import { AcquisitionGuide } from './acquisition-guide'
-import { Field, go, Heading, modeNames, useApp } from './ui'
+import { Field, go, Heading, executorLabel, useApp } from './ui'
 import './xhs-start.css'
 
 function Item({
@@ -210,7 +210,7 @@ export function XhsStart() {
               )}
               {task ? (
                 <p>
-                  {task.name} · {modeNames[task.mode]} · 每账号目标 {task.limit} 条 · 每篇最多{' '}
+                  {task.name} · {executorLabel(task)} · 每账号目标 {task.limit} 条 · 每篇最多{' '}
                   {Number(task.params.perNoteLimit ?? 50)} 条
                 </p>
               ) : (
@@ -277,6 +277,9 @@ export function XhsStart() {
                   <dt>DSH</dt>
                   <dd>{device.env.DSH || '未检测'}</dd>
                   {device.env['DSH 命令行'] && <><dt>DSH 命令行</dt><dd>{device.env['DSH 命令行']}</dd></>}
+                  {device.env['DSH 自动调用'] && <><dt>DSH 自动调用</dt><dd>
+                    {device.dshModels?.length ? device.dshModels.length + ' 个模型' + (device.dshDefault ? ' · 默认 ' + device.dshDefault : '') : device.env['DSH 自动调用']}
+                  </dd></>}
                   <dt>WorkBuddy</dt>
                   <dd>{device.env.WorkBuddy || '未检测'}</dd>
                   <dt>WorkBuddy 接单</dt>

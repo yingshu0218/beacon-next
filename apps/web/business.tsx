@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   profileLabel,
+  dshOptions,
   projectPurposes,
   templates,
   type Account,
@@ -27,6 +28,7 @@ import {
   isLeads,
   kinds,
   modeNames,
+  executorLabel,
   platforms,
   ProjectSelect,
   Sheet,
@@ -115,7 +117,7 @@ export function Projects() {
                     <div>
                       <b>{t.name}</b>
                       <small>
-                        {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {modeNames[t.mode]} · 每账号 {t.limit} {unit(t.kind)}
+                        {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
                       </small>
                     </div>
                     <div className="tools">
@@ -602,7 +604,7 @@ export function Tasks() {
                       {templates[t.kind].platform}
                       <small>{accountSummary(s.devices, s.projects.find((p) => p.id === t.projectId), t)}</small>
                     </td>
-                    <td>{modeNames[t.mode]}</td>
+                    <td>{executorLabel(t)}</td>
                     <td>
                       {t.limit} {unit(t.kind)}
                     </td>
@@ -852,6 +854,9 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const options = accountsFor(projectId, kind)
   const ids = selection === 'all' ? options.map((a) => a.account) : selection
   const selected = options.filter((a) => ids.includes(a.account))
+  const dsh = dshOptions(s, selected)
+  const [dshModel, selectDsh] = useState(initial?.mode === 'dsh' ? initial.dshModel || 'manual' : '')
+  const staleDsh = !!dshModel && dshModel !== 'manual' && !dsh.models.includes(dshModel)
   const needsCommon = !selected.length || selected.some((a) => !Object.keys(a.companies || {}).length)
   const fields = paramsFor(kind)
   const [error, setError] = useState('')
@@ -865,6 +870,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
     if (needsTemplate) return notify('请选择适合当前项目的任务模板')
     if (ids.length !== selected.length) return notify('账号范围已变化，请重新选择任务账号')
     if (options.length && !selected.length) return notify('请选择一个或多个任务账号')
+    if (mode === 'dsh' && (!dshModel || staleDsh)) return notify('请重新选择可用的 DSH 模型或手动文件模式')
     const fd = new FormData(ev.currentTarget)
     const val = (k: string) => String(fd.get(k) || '').trim()
     let params: Record<string, unknown>
@@ -917,6 +923,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
       nodes,
       params,
       mode: val('mode') as Mode,
+      dshModel: mode === 'dsh' && dshModel !== 'manual' ? dshModel : undefined,
       bot: val('bot') || 'default',
       limit: Number(val('limit')),
       version: initial?.version || 0,
@@ -1007,7 +1014,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
             </Field>
             <div className="cols">
               <Field label="执行方式">
-                <select name="mode" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
+                <select name="mode" value={mode} onChange={(event) => {
+                  const next = event.target.value as Mode
+                  setMode(next)
+                  if (next === 'dsh' && !dshModel && dsh.preferred) selectDsh(dsh.preferred)
+                }}>
                   {Object.entries(modeNames).filter(([k]) => kind !== 'xhs_leads' || k !== 'script').map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
@@ -1027,6 +1038,22 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>
             </div>
+            {mode === 'dsh' && (
+              <Field label="DSH 模型" hint={dshModel === 'manual'
+                ? '打开 DSH，在客户端队列复制任务指令并粘贴到会话。每步最多等待 5 分钟。'
+                : '按服务商和模型自动判断，每步最多 5 分钟。模型不可用时停止，已下发的执行单保留原选择。'}>
+                <select name="dshModel" aria-label="DSH 模型" required value={dshModel} onChange={e => selectDsh(e.target.value)}>
+                  <option value="" disabled>选择服务商 / 模型</option>
+                  {staleDsh && <option value={dshModel} disabled>{dshModel}（不可用）</option>}
+                  {dsh.models.map(id => <option key={id} value={id}>{id}{id === dsh.preferred ? '（客户端默认）' : ''}</option>)}
+                  <option value="manual">手动文件 · 复制任务指令</option>
+                </select>
+                {(staleDsh || !dsh.models.length) && (
+                  <small className="warn">{staleDsh ? '原模型当前不可用。' : selected.length > 1 ? '所选账号暂无共同模型。' : '暂无可选模型。'}
+                    请更新执行电脑的 Beacon，在「运行设置」开启 DSH 自动调用并重新检测。</small>
+                )}
+              </Field>
+            )}
             {kind === 'xhs_leads' && (
               <>
                 <Field label="每篇笔记留言上限（条）">
@@ -1042,12 +1069,6 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   仅回复已有评论，每篇对同一用户最多回复一次。按确认发送数计量。
                 </div>
               </>
-            )}
-            {mode === 'dsh' && (
-              <div className="banner info">
-                请先打开执行电脑上的 DeepSeek Harness。开始执行后，在 Beacon 客户端队列复制任务指令，
-                粘贴到 DSH 会话，由它在任务目录读取请求并回写判断。每步最多等待 5 分钟。
-              </div>
             )}
             {mode === 'folder' && (
               <div className="banner">

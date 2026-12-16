@@ -856,7 +856,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
                                 : !hasExecutor(d, task)
-                                  ? task.mode === 'dsh' ? '请更新客户端并打开 DSH' : task.mode === 'folder'
+                                  ? task.mode === 'dsh' ? (task.dshModel ? '所选 DSH 模型不可用' : '请更新客户端并打开 DSH') : task.mode === 'folder'
                                     ? '请更新本地 Agent 文件支持'
                                     : task.mode === 'workbuddy'
                                       ? 'WorkBuddy 未接单'
@@ -866,7 +866,10 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       ))}
                     </select>
                   </Field>
-                  {task.mode === 'dsh' && (
+                  {task.mode === 'dsh' && task.dshModel && (
+                    <div className="banner info">DSH 自动判断 · {task.dshModel}。执行将使用该模型的额度。</div>
+                  )}
+                  {task.mode === 'dsh' && !task.dshModel && (
                     <div className="banner info">请在 Windows 或 Mac 上打开 DSH，领取后从客户端队列复制任务指令交给 DSH。应用运行状态不能确认会话已接单。</div>
                   )}
                   {task.mode === 'folder' && (

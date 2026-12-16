@@ -7,7 +7,7 @@ import { probeWorkBuddy, desktopStatus, windowsDesktop } from './workbuddy-probe
 
 const exec = promisify(execFile)
 
-export async function desktopEnvironment(): Promise<Record<string, string>> {
+export async function desktopEnvironment(onDsh?: (root?: string) => void): Promise<Record<string, string>> {
   const darwin = process.platform === 'darwin'
   const win = process.platform === 'win32'
   const locations = darwin
@@ -30,6 +30,7 @@ export async function desktopEnvironment(): Promise<Record<string, string>> {
     ),
   )
   const report = win ? await windowsDesktop().catch(() => undefined) : undefined
+  onDsh?.(report?.dshRoot || locations.find(dir => existsSync(join(dir, 'DeepSeek Harness.exe'))))
   const buddy = await probeWorkBuddy(
     process.platform,
     win

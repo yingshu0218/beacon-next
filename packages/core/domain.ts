@@ -8,6 +8,7 @@ import {
   projectPurposes,
   online,
   hasExecutor,
+  validDshModel,
   type Account,
   type Project,
   type Task,
@@ -73,6 +74,7 @@ const taskSchema = z.object({
   name: key,
   mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).default('hybrid'),
   bot: ident.default('default'),
+  dshModel: z.string().refine(validDshModel, '请选择有效的 DSH 服务商和模型').optional(),
   limit: z.int().min(1).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
   nodes: z
@@ -198,8 +200,17 @@ function snapshot(
   const selected = s.components.find((c) => c.version === version)
   const supportsDirectory = selected?.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
-  if (task.mode === 'dsh')
+  if (task.mode === 'dsh') {
     need(supportsDirectory && selected.dshAgent, '执行组件不支持 DSH 文件接入，请先更新组件')
+    if (task.dshModel) {
+      need(selected?.dshAuto, '执行组件不支持 DSH 自动调用，请更新组件或核对锁定版本')
+      const candidates = device ? [device] : s.devices.filter(d =>
+        (!p.group || d.group === p.group) && !profileTaken(s, account, d.id))
+      need(candidates.some(d => (d.autoUpdate || !d.component || d.component === version) &&
+        d.profiles.includes(account.profile) && hasExecutor(d, task)),
+        '执行电脑未开放所选 DSH 模型，请检查客户端运行设置并重新检测')
+    }
+  }
   if (task.mode === 'folder')
     need(supportsDirectory && selected.folderAgent, '执行组件不支持本地 Agent 文件接入，请先更新组件')
   if (task.mode === 'workbuddy')
@@ -353,7 +364,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
-      put(s.tasks, { ...t, accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
+      put(s.tasks, { ...t, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
+        accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
       // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。
       if (changed) {
         for (const plan of s.plans) if (plan.taskId === t.id) plan.enabled = false
@@ -502,6 +514,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if ((d.profiles.length || o.task.kind === 'xhs_leads') && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
+  if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
   if (!hasExecutor(d, o.task)) return false
   const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
   // 小红书的已处理笔记按项目共享。串行领取实发单，后一账号才能拿到前一账号的最新记录。

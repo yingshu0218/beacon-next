@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { command, claim } from '../packages/core/domain.ts'
-import { emptyState, type Device } from '../packages/core/model.ts'
+import { dshOptions, emptyState, type Device } from '../packages/core/model.ts'
 import { normalizeWorkDir } from '../packages/core/workspace.ts'
 import { ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
 import { createTool } from '../packages/runtime/ego.ts'
@@ -270,4 +270,38 @@ test('DSH 需专用组件和本机已运行状态，不能由 Hermes 或其他�
   assert.equal(claim(s,'pc'),undefined)
   device.env.DSH='已运行'
   assert.equal(claim(s,'pc')?.task.mode,'dsh')
+})
+
+test('DSH 自动单冻结服务商和模型，锁定老组件、未授权及同名模型不能接手', () => {
+  const { s, device, input, run } = fixture('')
+  s.orders = []
+  const task = { ...input, id: s.tasks[0].id, mode: 'dsh', dshModel: 'a/flash' }
+  command(s, { op: 'task', task })
+  device.dshAgent = s.components[0].dshAgent = true
+  device.dshModels = ['a/flash', 'b/flash']
+  device.dshDefault = 'a/flash'
+  const devices = s.devices
+  s.components[0].active = false
+  s.components.push({ ...s.components[0], active: true, version: 'test', dshAuto: true })
+  device.autoUpdate = false
+  assert.throws(() => command(s, { ...run, deviceId: 'pc' }), /锁定版本/)
+  assert.throws(() => command(s, run), /未开放/)
+  device.autoUpdate = true
+  assert.deepEqual(dshOptions(s, []), { models: ['a/flash', 'b/flash'], preferred: 'a/flash' })
+  devices.push({ ...device, id: 'other', profiles: ['B'], dshModels: ['b/flash'], dshDefault: 'b/flash' })
+  const a = s.projects[0].accounts[0]
+  assert.deepEqual(dshOptions(s, [a, { ...a, account: 'other', profile: 'B' }]).models, ['b/flash'])
+  command(s, run)
+  command(s, { op: 'task', task: { ...task, dshModel: 'b/flash' } })
+  device.env.DSH = '已运行'
+  device.dshModels = ['b/flash']
+  assert.equal(claim(s, 'pc'), undefined)
+  device.dshModels = []
+  assert.throws(() => command(s, run), /未开放/)
+  device.env.DSH = '未运行'
+  device.dshModels = ['a/flash']
+  assert.equal(claim(s, 'pc')?.task.dshModel, 'a/flash')
+  command(s, { op: 'task', task: { ...task, mode: 'folder' } })
+  assert.equal(s.tasks[0].dshModel, undefined)
+  assert.throws(() => command(s, { op: 'task', task: { ...task, dshModel: '../bad' } }))
 })

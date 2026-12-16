@@ -41,6 +41,11 @@ export const templates = {
 export type Kind = keyof typeof templates
 export type Platform = (typeof templates)[Kind]['platform']
 export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh'
+// 只传递模型标识。路由、凭据和命令行参数都由本机决定。
+export const dshModelPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\/[a-zA-Z0-9][a-zA-Z0-9._:-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._:-]*)*$/
+export function validDshModel(value: string) {
+  return value.length <= 200 && dshModelPattern.test(value) && !Object.hasOwn(Object.prototype, value.split('/')[0])
+}
 export type Status =
   | 'scheduled'
   | 'queued'
@@ -88,6 +93,8 @@ export type Device = {
   canWorkspace?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
+  dshModels?: string[]
+  dshDefault?: string
   diagnostics?: Diagnostic[]
   capacity: number
   paused: boolean
@@ -127,6 +134,7 @@ export type Task = {
   name: string
   mode: Mode
   bot: string
+  dshModel?: string
   limit: number
   params: Record<string, unknown>
   nodes: NodeSpec[]
@@ -200,6 +208,7 @@ export type Component = {
   taskWorkspace?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
+  dshAuto?: boolean
   version: string
   published: number
   files: string[]
@@ -235,9 +244,21 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
-export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir'>) {
+// 同一账号可由多台设备领取，跨账号的任务只展示每个账号都能用的模型。
+export function dshOptions(state: Pick<State, 'devices' | 'components'>, accounts: Account[]) {
+  const available = state.devices.filter(d => d.dshAgent && d.canWorkspace && d.dshModels?.length &&
+    state.components.some(c => (d.autoUpdate || !d.component ? c.active : c.version === d.component) && c.dshAuto))
+  const groups = accounts.length ? accounts.map(a => available.filter(d =>
+    (!a.deviceId || a.deviceId === d.id) && d.profiles.includes(a.profile))) : [available]
+  const models = [...new Set(groups[0].flatMap(d => d.dshModels || []))].filter(id =>
+    groups.every(devices => devices.some(d => d.dshModels?.includes(id))))
+  const defaults = new Set(groups.flat().map(d => d.dshDefault).filter(id => id && models.includes(id)))
+  return { models, preferred: defaults.size === 1 ? [...defaults][0] : undefined }
+}
+export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir' | 'dshModel'>) {
   if (task.workDir && !device.canWorkspace) return false
-  if (task.mode === 'dsh') return !!device.dshAgent && !!device.canWorkspace && device.env.DSH === '已运行'
+  if (task.mode === 'dsh') return !!device.dshAgent && !!device.canWorkspace &&
+    (task.dshModel ? !!device.dshModels?.includes(task.dshModel) : device.env.DSH === '已运行')
   if (task.mode === 'folder') return !!device.canWorkspace && !!device.folderAgent
   if (task.mode === 'script') return true
   if (task.mode === 'workbuddy') return !!device.workbuddy

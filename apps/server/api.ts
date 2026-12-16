@@ -7,7 +7,7 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
-import { hasExecutor, type State, type Asset } from '../../packages/core/model.ts'
+import { hasExecutor, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
@@ -33,6 +33,8 @@ const environment = z.object({
   canWorkspace: z.boolean().optional(),
   folderAgent: z.boolean().optional(),
   dshAgent: z.boolean().optional(),
+  dshModels: z.array(z.string().refine(validDshModel)).max(200).optional(),
+  dshDefault: z.string().refine(validDshModel).optional(),
   diagnosticReady: z.boolean().optional(),
   diagnosticReceipt: feedback.optional(),
   workbuddy: z.literal('desktop').optional(),
@@ -86,9 +88,10 @@ export function makeServer(opts: Options) {
       .filter((f) => /^[\w.-]+\.json$/.test(f))
       .map((f) => {
         const { payload } = JSON.parse(readFileSync(componentFile(f), 'utf8'))
-        const { version, published, files, taskWorkspace, folderAgent, dshAgent } = JSON.parse(payload)
+        const { version, published, files, taskWorkspace, folderAgent, dshAgent, dshAuto } = JSON.parse(payload)
         return {
           version, published, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true, dshAgent: dshAgent === true,
+          dshAuto: dshAuto === true,
           files: Object.keys(files), active: false,
         }
       })
@@ -336,6 +339,8 @@ export function makeServer(opts: Options) {
         canWorkspace: env.canWorkspace,
         folderAgent: env.folderAgent,
         dshAgent: env.dshAgent,
+        dshModels: env.dshAgent && env.dshModels ? [...new Set(env.dshModels)] : undefined,
+        dshDefault: env.dshAgent && env.dshDefault && env.dshModels?.includes(env.dshDefault) ? env.dshDefault : undefined,
         canCheckXhs: env.canCheckXhs,
         env: env.env,
         bots: env.bots,
@@ -365,7 +370,9 @@ export function makeServer(opts: Options) {
         env.diagnosticReceipt,
       )
       const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
-      const order = recovery ? forDevice(s, recovery) : (accept && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
+      const order = recovery
+        ? (recovery.task.dshModel && !hasExecutor(d, recovery.task) ? undefined : forDevice(s, recovery))
+        : (accept && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)
         .map((o) => ({ id: o.id, action: o.control }))

@@ -22,6 +22,7 @@ import {
 } from '../../packages/core/diagnostics.ts'
 import { checkXhsSession, runDiagnostic } from './diagnostics.ts'
 import { desktopEnvironment } from './desktop-probe.ts'
+import { dshCatalog, dshCli, dshDecide, type DshCatalog } from './dsh.ts'
 
 export const os = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
 export function origin(address: string) {
@@ -45,6 +46,7 @@ export type Settings = {
   ego?: string
   model: ModelSettings
   workbuddy?: boolean
+  dshDefault?: string
   workspaceParent?: string
   workspaceDirect?: boolean
   liepin?: LocalLink[]
@@ -95,7 +97,7 @@ export const defaults: Settings = {
   url: 'https://test.fpigeon.fun',
   model: { url: 'http://127.0.0.1:8642', bots: ['default'] },
 }
-export async function probe(folder: string, config: Settings): Promise<Probe> {
+export async function probe(folder: string, config: Settings, onDsh?: (root?: string) => void): Promise<Probe> {
   const env: Record<string, string> = {}
   env['工作根目录'] = rootStatus(folder, config.workspaceParent, config.workspaceDirect)
   let directory = readProfiles([])
@@ -112,7 +114,7 @@ export async function probe(folder: string, config: Settings): Promise<Probe> {
     } catch {}
   })
   checks.push(
-    desktopEnvironment().then(status => { Object.assign(env, status) }),
+    desktopEnvironment(onDsh).then(status => { Object.assign(env, status) }),
     (async () => {
       try {
         const res = await invokeEgo(
@@ -143,6 +145,15 @@ export class Agent {
   paused = false
   localMcp = false
   readonly buddy = new WorkBuddy()
+  dsh: DshCatalog = { models: [], status: '正在检测' }
+  private cli?: ReturnType<typeof dshCli>
+  private detectDsh = (root?: string) => {
+    this.cli = dshCli(root)
+    this.dsh = dshCatalog(this.cli)
+  }
+  private get dshEnabled() {
+    return !!this.config.dshDefault && this.dsh.models.includes(this.config.dshDefault)
+  }
   busy = false
   private checking?: AbortController
   private inspecting?: AbortController
@@ -197,7 +208,9 @@ export class Agent {
   async connect(url: string) {
     if (this.state.jobs.length || this.state.outbox.length) throw Error('请先完成队列回传')
     if (this.config.approved) throw Error('已授权的设备不能直接更换中台')
-    this.config.url = origin(url.trim())
+    const next = origin(url.trim())
+    if (next !== this.config.url) delete this.config.dshDefault
+    this.config.url = next
     this.config.approved = false
     this.config.pair = undefined
     this.config.pair = await this.request('pair', { name: hostname(), os })
@@ -284,8 +297,13 @@ export class Agent {
         ? prepareWorkspace(this.folder, this.config.workspaceParent, order, this.config.workspaceDirect)
         : undefined
       job.workspace = workspace
-      if (order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
-      const local = (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
+      if (order.task.mode === 'dsh' && order.task.dshModel) this.push(job, 'running', '正在核对 DSH 模型 · ' + order.task.dshModel)
+      const auto = order.task.mode === 'dsh' && order.task.dshModel
+        ? await dshDecide(order, ctrl.signal, this.cli, () => this.dshEnabled)
+        : undefined
+      ctrl.signal.throwIfAborted()
+      if (!auto && order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
+      const local = !auto && (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
         ? folderDecide(order, ctrl.signal, workspace)
         : undefined
       this.push(job, 'running', '开始执行 · v' + order.component + (workspace ? ' · 目录 ' + order.workDir : ''))
@@ -297,7 +315,12 @@ export class Agent {
         folder: this.folder,
         workspace,
         model: this.config.model,
-        decide: local
+        decide: auto
+          ? (goal, input) => {
+              this.push(job, 'running', 'DSH 自动判断 · ' + order.task.dshModel)
+              return auto(goal, input)
+            }
+          : local
           ? (goal, input) => {
               this.push(job, 'running', (order.task.mode === 'dsh' ? '等待 DSH' : '等待本地 Agent') + ' 回写 · runs/' + workspace!.attemptId + '/request.json')
               return local(goal, input)
@@ -393,7 +416,7 @@ export class Agent {
           ctrl.signal,
           async () => {
             this.lastProbe = Date.now()
-            this.env = await probe(this.folder, this.config)
+            this.env = await probe(this.folder, this.config, this.detectDsh)
             return this.env.profiles
           },
           (passed) => {
@@ -442,7 +465,7 @@ export class Agent {
     this.inspecting = ctrl
     this.profileStatus = '核验中 · ' + profile
     try {
-      this.env = await probe(this.folder, this.config)
+      this.env = await probe(this.folder, this.config, this.detectDsh)
       this.lastProbe = Date.now()
       let result: ProfileReceipt
       if (ctrl.signal.aborted || !this.env.profiles.includes(profile) ||
@@ -479,7 +502,7 @@ export class Agent {
       if (!this.config.pair) {
         if (Date.now() - this.lastProbe > 60000) {
           this.lastProbe = Date.now()
-          Object.assign(this.env.env, await desktopEnvironment())
+          Object.assign(this.env.env, await desktopEnvironment(this.detectDsh))
         }
         return
       }
@@ -493,10 +516,12 @@ export class Agent {
       }
       if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > 60000) {
         this.lastProbe = Date.now()
-        this.env = await probe(this.folder, this.config)
+        this.env = await probe(this.folder, this.config, this.detectDsh)
       }
       this.env.env['本地 MCP'] = this.localMcp ? '已就绪' : '未启动'
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
+      if (this.cli) this.env.env['DSH 命令行'] = '已找到'
+      this.env.env['DSH 自动调用'] = this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
       await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       const sentReceipt = this.profileReceipt
@@ -514,6 +539,8 @@ export class Agent {
         canWorkspace: true,
         folderAgent: true,
         dshAgent: true,
+        dshModels: this.dshEnabled ? this.dsh.models : undefined,
+        dshDefault: this.dshEnabled ? this.config.dshDefault : undefined,
         canCheckXhs: true,
         canDiagnose: existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
@@ -599,6 +626,8 @@ export class Agent {
       code: approved ? undefined : pair?.code,
       approved,
       workbuddy: !!this.config.workbuddy,
+      dsh: this.dsh,
+      dshDefault: this.config.dshDefault,
       localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>
         ({profile, display:identity.split(':')[1], checkedAt, jobs, status})),
       profileBusy: !!this.inspecting,
@@ -621,6 +650,7 @@ export class Agent {
       jobs: this.state.jobs.map((j) => ({
         name: j.order.task.name,
         mode: j.order.task.mode,
+        dshModel: j.order.task.dshModel,
         workspace: j.workspace,
         project: j.order.project.name,
         step: j.message,

@@ -120,7 +120,8 @@ export function start(folder: string, version: string, ready: () => void, macTes
         if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
         if (action === 'folder-prompt') {
           const job = agent.state.jobs.find((j) =>
-            (j.order.task.mode === 'folder' || j.order.task.mode === 'dsh') && j.state === 'started' && j.workspace?.attemptId === body,
+            (j.order.task.mode === 'folder' || (j.order.task.mode === 'dsh' && !j.order.task.dshModel)) &&
+            j.state === 'started' && j.workspace?.attemptId === body,
           )
           if (!job?.workspace || job.order.deadline <= Date.now()) throw Error('本次执行已结束')
           clipboard.writeText(folderPrompt(job.workspace, job.order.deadline))
@@ -146,6 +147,9 @@ export function start(folder: string, version: string, ready: () => void, macTes
           }
           if (!bots.length || bots.length > 20) throw Error('请填写 1 至 20 个 Bot')
           for (const bot of bots) endpoint(model, bot)
+          const dshDefault = body.dshAuto ? String(body.dshModel || '') : undefined
+          if (body.dshAuto && dshDefault !== config.dshDefault && !agent.dsh.models.includes(dshDefault!))
+            throw Error('请重新检测并选择本机 DSH 默认模型')
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))
             throw Error('请指定 ego-browser 可执行文件')
           if (['default', 'selected', 'create'].includes(body.directoryMode)) {
@@ -163,6 +167,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
             selectedParent = undefined
           }
           config.ego = String(body.ego)
+          config.dshDefault = dshDefault
           config.model = model
           config.startup = !!body.startup
           app.setLoginItemSettings({ openAtLogin: config.startup })

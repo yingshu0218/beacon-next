@@ -75,7 +75,8 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
             id, name, purpose, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),
           })),
           devices: s.devices,
-          tasks: s.tasks.map(({ id, kind, name, version, projectId, accountIds }) => ({ id, kind, name, version, projectId, accountIds })),
+          tasks: s.tasks.map(({ id, kind, name, version, projectId, accountIds, mode, dshModel }) =>
+            ({ id, kind, name, version, projectId, accountIds, mode, dshModel })),
           orders: s.orders.slice(0, 30).map(({ id, batchId, account, status, message, stats }) => ({
             id, batchId, account: account.account, status, message, stats,
           })),

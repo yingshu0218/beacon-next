@@ -97,11 +97,15 @@ files['actions.json'] = Buffer.from(
 ).toString('base64')
 const version = process.env.BEACON_VERSION || appVersion
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
+const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'
-if (!existsSync(privatePath)) {
+if (process.argv.includes('--prepare-signing')) {
+  const target = 'dist/component-' + version + '.payload.json'
+  writeFileSync(target, payload)
+  console.log('已生成待签名文件 ' + target + '，不可直接发布。')
+} else if (!existsSync(privatePath)) {
   console.log('完成源代码构建。未配置签名私钥，跳过发行包。')
 } else {
-  const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, files })
   const signature = sign(null, Buffer.from(payload), readFileSync(privatePath)).toString('base64')
   if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature, 'base64')))
     throw Error('发行私钥不匹配')

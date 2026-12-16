@@ -159,6 +159,7 @@ export const acquisitionTools = [
       accountIds: z.array(id).min(1).optional(),
       mode: z.enum(['hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).optional(),
       bot: id.optional(),
+      dshModel: z.string().max(200).optional().describe('自动调用时从设备 dshModels 选择 服务商/模型，省略为手动文件模式'),
       limit: count.optional(),
       perNoteLimit: count.optional(),
       expandKeywords: z.boolean().optional(),

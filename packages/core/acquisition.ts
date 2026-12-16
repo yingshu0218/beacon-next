@@ -76,6 +76,8 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
   else if (task?.mode === 'workbuddy' && !release.files.includes('workbuddy-mcp.cjs'))
     issue = '执行组件不支持 WorkBuddy'
   else if (task?.mode === 'dsh' && !release.dshAgent) issue = '执行组件不支持 DSH'
+  else if (task?.mode === 'dsh' && task.dshModel && !release.dshAuto) issue = '请更新支持 DSH 自动调用的执行组件'
+  else if (task?.mode === 'dsh' && task.dshModel && !hasExecutor(device, task)) issue = '请在客户端运行设置中开放所选 DSH 模型并重新检测'
   else if (task?.mode === 'dsh' && !hasExecutor(device, task)) issue = '请更新客户端并在执行电脑启动 DSH'
   else if (task?.mode === 'folder' && !release.folderAgent) issue = '执行组件不支持本地 Agent'
   else if (task && !hasExecutor(device, task))

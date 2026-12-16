@@ -93,13 +93,18 @@ function Get-DesktopStatus([string]$pattern) {
 $wb = Get-DesktopStatus 'Work[ _-]*Buddy'
 $dsh = Get-DesktopStatus 'DeepSeek[ _-]*Harness'
 $cli = [bool](Get-Command dsh.exe,dsh.cmd,dsh.bat -CommandType Application -ErrorAction SilentlyContinue)
+$dshRoot = $null
 foreach ($app in $apps | Where-Object { $_.ProcessName -match 'DeepSeek[ _-]*Harness' }) {
   if ($app.Path) {
     $bin = Join-Path (Split-Path $app.Path) 'resources\runtime\cli\bin'
-    if (Test-Path (Join-Path $bin 'dsh*')) { $cli = $true }
+    if (Test-Path (Join-Path $bin 'dsh*')) { $cli = $true; $dshRoot = Split-Path $app.Path }
   }
 }
-[PSCustomObject]@{ wb=$wb; dsh=$dsh; cli=$cli } | ConvertTo-Json -Compress
+if (!$dshRoot) {
+  $dshRoot = $installed | Where-Object { $_.DisplayName -match 'DeepSeek[ _-]*Harness' } | Select-Object -First 1 -ExpandProperty InstallLocation
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[PSCustomObject]@{ wb=$wb; dsh=$dsh; cli=$cli; dshRoot=$dshRoot } | ConvertTo-Json -Compress
 `
 
 const evidence: Record<string, string> = {
@@ -132,6 +137,6 @@ export async function windowsDesktop() {
     maxBuffer: 4096,
     encoding: 'utf8',
   })
-  const { wb, dsh, cli } = JSON.parse(stdout.trim())
-  return { wb, dsh, cli: cli === true }
+  const { wb, dsh, cli, dshRoot } = JSON.parse(stdout.trim())
+  return { wb, dsh, cli: cli === true, dshRoot: typeof dshRoot === 'string' ? dshRoot : undefined }
 }
