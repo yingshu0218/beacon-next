@@ -507,6 +507,21 @@ export function tick(s: State, now = Date.now()) {
     if (o.status === 'scheduled' && o.start <= now) o.status = 'queued'
   }
 }
+// Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
+function executionComponent(s: State, o: Order, d: Device) {
+  if (!o.component.endsWith('-wintest')) return o.component
+  if (!d.windowsTest) return
+  if (d.version === o.component) return o.component
+  if (!d.autoUpdate || d.version.localeCompare(o.component, 'en', { numeric: true }) <= 0) return
+  const installed = componentFor(s, d)
+  if (!installed?.windowsTest) return
+  if (o.workDir && !installed.taskWorkspace) return
+  if (o.task.mode === 'dsh' && (!installed.dshAgent || (o.task.dshModel && !installed.dshAuto))) return
+  if (o.task.mode === 'folder' && !installed.folderAgent) return
+  if (o.task.mode === 'workbuddy' && !installed.files.includes('workbuddy-mcp.cjs')) return
+  if (o.task.kind === 'xhs_leads' && !installed.files.includes('xhs-comments.js')) return
+  return installed.version
+}
 function eligible(o: Order, d: Device, s: State, now: number) {
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
@@ -515,7 +530,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if ((d.profiles.length || o.task.kind === 'xhs_leads') && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
-  if (o.component.endsWith('-wintest') && (!d.windowsTest || d.version !== o.component)) return false
+  if (!executionComponent(s, o, d)) return false
   if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
   if (!hasExecutor(d, o.task)) return false
   const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
@@ -553,12 +568,15 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     o.deviceId = deviceId
     o.message = o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId })
-    return forDevice(s, o)
+    return forDevice(s, o, device)
   }
 }
-export function forDevice(s: State, o: Order) {
-  if (o.task.kind !== 'xhs_leads') return o
-  return { ...o, processedNotes: s.xhsHistory?.[o.project.id] || [] }
+export function forDevice(s: State, o: Order, device: Device) {
+  const component = executionComponent(s, o, device)
+  if (!component) return
+  if (o.task.kind === 'xhs_leads')
+    return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [] }
+  return component === o.component ? o : { ...o, component }
 }
 const leadSchema = z.object({
   commentId: z.string().trim().min(1).max(300),

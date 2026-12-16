@@ -390,7 +390,7 @@ export function makeServer(opts: Options) {
       )
       const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
       const order = recovery
-        ? (recovery.task.dshModel && !hasExecutor(d, recovery.task) ? undefined : forDevice(s, recovery))
+        ? (recovery.task.dshModel && !hasExecutor(d, recovery.task) ? undefined : forDevice(s, recovery, d))
         : (accept && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)

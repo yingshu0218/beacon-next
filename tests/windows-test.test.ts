@@ -8,7 +8,8 @@ import { Agent, defaults } from '../apps/client/agent.ts'
 import { checkPack, unpack } from '../apps/client/updates.ts'
 import { windowsBundle } from '../apps/client/windows-bundle.ts'
 import { makeServer } from '../apps/server/api.ts'
-import { componentFor, dshOptions, type State } from '../packages/core/model.ts'
+import { claim, command } from '../packages/core/domain.ts'
+import { componentFor, dshOptions, emptyState, type State } from '../packages/core/model.ts'
 
 const version = '1.0.14-wintest'
 const model = 'test/flash'
@@ -45,6 +46,49 @@ test('Windows 测试安装包只加载本机固定文件，拒绝篡改和网络
   assert.throws(() => windowsBundle(dir, { version: '1.0.13', hashes }), /清单/)
 })
 
+test('Windows 整包升级不改排期单，到点用新版领取，禁止降级、越过锁定或缺失 DSH 能力', () => {
+  const s = emptyState(), start = s.now + 2 * 86400_000
+  const next = '1.0.100-wintest', prev = '1.0.99-wintest'
+  for (const v of [prev, next, '1.0.9-wintest'])
+    s.components.push({ version: v, published: 1, active: false, files: [], windowsTest: true,
+      taskWorkspace: true, dshAgent: true, dshAuto: true })
+  s.devices.push({ id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
+    version: prev, component: prev, capacity: 1, env: {}, group: '', paused: false, bots: [],
+    autoUpdate: true, windowsTest: true, canWorkspace: true, dshAgent: true, dshModels: [model] })
+  command(s, { op: 'project', project: {
+    name: '模拟项目', accounts: [{ profile: 'A', account: 'a', platform: '抖音', deviceId: 'pc' }],
+  } })
+  command(s, { op: 'task', task: {
+    projectId: s.projects[0].id, name: '模拟任务', kind: 'dy_leads', mode: 'dsh', dshModel: model,
+  } })
+  command(s, { op: 'run', taskId: s.tasks[0].id, start })
+  const original = structuredClone(s.orders)
+  assert.equal(original[0].component, prev)
+  const d = s.devices[0]
+  d.version = next
+  d.lastSeen = start - 1
+  assert.equal(claim(s, d.id, start - 1), undefined)
+  assert.deepEqual(s.orders, original)
+  d.autoUpdate = false
+  assert.equal(claim(s, d.id, start), undefined)
+  d.autoUpdate = true
+  d.version = '1.0.9-wintest'
+  assert.equal(claim(s, d.id, start), undefined)
+  d.version = next
+  s.components[1].dshAuto = false
+  assert.equal(claim(s, d.id, start), undefined)
+  s.components[1].dshAuto = true
+  const delivered = claim(s, d.id, start)!
+  assert.equal(delivered.component, next)
+  assert.equal(s.orders[0].component, prev)
+  assert.equal(s.orders[0].id, original[0].id)
+  assert.equal(s.orders[0].attempts.length, 1)
+  assert.deepEqual(delivered, { ...s.orders[0], component: next })
+  assert.deepEqual(delivered.task, original[0].task)
+  assert.equal(delivered.start, start)
+  assert.equal(delivered.deadline, original[0].deadline)
+})
+
 test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留旧单和锁定版，测试组件不能被发布或设成全局默认', async t => {
   const dir = temp(), origin = 'https://test.example'
   const base = { published: 1, taskWorkspace: true, folderAgent: true, dshAgent: true }
@@ -53,9 +97,11 @@ test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留�
   writeFileSync(join(dir, 'components/1.0.13.json'), JSON.stringify({
     payload: JSON.stringify({ ...base, version: '1.0.13', files: { 'runner.cjs': '' } }),
   }))
-  writeFileSync(join(dir, 'windows-test', version + '.json'), JSON.stringify({
-    ...base, version, dshAuto: true, files: ['runner.cjs', 'xhs-comments.js'],
-  }))
+  const upgraded = '1.0.15-wintest'
+  for (const v of [version, upgraded])
+    writeFileSync(join(dir, 'windows-test', v + '.json'), JSON.stringify({
+      ...base, version: v, dshAuto: true, files: ['runner.cjs', 'xhs-comments.js'],
+    }))
   const config = { folder: dir, release: dir, password: crypto.randomUUID(), origin }
   let app = makeServer({ ...config, publicDebugOrigin: origin })
   t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }) })
@@ -71,12 +117,11 @@ test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留�
   }
   const pair = (await post('/api/pair', { os: 'Windows', name: '模拟设备' })).json()
   await post('/api/pair/status', {}, pair.token)
-  const poll = async (windowsTest: boolean, accept = false) => {
-    const v = windowsTest ? version : '1.0.13'
+  const poll = async (windowsTest: boolean, accept = false, v = windowsTest ? version : '1.0.13', known?: string[]) => {
     const reply = await post('/api/device/poll', {
       os: 'Windows', name: '模拟设备', component: v, version: v, windowsTest,
       dshModels: [model], dshDefault: model, canWorkspace: true, dshAgent: true,
-      bots: ['default'], profiles: ['A'], env: {}, accept,
+      bots: ['default'], profiles: ['A'], env: {}, accept, known,
     }, pair.token)
     assert.equal(reply.statusCode, 200)
     return reply.json()
@@ -102,7 +147,15 @@ test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留�
   assert.equal(current.orders[0].component, version)
   assert.equal(current.orders.find(o => o.id === old.id)?.component, '1.0.13')
   assert.equal((await poll(false, true)).order, undefined)
-  assert.equal((await poll(true, true)).order.component, version)
+  const delivered = (await poll(true, true, upgraded)).order
+  assert.equal(delivered.component, upgraded)
+  assert.equal(delivered.id, current.orders[0].id)
+  assert.deepEqual((await poll(true, false, upgraded, [])).order, delivered)
+  const after = await read()
+  assert.equal(after.orders[0].component, version)
+  assert.equal(after.orders[0].attempts.length, 1)
+  assert.deepEqual(after.orders[1], old)
+  assert.equal((await cmd({ op: 'run', taskId: task.id, start: Date.now() + 7200000 })).orders[0].component, upgraded)
   await cmd({ op: 'device', id: pair.id, autoUpdate: false, component: '1.0.13' })
   await poll(true)
   const pinned = await read()
