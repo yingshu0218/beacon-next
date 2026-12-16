@@ -111,7 +111,9 @@ export const statuses: Record<Status, [string, typeof Check]> = {
 }
 export function StatusTag({ order: o }: { order: Order }) {
   const [name, Icon] = statuses[o.status]
-  const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达' : name
+  const delivery = o.attempts.at(-1)?.deliveryOnly
+  const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达'
+    : delivery && o.status === 'running' ? '下发中' : delivery && o.status === 'waiting' ? '已送达 · 待人工' : name
   return (
     <span className={'status ' + (o.control ? 'waiting' : o.status)}>
       <span>

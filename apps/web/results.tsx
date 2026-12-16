@@ -121,7 +121,7 @@ export function Orders() {
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
                   <td>
-                    {o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {o.attempts.at(-1)?.deliveryOnly ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
                     {o.message && <small>{o.message}</small>}
                   </td>
                   <td>
@@ -208,7 +208,7 @@ function OrderDetail({ o }: { o: Order }) {
           </>
         )}
         {retry && !uncertain && (
-          <Confirm title="重试" disabled={blocked} action={() => change('retry')}>
+          <Confirm title={s.deliveryOnly ? '重新下发' : '重试'} disabled={blocked} action={() => change('retry')}>
             将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
           </Confirm>
         )}
@@ -232,8 +232,9 @@ function OrderDetail({ o }: { o: Order }) {
                 {dateTime(o.start)} – {time(o.deadline)} · 北京时间
               </span>
             </div>
-            <Metrics o={o} />
-            <Steps o={o} />
+            {o.attempts.at(-1)?.deliveryOnly
+              ? <p>客户端只保存资料。在任务收件箱中为每个 Agent 分别复制一次指令，结果留在本机任务目录。</p>
+              : <><Metrics o={o} /><Steps o={o} /></>}
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' : o.message || '等待回报'}
@@ -266,7 +267,7 @@ function OrderDetail({ o }: { o: Order }) {
                   <div className="log" key={i}>
                     <time>{time(l.at)}</time>
                     <div>
-                      <b>{templates[o.task.kind].steps[l.step] || '执行回报'}</b>
+                      <b>{attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
                       <p>{l.message}</p>
                     </div>
                   </div>
@@ -292,7 +293,7 @@ function OrderDetail({ o }: { o: Order }) {
               <dt>Profile</dt>
               <dd>{o.account.profile}</dd>
               <dt>执行方式</dt>
-              <dd>{executorLabel(o.task)}</dd>
+              <dd>{attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
               <dt>任务子目录</dt>

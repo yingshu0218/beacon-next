@@ -20,7 +20,7 @@ export type Store = {
   versions: Record<string, State['tasks']>
 }
 /** 单进程中台。同步事务内不允许跨网络等待，防止并发设备覆盖对方的状态。 */
-export function openStore(folder: string) {
+export function openStore(folder: string, deliveryOnly = false) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(folder, 'beacon.sqlite'))
   db.exec(
@@ -31,6 +31,8 @@ export function openStore(folder: string) {
   let live: Store = row
     ? JSON.parse(row.data as string)
     : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
+  // 由部署配置决定，在首次 tick 生成计划单之前就生效。
+  live.state.deliveryOnly = deliveryOnly
   // 旧版启用中的计划只授权了当时唯一的账号。必须在项目首次增加绑定前固定它。
   for (const plan of live.state.plans) {
     if (!plan.enabled || plan.accountIds) continue

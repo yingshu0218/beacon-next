@@ -1,5 +1,11 @@
 # Web 对接协议
 
+## 仅下发模式
+
+`GET /api/state` 和设备轮询响应的 `deliveryOnly: true` 表示当前仅向客户端下发任务。支持收件箱的客户端在轮询时上报 `canDeliver: true` 和 `canWorkspace: true`。不要求模型、Hermes 或 WorkBuddy 在线，保留任务原执行方式和账号、设备、时间、权限约束。设备发起的 `POST /api/device/request` 返回 403。
+
+本次下发在 `attempts` 中标记 `deliveryOnly`。落盘成功后客户端仅回传 `waiting`、步骤 0 和空统计，不能回传已完成、线索或业务操作。资料与手工结果保存在本机 `runs/<尝试 ID>`。恢复自动模式后补发同一批次仍然只允许收单。
+
 从 `packages/core/model.ts` 导入类型、templates 和 emptyState。网页使用同源 JSON，每 5 秒读取 GET /api/state。GET /api/downloads 公开返回 Asset[]，url 为相对站点根目录的路径。错误返回 HTTP 4xx {error:string}。
 
 公开测试站无需会话，访问网页、调用 /mcp 和接入设备均无需人工校验。GET /api/state 与 POST /api/command 在真实 State 上附加 publicDebug 布尔值。客户端 POST /api/pair 后携带返回的 token 轮询 /api/pair/status，测试站首次轮询即接入，不产生待审批记录。凭据仅用于对应设备，不会写入 Web 状态。

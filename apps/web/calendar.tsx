@@ -314,7 +314,7 @@ export function Steps({ o }: { o: Order }) {
       {labels.map((name, i) => {
         const done = o.status === 'done' || i < current
         return (
-          <div key={name} className={done ? 'complete' : i === current && active(o) ? 'current ' + o.status : ''}>
+          <div key={name} className={done ? 'complete' : i === current && active(o) && !o.attempts.at(-1)?.deliveryOnly ? 'current ' + o.status : ''}>
             <span>{done && <Check />}</span>
             {name}
           </div>
@@ -818,7 +818,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   <div className="banner">
                     <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
                     <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
-                    <div className="work-path">任务子目录　{task.workDir || '按任务 ID 自动创建'}</div>
+                    <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
                     {task.kind === 'xhs_leads' && (
                       <>
                         <br />每篇最多 {Number(task.params.perNoteLimit || 50)} 条 · {project.xhsReplies?.length || 0} 条预设话术
@@ -855,6 +855,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               ? '离线'
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
+                                : s.deliveryOnly ? d.canDeliver && d.canWorkspace ? '可收单' : '请升级客户端'
                                 : !hasExecutor(d, task)
                                   ? task.mode === 'dsh' ? (task.dshModel ? '所选 DSH 模型不可用' : '请更新客户端并打开 DSH') : task.mode === 'folder'
                                     ? '请更新本地 Agent 文件支持'
@@ -866,18 +867,21 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       ))}
                     </select>
                   </Field>
-                  {task.mode === 'dsh' && task.dshModel && (
+                  {s.deliveryOnly && (
+                    <div className="banner info">仅下发到客户端，不自动执行。在「任务收件箱」复制指令，手动交给选定的 Agent。</div>
+                  )}
+                  {!s.deliveryOnly && task.mode === 'dsh' && task.dshModel && (
                     <div className="banner info">DSH 自动判断 · {task.dshModel}。执行将使用该模型的额度。</div>
                   )}
-                  {task.mode === 'dsh' && !task.dshModel && (
+                  {!s.deliveryOnly && task.mode === 'dsh' && !task.dshModel && (
                     <div className="banner info">请在 Windows 或 Mac 上打开 DSH，领取后从客户端队列复制任务指令交给 DSH。应用运行状态不能确认会话已接单。</div>
                   )}
-                  {task.mode === 'folder' && (
+                  {!s.deliveryOnly && task.mode === 'folder' && (
                     <div className="banner">
                       请在执行电脑上打开对应任务目录，让本机 Agent 处理本次请求。Beacon 不会自动启动外部 Agent。
                     </div>
                   )}
-                  {task.mode === 'workbuddy' &&
+                  {!s.deliveryOnly && task.mode === 'workbuddy' &&
                     accounts.some((a) => !s.devices.some(
                       (d) =>
                         ((a.deviceId || deviceId) ? d.id === (a.deviceId || deviceId) : routed || !group || d.group === group) &&
@@ -900,7 +904,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   {!plan && (
                     <label className="check">
                       <input type="checkbox" checked={asap} onChange={(e) => immediate(e.target.checked)} />
-                      立即开始
+                      {s.deliveryOnly ? '立即下发' : '立即开始'}
                     </label>
                   )}
                   {!asap && (
@@ -969,9 +973,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                           checked={canOffline && offline}
                           onChange={(e) => allowOffline(e.target.checked)}
                         />
-                        允许指定设备在执行窗口内离线运行
+                        {s.deliveryOnly ? '允许指定设备提前接收任务资料' : '允许指定设备在执行窗口内离线运行'}
                       </label>
-                      <small>离线期间无法保证立即远程叫停。需指定设备。</small>
+                      <small>{s.deliveryOnly ? '仅提前保存资料，授权时间不变。需指定设备。' : '离线期间无法保证立即远程叫停。需指定设备。'}</small>
                     </div>
                   </details>
                   {plan && (
@@ -990,7 +994,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   ) : needSetup ? (
                     <div className="banner info">选择执行账号后可确认权限。</div>
                   ) : readonly ? (
-                    <div className="banner info">只读取评论并初筛，不发送消息。</div>
+                    <div className="banner info">{s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
                   ) : (
                     <div className="banner warn">
                       <label className="check">

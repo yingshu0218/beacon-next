@@ -117,7 +117,7 @@ export function Projects() {
                     <div>
                       <b>{t.name}</b>
                       <small>
-                        {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
+                        {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
                       </small>
                     </div>
                     <div className="tools">
@@ -604,7 +604,7 @@ export function Tasks() {
                       {templates[t.kind].platform}
                       <small>{accountSummary(s.devices, s.projects.find((p) => p.id === t.projectId), t)}</small>
                     </td>
-                    <td>{executorLabel(t)}</td>
+                    <td>{s.deliveryOnly ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
                       {t.limit} {unit(t.kind)}
                     </td>
@@ -870,7 +870,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
     if (needsTemplate) return notify('请选择适合当前项目的任务模板')
     if (ids.length !== selected.length) return notify('账号范围已变化，请重新选择任务账号')
     if (options.length && !selected.length) return notify('请选择一个或多个任务账号')
-    if (mode === 'dsh' && (!dshModel || staleDsh)) return notify('请重新选择可用的 DSH 模型或手动文件模式')
+    if (!s.deliveryOnly && mode === 'dsh' && (!dshModel || staleDsh)) return notify('请重新选择可用的 DSH 模型或手动文件模式')
     const fd = new FormData(ev.currentTarget)
     const val = (k: string) => String(fd.get(k) || '').trim()
     let params: Record<string, unknown>
@@ -922,9 +922,9 @@ export function TaskForm({ editor: e, close }: FormProps) {
       kind,
       nodes,
       params,
-      mode: val('mode') as Mode,
+      mode,
       dshModel: mode === 'dsh' && dshModel !== 'manual' ? dshModel : undefined,
-      bot: val('bot') || 'default',
+      bot: s.deliveryOnly ? initial?.bot || 'default' : val('bot') || 'default',
       limit: Number(val('limit')),
       version: initial?.version || 0,
     }
@@ -1014,7 +1014,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
             </Field>
             <div className="cols">
               <Field label="执行方式">
-                <select name="mode" value={mode} onChange={(event) => {
+                {s.deliveryOnly ? <input readOnly value="仅下发到客户端" /> : <select name="mode" value={mode} onChange={(event) => {
                   const next = event.target.value as Mode
                   setMode(next)
                   if (next === 'dsh' && !dshModel && dsh.preferred) selectDsh(dsh.preferred)
@@ -1024,7 +1024,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                       {name}
                     </option>
                   ))}
-                </select>
+                </select>}
               </Field>
               <Field label={kind === 'xhs_leads' ? '每账号目标留言量（条）' : '每账号目标量（' + unit(kind) + '）'}>
                 <input
@@ -1038,7 +1038,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>
             </div>
-            {mode === 'dsh' && (
+            {s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
+            {!s.deliveryOnly && mode === 'dsh' && (
               <Field label="DSH 模型" hint={dshModel === 'manual'
                 ? '打开 DSH，在客户端队列复制任务指令并粘贴到会话。每步最多等待 5 分钟。'
                 : '按服务商和模型自动判断，每步最多 5 分钟。模型不可用时停止，已下发的执行单保留原选择。'}>
@@ -1070,19 +1071,19 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 </div>
               </>
             )}
-            {mode === 'folder' && (
+            {!s.deliveryOnly && mode === 'folder' && (
               <div className="banner">
                 任务开始后，在执行电脑的 Beacon 队列点「复制任务指令」，交给能读写该目录的 Agent。
                 每步最多等 5 分钟。请求文件可能含业务资料，处理后自动清理。
               </div>
             )}
-            {mode === 'workbuddy' && (
+            {!s.deliveryOnly && mode === 'workbuddy' && (
               <div className="banner info">
                 WorkBuddy 判断业务内容，Beacon 调用 Ego 并核对回执。
                 <a href="#downloads" target="_blank" rel="noreferrer">查看接入步骤</a>
               </div>
             )}
-            {(mode === 'hybrid' || mode === 'hermes') && (
+            {!s.deliveryOnly && (mode === 'hybrid' || mode === 'hermes') && (
               <Field label="Hermes 实例">
                 <input name="bot" list="bots" pattern="[A-Za-z0-9_\-]{1,80}" defaultValue={initial?.bot || 'default'} />
                 <datalist id="bots">

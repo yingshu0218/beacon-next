@@ -91,12 +91,19 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
           serverInfo: { name: 'beacon-local', version: agent.version },
           capabilities: { tools: {} },
         }
-      else if (method === 'tools/list')
-        result = { tools: desktop ? (agent.config.workbuddy ? desktopTools : []) : tools }
+      else if (method === 'tools/list') {
+        const available = desktop ? (agent.config.workbuddy ? desktopTools : []) : tools
+        result = { tools: agent.deliveryOnly
+          ? available.filter(t => !['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(t.name))
+          : available }
+      }
       else if (method === 'tools/call') {
         let data
         let isError = false
-        if (desktop) {
+        if (agent.deliveryOnly && ['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(params.name)) {
+          isError = true
+          data = { error: '当前仅接收中台下发的任务，不开放 Agent 接单' }
+        } else if (desktop) {
           try {
             if (!desktopTools.some((t) => t.name === params.name)) throw Error('此连接器仅允许 WorkBuddy 工具')
             if (!agent.config.workbuddy) throw Error('请先在 Beacon 运行设置中接入 WorkBuddy')
