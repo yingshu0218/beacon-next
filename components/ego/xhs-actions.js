@@ -12,6 +12,8 @@
  *   - 失败即返回结构化失败码，由调用方决定跳过还是停，动作本身不猜、不重试。
  */
 
+import { navigation } from './xhs-comments.js';
+
 const SCRIPTS = new URL('.', import.meta.url).href;
 const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
 const { resolve } = await import(`${SCRIPTS}locate.js`);
@@ -194,6 +196,10 @@ async function readSelf(page, ctx) {
     return self?.getAttribute('href') || null;
   });
   if (!href) return null;
+  if (ctx.comments) {
+    const id = href.match(/^\/user\/profile\/([\w-]+)\/?(?:[?#]|$)/)?.[1];
+    return id ? { id } : null;
+  }
   const own = await ctx.task.newPage();
   try {
     await own.goto(ORIGIN + href, { timeout: 30_000 });
@@ -298,7 +304,7 @@ async function search(page, params, ctx) {
   if (!keyword) return fail('search', 'badParams');
 
   const before = await page.url();
-  if (!/xiaohongshu\.com\/explore/.test(before) || /search_result/.test(before)) {
+  if (!ctx?.comments && (!/xiaohongshu\.com\/explore/.test(before) || /search_result/.test(before))) {
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000 });
     await sleep(rint(700, 1400));
   }
@@ -324,7 +330,7 @@ async function search(page, params, ctx) {
   await sleep(rint(300, 600));
 
   const focused = () => page.evaluate(({value,nth}) => document.activeElement===document.querySelectorAll(value)[nth??0],box);
-  if (ctx?.previewClick && !(await focused())) return fail('search', 'searchFocusFailed');
+  if ((ctx?.previewClick || ctx?.comments) && !(await focused())) return fail('search', 'searchFocusFailed');
   await measured('type', async () => {
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
     await page.keyboard.press('Backspace');
@@ -349,6 +355,8 @@ async function search(page, params, ctx) {
       && !(ctx?.mutual && await page.evaluate(()=>location.pathname==='/search_result' &&
         !!document.querySelector('section.note-item, #channel-container #user')))) {
     const p = await probe(page);
+    if (ctx?.comments && !p.risk && /暂无相关|没有找到|没有相关/.test(p.bodyText))
+      return { op:'search', ok:true, empty:true };
     return fail('search', riskCode(p.risk) || 'noResult', { risk: p.risk, href: p.href });
   }
 
@@ -362,50 +370,6 @@ async function search(page, params, ctx) {
   await pause(ctx, 'browse');
   const count = await page.evaluate(() => document.querySelectorAll('section.note-item[data-note-id]').length);
   return { op: 'search', ok: true, keyword, url: await page.url(), count };
-}
-
-async function list_notes(page, params) {
-  const max = Math.max(1, Math.min(50, Number(params.max) || 20));
-  const notes = await page.evaluate((limit) => {
-    const normText = (value) => (value || '').replace(/\s+/g, ' ').trim();
-    return [...document.querySelectorAll('section.note-item[data-note-id]')].slice(0, limit).map((card) => ({
-      note_id: card.getAttribute('data-note-id'),
-      href: card.querySelector('a.cover')?.getAttribute('href') || null,
-      title: normText(card.querySelector('.footer .title')?.innerText),
-      author: normText(card.querySelector('.footer .author .name')?.innerText),
-      likes: normText(card.querySelector('.footer .like-wrapper .count')?.innerText),
-      video: Boolean(card.querySelector('.play-icon, [class*="play"]')),
-    }));
-  }, max);
-  return { op: 'list_notes', ok: true, count: notes.length, notes };
-}
-
-async function open_note(page, params, ctx) {
-  const href = String(params.href || '');
-  if (!href) return fail('open_note', 'badParams');
-  let url;
-  try {
-    const parsed = new URL(href, ORIGIN);
-    if (!/(^|\.)xiaohongshu\.com$/.test(parsed.hostname)) return fail('open_note', 'badUrl', { href });
-    url = parsed.href;
-  } catch {
-    return fail('open_note', 'badParams', { href });
-  }
-
-  await page.goto(url, { timeout: 30_000, waitUntil: 'domcontentloaded' });
-  const ok = await waitVisible(page, '#noteContainer', 20_000) || await waitVisible(page, '.note-content', 2_000);
-  if (!ok) {
-    const p = await probe(page);
-    return fail('open_note', riskCode(p.risk) || 'notFound', { risk: p.risk, href: p.href });
-  }
-  await waitVisible(page, '#noteContainer .title', 8_000);
-  await sleep(rint(800, 1600));
-  await pause(ctx, 'browse');
-
-  const title = await readText(page, '#noteContainer .title');
-  const finalUrl = await page.url();
-  const noteId = (finalUrl.match(/\/(?:explore|search_result)\/([0-9a-f]{24})/) || [])[1] || null;
-  return { op: 'open_note', ok: true, note_id: noteId, title, url: finalUrl };
 }
 
 async function read_note(page) {
@@ -434,8 +398,11 @@ async function read_note(page) {
 
 async function read_comments(page, params, ctx) {
   const max = Math.max(1, Math.min(100, Number(params.max) || 50));
-  const data = await page.evaluate(({ limit, selfName }) => {
-    const root = document.querySelector('.comments-container');
+  if (params.expectedNoteId && !(await waitVisible(page, '#noteContainer .comments-container', 8000)))
+    return fail('read_comments', 'commentClosed');
+  const data = await page.evaluate(({ limit, selfUserId, expectedNoteId }) => {
+    const root = document.querySelector(expectedNoteId ? '#noteContainer .comments-container' : '.comments-container');
+    if (expectedNoteId && location.pathname.split('/')[2] !== expectedNoteId) return null;
     if (!root) return null;
     const normText = (value) => (value || '').replace(/\s+/g, ' ').trim();
     // 子评论在 .parent-comment > .reply-container 里，不是父评论的 DOM 子节点
@@ -446,21 +413,29 @@ async function read_comments(page, params, ctx) {
       return main && main !== el ? main : null;
     };
 
+    const authorOf = (el) => el.querySelector('.author-wrapper .author a.name') || el.querySelector('.author .name');
+    const userIdOf = (author) => author?.getAttribute('data-user-id')
+      || author?.getAttribute('href')?.match(/^\/user\/profile\/([a-zA-Z0-9_-]+)\/?(?:[?#]|$)/)?.[1] || null;
     const ours = new Set();
-    if (selfName) {
+    if (selfUserId) {
       root.querySelectorAll('.comment-item-sub').forEach((sub) => {
-        if (normText(sub.querySelector('.author .name')?.innerText) === selfName) {
+        if (userIdOf(authorOf(sub)) === selfUserId) {
           const main = mainOf(sub);
           if (main?.id) ours.add(main.id);
         }
       });
     }
 
-    const items = [...root.querySelectorAll('.comment-item')].slice(0, limit);
+    const items = [...root.querySelectorAll('.comment-item')].filter(el => {
+      if (!expectedNoteId) return true;
+      const r = (el.querySelector('.reply .reply-icon') || el).getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return r.height && el.contains(document.elementFromPoint(x, y));
+    }).slice(0, limit);
     return {
       total: root.querySelectorAll('.comment-item').length,
       comments: items.map((el) => {
-        const nameEl = el.querySelector('.author-wrapper .author a.name') || el.querySelector('.author .name');
+        const nameEl = authorOf(el);
         const dayEl = el.querySelector('.info .date');
         const spans = dayEl ? [...dayEl.querySelectorAll('span')].map((s) => normText(s.innerText)).filter(Boolean) : [];
         const isSub = el.classList.contains('comment-item-sub');
@@ -470,29 +445,37 @@ async function read_comments(page, params, ctx) {
           comment_id: (el.id || '').replace(/^comment-/, ''),
           is_sub: isSub,
           parent_comment_id: (parent?.id || '').replace(/^comment-/, '') || null,
-          user_id: nameEl?.getAttribute('data-user-id') || null,
+          user_id: userIdOf(nameEl),
           nickname: normText(nameEl?.innerText),
           author_href: nameEl?.getAttribute('href') || null,
           text: normText(el.querySelector('.content .note-text')?.innerText),
           date: spans[0] || null,
           location: spans[1] || null,
           likes: normText(el.querySelector('.info .interactions .like-wrapper .count')?.innerText),
+          can_expand: !isSub && (Number(replyLabel) > 0 || !!el.closest('.parent-comment')?.querySelector('.show-more, .expand-replies')),
           reply_count: /^\d+$/.test(replyLabel || '') ? Number(replyLabel) : 0,
           is_author: /作者/.test(el.querySelector('.author-wrapper')?.innerText || ''),
           has_our_reply: ours.has(el.id),
         };
       }),
     };
-  }, { limit: max, selfName: ctx?.selfName || null });
+  }, { limit: max, selfUserId: ctx?.selfUserId || null, expectedNoteId: params.expectedNoteId });
 
   if (!data) return fail('read_comments', 'commentClosed', { url: await page.url() });
-  return { op: 'read_comments', ok: true, total: data.total, comments: data.comments };
+  return { op: 'read_comments', ok: true, note_id: params.expectedNoteId, total: data.total, comments: data.comments };
 }
 
 async function expand_replies(page, params, ctx) {
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
-  if (!commentId) return fail('expand_replies', 'badParams');
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId)) return fail('expand_replies', 'badParams');
   const loc = buildReplyLocators(commentId);
+  const more = '.parent-comment:has(#comment-' + commentId + ') :is(.show-more,.expand-replies)';
+  if (await visible(page, more)) {
+    const hit = await humanClickLocator(page, {kind:'css',value:more}, profileOf(ctx, 'browse'));
+    if (!hit.ok) return fail('expand_replies',hit.code);
+    await sleep(950);
+    return { op:'expand_replies',ok:true,expanded:true };
+  }
   const label = await readText(page, loc.count.value);
   if (!/^\d+$/.test(label || '')) return { op: 'expand_replies', ok: true, expanded: false, count: 0 };
 
@@ -537,19 +520,20 @@ export function readReplySnapshot({ commentId, selfUserId }) {
     for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
     return copy.textContent ?? '';
   };
+  const uid = el => el?.getAttribute('data-user-id') || el?.getAttribute('href')?.match(/^\/user\/profile\/([\w-]+)\/?(?:[?#]|$)/)?.[1];
   const author = node.querySelector('.author .name');
   const group = node.closest('.parent-comment') || node;
   const main = node.classList.contains('comment-item-sub') ? group.querySelector('.comment-item:not(.comment-item-sub)') : null;
   const replies = [];
   for (const sub of group.querySelectorAll('.reply-container .comment-item-sub')) {
-    if (!selfUserId || sub.querySelector('.author .name')?.getAttribute('data-user-id') !== selfUserId) continue;
+    if (!selfUserId || uid(sub.querySelector('.author .name')) !== selfUserId) continue;
     const id = sub.id?.replace(/^comment-/, '');
     if (id) replies.push({ comment_id: id, text: textOf(sub) });
   }
   return {
     note_id, note_title: document.querySelector('#noteContainer .title')?.innerText ?? '',
     target: {
-      comment_id: commentId, user_id: author?.getAttribute('data-user-id') || null, nickname: author?.innerText?.trim() || '',
+      comment_id: commentId, user_id: uid(author) || null, nickname: author?.innerText?.trim() || '',
       parent_comment_id: main?.id?.replace(/^comment-/, '') || null, comment_text: textOf(node),
       comment_date_text: node.querySelector('.info .date span')?.innerText?.trim() || null,
     },
@@ -578,6 +562,10 @@ async function reply_comment(page, params, ctx) {
   const before = await snapshot();
   if (!before || (params.armed && (!params.selfUserId || before.note_id !== params.expectedNoteId
       || !before.target.user_id || before.target.user_id === params.selfUserId))) return fail('reply_comment', 'targetMismatch');
+  if (params.armed && (before.target.user_id !== params.expectedUserId ||
+      before.target.parent_comment_id !== params.expectedParent || norm(before.target.comment_text) !== norm(params.expectedText) ||
+      before.target.user_id === ctx.state?.opened?.author || (!before.target.parent_comment_id && before.replies.length)))
+    return fail('reply_comment','targetMismatch');
   const targetText = before.target.comment_text;
   if (!targetText.trim()) return fail('reply_comment', 'notFound', { reason: 'emptyComment' });
 
@@ -588,6 +576,7 @@ async function reply_comment(page, params, ctx) {
   await humanMove(page, { x: target.rect.x, y: target.rect.y }, profileOf(ctx, 'act'));
   await sleep(rint(200, 500));
 
+  ctx.openingEditor = true;
   const icon = await humanClickLocator(page, loc.icon, profileOf(ctx, 'act'));
   if (!icon.ok) return fail('reply_comment', 'replyIconMissing', { detail: icon.code });
   if (!(await waitVisible(page, REPLY_BAR, 6_000))) {
@@ -619,10 +608,11 @@ async function reply_comment(page, params, ctx) {
   await sleep(rint(300, 600));
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.keyboard.press('Backspace');
-  await page.keyboard.type(text, { delay: rint(50, 110) });
+  if (text.length > 120) await page.keyboard.insertText(text);
+  else await page.keyboard.type(text, { delay: rint(50, 110) });
 
   const typed = await page.evaluate((selector) => document.querySelector(selector)?.innerText ?? '', REPLY_TEXT);
-  if (norm(typed) !== norm(text)) {
+  if (typed !== text) {
     await cancelReply(page, ctx);
     return fail('reply_comment', 'valueNotStuck', { wrote: text, readback: typed });
   }
@@ -642,7 +632,27 @@ async function reply_comment(page, params, ctx) {
     await cancelReply(page, ctx);
     return fail('reply_comment', 'targetMismatch');
   }
-  const submit = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} .btn.submit` }, profileOf(ctx, 'act'));
+  const confirmTarget = async point => {
+    if (Date.now() >= params.deadline || await ctx.stopped()) return false;
+    const current = await snapshot();
+    if (!current || current.note_id !== before.note_id || current.target.user_id !== params.expectedUserId ||
+        current.target.parent_comment_id !== params.expectedParent || current.target.comment_text !== targetText ||
+        current.target.nickname !== nickname || current.replies.length !== before.replies.length) return false;
+    const ready = await page.evaluate(({ point, text, bar, self }) => {
+      const active = document.querySelector('.engage-bar.active');
+      const button = active?.querySelector('.btn.submit');
+      const own = document.querySelector('.side-bar a[href^="/user/profile/"], .sidebar a[href^="/user/profile/"], nav a[href^="/user/profile/"], a.user.side-bar-component');
+      return location.origin === 'https://www.xiaohongshu.com' && own?.pathname.split('/')[3] === self &&
+        !!button?.contains(document.elementFromPoint(point.x, point.y)) &&
+        active.querySelector('#content-textarea')?.innerText === text &&
+        active.querySelector('.reply-content .reply')?.innerText === bar.label &&
+        active.querySelector('.reply-content .content')?.innerText === bar.quoted;
+    }, {point, text, bar, self:params.selfUserId});
+    if (ready) ctx.mayHaveSubmitted = true;
+    return ready;
+  };
+  const submit = await humanClickLocator(page, { kind: 'css', value: '.engage-bar.active .btn.submit' },
+    {...profileOf(ctx, 'act'), beforePress: confirmTarget});
   if (!submit.ok) {
     await cancelReply(page, ctx);
     return fail('reply_comment', 'submitFailed', { detail: submit.code });
@@ -655,7 +665,7 @@ async function reply_comment(page, params, ctx) {
     return fail('reply_comment', 'submitUnconfirmed', { risk: p.risk, toast: p.toast, sentText: text });
   }
 
-  // 发送后回读：先直接找，找不到再展开一次子评论，仍找不到就交给调用方刷新核对
+  // 发送后回读：先直接找，找不到再展开一次子评论，仍找不到就停止，等待人工核对
   const ourReply = async () => newReply(baseline, await snapshot().catch(() => null), text);
   let found = null;
   const deadline = Date.now() + 10_000;
@@ -670,20 +680,7 @@ async function reply_comment(page, params, ctx) {
     await sleep(rint(800, 1200));
     found = await ourReply();
   }
-  if (!found) {
-    // 可能是网络慢或审核延迟：刷新一次再核对，避免立刻判失败/重发
-    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-    await sleep(rint(1500, 2500));
-    if (await waitVisible(page, '#noteContainer', 15_000)) {
-      await sleep(rint(1000, 1800));
-      const deadlineReload = Date.now() + 8_000;
-      while (Date.now() < deadlineReload && !found) {
-        found = await ourReply();
-        if (!found) await sleep(800);
-      }
-    }
-  }
-  if (!found) return fail('reply_comment', 'submitUnconfirmed', { needs_check: true, reloaded: true, sentText: text });
+  if (!found) return fail('reply_comment', 'submitUnconfirmed', { needs_check: true });
 
   // Return promptly so the flow can persist the ledger and the plugin can sync before waiting.
   const posted_at = new Date().toISOString();
@@ -745,7 +742,7 @@ async function check(page, params, ctx) {
 }
 
 export const ACTIONS = {
-  open, reload, recover, search, list_notes, open_note, read_note, read_comments,
+  open, reload, recover, search, ...navigation, read_note, read_comments,
   expand_replies, reply_comment, cancel_reply, scroll, screenshot, check,
 };
 

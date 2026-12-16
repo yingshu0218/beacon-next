@@ -1,3 +1,6 @@
+import { prepareWorkspace, workspaceRoot } from './workspace.ts'
+import { folderDecide, writeProgress } from './folder-agent.ts'
+import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,6 +12,13 @@ import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
 import { atomic, read, install, checkPack, versionPattern } from './updates.ts'
 import { WorkBuddy } from './workbuddy.ts'
+import {
+  diagnosticNames,
+  diagnosticSteps,
+  type DiagnosticRequest,
+  type DiagnosticReceipt,
+} from '../../packages/core/diagnostics.ts'
+import { runDiagnostic } from './diagnostics.ts'
 import { probeWorkBuddy } from './workbuddy-probe.ts'
 
 export const os = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
@@ -17,7 +27,10 @@ export function origin(address: string) {
   if (
     url.username ||
     url.password ||
-    !(url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)))
+    !(
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname))
+    )
   )
     throw Error('请输入 HTTPS 中台地址')
   return url.origin
@@ -30,6 +43,7 @@ export type Settings = {
   ego?: string
   model: ModelSettings
   workbuddy?: boolean
+  workspaceParent?: string
   pause?: boolean
   startup?: boolean
 }
@@ -41,17 +55,45 @@ type Job = {
   stats: Record<string, number>
   message: string
   scripts?: string
+  workspace?: Workspace
 }
-type Queue = { jobs: Job[]; outbox: Report[]; logs: string[] }
-type Probe = { profiles: string[]; bots: string[]; env: Record<string, string> }
+type Queue = {
+  diagnostic?: DiagnosticReceipt
+  checking?: boolean
+  jobs: Job[]
+  outbox: Report[]
+  logs: string[]
+}
+type Probe = {
+  profiles: string[]
+  profileNames?: Record<string, string>
+  bots: string[]
+  env: Record<string, string>
+}
+
+export function readProfiles(items: unknown) {
+  const entries = new Map<string, string>()
+  for (const item of Array.isArray(items) ? items : []) {
+    const id = typeof item === 'string' ? item : item?.id
+    if (typeof id !== 'string' || !id.trim() || id.length > 100 || entries.has(id)) continue
+    const name = typeof item?.name === 'string' ? item.name.trim() : ''
+    entries.set(id, name.length <= 120 ? name : '')
+    if (entries.size === 100) break
+  }
+  return {
+    profiles: [...entries.keys()],
+    profileNames: Object.fromEntries([...entries].filter(([, name]) => name)),
+  }
+}
+
 export const defaults: Settings = {
   url: 'https://test.fpigeon.fun',
   model: { url: 'http://127.0.0.1:8642', bots: ['default'] },
 }
 export async function probe(folder: string, config: Settings): Promise<Probe> {
   const env: Record<string, string> = {}
-  let profiles: string[] = [],
-    bots: string[] = []
+  let directory = readProfiles([])
+  const bots: string[] = []
   const model = config.model
   const checks = (model.bots?.length ? model.bots : ['default']).map(async (bot) => {
     try {
@@ -70,21 +112,21 @@ export async function probe(folder: string, config: Settings): Promise<Probe> {
     (async () => {
       try {
         const res = await invokeEgo(
-          'console.log(JSON.stringify({items:(await profiles()).map(p=>p.id)}))',
+          'console.log(JSON.stringify({items:(await profiles()).map(({id,name})=>({id,name}))}))',
           folder,
           AbortSignal.timeout(8000),
           config.ego,
         )
-        profiles = res.items.filter((s: unknown) => typeof s === 'string' && s.length > 0)
+        directory = readProfiles(res.items)
       } catch {}
     })(),
   )
   await Promise.all(checks)
-  env['Ego Browser'] = profiles.length ? '已就绪' : '未检测到 Profile'
+  env['Ego Browser'] = directory.profiles.length ? '已就绪' : '未检测到 Profile'
   env.Hermes = bots.length ? '已连接' : '未连接'
   env['模型接口'] = bots.length ? '可访问，运行时核验' : '未连接'
   env['账号登录'] = '执行时核对'
-  return { profiles, bots, env }
+  return { ...directory, bots, env }
 }
 export class Agent {
   state: Queue
@@ -98,6 +140,7 @@ export class Agent {
   localMcp = false
   readonly buddy = new WorkBuddy()
   busy = false
+  private checking?: AbortController
   private active = new Map<string, AbortController>()
   private queueFile: string
   private versions: string
@@ -112,6 +155,11 @@ export class Agent {
     this.queueFile = join(folder, 'queue.json')
     this.versions = join(folder, 'versions')
     this.state = read<Queue>(this.queueFile, { jobs: [], outbox: [], logs: [] })
+    if (this.state.checking && this.state.diagnostic) {
+      this.state.diagnostic.error = 'interrupted'
+      this.state.checking = false
+      this.save()
+    }
     for (const job of this.state.jobs)
       if (job.state === 'started') {
         if (job.order.write) job.stats.uncertain = 1
@@ -175,8 +223,17 @@ export class Agent {
       status,
       stats: { ...job.stats },
       leads: data?.leads || [],
+      xhs: data?.xhs,
     })
     if (status !== 'running') job.state = 'terminal'
+    if (job.workspace) {
+      try {
+        writeProgress(job.workspace, o, status, job.step, job.stats)
+      } catch {
+        // 目录不可用时仍须把原始站点回执送回中台，避免重复执行。
+        this.log('本机进度文件未更新，请检查任务目录')
+      }
+    }
     this.log(o.task.name + ' · ' + message)
   }
   async flush() {
@@ -191,6 +248,7 @@ export class Agent {
   }
   stop(id?: string, action = 'stop') {
     if (!id) {
+      this.checking?.abort()
       this.config.pause = true
       this.persist()
     }
@@ -213,14 +271,28 @@ export class Agent {
       if (order.task.mode === 'workbuddy' && !this.config.workbuddy)
         throw Error('请在本机运行设置中接入 WorkBuddy')
       const lib = createRequire(join(scripts, 'package.json'))(join(scripts, 'runner.cjs'))
-      this.push(job, 'running', '开始执行 · v' + order.component)
+      if (order.task.workDir && !order.workDir) throw Error('执行单缺少运行目录，请重新下发')
+      const workspace = order.workDir
+        ? prepareWorkspace(this.folder, this.config.workspaceParent, order)
+        : undefined
+      job.workspace = workspace
+      const local = order.task.mode === 'folder' && workspace
+        ? folderDecide(order, ctrl.signal, workspace)
+        : undefined
+      this.push(job, 'running', '开始执行 · v' + order.component + (workspace ? ' · 目录 ' + order.workDir : ''))
       const options: RunOptions = {
         order,
         scripts,
         signal: ctrl.signal,
         folder: this.folder,
+        workspace,
         model: this.config.model,
-        decide: order.task.mode === 'workbuddy' ? this.buddy.decide(order, ctrl.signal) : undefined,
+        decide: local
+          ? (goal, input) => {
+              this.push(job, 'running', '等待本地 Agent 回写 · runs/' + workspace!.attemptId + '/request.json')
+              return local(goal, input)
+            }
+          : order.task.mode === 'workbuddy' ? this.buddy.decide(order, ctrl.signal, workspace) : undefined,
         ego: this.config.ego,
         connected: () => Date.now() - this.lastSeen < 30000,
         progress: async (p) => {
@@ -234,7 +306,9 @@ export class Agent {
       this.push(
         job,
         'done',
-        order.write || order.task.kind.endsWith('leads') ? '执行完成' : '只读检查完成，未对外提交',
+        order.task.kind === 'xhs_leads'
+          ? order.write ? '已确认留言 ' + stats.sent + ' / ' + order.task.limit + ' 条' : '预演完成，未发送留言'
+          : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
       )
     } catch (e) {
       const reason = ctrl.signal.reason
@@ -273,6 +347,54 @@ export class Agent {
     if (this.buddy.size) return '等待判断 · ' + this.buddy.size
     return this.buddy.ready ? '接单中' : '已配置 · 等待会话'
   }
+  private async diagnose(check: DiagnosticRequest, isPublic: boolean) {
+    const ctrl = new AbortController()
+    this.checking = ctrl
+    const receipt: DiagnosticReceipt = { id: check.id, passed: 0 }
+    this.state.diagnostic = receipt
+    this.state.checking = true
+    const timer = setTimeout(() => ctrl.abort(), Math.min(90000, check.remaining))
+    try {
+      this.save()
+      if (
+        check.version !== this.version ||
+        check.remaining <= 0 ||
+        !Object.hasOwn(diagnosticNames, check.kind) ||
+        (check.kind === 'account' && (isPublic || !check.expected || !check.platform))
+      ) {
+        receipt.error = 'changed'
+      } else if (this.config.pause || this.paused || this.state.jobs.length) {
+        receipt.error = 'interrupted'
+      } else {
+        receipt.error = await runDiagnostic(
+          check,
+          this.folder,
+          this.config.ego,
+          ctrl.signal,
+          async () => {
+            this.lastProbe = Date.now()
+            this.env = await probe(this.folder, this.config)
+            return this.env.profiles
+          },
+          (passed) => {
+            if (passed < diagnosticSteps[check.kind].length) {
+              receipt.passed = passed
+              this.save()
+            }
+          },
+        )
+        if (ctrl.signal.aborted) receipt.error = 'interrupted'
+        if (!receipt.error) receipt.passed = diagnosticSteps[check.kind].length
+      }
+    } catch {
+      receipt.error = 'interrupted'
+    } finally {
+      clearTimeout(timer)
+      this.state.checking = false
+      this.checking = undefined
+      this.log('设备诊断 · ' + (receipt.error || '通过'))
+    }
+  }
   async cycle() {
     if (this.busy) return
     this.busy = true
@@ -292,7 +414,7 @@ export class Agent {
         this.persist()
         this.log('设备已授权')
       }
-      if (Date.now() - this.lastProbe > 60000) {
+      if (!this.checking && Date.now() - this.lastProbe > 60000) {
         this.lastProbe = Date.now()
         this.env = await probe(this.folder, this.config)
       }
@@ -308,20 +430,40 @@ export class Agent {
         ...this.env,
         workbuddy: this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
         known,
-        accept: !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
+        canWorkspace: true,
+        folderAgent: true,
+        canDiagnose: existsSync(join(this.versions, this.version, 'manifest.json')),
+        diagnosticReady: !this.config.pause && !known.length && !this.checking,
+        diagnosticReceipt: this.state.diagnostic,
+        accept: !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
       })
       this.lastSeen = Date.now()
       this.capacity = result.capacity
       this.name = result.name
       this.paused = result.paused
-      this.message = this.paused || this.config.pause ? '暂停接单' : '中台已连接'
+      this.message =
+        this.paused || this.config.pause ? '暂停接单' : result.diagnostic ? '正在进行只读诊断' : '中台已连接'
+      if (
+        this.checking &&
+        (this.state.diagnostic?.id !== result.diagnostic?.id || this.config.pause || this.paused)
+      )
+        this.checking.abort()
+      if (result.diagnostic && !this.checking && result.diagnostic.id !== this.state.diagnostic?.id) {
+        void this.diagnose(result.diagnostic, result.publicDebug !== false).catch(() => {
+          this.message = '诊断结果无法保存'
+        })
+      }
+      if (!result.diagnostic && !this.checking && this.state.diagnostic) {
+        delete this.state.diagnostic
+        this.save()
+      }
       if (result.order) {
         const o: Order = result.order
         const job: Job = {
           order: o,
           state: 'queued',
           step: 0,
-          stats: {},
+          stats: { ...o.stats },
           seq: o.attempts.at(-1)!.logs.length,
           message: '正在准备组件',
         }
@@ -342,7 +484,7 @@ export class Agent {
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
         if (job.state === 'queued' && !job.scripts) job.scripts = await this.ensure(job.order.component)
-      if (!this.state.jobs.length && result.version && result.version !== this.version) {
+      if (!this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
       }
@@ -368,6 +510,8 @@ export class Agent {
       code: approved ? undefined : pair?.code,
       approved,
       workbuddy: !!this.config.workbuddy,
+      workspaceRoot: workspaceRoot(this.folder, this.config.workspaceParent),
+      defaultWorkspaceRoot: workspaceRoot(this.folder),
       buddyStatus: this.buddyStatus(),
       ego,
       pause,
@@ -383,6 +527,8 @@ export class Agent {
       pending: this.state.outbox.length,
       jobs: this.state.jobs.map((j) => ({
         name: j.order.task.name,
+        mode: j.order.task.mode,
+        workspace: j.workspace,
         project: j.order.project.name,
         step: j.message,
         status: j.state,

@@ -11,6 +11,7 @@ import {
   Play,
   ChartNoAxesColumn,
   Monitor,
+  LayoutDashboard,
   LayoutGrid,
   Settings,
   RefreshCw,
@@ -32,14 +33,18 @@ import {
   ProjectSelect,
 } from './ui'
 import { Today, Schedule, RunForm } from './calendar'
+import { Overview } from './overview'
 import { Orders, Data } from './results'
 import { Tasks, Projects, ProjectForm, TaskForm } from './business'
 import { Devices, Components, Knowledge, Downloads, Preferences } from './resources'
 import './styles.css'
 import './calendar.css'
 import './pages.css'
+import './overview.css'
+import './accounts.css'
 
 const pages = {
+  overview: ['运行', '总览', LayoutDashboard, Overview],
   today: ['运行', '今日', Calendar, Today],
   schedule: ['运行', '日程', CalendarDays, Schedule],
   orders: ['运行', '执行中心', Play, Orders],
@@ -63,7 +68,7 @@ function readRoute(): Route {
         return ''
       }
     })
-  return { page: Object.hasOwn(pages, page) ? (page as Page) : 'today', id, tab }
+  return { page: Object.hasOwn(pages, page) ? (page as Page) : 'overview', id, tab }
 }
 function Notice({ message }: { message: string }) {
   const [parent, setParent] = useState<Element>(document.body)
@@ -130,7 +135,9 @@ function App() {
   useEffect(() => {
     void refresh()
     function routeChanged() {
-      setRoute(readRoute())
+      const next = readRoute()
+      if (next.page === 'overview') scope('')
+      setRoute(next)
       openMenu(false)
       edit(null)
       window.scrollTo(0, 0)
@@ -164,7 +171,7 @@ function App() {
     const token = ++seq.current
     try {
       let key: string | undefined
-      if (cmd.op === 'run') {
+      if (cmd.op === 'run' || cmd.op === 'diagnose') {
         const body = JSON.stringify(cmd)
         if (lastRun.current?.body !== body) lastRun.current = { body, key: localKey() }
         key = lastRun.current.key
@@ -210,6 +217,7 @@ function App() {
   }
   const ctx: AppContext = {
     s,
+    problem,
     busy,
     route,
     projectId,
@@ -242,7 +250,7 @@ function App() {
       <div className={'shell' + (collapsed ? ' collapsed' : '') + (menu ? ' expanded' : '')}>
         {menu && <button className="veil" aria-label="关闭导航" onClick={() => openMenu(false)} />}
         <aside className="sidebar">
-          <a className="brand" href="#today">
+          <a className="brand" href="#overview">
             <img src="/mark.svg" alt="" />
             <b>Beacon</b>
           </a>
@@ -270,17 +278,19 @@ function App() {
               <i>/</i>
               {title}
             </div>
-            <div className="scope">
-              <Folder />
-              <ProjectSelect
-                value={projectId}
-                set={(id) => {
-                  scope(id)
-                  go(route.page)
-                }}
-              />
-              <ChevronDown />
-            </div>
+            {route.page !== 'overview' && (
+              <div className="scope">
+                <Folder />
+                <ProjectSelect
+                  value={projectId}
+                  set={(id) => {
+                    scope(id)
+                    go(route.page)
+                  }}
+                />
+                <ChevronDown />
+              </div>
+            )}
             <div className="connection">
               <span className={problem ? 'red' : 'online'} role="status">
                 <i />
@@ -299,7 +309,7 @@ function App() {
             </div>
           </div>
           <section className="page">
-            <View key={route.page + ':' + projectId} />
+            <View key={route.page + ':' + projectId + (route.page === 'orders' ? ':' + (route.tab || '') : '')} />
           </section>
         </main>
         {editor &&

@@ -19,20 +19,25 @@ import {
   useApp,
 } from './ui'
 import { Metrics, Steps } from './calendar'
+import { orderGroup } from './overview-data'
 
 export function Orders() {
   const { s, projectId, route, edit } = useApp()
-  const [state, setState] = useState(route.tab || '')
+  const batch = route.tab?.startsWith('batch-') ? route.tab.slice(6) : ''
+  const [filter, status] = (batch ? '' : route.tab || '').split('~')
+  const initialDate = /^\d{4}-\d\d-\d\d$/.test(filter) ? filter : ''
+  const [state, setState] = useState(initialDate ? status || '' : filter)
   const [device, setDevice] = useState('')
-  const [date, setDate] = useState('')
+  const [date, setDate] = useState(initialDate)
   const [q, search] = useState('')
   const list = s.orders.filter(
     (o) =>
       (!projectId || o.project.id === projectId) &&
+      (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
-      (!state || state === o.status) &&
-      (o.task.name + o.project.name + o.id).includes(q.trim()),
+      (!state || state === o.status || (state === 'other' && orderGroup(o.status) === 'other')) &&
+      [o.task.name, o.project.name, o.id, o.account.account, o.batchId].some((v) => v?.includes(q.trim())),
   )
   const order = s.orders.find((o) => o.id === route.id)
   if (order) return <OrderDetail key={order.id} o={order} />
@@ -45,13 +50,19 @@ export function Orders() {
         </button>
       </Heading>
       <div className="stack">
+        {batch && (
+          <div className="bar banner info">
+            <span>同批执行单 · <code>{batch.slice(0, 8)}</code> · 每个账号独立执行</span>
+            <a href="#orders">查看全部执行单</a>
+          </div>
+        )}
         <div className="tools">
           <input
             type="search"
             aria-label="搜索执行单"
             value={q}
             onChange={(e) => search(e.target.value)}
-            placeholder="搜索任务、项目或单号"
+            placeholder="任务、项目、账号或单号"
           />
           <select aria-label="设备" value={device} onChange={(e) => setDevice(e.target.value)}>
             <option value="">全部设备</option>
@@ -68,6 +79,7 @@ export function Orders() {
                 {name}
               </option>
             ))}
+            {state === 'other' && <option value="other">其他（已安排、排队、暂停、停止、跳过）</option>}
           </select>
           <input type="date" aria-label="执行日期" value={date} onChange={(e) => setDate(e.target.value)} />
           <button
@@ -77,6 +89,7 @@ export function Orders() {
               setState('')
               setDevice('')
               search('')
+              go('orders')
             }}
           >
             清除筛选
@@ -86,7 +99,7 @@ export function Orders() {
           <table>
             <thead>
               <tr>
-                <th>任务 / 项目</th>
+                <th>任务 / 项目 / 账号</th>
                 <th>设备</th>
                 <th>计划时间</th>
                 <th>当前步骤</th>
@@ -100,7 +113,8 @@ export function Orders() {
                 <tr key={o.id}>
                   <td>
                     <a href={'#orders/' + o.id}>{o.task.name}</a>
-                    <small>{o.project.name}</small>
+                    <small>{o.project.name} · {o.account.platform} · {o.account.account}</small>
+                    {o.batchId && !batch && <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a>}
                   </td>
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
@@ -132,6 +146,7 @@ export function Orders() {
 }
 function OrderDetail({ o }: { o: Order }) {
   const { s, command, busy, edit } = useApp()
+  const sameTask = s.tasks.some((t) => t.id === o.task.id && t.projectId === o.project.id && t.kind === o.task.kind)
   const [selected, pick] = useState('')
   const attempt = o.attempts.find((a) => a.id === selected) || o.attempts.at(-1)
   const d = s.devices.find((x) => x.id === o.deviceId)
@@ -144,7 +159,7 @@ function OrderDetail({ o }: { o: Order }) {
     duplicates: '重复',
     discarded: '无意向',
     leads: '有效线索',
-    sent: '已发送',
+    sent: o.task.kind === 'xhs_leads' ? '成功留言' : '已发送',
     posted: '已上架',
     read: '已读',
     followed: '已关注',
@@ -164,7 +179,8 @@ function OrderDetail({ o }: { o: Order }) {
         title={o.task.name}
         sub={
           <>
-            {o.project.name} · <code>{o.id}</code>
+            {o.project.name} · {o.account.account} · <code>{o.id}</code>
+            {o.batchId && <> · <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a></>}
           </>
         }
       >
@@ -189,7 +205,10 @@ function OrderDetail({ o }: { o: Order }) {
             将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
           </Confirm>
         )}
-        <button className="btn" onClick={() => edit({ type: 'order', taskId: o.task.id })}>
+        <button
+          className="btn"
+          onClick={() => edit({ type: 'order', taskId: o.task.id, accountIds: sameTask ? [o.account.account] : [] })}
+        >
           新建执行单
         </button>
       </Heading>
@@ -264,6 +283,8 @@ function OrderDetail({ o }: { o: Order }) {
               <dd>{modeNames[o.task.mode]}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
+              <dt>任务子目录</dt>
+              <dd className="work-path">{o.workDir || '旧版按执行尝试分配'}</dd>
               <dt>组件版本</dt>
               <dd>{o.component || '未记录'}</dd>
               <dt>权限</dt>
@@ -297,7 +318,7 @@ function OrderDetail({ o }: { o: Order }) {
           <div className="box pad stack">
             <h3>业务结果</h3>
             {Object.entries(o.stats)
-              .filter(([k, v]) => !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
+              .filter(([k, v]) => o.task.kind === 'xhs_leads' ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
               .map(([k, n]) => (
                 <div className="bar" key={k}>
                   {counts[k] || k}

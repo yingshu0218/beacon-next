@@ -148,6 +148,38 @@ test('动作和调度器不写死本机绝对路径', () => {
     assert.doesNotMatch(source, /\/Users\/|C:\\\\Users/);
   }
 });
+
+test('只按登录用户 ID 标记我方已回复的主评论，同名访客和未展开的回复不算', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const { ACTIONS } = await import('../components/ego/xhs-actions.js');
+  function comment(id: string, uid: string, parent?: string) {
+    return {
+      id: 'comment-' + id,
+      classList: { contains: (name: string) => name === 'comment-item-sub' && !!parent },
+      closest: () => ({ querySelector: () => ({ id: 'comment-' + parent }) }),
+      querySelector(selector: string) {
+        if (selector.includes('.name')) return {
+          innerText: '同名用户',
+          getAttribute: (attr: string) => attr === 'data-user-id' ? uid : null,
+        };
+        return null;
+      },
+    };
+  }
+  const mains = [comment('1', 'a'), comment('2', 'b'), comment('3', 'c')];
+  const replies = [comment('4', 'self', '1'), comment('5', 'other', '2')];
+  const root = {
+    querySelectorAll: (selector: string) => selector === '.comment-item-sub' ? replies : [...mains, ...replies],
+  };
+  const page = {
+    evaluate: (fn: Function, args: unknown) => runInNewContext('(' + fn + ')(args)', {
+      args, document: { querySelector: () => root },
+    }),
+  };
+  const result = await ACTIONS.read_comments(page, { max: 3 }, { selfName: '同名用户', selfUserId: 'self' });
+  assert.deepEqual(Array.from(result.comments as { has_our_reply: boolean }[], r => r.has_our_reply), [true, false, false]);
+});
+
 test('回复前后在同一笔记读取目标快照，保留原文，只认当前账号新产生的回复', async () => {
   const { runInNewContext } = await import('node:vm');
   const { readReplySnapshot, newReply } = await import('../components/ego/xhs-actions.js');

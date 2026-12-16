@@ -28,6 +28,9 @@ test(
     server.get('/p/research/v1/models', async () => ({ data: [{ id: 'test' }] }))
     server.post('/p/research/v1/chat/completions', async (r) => {
       calls++
+      const { input } = JSON.parse((r.body as any).messages[1].content)
+      if (input.cards) return { choices: [{ message: { content: '{"notes":[0],"keywords":[]}' } }] }
+      if (input.templates) return { choices: [{ message: { content: '{"decisions":[{"index":0,"template":1,"expand":false}]}' } }] }
       assert.match(JSON.stringify(r.body), /第一个测试评论/)
       return { choices: [{ message: { content: JSON.stringify({ indexes: [0, 1, 2] }) } }] }
     })
@@ -40,9 +43,23 @@ test(
 let source=''
 for await(const chunk of process.stdin)source+=chunk
 if(source.includes('await profiles()')){console.error(JSON.stringify({items:['Default']}));process.exit()}
-const args=JSON.parse(source.match(/^const cfg = (.+);$/m)[1])
-const href='https://www.xiaohongshu.com/explore/abc'
-if(!['check','search','list_notes','open_note','read_comments','end'].includes(args.op)||args.armed||!args.dryRun)process.exit(2)
+const args=JSON.parse(source.match(/^const cfg = (.+?);?$/m)[1])
+if(args.comments) {
+  const note_id='a'.repeat(24)
+  const target={comment_id:'c1',user_id:'reader'}
+  const replies={
+    check:{self_user_id:'abc'},search:{},list_notes:{notes:[{note_id}],end:true},
+    open_note:{note_id,author_id:'author'},read_comments:{note_id,comments:[{...target,nickname:'读者',text:'在哪里上课'}]},
+    reply_comment:{posted:true,target,note_id,reply_text:args.text,our_comment_id:'new'},close_note:{},end:{}
+  }
+  if(!replies[args.op]||args.dryRun||args.armed!==(args.op==='reply_comment'))process.exit(2)
+  if(args.armed && (args.text!=='测试预设' || args.expectedUserId!==target.user_id ||
+     args.comment_id!==target.comment_id || args.expectedNoteId!==note_id || args.perNoteLimit!==50))process.exit(3)
+  console.log(JSON.stringify({ok:true,...replies[args.op]}))
+  process.exit()
+}
+const href='https://www.douyin.com/video/1234'
+if(!['check','search','read_comments','end'].includes(args.op)||args.armed||!args.dryRun)process.exit(2)
 console.log(JSON.stringify({ok:true,self_user_id:'abc',notes:[{note_id:'abc',href}],note_id:'abc',url:href,
 comments:['第一个测试评论','我有意向','怎么报名','未保留的原文'].map((text,i)=>({comment_id:String(i),nickname:'同人',text}))}))
 `,
@@ -70,12 +87,12 @@ comments:['第一个测试评论','我有意向','怎么报名','未保留的原
       project: {
         name: '客户端联调',
         keywords: ['示例'],
-        accounts: [{ platform: '小红书', account: 'abc', profile: 'Default' }],
+        accounts: [{ platform: '抖音', account: 'abc', profile: 'Default' }],
       },
     })
     const task = await cmd({
       op: 'task',
-      task: { kind: 'xhs_leads', mode: 'hybrid', bot: 'research', name: '测试', projectId: p.projects[0].id },
+      task: { kind: 'dy_leads', mode: 'hybrid', bot: 'research', name: '测试', projectId: p.projects[0].id },
     })
     await cmd({ op: 'run', taskId: task.tasks[0].id })
     await agent.cycle()
@@ -98,6 +115,73 @@ comments:['第一个测试评论','我有意向','怎么报名','未保留的原
     assert.equal(result.json().orders[0].status, 'done')
     const root = join(dir, 'device/versions')
     const installed = checkPack(root, appVersion)
+    await t.test('指定目录内的本地 Agent 连续回写计划和筛选结果，不调用 Hermes 或上传目录', async () => {
+      const modelCalls = calls
+      const created = await cmd({ op: 'task', task: {
+        projectId: p.projects[0].id, name: '按文件处理', kind: 'dy_leads', mode: 'folder',
+        workDir: '业务/评论', limit: 1,
+      } })
+      await cmd({ op: 'run', taskId: created.tasks[0].id })
+      for (let i = 0; i < 80 && !recovered.state.jobs.length; i++) {
+        await recovered.cycle()
+        if (!recovered.state.jobs.length) await pause(60)
+      }
+      const job = recovered.state.jobs[0]
+      assert.ok(job?.workspace)
+      const { cwd, runDir } = job.workspace
+      const path = join(runDir, 'request.json')
+      const answered = new Set<string>()
+      for (let i = 0; i < 200 && job.state !== 'terminal'; i++) {
+        if (existsSync(path)) {
+          const item = JSON.parse(readFileSync(path, 'utf8'))
+          assert.equal(item.context.workspace.cwd, cwd)
+          if (!answered.has(item.id)) {
+            const answer = item.input.choices ? { count: 1 } : { indexes: [] }
+            writeFileSync(join(runDir, item.replyFile), JSON.stringify(answer), { flag: 'wx' })
+            answered.add(item.id)
+          }
+        }
+        await pause(40)
+      }
+      assert.equal(answered.size, 2)
+      assert.equal(calls, modelCalls)
+      assert.equal(existsSync(path), false)
+      assert.equal(JSON.parse(readFileSync(join(runDir, 'progress.json'), 'utf8')).status, 'done')
+      assert.ok(!JSON.stringify(recovered.state.outbox).includes(cwd))
+      await recovered.cycle()
+      const final = (await server.inject({ url: '/api/state', headers: { cookie } })).json()
+      assert.equal(final.orders[0].status, 'done')
+      assert.equal(final.orders[0].stats.read, 1)
+    })
+    await t.test('新版签名组件只向原评论发送预设，重连补报只增加留言量', {
+      skip: !existsSync(join(installed, 'xhs-comments.js')),
+    }, async () => {
+      const project = await cmd({ op: 'project', project: {
+        name: '留言联调', keywords: ['课程'], xhsReplies: ['测试预设'],
+        accounts: [{ platform: '小红书', account: 'abc', profile: 'Default' }],
+      } })
+      const projectId = project.projects[0].id
+      const created = await cmd({ op: 'task', task: {
+        kind: 'xhs_leads', name: '留言', projectId, mode: 'hybrid', bot: 'research',
+        limit: 1, workDir: '运营/小红书',
+      } })
+      await cmd({ op: 'run', taskId: created.tasks[0].id, write: true })
+      // 首次安装组件后，设备会先完成本机只读诊断。
+      for (let i = 0; i < 60 && !recovered.state.jobs.length; i++) {
+        await recovered.cycle()
+        if (!recovered.state.jobs.length) await pause(80)
+      }
+      assert.equal(recovered.view().jobs.length, 1, recovered.message)
+      for (let i = 0; i < 150 && recovered.state.jobs[0].state !== 'terminal'; i++) await pause(60)
+      assert.equal(recovered.state.outbox.at(-1)?.status, 'done', JSON.stringify(recovered.state.logs))
+      assert.doesNotMatch(JSON.stringify(recovered.state.outbox), /在哪里上课|测试预设|读者/)
+      await recovered.cycle()
+      const final = (await server.inject({ url: '/api/state', headers: { cookie } })).json()
+      assert.equal(final.orders[0].stats.sent, 1)
+      assert.equal(final.orders[0].status, 'done')
+      assert.equal(final.leads.length, 3)
+      assert.equal(calls, 3)
+    })
     writeFileSync(join(installed, 'human.js'), 'corrupt')
     assert.throws(() => checkPack(root, appVersion), /完整性/)
   },

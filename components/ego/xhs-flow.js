@@ -4,7 +4,7 @@
  * 动作实现集中在 xhs-actions.js；这里只负责：
  *   - 复用/创建 ego 任务空间（space.json 存 spaceId，跨 op 保留页面）；
  *   - 读 xhs-human.json 的节奏参数；
- *   - 按 op 调动作，记录自己的昵称，end 时校验归属再关空间。
+ *   - 按 op 调动作，记录登录用户 ID 和昵称，end 时校验归属再关空间。
  *
  * 占位符由插件渲染（见 worker-dsh/native 的模块），脚本里不写死任何本机路径。
  */
@@ -53,7 +53,7 @@ if (cfg.mutualPreview === true) {
   emit({mutualPreview:true,op:OP,report});
   process.exit(0);
 }
-const { replyGate, recordReply, usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
+const { usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
 
 const SPACE_DIR = `${STATE}/xhs`;
 const spaceFile = `${SPACE_DIR}/space.json`;
@@ -74,7 +74,12 @@ try {
   human = JSON.parse(await fs.readFile(new URL('xhs-human.json', base), 'utf8'));
 } catch { /* 参数缺失时用 human.js 的默认值 */ }
 
-const budgetConfig = human.runBudget || {};
+// 发送数、时长和单篇上限来自本次冻结的执行单。收起详情不消耗下一次提交的预算。
+const budgetConfig = { ...human.runBudget,
+  maxDurationMs: Math.max(1, cfg.deadline - (state.startedAt || Date.now())),
+  maxOps: Math.max(2000, cfg.maxReplies * 20),
+  maxWrites: OP === 'reply_comment' ? cfg.maxReplies : 0,
+};
 const STOP_FILE = cfg.stopFile || `${SPACE_DIR}/${budgetConfig.stopFile || 'STOP'}`;
 const LIMITS = human.limits || {};
 const LEDGER_FILE = cfg.ledgerFile || `${STATE}/ledger/xiaohongshu_leads.json`;
@@ -123,7 +128,7 @@ if (!cfg.profileId || !cfg.spaceName || !cfg.accountId) throw Error('missing acc
 let task;
 if (state.spaceId) {
   const entry = (await listTaskSpaces()).find(s => s.id === state.spaceId);
-  if (!entry || entry.name !== cfg.spaceName || entry.ownership !== 'agent' || state.profileId !== cfg.profileId) {
+  if (!entry || entry.name !== cfg.spaceName || entry.ownership !== 'agent' || state.profileId !== cfg.profileId || (entry.profileId && entry.profileId !== cfg.profileId)) {
     emit({ op: OP, ok: false, code: 'spaceUnavailable' });
     process.exit(0);
   }
@@ -159,8 +164,11 @@ if (OP === 'end') {
   process.exit(0);
 }
 
-const pages = await task.pages().catch(() => []);
-const page = pages[0] ?? (await task.newPage());
+const page = task.page('p1');
+if (!cfg.comments || !Number.isFinite(cfg.deadline) || Date.now() >= cfg.deadline) {
+  emit({op:OP,ok:false,code:'expired'});
+  process.exit(0);
+}
 
 const now = Date.now();
 if (!state.startedAt) state.startedAt = now;
@@ -197,46 +205,43 @@ const ctx = {
   task,
   page,
   human,
-  selfName: state.selfName || null,
+  comments: true,
+  state,
+  stopped: () => fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
+  selfUserId: state.selfUserId || null,
   spaceId: task.spaceId,
 };
 
 state.ops = (state.ops || 0) + 1;
 
-/* 台账闸门：去重、用户冷却、单篇/每日留言上限、搜索/开笔记每日用量。
- * 这些是「跳过」，不是失败：返回 skipped 让任务换目标或收尾，不累计连续失败。 */
+// 仅保留按账号累计的搜索和打开用量。用户去重和提交回执由客户端按项目、笔记维护。
 const ledger = await loadLedger();
-let targetNoteId = null;
-let targetUserId = null;
 let skip = null;
+if (OP !== 'check' && state.selfUserId !== ACCOUNT) skip = {code:'accountMismatch'};
+if (OP !== 'check' && await page.evaluate(() => {
+  const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
+  return location.origin !== 'https://www.xiaohongshu.com' ||
+    !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
+    /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
+})) skip = {code:'blocked'};
+if (['read_comments','scroll_comments','reply_comment','expand_replies','close_note'].includes(OP)) {
+  const current = new URL(await page.url()).pathname.match(/^\/(?:search_result|explore)\/([a-f0-9]{24})\/?$/)?.[1];
+  if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
+}
+if (OP === 'reply_comment' && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
+    !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
+    !(state.opened?.sent < cfg.perNoteLimit) || !((state.writes || 0) < cfg.maxReplies))) skip = {code:'notAllowed'};
 if (OP === 'search' || OP === 'open_note') {
   const field = OP === 'search' ? 'searches' : 'noteOpens';
   const usage = usageGate(ledger, { accountId: ACCOUNT, field, limits: LIMITS, now: Date.now() });
   if (!usage.ok) skip = { code: usage.code, detail: usage.detail };
-}
-if (!skip && OP === 'reply_comment' && cfg.armed === true) {
-  const commentId = String(cfg.comment_id || '').replace(/^comment-/, '');
-  targetNoteId = (String(await page.url()).match(/\/(?:explore|search_result)\/([0-9a-f]{24})/) || [])[1] || null;
-  targetUserId = await page.evaluate((id) => {
-    const name = document.querySelector(`#comment-${id} .author .name`);
-    return name?.getAttribute('data-user-id') || null;
-  }, commentId).catch(() => null);
-  if (!state.selfName || !targetUserId || !targetNoteId || !commentId) {
-    emit({ op: OP, ok: false, code: 'targetMismatch', skipped: true });
-    process.exit(0);
-  }
-  const reply = replyGate(ledger, {
-    accountId: ACCOUNT, commentId, userId: targetUserId, noteId: targetNoteId,
-    limits: LIMITS, now: Date.now(),
-  });
-  if (!reply.ok) skip = { code: reply.code, detail: reply.detail };
 }
 if (skip) {
   const budget = budgetSnapshot({
     now: Date.now(), startedAt: state.startedAt, ops: state.ops,
     writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
   });
-  emit({ op: OP, ok: true, skipped: true, exhausted: skip.code === 'dailyLimit',
+  emit({ op: OP, ok: true, skipped: true, beforeSubmit: OP === 'reply_comment', exhausted: skip.code === 'dailyLimit',
     code: skip.code, detail: skip.detail, budget });
   await saveState();
   process.exit(0);
@@ -254,30 +259,27 @@ if (typeof action !== 'function') {
   }
 }
 
+// 只有确定尚未点击提交时，才可解除待核对标记。进入编辑框后出现异常应停止本单。
+if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
+  out.beforeSubmit = true;
+  out.skipTarget = !ctx.openingEditor && ['notFound', 'targetMismatch'].includes(out.code);
+}
+
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
 const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun']);
 if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
 if (OP === 'reply_comment' && cfg.armed === true && out && (out.posted || out.code === 'submitUnconfirmed')) {
   state.writes = (state.writes || 0) + 1;
+  state.opened.sent++;
 }
-if (out && typeof out.selfName === 'string' && out.selfName) state.selfName = out.selfName;
+if (OP === 'check') state.selfUserId = out?.ok ? out.self_user_id || null : null;
 
 /* 成功的动作才记账；失败/跳过不占额度，避免一次网络抖动把当天额度吃掉 */
 let ledgerChanged = false;
 if (out && (out.ok || out.code === 'submitUnconfirmed')) {
   if (OP === 'search') { bumpUsage(ledger, { accountId: ACCOUNT, field: 'searches', now: Date.now() }); ledgerChanged = true; }
   if (OP === 'open_note') { bumpUsage(ledger, { accountId: ACCOUNT, field: 'noteOpens', now: Date.now() }); ledgerChanged = true; }
-  if (OP === 'reply_comment' && cfg.armed === true && (out.posted || out.code === 'submitUnconfirmed')) {
-    recordReply(ledger, {
-      accountId: ACCOUNT,
-      commentId: String(cfg.comment_id || '').replace(/^comment-/, ''),
-      userId: targetUserId, noteId: targetNoteId, text: cfg.text,
-      status: out.posted ? 'posted' : 'unconfirmed',
-      now: Date.now(),
-    });
-    ledgerChanged = true;
-  }
 }
 if (ledgerChanged) await saveLedger(ledger);
 

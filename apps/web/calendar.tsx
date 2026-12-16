@@ -11,6 +11,7 @@ import {
   Pause,
 } from 'lucide-react'
 import { hasExecutor, online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import {
   active,
   dateLabel,
@@ -22,6 +23,7 @@ import {
   go,
   Heading,
   isLeads,
+  occupying,
   offsetDay,
   progress,
   quantity,
@@ -39,7 +41,11 @@ import {
 } from './ui'
 const minute = 60000
 const end = (o: Order) => o.start + o.minutes * minute
-const shortTask = (o: Order) => o.task.name.replace(templates[o.task.kind].platform, '').trim()
+function blockName(o: Order) {
+  const { platform, account } = o.account
+  const short = account.length > 12 ? account.slice(0, 4) + '…' + account.slice(-4) : account
+  return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim()
+}
 const pct = (o: Order) => Math.min(100, Math.round((progress(o) / Math.max(o.task.limit, 1)) * 100))
 const canMove = (o: Order) => ['scheduled', 'queued'].includes(o.status) && !o.attempts.length
 const repeats = { once: '仅一次', daily: '每天', weekdays: '工作日' }
@@ -173,7 +179,7 @@ function Timeline({
               lanes[lane] = end(o)
               return { o, lane }
             })
-            const used = s.orders.filter((o) => o.deviceId === id && active(o)).length
+            const used = s.orders.filter((o) => o.deviceId === id && occupying(o, s.now)).length
             return (
               <div className="track" key={id}>
                 <button className="device-line" onClick={() => go(id ? 'devices' : 'orders', id)}>
@@ -223,7 +229,7 @@ function Timeline({
                         key={o.id}
                         className={'block ' + o.status + (selected === o.id ? ' selected' : '')}
                         aria-pressed={o.id === selected}
-                        title={o.project.name + ' · ' + o.task.name + ' ' + time(o.start) + ' – ' + time(end(o))}
+                        title={[o.project.name, o.task.name, o.account.platform, o.account.account, time(o.start) + ' – ' + time(end(o))].join(' · ')}
                         draggable={full && canMove(o)}
                         onDragStart={(e) => e.dataTransfer.setData('text/plain', o.id)}
                         style={{
@@ -235,7 +241,7 @@ function Timeline({
                       >
                         <span>
                           <b>
-                            {templates[o.task.kind].platform} · {shortTask(o)}
+                            {blockName(o)}
                           </b>
                           <small>
                             {time(o.start)} – {time(end(o))}
@@ -247,7 +253,7 @@ function Timeline({
                             )}
                           </small>
                         </span>
-                        {o.status === 'running' && o.stats.read != null && (
+                        {o.status === 'running' && quantity(o) != null && (
                           <span className="percent">
                             {pct(o)}%
                             <i>
@@ -273,7 +279,7 @@ export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
   const metrics: [string, number | undefined, string][] = [
     [
-      o.task.kind === 'xhs_leads' ? '已读笔记' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
+      o.task.kind === 'xhs_leads' ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
       unit(o.task.kind),
     ],
@@ -367,7 +373,7 @@ export function Today() {
           {current ? (
             <>
               <h2 className="job-title">
-                {current.project.name} · {current.task.name}
+                {current.project.name} · {current.task.name} · {current.account.account}
               </h2>
               <div className="job-meta">
                 <StatusTag order={current} />
@@ -409,7 +415,7 @@ export function Today() {
               <>
                 <div className="bar">
                   <h3>
-                    {wait.project.name} · {wait.task.name}
+                    {wait.project.name} · {wait.task.name} · {wait.account.account}
                   </h3>
                   <a href={'#orders/' + wait.id}>
                     查看执行单
@@ -484,7 +490,7 @@ export function Schedule() {
               <thead>
                 <tr>
                   <th>时间</th>
-                  <th>执行单</th>
+                  <th>执行单 / 账号</th>
                   <th>项目</th>
                   <th>设备</th>
                   <th>状态</th>
@@ -499,6 +505,7 @@ export function Schedule() {
                     </td>
                     <td>
                       <a href={'#orders/' + o.id}>{o.task.name}</a>
+                      <small>{o.account.platform} · {o.account.account}</small>
                     </td>
                     <td>{o.project.name}</td>
                     <td>{s.devices.find((d) => d.id === o.deviceId)?.name || '自动分配'}</td>
@@ -526,7 +533,7 @@ export function Schedule() {
           <table>
             <thead>
               <tr>
-                <th>项目任务</th>
+                <th>项目任务 / 账号</th>
                 <th>首次执行</th>
                 <th>频率</th>
                 <th>设备</th>
@@ -538,10 +545,10 @@ export function Schedule() {
             <tbody>
               {plans.map((p) => (
                 <tr key={p.id}>
-                  <td>{s.tasks.find((t) => t.id === p.taskId)?.name}</td>
+                  <td><PlanAccounts plan={p} /></td>
                   <td>{dateTime(p.start)}</td>
                   <td>{repeats[p.repeat]}</td>
-                  <td>{s.devices.find((d) => d.id === p.deviceId)?.name || p.group || '自动分配'}</td>
+                  <td>{s.devices.find((d) => d.id === p.deviceId)?.name || p.group || '按账号分配'}</td>
                   <td>{p.write ? '允许对外提交' : '只读'}</td>
                   <td>{p.enabled ? '已启用' : '已停用'}</td>
                   <td>
@@ -572,6 +579,14 @@ export function Schedule() {
     </>
   )
 }
+function PlanAccounts({ plan }: { plan: Plan }) {
+  const { s } = useApp()
+  const task = s.tasks.find((t) => t.id === plan.taskId)
+  if (!task) return <>任务已移除</>
+  const project = s.projects.find((p) => p.id === task.projectId)
+  return <>{task.name}<small>{accountSummary(project, task, plan.accountIds)}</small></>
+}
+
 function MoveOrder({ order: o, start, close }: { order: Order; start: number; close: () => void }) {
   const { s, edit, command } = useApp()
   const [date, setDate] = useState(day(start)),
@@ -596,7 +611,7 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
         }}
       >
         <div className="pad stack">
-          <h3>{o.task.name}</h3>
+          <h3>{o.task.name} · {o.account.account}</h3>
           <div className="cols">
             <Field label="日期">
               <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
@@ -648,18 +663,25 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
 }
 
 export function RunForm({ editor: e, close }: { editor: Editor; close: () => void }) {
-  const { s, edit, projectId: scope, command, notify } = useApp()
+  const { s, edit, projectId: scope, scope: setScope, command, notify } = useApp()
   const plan = e.type === 'plan'
   const [existing] = useState(() => s.plans.find((p) => p.id === e.id))
   const original = s.tasks.find((t) => t.id === (existing?.taskId || e.taskId))
   const [projectId, pickProject] = useState(original?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const project = s.projects.find((p) => p.id === projectId)
   const tasks = s.tasks.filter((t) => t.projectId === projectId)
-  const [taskId, pickTask] = useState(original?.id || tasks[0]?.id || '')
+  const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
-  const account = task && project?.accounts.find((a) => a.platform === templates[task.kind].platform)
+  const { options, problem } = allowedAccounts(project, task)
+  const [ids, selectAccounts] = useState(() => initialAccounts(project, task, existing?.accountIds || e.accountIds))
+  const accounts = options.filter((a) => ids.includes(a.account))
+  const bindings = new Set(accounts.map((a) => a.deviceId || ''))
+  const routed = bindings.size > 1
+  const bound = !routed && accounts[0]?.deviceId
   const [device, pickDevice] = useState(existing?.deviceId || e.deviceId || '')
-  const deviceId = account?.deviceId || device
+  const deviceId = routed ? '' : bound || device
+  const deviceIds = new Set(accounts.map((a) => a.deviceId || deviceId))
+  const canOffline = accounts.length > 0 && !deviceIds.has('')
   const [group, pickGroup] = useState(existing?.group || '')
   const [date, setDate] = useState(
     existing ? day(existing.start) : e.date && e.date !== day(s.now) ? e.date : day(s.now + 10 * minute),
@@ -673,35 +695,52 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [minutes, duration] = useState(existing?.minutes || 60)
   const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || 'once')
   const [enabled, enable] = useState(existing?.enabled ?? true)
-  const [write, allowWrite] = useState(false)
+  const [authorization, authorize] = useState('')
+  const signature = JSON.stringify([taskId, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
+  const write = authorization === signature
   const [offline, allowOffline] = useState(existing?.offline ?? false)
+  function chooseAccounts(next: string[]) {
+    selectAccounts(next)
+    pickDevice('')
+    pickGroup('')
+    authorize('')
+    allowOffline(false)
+  }
+  function changeTask(id: string) {
+    const next = s.tasks.find((t) => t.id === id)
+    pickTask(id)
+    chooseAccounts(initialAccounts(s.projects.find((p) => p.id === next?.projectId), next))
+  }
   const start = asap ? s.now : stamp(date, clock)
   const current = s.devices.find((d) => d.id === deviceId)
   const conflict = s.orders
     .filter((o) => o.planId !== existing?.id || !existing)
     .filter(
-      (o) => deviceId && o.deviceId === deviceId && !ended(o) && o.start < start + minutes * minute && end(o) > start,
+      (o) => o.deviceId && deviceIds.has(o.deviceId) && !ended(o) && o.start < start + minutes * minute && end(o) > start,
     )
   const readonly = !task || isLeads(task.kind)
-  const needSetup = !project || !task || !account
-  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') : '下发执行单'
+  const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length
+  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
+    accounts.length > 1 ? '下发 ' + accounts.length + ' 张执行单' : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
-    if (needSetup) return
+    if (needSetup) return notify('请确认任务和执行账号')
+    if (task.kind === 'xhs_leads' && !project.xhsReplies?.length) return notify('请先编辑项目，填写小红书评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写已批准的私信内容')
     if (write && task.kind === 'chat' && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
     const params = {
       taskId,
+      accountIds: accounts.map((a) => a.account),
       deviceId,
-      group: deviceId ? '' : group,
+      group: deviceId || routed ? '' : group,
       minutes,
       conflict: fd.get('conflict'),
       dependsOn: fd.get('dependsOn') || '',
       write: !readonly && write,
-      offline: !!deviceId && offline,
+      offline: canOffline && offline,
     }
     const payload = plan
       ? { op: 'plan', plan: { ...params, id: existing?.id || '', start, repeat, enabled } }
@@ -709,12 +748,14 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     const next = await command(payload, plan ? '执行计划已保存' : '执行单已创建')
     if (!next) return
     close()
-    if (plan) go('schedule', '', 'plans')
-    else
-      go(
-        'orders',
-        next.orders.find((o) => o.task.id === taskId && !o.planId && !s.orders.some((x) => x.id === o.id))?.id,
-      )
+    if (scope && scope !== projectId) setScope(projectId)
+    if (plan) return go('schedule', '', 'plans')
+    const created = next.orderIds || next.orders
+      .filter((o) => o.task.id === taskId && !o.planId && !s.orders.some((x) => x.id === o.id))
+      .map((o) => o.id)
+    if (created.length === 1) return go('orders', created[0])
+    const batch = next.orders.find((o) => o.id === created[0])?.batchId
+    go('orders', '', batch ? 'batch-' + batch : '')
   }
   return (
     <Sheet title={plan ? (existing ? '编辑执行计划' : '新建执行计划') : '新建执行单'} close={close}>
@@ -726,9 +767,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
               required
               set={(p) => {
                 pickProject(p)
-                pickTask(s.tasks.find((t) => t.projectId === p)?.id || '')
-                pickDevice('')
-                allowWrite(false)
+                changeTask(s.tasks.find((t) => t.projectId === p)?.id || '')
               }}
             />
           </Field>
@@ -742,11 +781,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 <select
                   required
                   value={taskId}
-                  onChange={(e) => {
-                    pickTask(e.target.value)
-                    pickDevice('')
-                    allowWrite(false)
-                  }}
+                  onChange={(e) => changeTask(e.target.value)}
                 >
                   <option value="">选择任务</option>
                   {tasks.map((t) => (
@@ -760,7 +795,11 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 <button type="button" className="btn" onClick={() => edit({ type: 'task', projectId })}>
                   创建项目任务
                 </button>
-              ) : !account ? (
+              ) : problem ? (
+                <div className="banner warn">
+                  {problem} <button type="button" className="link" onClick={() => edit({type:'task', id:task.id})}>编辑任务</button>
+                </div>
+              ) : !options.length ? (
                 <div className="banner warn">
                   请先为项目绑定{templates[task.kind].platform}账号。{' '}
                   <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId })}>
@@ -769,13 +808,17 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 </div>
               ) : (
                 <>
+                  <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   <div className="banner">
-                    <b>
-                      {account.platform} · {account.account}
-                    </b>
-                    　{account.profile}
-                    <br />
-                    {task.name} · 目标 {task.limit} {unit(task.kind)}
+                    <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
+                    <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
+                    <div className="work-path">任务子目录　{task.workDir || '按任务 ID 自动创建'}</div>
+                    {task.kind === 'xhs_leads' && (
+                      <>
+                        <br />每篇最多 {Number(task.params.perNoteLimit || 50)} 条 · {project.xhsReplies?.length || 0} 条预设话术
+                        <br />只回复评论，未授权时仅预演，不计入已处理笔记。
+                      </>
+                    )}
                     {isLeads(task.kind) && (
                       <>
                         <br />
@@ -786,15 +829,17 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   <Field
                     label="执行设备"
                     hint={
-                      account.deviceId
-                        ? '此账号已绑定执行设备'
+                      routed
+                        ? '已绑定的账号各自使用指定设备，其余账号自动分配。'
+                        : bound
+                        ? '所选账号已绑定执行设备'
                         : current
                           ? '指定的设备会在就绪后领取。'
                           : '中台按登录环境、执行能力及可用资源分配。'
                     }
                   >
-                    <select value={deviceId} disabled={!!account.deviceId} onChange={(e) => pickDevice(e.target.value)}>
-                      <option value="">自动分配</option>
+                    <select value={deviceId} disabled={routed || !!bound} onChange={(e) => { pickDevice(e.target.value); authorize(''); allowOffline(false) }}>
+                      <option value="">{routed ? '按账号分别分配' : '自动分配'}</option>
                       {s.devices.map((d) => (
                         <option key={d.id} value={d.id}>
                           {d.name} ·{' '}
@@ -802,30 +847,37 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             ? '已暂停接单'
                             : !online(d, s.now)
                               ? '离线'
-                              : d.profiles.length && !d.profiles.includes(account.profile)
+                              : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
                                 : !hasExecutor(d, task)
-                                  ? task.mode === 'workbuddy'
-                                    ? 'WorkBuddy 未接单'
-                                    : '缺少 Hermes 实例'
+                                  ? task.mode === 'folder'
+                                    ? '请更新本地 Agent 文件支持'
+                                    : task.mode === 'workbuddy'
+                                      ? 'WorkBuddy 未接单'
+                                      : '缺少 Hermes 实例'
                                   : '在线'}
                         </option>
                       ))}
                     </select>
                   </Field>
+                  {task.mode === 'folder' && (
+                    <div className="banner">
+                      请在执行电脑上打开对应任务目录，让本机 Agent 处理本次请求。Beacon 不会自动启动外部 Agent。
+                    </div>
+                  )}
                   {task.mode === 'workbuddy' &&
-                    !s.devices.some(
+                    accounts.some((a) => !s.devices.some(
                       (d) =>
-                        (deviceId ? d.id === deviceId : !group || d.group === group) &&
-                        d.profiles.includes(account.profile) && !d.paused && online(d, s.now) && hasExecutor(d, task),
-                    ) && (
+                        ((a.deviceId || deviceId) ? d.id === (a.deviceId || deviceId) : routed || !group || d.group === group) &&
+                        d.profiles.includes(a.profile) && !d.paused && online(d, s.now) && hasExecutor(d, task),
+                    )) && (
                       <div className="banner warn">
-                        目前没有匹配的 WorkBuddy 会话。请核对设备和 Profile，并在执行电脑上启动接单会话。
+                        部分账号没有匹配的 WorkBuddy 会话。请核对设备和 Profile，并在执行电脑上启动接单会话。
                       </div>
                     )}
-                  {!deviceId && s.devices.some((d) => d.group) && (
+                  {!deviceId && !routed && s.devices.some((d) => d.group) && (
                     <Field label="设备组">
-                      <select value={group} onChange={(e) => pickGroup(e.target.value)}>
+                      <select value={group} onChange={(e) => {pickGroup(e.target.value); authorize('')}}>
                         <option value="">全部设备</option>
                         {[...new Set(s.devices.map((d) => d.group).filter(Boolean))].map((g) => (
                           <option key={g}>{g}</option>
@@ -874,7 +926,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   </div>
                   {conflict.length > 0 && (
                     <div className="banner warn">
-                      此时段有 {conflict.length} 张执行单占用该设备，资源不足时将按冲突策略处理。
+                      此时段有 {conflict.length} 张执行单占用所选设备，资源不足时将按冲突策略处理。
                     </div>
                   )}
                   <details className="advanced">
@@ -893,7 +945,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             .filter((o) => o.project.id === projectId || o.id === existing?.dependsOn)
                             .map((o) => (
                               <option key={o.id} value={o.id}>
-                                {o.task.name} · {dateTime(o.start)} · {o.id.slice(0, 8)}
+                                {o.task.name} · {o.account.account} · {dateTime(o.start)} · {o.id.slice(0, 8)}
                               </option>
                             ))}
                         </select>
@@ -901,8 +953,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       <label className="check">
                         <input
                           type="checkbox"
-                          disabled={!deviceId}
-                          checked={!!deviceId && offline}
+                          disabled={!canOffline}
+                          checked={canOffline && offline}
                           onChange={(e) => allowOffline(e.target.checked)}
                         />
                         允许指定设备在执行窗口内离线运行
@@ -916,14 +968,15 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       启用计划，按排程自动生成执行单。已下发的单据不受影响。
                     </label>
                   )}
-                  {readonly ? (
+                  {needSetup ? (
+                    <div className="banner info">选择执行账号后可确认权限。</div>
+                  ) : readonly ? (
                     <div className="banner info">只读取评论并初筛，不发送消息。</div>
                   ) : (
                     <div className="banner warn">
                       <label className="check">
-                        <input type="checkbox" checked={write} onChange={(e) => allowWrite(e.target.checked)} />
-                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{account.account}」真实提交
-                        {templates[task.kind].name}操作
+                        <input type="checkbox" checked={write} onChange={(e) => authorize(e.target.checked ? signature : '')} />
+                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map((a) => a.account).join('、')}」真实提交「{templates[task.kind].name}」
                       </label>
                       <small>
                         {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}未勾选时只读，不对外提交。
@@ -935,7 +988,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
             </>
           )}
         </div>
-        {!needSetup && <Submit cancel={close}>{button}</Submit>}
+        <Submit cancel={close} disabled={needSetup}>{button}</Submit>
       </form>
     </Sheet>
   )

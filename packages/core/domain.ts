@@ -1,8 +1,14 @@
+import { normalizeWorkDir, overlaps, taskDirectory } from './workspace.ts'
+import { pendingCheck } from './diagnostics.ts'
+import { resolveAccounts, taskAccounts } from './accounts.ts'
 import { z } from 'zod'
 import {
   templates,
   online,
   hasExecutor,
+  type Account,
+  type Project,
+  type Task,
   type Device,
   type NodeSpec,
   type Order,
@@ -18,15 +24,30 @@ const text = z.string().max(100000).default('')
 const ident = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 const words = z.array(key).max(200).default([])
 const platform = z.enum(['小红书', '抖音', '诚猎通'])
+export const accountSelection = z.union([z.literal('all'), z.array(key).min(1)])
+const companies = z.record(z.string(), key).transform((jobs, ctx) => {
+  const result = new Map<string, string>()
+  for (const [title, company] of Object.entries(jobs)) {
+    // 与猎聘下拉项的文本处理一致，保留城市和标点。
+    const name = title.replace(/\s+/g, '')
+    if (!name || result.has(name)) {
+      ctx.addIssue({ code: 'custom', message: '岗位名称不能为空或重复' })
+      return z.NEVER
+    }
+    result.set(name, company)
+  }
+  return Object.fromEntries(result)
+})
 const projectSchema = z.object({
   id: str,
   name: key,
   description: text,
   audience: text,
   keywords: words,
+  xhsReplies: z.array(z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/)).max(100).optional(),
+  xhsKeywords: words.optional(),
   accounts: z
-    .array(z.object({ platform, account: key, profile: key, deviceId: str }))
-    .max(3)
+    .array(z.object({ platform, account: key, profile: key, deviceId: str, companies: companies.optional() }))
     .default([]),
 })
 const node: z.ZodType<NodeSpec> = z.lazy(() =>
@@ -41,22 +62,25 @@ const node: z.ZodType<NodeSpec> = z.lazy(() =>
   }),
 )
 const taskSchema = z.object({
+  workDir: z.string().max(200).optional(),
   id: str,
   projectId: key,
+  accountIds: accountSelection.optional(),
   kind: z.enum(Object.keys(templates) as [keyof typeof templates]),
   name: key,
-  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy']).default('hybrid'),
+  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder']).default('hybrid'),
   bot: ident.default('default'),
-  limit: z.int().min(1).max(500).default(10),
+  limit: z.int().min(1).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
   nodes: z
     .array(node)
     .max(25)
     .default([{ type: 'run', label: '运行业务流程' }]),
   version: z.int().optional(),
-})
+}).transform(task => ({ ...task, limit: task.limit ?? (task.kind === 'xhs_leads' ? 100 : 10) }))
 const scope = {
   taskId: key,
+  accountIds: accountSelection.optional(),
   deviceId: str,
   group: str,
   start: z
@@ -116,17 +140,38 @@ export function latest<T extends { id: string }>(rows: T[]) {
   const seen = new Set<string>()
   return rows.filter((d) => !seen.has(d.id) && !!seen.add(d.id))
 }
-function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, planId?: string): Order {
+type RunScope = Pick<Plan, keyof typeof scope>
+function profileTaken(s: State, account: Account, deviceId: string, exceptProject?: string) {
+  return s.projects.some((p) => p.id !== exceptProject && p.accounts.some((a) =>
+    a.deviceId === deviceId && a.profile === account.profile &&
+    a.platform === account.platform && a.account !== account.account,
+  ))
+}
+
+function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
-  const channel = templates[task.kind].platform
-  const account = need(
-    project.accounts.find((a) => a.platform === channel),
-    '请先绑定项目的' + channel + '账号与 Ego Profile',
-  )
+  const accounts = resolveAccounts(project, task, p.accountIds)
+  if (p.write && accounts.length > 1) need(p.accountIds, '请明确确认本次提交使用的全部账号')
+  const batchId = accounts.length > 1 ? id() : undefined
+  // 在整批通过设备、权限、组件等检查后才入队。
+  return accounts.map((account) => snapshot(s, p, now, task, project, account, planId, batchId))
+}
+
+function snapshot(
+  s: State,
+  p: RunScope,
+  now: number,
+  task: Task,
+  project: Project,
+  account: Account,
+  planId?: string,
+  batchId?: string,
+): Order {
   need(!p.deviceId || !account.deviceId || account.deviceId === p.deviceId, '这个账号绑定在另一台电脑')
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
+  if (device) need(!profileTaken(s, account, device.id), '所选设备的 Profile 已绑定其他同平台账号')
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const component = need(
@@ -134,6 +179,11 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
     '当前没有已发布的执行组件',
   ).version
   const version = device && !device.autoUpdate ? device.component || component : component
+  const selected = s.components.find((c) => c.version === version)
+  const supportsDirectory = selected?.taskWorkspace
+  need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
+  if (task.mode === 'folder')
+    need(supportsDirectory && selected.folderAgent, '执行组件不支持本地 Agent 文件接入，请先更新组件')
   if (task.mode === 'workbuddy')
     need(
       s.components.find((c) => c.version === version)?.files.includes('workbuddy-mcp.cjs'),
@@ -141,13 +191,27 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
     )
   const deadline = p.start + p.minutes * 60_000
   need(deadline > now, '执行窗口已经结束')
-  need(!p.write || !task.kind.endsWith('leads'), '评论采集只允许读取')
+  need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
+  if (task.kind === 'xhs_leads') {
+    need(task.mode !== 'script', '请为留言任务选择 Hermes、WorkBuddy 或本地 Agent')
+    need(project.xhsReplies?.length, '请先在项目中填写小红书回复话术')
+    need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
+    need(s.components.find(c => c.version === version)?.files.includes('xhs-comments.js'),
+      '该组件仍为旧版评论采集，请先更新留言获客组件')
+  }
   need(!p.offline || !!device, '离线任务需要指定设备')
   const documents = latest(s.documents).filter((d) => !d.projectId || d.projectId === project.id)
+  let params = task.params
+  if (task.kind === 'screen') {
+    if (account.companies && Object.keys(account.companies).length) params = { ...params, companies: account.companies }
+    const title = String(params.jobTitle || '').replace(/\s+/g, '')
+    if (title) need(params.companies && Object.hasOwn(params.companies, title), '指定岗位不在所选账号的岗位映射中')
+  }
   return structuredClone({
     id: id(),
-    task,
-    project,
+    batchId,
+    task: { ...task, accountIds: [account.account], params },
+    project: { ...project, accounts: [account] },
     account,
     planId,
     deviceId,
@@ -158,6 +222,7 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
     conflict: p.conflict,
     dependsOn: p.dependsOn,
     component: version,
+    workDir: supportsDirectory ? taskDirectory(task) : undefined,
     status: p.start > now ? 'scheduled' : 'queued',
     step: 0,
     stats: {},
@@ -172,14 +237,24 @@ function snapshot(s: State, p: Pick<Plan, keyof typeof scope>, now: number, plan
 export function command(s: State, body: unknown, now = Date.now()) {
   const input = z.looseObject({ op: key, id: str }).parse(body)
   const { op, id: ref } = input
+  let created: Order[] = []
   switch (op) {
     case 'project': {
       const project = projectSchema.parse(input.project)
-      const platforms = new Set()
+      const accounts = new Set<string>()
+      const profiles = new Set<string>()
       for (const a of project.accounts) {
-        need(!platforms.has(a.platform), '一个项目每个平台只能绑定一个账号')
-        platforms.add(a.platform)
-        if (a.deviceId) find(s.devices, a.deviceId)
+        const identity = JSON.stringify([a.platform, a.account])
+        need(!accounts.has(identity), '同一平台账号不能重复绑定')
+        accounts.add(identity)
+        const binding = JSON.stringify([a.platform, a.deviceId, a.profile])
+        need(!profiles.has(binding), '同一设备的同一 Profile 只能绑定一个同平台账号')
+        profiles.add(binding)
+        if (a.companies) need(a.platform === '诚猎通', '只有诚猎通账号可配置岗位与企业映射')
+        if (a.deviceId) {
+          find(s.devices, a.deviceId)
+          need(!profileTaken(s, a, a.deviceId, project.id), '此设备的 Profile 已绑定其他项目的同平台账号')
+        }
         need(
           !s.projects.some(
             (x) =>
@@ -198,28 +273,73 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '其他项目的执行单仍在使用此账号',
         )
       }
+      for (const d of s.devices) {
+        const c = d.diagnostics?.[0]
+        if (c?.kind === 'account' && c.projectId === project.id && pendingCheck(c))
+          Object.assign(c, { status: 'failed', error: 'changed', updated: now })
+      }
       put(s.projects, project)
       break
     }
     case 'task': {
       const t = taskSchema.parse(input.task)
-      find(s.projects, t.projectId)
+      const project = find(s.projects, t.projectId)
+      const old = s.tasks.find((task) => task.id === t.id)
+      const changed = old && (old.projectId !== project.id || old.kind !== t.kind)
+      if (!changed) t.accountIds ??= old?.accountIds
+      if (t.accountIds) taskAccounts(project, t)
+      if (t.kind === 'screen' && t.params.companies !== undefined) {
+        t.params.companies = companies.parse(t.params.companies)
+      }
+      if (t.kind === 'xhs_leads') {
+        need(t.mode !== 'script', '留言任务需要 Hermes、WorkBuddy 或本地 Agent 判断')
+        t.params = z.object({
+          keyword: key.optional(),
+          perNoteLimit: z.int().min(1).max(500).default(50),
+          expandKeywords: z.boolean().default(true),
+        }).parse(t.params)
+      }
       need(
         cost(t.nodes) <= 200 && JSON.stringify(t.nodes).includes('"type":"run"'),
         '需包含运行业务节点，展开后不超过 200 步',
       )
       const prev = t.id ? find(s.tasks, t.id).version : 0
       if (prev && t.version !== undefined) need(t.version === prev, '任务已更新，请刷新后再保存')
-      put(s.tasks, { ...t, version: prev + 1 })
+      // 老客户端保存流程时可能没有该字段。只有显式清空才恢复自动目录。
+      const workDir = normalizeWorkDir(t.workDir ?? old?.workDir ?? '')
+      if (workDir) {
+        need(workDir.split('/')[0].toLowerCase() !== 'tasks', 'tasks 是自动目录，请选择其他名称')
+        need(
+          !s.tasks.some((task) => task.id !== t.id && task.workDir && overlaps(workDir, task.workDir)) &&
+            !s.orders.some((o) => o.task.id !== t.id && o.workDir && overlaps(workDir, o.workDir)),
+          '运行目录与其他任务重叠，请改用独立的子目录',
+        )
+      }
+      put(s.tasks, { ...t, accountIds: t.accountIds, workDir, version: prev + 1 })
+      // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。
+      if (changed) {
+        for (const plan of s.plans) if (plan.taskId === t.id) plan.enabled = false
+      }
       break
     }
     case 'run':
-      s.orders.unshift(snapshot(s, z.object(scope).parse(input), now))
+      // 立即执行使用同一时刻，避免解析跨毫秒使本次派单意外进入排期。
+      created = snapshots(
+        s,
+        z.object(scope).parse({ ...input, start: input.start === undefined ? now : input.start }),
+        now,
+      )
+      s.orders.unshift(...created)
       break
     case 'plan': {
       const p = planSchema.parse(input.plan)
-      if (p.enabled) snapshot(s, { ...p, start: p.repeat === 'once' ? p.start : Math.max(p.start, now) }, now)
-      put(s.plans, p)
+      const previous = s.plans.find((plan) => plan.id === p.id)
+      if (previous?.taskId === p.taskId) p.accountIds ??= previous.accountIds
+      if (p.enabled) {
+        const orders = snapshots(s, { ...p, start: p.repeat === 'once' ? p.start : Math.max(p.start, now) }, now)
+        p.accountIds = orders.map((o) => o.account.account)
+      }
+      put(s.plans, { ...p, accountIds: p.accountIds })
       break
     }
     case 'move': {
@@ -293,9 +413,15 @@ export function command(s: State, body: unknown, now = Date.now()) {
       throw Error('未知操作')
   }
   tick(s, now)
+  return created
 }
 export function tick(s: State, now = Date.now()) {
   s.now = now
+  for (const d of s.devices) {
+    const current = d.diagnostics?.[0]
+    if (current && pendingCheck(current) && now >= current.deadline)
+      Object.assign(current, { status: 'failed', updated: now, error: 'expired' })
+  }
   s.pending = s.pending.filter((p) => p.expires > now)
   for (const p of s.plans.filter((p) => p.enabled)) {
     const day = dateKey(now)
@@ -313,7 +439,7 @@ export function tick(s: State, now = Date.now()) {
     )
       continue
     try {
-      s.orders.unshift(snapshot(s, { ...p, start }, now, p.id))
+      s.orders.unshift(...snapshots(s, { ...p, start }, now, p.id))
     } catch {
       p.enabled = false
     }
@@ -330,12 +456,18 @@ export function tick(s: State, now = Date.now()) {
     if (o.status === 'scheduled' && o.start <= now) o.status = 'queued'
   }
 }
-function eligible(o: Order, d: Device, all: Order[], now: number) {
+function eligible(o: Order, d: Device, s: State, now: number) {
+  if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
   if (d.profiles.length && !d.profiles.includes(o.account.profile)) return false
+  if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
+  if (o.workDir && !d.canWorkspace) return false
   if (!hasExecutor(d, o.task)) return false
-  const inUse = all.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
+  const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
+  // 小红书的已处理笔记按项目共享。串行领取实发单，后一账号才能拿到前一账号的最新记录。
+  if (o.write && o.task.kind === 'xhs_leads' &&
+      inUse.some((a) => a.write && a.task.kind === 'xhs_leads' && a.project.id === o.project.id)) return false
   if (
     inUse.some(
       (a) =>
@@ -356,8 +488,8 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     .sort((a, b) => a.start - b.start)) {
     if (o.status !== 'queued' && !(o.status === 'scheduled' && o.offline && o.start <= now + 86400_000)) continue
     if (o.dependsOn && find(s.orders, o.dependsOn).status !== 'done') continue
-    if (!eligible(o, device, s.orders, now)) {
-      if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s.orders, now))) {
+    if (!eligible(o, device, s, now)) {
+      if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now))) {
         o.status = 'skipped'
         o.message = '执行资源冲突'
       }
@@ -367,8 +499,12 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     o.deviceId = deviceId
     o.message = o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId })
-    return o
+    return forDevice(s, o)
   }
+}
+export function forDevice(s: State, o: Order) {
+  if (o.task.kind !== 'xhs_leads') return o
+  return { ...o, processedNotes: s.xhsHistory?.[o.project.id] || [] }
 }
 const leadSchema = z.object({
   commentId: z.string().trim().min(1).max(300),
@@ -388,6 +524,10 @@ export const eventSchema = z.object({
   status: z.enum(['running', 'done', 'paused', 'stopped', 'failed', 'waiting']),
   stats: z.record(z.string().regex(/^[a-zA-Z]\w{0,25}$/), z.int().nonnegative()).default({}),
   leads: z.array(leadSchema).max(100).default([]),
+  xhs: z.strictObject({
+    completed: z.string().regex(/^[a-f0-9]{24}$/).optional(),
+    keywords: z.array(key).max(5).optional(),
+  }).optional(),
 })
 export type Report = z.infer<typeof eventSchema>
 export function report(s: State, deviceId: string, data: unknown, now = Date.now()) {
@@ -400,7 +540,23 @@ export function report(s: State, deviceId: string, data: unknown, now = Date.now
     a === o.attempts.at(-1) && a.status === 'running' && r.seq === a.logs.length + 1,
     '批次已结束或回传顺序不正确',
   )
-  need(!r.leads.length || o.task.kind.endsWith('leads'), '此模板不接受线索')
+  need(!r.leads.length || o.task.kind === 'dy_leads', '此模板不接受线索')
+  if (o.task.kind === 'xhs_leads' && r.stats.sent !== undefined) {
+    need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0), '留言计数异常')
+  }
+  if (r.xhs) {
+    need(o.task.kind === 'xhs_leads' && o.write, '只有实发留言单可更新处理记录')
+    const { completed, keywords } = r.xhs
+    if (completed) {
+      const history = ((s.xhsHistory ??= {})[o.project.id] ??= [])
+      if (!history.includes(completed)) history.push(completed)
+    }
+    if (keywords?.length && o.task.params.expandKeywords !== false) {
+      const project = find(s.projects, o.project.id)
+      project.xhsKeywords = [...new Set([...(project.xhsKeywords || []), ...keywords])]
+        .filter(k => !project.keywords.includes(k)).slice(0, 200)
+    }
+  }
   for (const row of r.leads) {
     const host = new URL(row.url).hostname,
       domain = o.account.platform === '小红书' ? 'xiaohongshu.com' : 'douyin.com'

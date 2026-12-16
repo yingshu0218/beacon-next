@@ -1,9 +1,10 @@
+import type { Diagnostic } from './diagnostics.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
   xhs_leads: {
     platform: '小红书',
-    name: '小红书评论线索采集',
-    steps: ['检查登录状态', '搜索关键词', '读取笔记评论', '筛选意向', '保存线索'],
+    name: '小红书评论区留言获客',
+    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并选择话术', '核验回复数量'],
   },
   xhs_mutual: {
     platform: '小红书',
@@ -38,7 +39,7 @@ export const templates = {
 } as const
 export type Kind = keyof typeof templates
 export type Platform = (typeof templates)[Kind]['platform']
-export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy'
+export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder'
 export type Status =
   | 'scheduled'
   | 'queued'
@@ -49,13 +50,23 @@ export type Status =
   | 'failed'
   | 'stopped'
   | 'skipped'
-export type Account = { platform: Platform; account: string; profile: string; deviceId?: string }
+export type Account = {
+  platform: Platform
+  account: string
+  profile: string
+  deviceId?: string
+  companies?: Record<string, string>
+}
+// 平台由模板确定，标识取自绑定的 account。设备和 Profile 可以变更，不用作账号主键。
+export type AccountSelection = 'all' | string[]
 export type Project = {
   id: string
   name: string
   description: string
   audience: string
   keywords: string[]
+  xhsReplies?: string[]
+  xhsKeywords?: string[]
   accounts: Account[]
 }
 export type Device = {
@@ -64,6 +75,10 @@ export type Device = {
   os: string
   version: string
   lastSeen: number
+  canDiagnose?: boolean
+  canWorkspace?: boolean
+  folderAgent?: boolean
+  diagnostics?: Diagnostic[]
   capacity: number
   paused: boolean
   group: string
@@ -73,7 +88,15 @@ export type Device = {
   bots: string[]
   workbuddy?: 'desktop'
   profiles: string[]
+  profileNames?: Record<string, string>
 }
+
+// 名称可重复、可修改。绑定和执行始终使用同一设备中的 Profile ID。
+export function profileLabel(device: Pick<Device, 'profileNames'> | undefined, id: string) {
+  const name = device?.profileNames?.[id]
+  return typeof name === 'string' && name && name !== id ? name + '（' + id + '）' : id
+}
+
 export type NodeSpec = {
   type: 'run' | 'wait' | 'repeat' | 'if'
   label: string
@@ -84,9 +107,11 @@ export type NodeSpec = {
   children?: NodeSpec[]
 }
 export type Task = {
+  workDir?: string
   id: string
   projectId: string
   kind: Kind
+  accountIds?: AccountSelection
   name: string
   mode: Mode
   bot: string
@@ -98,6 +123,7 @@ export type Task = {
 export type Plan = {
   id: string
   taskId: string
+  accountIds?: AccountSelection
   deviceId: string
   group: string
   start: number
@@ -112,8 +138,10 @@ export type Plan = {
 export type Log = { at: number; step: number; message: string }
 export type Attempt = { id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string }
 export type Order = {
+  workDir?: string
   id: string
   planId?: string
+  batchId?: string
   task: Task
   project: Project
   account: Account
@@ -135,6 +163,8 @@ export type Order = {
   conflict: 'queue' | 'skip'
   dependsOn?: string
   documents?: Doc[]
+  // 领取时读取项目历史，只发给本次领取的客户端。
+  processedNotes?: string[]
 }
 export type Lead = {
   id: string
@@ -154,9 +184,17 @@ export type Lead = {
 export type Doc = { id: string; projectId: string; title: string; body: string; version: number; updated: number }
 export type Pending = { id: string; code: string; name: string; os: string; expires: number }
 export type Asset = { name: string; platform: string; version: string; size: number; url: string; sha256: string }
-export type Component = { version: string; published: number; files: string[]; active: boolean }
+export type Component = {
+  taskWorkspace?: boolean
+  folderAgent?: boolean
+  version: string
+  published: number
+  files: string[]
+  active: boolean
+}
 export type State = {
   projects: Project[]
+  xhsHistory?: Record<string, string[]>
   tasks: Task[]
   plans: Plan[]
   orders: Order[]
@@ -184,7 +222,9 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
-export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot'>) {
+export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir'>) {
+  if (task.workDir && !device.canWorkspace) return false
+  if (task.mode === 'folder') return !!device.canWorkspace && !!device.folderAgent
   if (task.mode === 'script') return true
   if (task.mode === 'workbuddy') return !!device.workbuddy
   return device.bots.includes(task.bot)

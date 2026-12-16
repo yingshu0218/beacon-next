@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs'
+import { ensureRoot, workspaceRoot } from './workspace.ts'
+import { folderPrompt } from './folder-agent.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
@@ -76,6 +79,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           win.hide()
         }
       })
+      let selectedParent: string | undefined
       ipcMain.handle('beacon', async (e: any, action: string, body: any) => {
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
         if (action === 'connect') await agent.connect(macTest ? testEndpoint(String(body)) : String(body))
@@ -91,7 +95,27 @@ export function start(folder: string, version: string, ready: () => void, macTes
           await agent.cycle()
         }
         if (action === 'logs') await shell.openPath(folder)
+        if (action === 'open-workspace') {
+          const error = await shell.openPath(ensureRoot(folder, config.workspaceParent))
+          if (error) throw Error('无法打开运行根目录')
+        }
+        if (action === 'choose-workspace') {
+          const result = await dialog.showOpenDialog(win, {
+            title: '选择存放 BeaconWork 的文件夹',
+            properties: ['openDirectory', 'createDirectory'],
+          })
+          if (result.canceled || !result.filePaths.length) return
+          selectedParent = realpathSync.native(result.filePaths[0])
+          return workspaceRoot(folder, selectedParent)
+        }
         if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
+        if (action === 'folder-prompt') {
+          const job = agent.state.jobs.find((j) =>
+            j.order.task.mode === 'folder' && j.state === 'started' && j.workspace?.attemptId === body,
+          )
+          if (!job?.workspace || job.order.deadline <= Date.now()) throw Error('本次执行已结束')
+          clipboard.writeText(folderPrompt(job.workspace, job.order.deadline))
+        }
         if (action === 'buddy-enable' || action === 'buddy-disable') {
           const enabled = action === 'buddy-enable'
           configureDesktop(enabled, join(__dirname, 'workbuddy-mcp.cjs'), folder)
@@ -115,6 +139,13 @@ export function start(folder: string, version: string, ready: () => void, macTes
           for (const bot of bots) endpoint(model, bot)
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))
             throw Error('请指定 ego-browser 可执行文件')
+          if (body.directoryMode === 'default' || body.directoryMode === 'selected') {
+            if (agent.state.jobs.length) throw Error('队列清空后才能更改运行根目录')
+            if (body.directoryMode === 'selected' && !selectedParent) throw Error('请重新选择文件夹')
+            const parent = body.directoryMode === 'selected' ? selectedParent : undefined
+            ensureRoot(folder, parent)
+            config.workspaceParent = parent
+          }
           config.ego = String(body.ego)
           config.model = model
           config.startup = !!body.startup

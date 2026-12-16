@@ -1,16 +1,21 @@
+import { normalizeWorkDir } from '../../packages/core/workspace'
+import { XhsStart } from './xhs-start'
 import { Workflow } from './workflow'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
+  profileLabel,
   templates,
   type Account,
+  type AccountSelection,
   type Project,
   type Kind,
   type Mode,
   type NodeSpec,
   type Task,
 } from '../../packages/core/model'
-import { api } from './api'
+import { api, localKey } from './api'
+import { AccountPicker, accountSummary, formatCompanies, parseCompanies } from './accounts'
 import {
   Empty,
   Field,
@@ -40,9 +45,14 @@ export function Projects() {
   const tasks = s.tasks.filter((t) => t.projectId === p?.id)
   const orders = s.orders.filter((o) => o.project.id === p?.id)
   const tab = route.tab || 'overview'
+  if (tab === 'prepare') return <XhsStart key={route.id} />
+  const hasXhs = p && (p.accounts.some(a=>a.platform === '小红书') || p.xhsReplies?.length || tasks.some(t => t.kind === 'xhs_leads'))
   return (
     <>
       <Heading title="项目" sub="管理业务资料、平台账号和项目任务">
+        <button className="btn" onClick={() => go('projects', hasXhs || route.id || projectId ? p?.id : 'new', 'prepare')}>
+          小红书启动准备
+        </button>
         <button className="primary" onClick={() => edit({ type: 'project' })}>
           <Plus />
           新建项目
@@ -100,7 +110,7 @@ export function Projects() {
                     <div>
                       <b>{t.name}</b>
                       <small>
-                        {templates[t.kind].platform} · {modeNames[t.mode]} · 目标 {t.limit} {unit(t.kind)}
+                        {templates[t.kind].platform} · {accountSummary(p, t)} · {modeNames[t.mode]} · 每账号 {t.limit} {unit(t.kind)}
                       </small>
                     </div>
                     <div className="tools">
@@ -119,17 +129,21 @@ export function Projects() {
                 <p>{p.audience || '未填写'}</p>
                 <h3>关键词</h3>
                 <p>{p.keywords.join('、') || '未填写'}</p>
+                {!!p.xhsKeywords?.length && <><h3>小红书拓展词</h3><p>{p.xhsKeywords.join('、')}</p></>}
+                {!!p.xhsReplies?.length && <><h3>小红书评论回复话术</h3>
+                  {p.xhsReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
               </>
             )}
             {tab === 'accounts' && (
               <>
                 {p.accounts.map((a) => (
-                  <div key={a.platform} className="list-line">
+                  <div key={JSON.stringify([a.platform, a.account])} className="list-line">
                     <div>
                       <b>
                         {a.platform} · {a.account}
                       </b>
-                      <small>Profile　{a.profile}</small>
+                      <small>Profile {profileLabel(s.devices.find((d) => d.id === a.deviceId), a.profile)}</small>
+                      {a.companies && <small>{Object.keys(a.companies).length} 项独立岗位映射</small>}
                     </div>
                     {s.devices.find((x) => x.id === a.deviceId)?.name || '自动分配'}
                   </div>
@@ -159,7 +173,7 @@ export function Projects() {
               (orders.length ? (
                 orders.map((o) => (
                   <a className="list-line" key={o.id} href={'#orders/' + o.id}>
-                    {o.task.name} · {dateTime(o.start)}
+                    {o.task.name} · {o.account.account} · {dateTime(o.start)}
                     <StatusTag order={o} />
                   </a>
                 ))
@@ -173,26 +187,59 @@ export function Projects() {
   )
 }
 type FormProps = { editor: Editor; close: () => void }
+const accountDraft = (account: Account) => ({ ...account, key: localKey(), mapping: formatCompanies(account.companies) })
 export function ProjectForm({ editor: e, close }: FormProps) {
   const { s, command, notify, scope } = useApp()
   const [base] = useState(() => s.projects.find((p) => p.id === e.id))
-  const [accounts, set] = useState<Account[]>(base?.accounts || [])
-  const update = (i: number, change: Partial<Account>) =>
+  const [accounts, set] = useState(() => {
+    const rows = (base?.accounts || []).map(accountDraft)
+    if (e.platform && e.profile && e.deviceId &&
+        !rows.some((a) => a.platform === e.platform && a.profile === e.profile && a.deviceId === e.deviceId))
+      rows.push(accountDraft({ deviceId: e.deviceId, profile: e.profile, platform: e.platform, account: '' }))
+    return rows
+  })
+  const prepForm = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    const el = e.prepare === 'accounts' ? prepForm.current?.querySelector('button[data-add-account]') :
+      e.prepare && prepForm.current?.elements.namedItem(e.prepare)
+    if (el instanceof HTMLElement) {
+      el.focus()
+      el.scrollIntoView({ block: 'center' })
+    }
+  }, [e.prepare])
+  const lastAccount = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const input = lastAccount.current
+    if (input && !input.value && (base || !e.profile || accounts.length > 1)) {
+      input.focus()
+      input.scrollIntoView({ block: 'center' })
+    }
+  }, [accounts.length, base, e.profile])
+  const update = (i: number, change: Partial<(typeof accounts)[number]>) =>
     set(accounts.map((a, j) => (j === i ? { ...a, ...change } : a)))
   async function save(ev: FormEvent<HTMLFormElement>) {
     ev.preventDefault()
     const data = new FormData(ev.currentTarget)
     const val = (k: string) => String(data.get(k) || '').trim()
     if (!val('name')) return notify('请填写项目名称')
-    for (const a of accounts) {
-      if (!a.profile.trim() || !a.account.trim()) return notify('请填写平台账号和 Profile ID')
-      if (
-        s.projects.some(
-          (p) =>
-            p.id !== base?.id && p.accounts.some((b) => a.platform === b.platform && a.account.trim() === b.account),
-        )
-      )
-        return notify('这个账号已绑定其他项目')
+    const bindings: Account[] = []
+    const others = s.projects.filter((p) => p.id !== base?.id).flatMap((p) => p.accounts)
+    for (const row of accounts) {
+      const { platform, deviceId } = row
+      const account = row.account.trim(), profile = row.profile.trim()
+      if (!profile || !account) return notify('请填写平台账号和 Profile ID')
+      const sameAccount = (x: Account) => x.platform === platform && x.account === account
+      const sameProfile = (x: Account) => x.platform === platform && (x.deviceId || '') === (deviceId || '') && x.profile === profile
+      if (bindings.some(sameAccount)) return notify(platform + '账号「' + account + '」重复绑定')
+      if (others.some(sameAccount)) return notify('账号「' + account + '」已绑定其他项目')
+      if (bindings.some(sameProfile) || (deviceId && others.some(sameProfile)))
+        return notify('该设备的 Profile「' + profile + '」已绑定一个' + platform + '账号')
+      try {
+        const companies = platform === '诚猎通' ? parseCompanies(row.mapping) : undefined
+        bindings.push({ platform, deviceId, profile, account, companies })
+      } catch (err) {
+        return notify(account + ' · ' + (err as Error).message)
+      }
     }
     const project: Project = {
       id: base?.id || '',
@@ -200,24 +247,27 @@ export function ProjectForm({ editor: e, close }: FormProps) {
       description: val('description'),
       audience: val('audience'),
       keywords: splitList(val('keywords')),
-      accounts,
+      xhsKeywords: splitList(val('xhsKeywords')),
+      xhsReplies: val('xhsReplies').split(/\r?\n/).map(x => x.trim()).filter(Boolean),
+      accounts: bindings,
     }
     const next = await command({ op: 'project', project }, '项目已保存')
     if (next) {
       close()
       if (!base) scope('')
-      go('projects', base?.id || next.projects[0].id)
+      go('projects', base?.id || next.projects[0].id, e.prepare ? 'prepare' : '')
     }
   }
   return (
-    <Sheet title={base ? '编辑项目' : '新建项目'} close={close}>
-      <form onSubmit={save}>
+    <Sheet title={base ? '编辑项目' : e.prepare ? '新建小红书项目' : '新建项目'} close={close}>
+      <form ref={prepForm} onSubmit={save}>
         <div className="pad stack">
+          {e.prepare && <p className="banner info">先保存项目名称，资料、搜索词、话术和账号可分次补齐。保存后返回启动检查。</p>}
           <Field label="项目名称">
-            <input autoFocus required maxLength={120} name="name" defaultValue={base?.name} placeholder="如 鹭米音乐" />
+            <input autoFocus={!base || !e.profile} required maxLength={120} name="name" defaultValue={base?.name} placeholder="如 鹭米音乐" />
           </Field>
           <Field label="业务简介">
-            <textarea name="description" defaultValue={base?.description} placeholder="简述产品、服务和业务目标" />
+            <textarea name="description" defaultValue={base?.description} placeholder={e.prepare ? '服务内容、服务地区、适用人群和常见问题' : '简述产品、服务和业务目标'} />
           </Field>
           <Field label="目标用户">
             <input name="audience" defaultValue={base?.audience} />
@@ -225,21 +275,27 @@ export function ProjectForm({ editor: e, close }: FormProps) {
           <Field label="关键词">
             <input name="keywords" defaultValue={base?.keywords.join('、')} placeholder="多个关键词用逗号分隔" />
           </Field>
+          <Field label="小红书拓展词" hint="实发任务可将 AI 拓展的搜索词保存到这里，多个词用逗号分隔。">
+            <input name="xhsKeywords" defaultValue={base?.xhsKeywords?.join('、')} />
+          </Field>
+          <Field label="小红书评论回复话术" hint="每行一条。AI 只能选择编号，脚本按原文回复。">
+            <textarea name="xhsReplies" rows={4} defaultValue={base?.xhsReplies?.join('\n')} placeholder="填写已批准的回复内容" />
+          </Field>
           <hr />
           <div className="bar">
             <h3>平台与账号</h3>
             <button
               className="link"
               type="button"
-              disabled={accounts.length === platforms.length}
+              data-add-account
               onClick={() =>
                 set([
                   ...accounts,
-                  {
-                    platform: platforms.find((p) => !accounts.some((a) => a.platform === p))!,
+                  accountDraft({
+                    platform: e.prepare ? '小红书' : accounts.at(-1)?.platform || platforms[0],
                     account: '',
                     profile: '',
-                  },
+                  }),
                 ])
               }
             >
@@ -247,9 +303,9 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               添加账号
             </button>
           </div>
-          <small>每个平台独占一个账号。诚猎通填写页头显示名，小红书和抖音填写主页地址中的用户 ID。已有执行单保留原绑定。</small>
+          <small>同一平台可绑定多个账号。同一台设备上，每个 Profile 在同一平台只能绑定一个账号。诚猎通填写页头显示名，小红书和抖音填写主页地址中的用户 ID。</small>
           {accounts.map((a, i) => (
-            <div className="box pad stack" key={i}>
+            <div className="box pad stack" key={a.key}>
               <div className="bar">
                 <select
                   aria-label="平台"
@@ -257,9 +313,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                   onChange={(e) => update(i, { platform: e.target.value as Account['platform'] })}
                 >
                   {platforms.map((p) => (
-                    <option key={p} disabled={accounts.some((x, j) => i !== j && x.platform === p)}>
-                      {p}
-                    </option>
+                    <option key={p}>{p}</option>
                   ))}
                 </select>
                 <button type="button" className="link red" onClick={() => set(accounts.filter((_, j) => i !== j))}>
@@ -268,6 +322,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               </div>
               <Field label="账号标识">
                 <input
+                  ref={i === accounts.length - 1 ? lastAccount : undefined}
                   required
                   maxLength={120}
                   value={a.account}
@@ -276,7 +331,19 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               </Field>
               <div className="cols">
                 <Field label="设备">
-                  <select value={a.deviceId || ''} onChange={(e) => update(i, { deviceId: e.target.value })}>
+                  <select
+                    value={a.deviceId || ''}
+                    onChange={(e) =>
+                      update(i, {
+                        deviceId: e.target.value,
+                        profile:
+                          e.target.value &&
+                          !s.devices.find((d) => d.id === e.target.value)?.profiles.includes(a.profile)
+                            ? ''
+                            : a.profile,
+                      })
+                    }
+                  >
                     <option value="">不限定设备</option>
                     {s.devices.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -300,11 +367,22 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                         s.devices.filter((d) => !a.deviceId || d.id === a.deviceId).flatMap((d) => d.profiles),
                       ),
                     ].map((v) => (
-                      <option key={v}>{v}</option>
+                      <option key={v} value={v}>
+                        {profileLabel(s.devices.find((d) => d.id === a.deviceId), v)}
+                      </option>
                     ))}
                   </datalist>
                 </Field>
               </div>
+              {a.platform === '诚猎通' && (
+                <Field label="账号岗位与企业" hint="每行填写 岗位·城市=企业。填写后，此账号筛选简历时将整表替代任务的共用映射。留空沿用任务设置。">
+                  <textarea
+                    value={a.mapping}
+                    onChange={(event) => update(i, { mapping: event.target.value })}
+                    placeholder="产品经理·广州=示例科技"
+                  />
+                </Field>
+              )}
             </div>
           ))}
         </div>
@@ -403,9 +481,9 @@ export function Tasks() {
               <thead>
                 <tr>
                   <th>任务 / 项目</th>
-                  <th>平台</th>
+                  <th>平台 / 账号</th>
                   <th>执行方式</th>
-                  <th>目标</th>
+                  <th>每账号目标</th>
                   <th>版本</th>
                   <th>操作</th>
                 </tr>
@@ -416,8 +494,12 @@ export function Tasks() {
                     <td>
                       <b>{t.name}</b>
                       <small>{s.projects.find((p) => p.id === t.projectId)?.name}</small>
+                      {t.workDir && <small className="work-path">任务子目录　{t.workDir}</small>}
                     </td>
-                    <td>{templates[t.kind].platform}</td>
+                    <td>
+                      {templates[t.kind].platform}
+                      <small>{accountSummary(s.projects.find((p) => p.id === t.projectId), t)}</small>
+                    </td>
                     <td>{modeNames[t.mode]}</td>
                     <td>
                       {t.limit} {unit(t.kind)}
@@ -597,7 +679,7 @@ const paramNames: Record<string, string> = {
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
-  isLeads(k)
+  k === 'xhs_leads' ? ['keyword'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -648,23 +730,36 @@ function JobFields({ params }: { params: Record<string, unknown> }) {
   )
 }
 export function TaskForm({ editor: e, close }: FormProps) {
-  const { s, command, edit, projectId: scope } = useApp()
+  const { s, command, edit, notify, projectId: scope } = useApp()
   const [initial] = useState(() => s.tasks.find((t) => t.id === e.id))
   const [projectId, project] = useState(initial?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
   const [name, rename] = useState(initial?.name || templates[kind].name)
-  const [mode, setMode] = useState<Mode>(initial?.mode || 'hybrid')
+  const [mode, setMode] = useState<Mode>(kind === 'xhs_leads' && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
   const [nodes, setNodes] = useState<NodeSpec[]>(initial?.nodes || [{ type: 'run', label: nodeNames.run }])
   const t = templates[kind]
+  const accountsFor = (id: string, k: Kind) =>
+    s.projects.find((p) => p.id === id)?.accounts.filter((a) => a.platform === templates[k].platform) || []
+  const defaultIds = (id: string, k: Kind) => {
+    const matches = accountsFor(id, k)
+    return matches.length === 1 ? [matches[0].account] : []
+  }
+  const [selection, choose] = useState<AccountSelection>(() => initial?.accountIds || defaultIds(projectId, kind))
+  const options = accountsFor(projectId, kind)
+  const ids = selection === 'all' ? options.map((a) => a.account) : selection
+  const selected = options.filter((a) => ids.includes(a.account))
+  const needsCommon = !selected.length || selected.some((a) => !Object.keys(a.companies || {}).length)
   const fields = paramsFor(kind)
   const [error, setError] = useState('')
   const extra = Object.fromEntries(
     Object.entries(initial?.params || {}).filter(
-      ([k]) => !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
+      ([k]) => kind !== 'xhs_leads' && !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
     ),
   )
   async function save(ev: FormEvent<HTMLFormElement>) {
     ev.preventDefault()
+    if (ids.length !== selected.length) return notify('账号范围已变化，请重新选择任务账号')
+    if (options.length && !selected.length) return notify('请选择一个或多个任务账号')
     const fd = new FormData(ev.currentTarget)
     const val = (k: string) => String(fd.get(k) || '').trim()
     let params: Record<string, unknown>
@@ -675,21 +770,41 @@ export function TaskForm({ editor: e, close }: FormProps) {
       return setError('高级参数需要填写有效的 JSON 对象。')
     }
     for (const k of fields) if (val(k)) params[k] = k === 'intent' ? splitList(val(k)) : val(k)
+    if (kind === 'xhs_leads') {
+      params.perNoteLimit = Number(val('perNoteLimit'))
+      params.expandKeywords = fd.has('expandKeywords')
+    }
     if (kind === 'post') {
       const base = (initial?.params.job || {}) as Record<string, unknown>
       params.job = { ...base, ...Object.fromEntries(Object.keys(jobFields).map((k) => [k, val('job.' + k)])) }
     }
     if (kind === 'screen') {
-      const pairs = val('companies')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => line.split('=').map((t) => t.trim()))
-      if (!pairs.length || pairs.some((pair) => pair.length !== 2 || !pair[0] || !pair[1]))
-        return setError('请按每行「岗位名称=公司名称」填写岗位与企业。')
-      params.companies = Object.fromEntries(pairs)
+      if (!val('criteria')) return notify('请填写筛选要求')
+      try {
+        const common = parseCompanies(val('companies'))
+        if (!common && needsCommon) return notify('请为未配置独立映射的账号填写共用岗位映射')
+        if (common) params.companies = common
+        else delete params.companies
+        const title = val('jobTitle').replace(/\s+/g, '')
+        const missing = title && selected.find((a) => {
+          const mapping = a.companies && Object.keys(a.companies).length ? a.companies : common
+          return !Object.hasOwn(mapping || {}, title)
+        })
+        if (missing) return notify('账号「' + missing.account + '」的映射中没有指定岗位「' + title + '」')
+      } catch (err) {
+        return notify((err as Error).message)
+      }
     }
     if (!JSON.stringify(nodes).includes('"type":"run"')) return setError('流程至少需要一个运行业务节点')
+    let workDir = ''
+    try {
+      workDir = normalizeWorkDir(val('workDir'))
+    } catch (err) {
+      return setError((err as Error).message)
+    }
     const task: Task = {
+      workDir,
+      accountIds: options.length ? selection : undefined,
       id: initial?.id || '',
       projectId,
       name,
@@ -703,7 +818,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
     }
     if (await command({ op: 'task', task }, '任务已保存')) {
       close()
-      go('tasks')
+      if (e.prepare && task.kind === 'xhs_leads') go('projects', task.projectId, 'prepare')
+      else go('tasks')
     }
   }
   return (
@@ -722,7 +838,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
         <form onSubmit={save}>
           <div className="pad stack">
             <Field label="所属项目">
-              <ProjectSelect value={projectId} set={project} required />
+              <ProjectSelect value={projectId} set={(id) => { project(id); choose(defaultIds(id, kind)) }} required />
             </Field>
             <Field label="任务模板">
               <select
@@ -731,6 +847,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 onChange={(e) => {
                   const k = e.target.value as Kind
                   setKind(k)
+                  choose(defaultIds(projectId, k))
+                  if (k === 'xhs_leads' && mode === 'script') setMode('hybrid')
                   rename(templates[k].name)
                 }}
               >
@@ -745,17 +863,44 @@ export function TaskForm({ editor: e, close }: FormProps) {
             <Field label="任务名称">
               <input value={name} required maxLength={120} onChange={(e) => rename(e.target.value)} />
             </Field>
+            {options.length ? (
+              <AccountPicker
+                options={options}
+                ids={ids}
+                change={choose}
+                dynamic={{ value: selection === 'all', change: (all) => choose(all ? 'all' : ids) }}
+                screen={kind === 'screen'}
+              />
+            ) : (
+              <div className="banner warn">
+                尚未绑定{t.platform}账号。下发前请先
+                <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId })}>配置账号</button>。
+              </div>
+            )}
+            <Field
+              label="任务子目录（可选）"
+              hint="每台电脑在 Beacon 客户端设置运行根目录。这里只填相对子目录，留空按任务 ID 自动创建。"
+            >
+              <input
+                name="workDir"
+                aria-label="任务子目录"
+                defaultValue={initial?.workDir || ''}
+                maxLength={100}
+                placeholder="例如 运营/小红书"
+                spellCheck={false}
+              />
+            </Field>
             <div className="cols">
               <Field label="执行方式">
                 <select name="mode" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
-                  {Object.entries(modeNames).map(([k, name]) => (
+                  {Object.entries(modeNames).filter(([k]) => kind !== 'xhs_leads' || k !== 'script').map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
                     </option>
                   ))}
                 </select>
               </Field>
-              <Field label={'目标量（' + unit(kind) + '）'}>
+              <Field label={kind === 'xhs_leads' ? '每账号目标留言量（条）' : '每账号目标量（' + unit(kind) + '）'}>
                 <input
                   key={kind}
                   name="limit"
@@ -763,13 +908,35 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   required
                   min={1}
                   max={500}
-                  defaultValue={initial?.limit || (kind === 'post' ? 1 : 10)}
+                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' ? 100 : 10)}
                 />
               </Field>
             </div>
+            {kind === 'xhs_leads' && (
+              <>
+                <Field label="每篇笔记留言上限（条）">
+                  <input required type="number" min={1} max={500} name="perNoteLimit"
+                    defaultValue={Number(initial?.params.perNoteLimit ?? 50)} />
+                </Field>
+                <label className="check">
+                  <input type="checkbox" name="expandKeywords" defaultChecked={initial?.params.expandKeywords !== false} />
+                  允许 AI 拓展项目关键词
+                </label>
+                <div className="banner info">
+                  项目已配置 {s.projects.find(p => p.id === projectId)?.xhsReplies?.length || 0} 条回复话术。
+                  仅回复已有评论，每篇对同一用户最多回复一次。按确认发送数计量。
+                </div>
+              </>
+            )}
+            {mode === 'folder' && (
+              <div className="banner">
+                任务开始后，在执行电脑的 Beacon 队列点「复制任务指令」，交给能读写该目录的 Agent。
+                每步最多等 5 分钟。请求文件可能含业务资料，处理后自动清理。
+              </div>
+            )}
             {mode === 'workbuddy' && (
               <div className="banner info">
-                WorkBuddy 判断执行量和业务内容，Beacon 调用 Ego 并核对回执。
+                WorkBuddy 判断业务内容，Beacon 调用 Ego 并核对回执。
                 <a href="#downloads" target="_blank" rel="noreferrer">查看接入步骤</a>
               </div>
             )}
@@ -795,18 +962,16 @@ export function TaskForm({ editor: e, close }: FormProps) {
             ))}
             {kind === 'post' && <JobFields params={initial?.params || {}} />}
             {kind === 'screen' && (
-              <Field label="岗位与企业" hint="每行一组，格式为 岗位名称=公司名称">
+              <Field label="共用岗位与企业" hint={needsCommon ? '未设置独立映射的账号需要此表。每行填写 岗位·城市=企业。' : '所选账号都有独立映射，可留空。账号映射整表优先。'}>
                 <textarea
                   name="companies"
-                  required
-                  placeholder="产品经理=示例科技"
-                  defaultValue={Object.entries(initial?.params.companies || {})
-                    .map(([k, v]) => k + '=' + v)
-                    .join('\n')}
+                  required={needsCommon}
+                  placeholder="产品经理·广州=示例科技"
+                  defaultValue={formatCompanies(initial?.params.companies)}
                 />
               </Field>
             )}
-            <details className="advanced">
+            <details className="advanced" hidden={kind === 'xhs_leads'}>
               <summary>高级参数（JSON）</summary>
               <small>仅填写表单未包含的附加参数。请勿写入密码或密钥。</small>
               <textarea aria-label="高级参数" name="params" defaultValue={JSON.stringify(extra, null, 2)} />

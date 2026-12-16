@@ -5,9 +5,12 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
-import { claim, command, report } from '../../packages/core/domain.ts'
-import { hasExecutor, templates, type State, type Asset } from '../../packages/core/model.ts'
+import { accountSelection, claim, command, forDevice, report } from '../../packages/core/domain.ts'
+import { taskAccounts } from '../../packages/core/accounts.ts'
+import { hasExecutor, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
+import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
+import { appVersion } from '../client/version.ts'
 import { rpc } from './mcp.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string }
@@ -18,7 +21,13 @@ const environment = z.object({
   name: clean,
   env: z.record(clean, z.string().max(250)),
   profiles: z.array(clean).max(100),
+  profileNames: z.record(clean, z.string().trim().min(1).max(120)).optional(),
   bots: z.array(clean).max(50),
+  canDiagnose: z.boolean().optional(),
+  canWorkspace: z.boolean().optional(),
+  folderAgent: z.boolean().optional(),
+  diagnosticReady: z.boolean().optional(),
+  diagnosticReceipt: feedback.optional(),
   workbuddy: z.literal('desktop').optional(),
   component: z.string().max(64),
 })
@@ -70,8 +79,11 @@ export function makeServer(opts: Options) {
       .filter((f) => /^[\w.-]+\.json$/.test(f))
       .map((f) => {
         const { payload } = JSON.parse(readFileSync(componentFile(f), 'utf8'))
-        const { version, published, files } = JSON.parse(payload)
-        return { version, published, files: Object.keys(files), active: false }
+        const { version, published, files, taskWorkspace, folderAgent } = JSON.parse(payload)
+        return {
+          version, published, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true,
+          files: Object.keys(files), active: false,
+        }
       })
       .sort((a, b) => b.published - a.published)
     const current = s.components.find((c) => c.active)
@@ -102,7 +114,7 @@ export function makeServer(opts: Options) {
           : err.message
     rep.code(err.statusCode || 400).send({ error })
   })
-  api.get('/api/health', async () => ({ ok: true, version: '1.0.0' }))
+  api.get('/api/health', async () => ({ ok: true, version: appVersion }))
   // 本机联调使用单端口。线上大文件及静态资源由 Nginx 直接服务。
   api.get('/*', async (r, rep) => {
     const path = r.url.split('?')[0]
@@ -197,7 +209,7 @@ export function makeServer(opts: Options) {
       if (k) {
         const key = hash(k),
           seen = t.seen[key]
-        if (seen) return t.state
+        if (seen) return typeof seen === 'number' ? t.state : { ...t.state, orderIds: seen.orderIds }
         t.seen[key] = Date.now()
       }
       const s = t.state
@@ -209,6 +221,8 @@ export function makeServer(opts: Options) {
           pair.approved = true
           register(s, p)
         } else pair.expires = 0
+      } else if (input.op === 'diagnose') {
+        diagnose(s, b, !!debugOrigin)
       } else if (input.op === 'sync') {
         const target = z.enum(['飞书', '腾讯文档', '']).parse(input.target)
         if (target) {
@@ -228,7 +242,12 @@ export function makeServer(opts: Options) {
         if (!t.sink) fail('请先设置同步地址')
         for (const l of s.leads) if (l.sync === 'failed' && (!input.id || l.id === input.id)) l.sync = 'pending'
       } else {
-        command(s, b)
+        const created = command(s, b)
+        if (created.length) {
+          const orderIds = created.map((order) => order.id)
+          if (k) t.seen[hash(k)] = { at: Date.now(), orderIds }
+          return { ...s, orderIds }
+        }
         if (input.op === 'task') {
           const task = s.tasks.find((x) => x.id === (input.task as any)?.id) || s.tasks[0]
           ;(t.versions[task.id] ??= []).unshift(structuredClone(task))
@@ -298,25 +317,44 @@ export function makeServer(opts: Options) {
       .parse(r.body)
     return db.tx(({ state: s }) => {
       const d = s.devices.find((x) => x.id === id)!
+      const changed = d.version !== env.version || !d.canDiagnose
       Object.assign(d, {
+        canDiagnose: env.canDiagnose,
+        canWorkspace: env.canWorkspace,
+        folderAgent: env.folderAgent,
         env: env.env,
         bots: env.bots,
         workbuddy: env.workbuddy,
         version: env.version,
         profiles: env.profiles,
+        profileNames: env.profileNames
+          ? Object.fromEntries(Object.entries(env.profileNames).filter(([id]) => env.profiles.includes(id)))
+          : undefined,
         lastSeen: Date.now(),
       })
       if (d.autoUpdate) d.component = env.component
       // 领取响应可能在传输中丢失。只向原设备补发同一批次，避免重复派单。
       const recovery =
         known &&
-        s.orders.find((o) => o.status === 'running' && o.deviceId === id && !known.includes(o.attempts.at(-1)!.id))
-      const order = recovery || (accept ? claim(s, id) : undefined)
+        s.orders.find(
+          (o) => o.status === 'running' && o.deviceId === id && !known.includes(o.attempts.at(-1)!.id),
+        )
+      const diagnostic = diagnosticPoll(
+        s,
+        d,
+        !!debugOrigin,
+        changed,
+        !!env.diagnosticReady && !recovery,
+        env.diagnosticReceipt,
+      )
+      const order = recovery ? forDevice(s, recovery) : (accept && !diagnostic ? claim(s, id) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
+        diagnostic,
+        publicDebug: !!debugOrigin,
         controls,
         now: Date.now(),
         name: d.name,
@@ -335,30 +373,43 @@ export function makeServer(opts: Options) {
   // 本机员工可以请求所属设备明确绑定的只读工作，决定权和调度仍在中台。
   const assigned = (s: State, id: string) => {
     const d = s.devices.find((x) => x.id === id)!
-    return s.tasks.filter((t) => {
+    return s.tasks.flatMap((t) => {
       const p = s.projects.find((x) => x.id === t.projectId)
-      return (
-        p?.accounts.some(
-          (a) => a.platform === templates[t.kind].platform && a.deviceId === id && d.profiles.includes(a.profile),
-        ) && hasExecutor(d, t)
-      )
+      if (!p || !hasExecutor(d, t)) return []
+      try {
+        const accountIds = taskAccounts(p, t)
+          .filter((a) => a.deviceId === id && d.profiles.includes(a.profile))
+          .map((a) => a.account)
+        return accountIds.length ? [{ id: t.id, name: t.name, kind: t.kind, bot: t.bot, mode: t.mode, accountIds }] : []
+      } catch {
+        // 已解除绑定的旧任务必须先在中台更正，不能影响其他可领取的任务。
+        return []
+      }
     })
   }
-  api.get('/api/device/tasks', async (r) =>
-    assigned(db.data.state, device(r)).map(({ id, name, kind, bot, mode }) => ({ id, name, kind, bot, mode })),
-  )
+  api.get('/api/device/tasks', async (r) => assigned(db.data.state, device(r)))
   api.post('/api/device/request', async (r) => {
     const id = device(r),
-      { taskId } = z.object({ taskId: clean }).parse(r.body)
+      { taskId, accountIds } = z.object({ taskId: clean, accountIds: accountSelection.optional() }).parse(r.body)
     rate(r, 30)
     return db.tx(({ state }) => {
-      if (!assigned(state, id).some((t) => t.id === taskId)) fail('任务未绑定本机', 403)
-      const open = state.orders.find(
-        (o) => o.task.id === taskId && o.deviceId === id && ['queued', 'running'].includes(o.status),
+      const task = assigned(state, id).find((t) => t.id === taskId) || fail('任务未绑定本机', 403)
+      if (!accountIds && task.accountIds.length > 1) fail('请选择本机执行账号或全选')
+      const ids = Array.isArray(accountIds) ? accountIds : task.accountIds
+      if (new Set(ids).size !== ids.length) fail('不能重复选择账号')
+      if (ids.some((a) => !task.accountIds.includes(a))) fail('该任务账号未绑定本机', 403)
+      const open = state.orders.filter(
+        (o) => o.task.id === taskId && o.deviceId === id && !o.write && ['queued', 'running'].includes(o.status),
       )
-      if (open) return { id: open.id, status: open.status }
-      command(state, { op: 'run', deviceId: id, taskId, write: false })
-      return { id: state.orders[0].id, status: state.orders[0].status }
+      const pending = ids.filter((a) => !open.some((o) => o.account.account === a))
+      if (pending.length) {
+        open.push(...command(state, { op: 'run', deviceId: id, taskId, accountIds: pending, write: false }))
+      }
+      const orders = ids.map((a) => {
+        const o = open.find((x) => x.account.account === a)!
+        return { id: o.id, status: o.status, account: a }
+      })
+      return { id: orders[0].id, status: orders[0].status, orders }
     })
   })
   api.get('/api/components/:version', async (r, rep) => {

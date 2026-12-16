@@ -101,7 +101,7 @@ const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'
 if (!existsSync(privatePath)) {
   console.log('完成源代码构建。未配置签名私钥，跳过发行包。')
 } else {
-  const payload = JSON.stringify({ version, published: Date.now(), files })
+  const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, files })
   const signature = sign(null, Buffer.from(payload), readFileSync(privatePath)).toString('base64')
   if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature, 'base64')))
     throw Error('发行私钥不匹配')

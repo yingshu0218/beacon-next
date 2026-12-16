@@ -15,7 +15,7 @@ test('Windows 验证指令中的工具指纹和下载文件一致', () => {
   assert.ok(instructions.toLowerCase().includes(sha256(readFileSync(tool))))
 })
 
-for (const version of ['1.0.1', '1.0.2', '1.0.3'])
+for (const version of ['1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5', '1.0.6', '1.0.7', '1.0.8'])
   test('Windows 组件 ' + version + ' 通过隔离验收，说明文件变更后停止执行', (t) => {
     const manifest = 'release/components/' + version + '.json'
     if (!existsSync(manifest)) return t.skip('没有已发布的 ' + version + ' 组件')

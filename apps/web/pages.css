@@ -430,3 +430,51 @@ details[open] summary {
     max-height: 42vh;
   }
 }
+.work-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.diagnostic {
+  gap: .85rem;
+  overflow-wrap: anywhere;
+}
+.diagnostic .row {
+  max-width: 100%;
+}
+.diagnostic select {
+  width: min(17rem, 100%);
+}
+.latest-check {
+  padding: 1rem;
+  background: var(--soft);
+  border-radius: var(--radius);
+}
+.check-result, .check-steps {
+  display: flex;
+  gap: .7rem;
+}
+.check-result {
+  flex-direction: column;
+}
+.diagnostic details .check-result {
+  margin-top: .85rem;
+  border-top: 1px solid var(--rule);
+  padding-top: .8rem;
+}
+.check-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex-wrap: wrap;
+  column-gap: 1.2rem;
+  font-size: .93rem;
+  color: var(--muted);
+}
+.check-steps li, .check-result b {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+}
+.check-pass {
+  color: var(--good);
+}

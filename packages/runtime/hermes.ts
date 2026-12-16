@@ -1,3 +1,4 @@
+import type { Workspace } from '../core/workspace.ts'
 import type { Order } from '../core/model.ts'
 export type ModelSettings = { url: string; key?: string; model?: string; bots?: string[] }
 export function endpoint(settings: ModelSettings, bot: string) {
@@ -19,7 +20,7 @@ export function auth(settings: ModelSettings) {
   }
 }
 export type Decide = (goal: string, input: unknown) => Promise<Record<string, unknown>>
-export function hermes(o: Order, settings: ModelSettings, signal: AbortSignal): Decide {
+export function hermes(o: Order, settings: ModelSettings, signal: AbortSignal, workspace?: Workspace): Decide {
   const api = endpoint(settings, o.task.bot)
   return async (goal, input) => {
     const system =
@@ -44,7 +45,7 @@ export function hermes(o: Order, settings: ModelSettings, signal: AbortSignal): 
         stream: false,
         messages: [
           { role: 'system', content: system },
-          { role: 'user', content: JSON.stringify({ task: o.task.name, project, context, goal, input }) },
+          { role: 'user', content: JSON.stringify({ task: o.task.name, workspace, project, context, goal, input }) },
         ],
       }),
     })

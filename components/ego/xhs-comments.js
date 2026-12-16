@@ -1,0 +1,237 @@
+// 只操作当前标签页。详情层和结果页共享页面，不能用 URL 导航模拟开关。
+import { humanClickLocator, humanMove } from './human.js';
+
+const fail = (code) => ({ ok: false, code });
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const validId = (id) => /^[a-f0-9]{24}$/.test(id);
+
+export function readResults({ keyword, id }) {
+  const url = new URL(location.href);
+  if (
+    url.origin !== 'https://www.xiaohongshu.com' ||
+    url.pathname !== '/search_result' ||
+    document.querySelector('#noteContainer') ||
+    document.querySelector('#channel-container #user.active')
+  )
+    return null;
+  const word = url.searchParams.get('keyword');
+  const field = document.querySelector('#search-input')?.value;
+  if (!(word || field) || (word && word !== keyword) || (field && field !== keyword)) return null;
+  const visible = (el) => {
+    const r = el.getBoundingClientRect(),
+      x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(x, y));
+  };
+  const notes = [];
+  const covers = [...document.querySelectorAll('section.note-item a.cover')];
+  for (const [nth, cover] of covers.entries()) {
+    const card = cover.closest('section.note-item');
+    const note_id =
+      card.getAttribute('data-note-id') ||
+      cover.getAttribute('href')?.match(/\/(?:search_result|explore)\/([a-f0-9]{24})/)?.[1];
+    if (!note_id || !visible(cover)) continue;
+    const box = cover.getBoundingClientRect();
+    notes.push({
+      note_id,
+      nth,
+      top: box.top,
+      title: card.querySelector('.footer .title')?.innerText || '',
+      author: card.querySelector('.footer .author .name')?.innerText || '',
+    });
+  }
+  if (id) {
+    const matches = notes.filter((n) => n.note_id === id);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  const suggestions = [
+    ...document.querySelectorAll('.suggestion-list .item, .search-recommend .item, .related-search-item, .query-item'),
+  ]
+    .filter(visible)
+    .map((el) => el.innerText.trim())
+    .filter(Boolean)
+    .slice(0, 15);
+  return { ok: true, notes: notes.slice(0, 50), suggestions };
+}
+
+async function list_notes(page, cfg) {
+  return (await page.evaluate(readResults, { keyword: cfg.keyword })) || fail('searchChanged');
+}
+
+async function open_note(page, cfg, ctx) {
+  if (!validId(cfg.note_id)) return fail('badParams');
+  const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id });
+  const card = await lookup();
+  if (!card) return fail('cardChanged');
+  const click = await humanClickLocator(
+    page,
+    { kind: 'css', value: 'section.note-item a.cover', nth: card.nth, preventScroll: true },
+    {
+      ...ctx.human.profiles.browse,
+      beforePress: async (point) =>
+        (await lookup())?.nth === card.nth &&
+        page.evaluate(
+          ({ nth, point }) => {
+            const link = document.querySelectorAll('section.note-item a.cover')[nth];
+            return !!link && link.target !== '_blank' && link.contains(document.elementFromPoint(point.x, point.y));
+          },
+          { nth: card.nth, point },
+        ),
+    },
+  );
+  if (!click.ok) return fail(click.code);
+  await page.waitForSelector('#noteContainer', { state: 'visible', timeout: 15000 });
+  await page.waitForSelector('#noteContainer .author-wrapper .author a.name', { state: 'visible', timeout: 8000 });
+  const detail = await page.evaluate(() => {
+    const root = document.querySelector('#noteContainer');
+    const author = root.querySelector('.author-wrapper .author a.name');
+    return {
+      note_id: location.pathname.match(/^\/(?:explore|search_result)\/([a-f0-9]{24})\/?$/)?.[1],
+      author_id:
+        author?.getAttribute('data-user-id') || author?.getAttribute('href')?.match(/^\/user\/profile\/([\w-]+)/)?.[1],
+      title: root.querySelector('.title')?.innerText,
+      desc: root.querySelector('.desc')?.innerText,
+    };
+  });
+  if (detail.note_id !== cfg.note_id || !detail.author_id) return fail('noteChanged');
+  ctx.state.opened = { id: cfg.note_id, keyword: cfg.keyword, top: card.top, author: detail.author_id, sent: 0 };
+  return { ok: true, ...detail };
+}
+
+async function close_note(page, cfg, ctx) {
+  const old = ctx.state.opened;
+  if (!old || old.id !== cfg.expectedNoteId || old.keyword !== cfg.keyword) return fail('noteChanged');
+  if (await page.evaluate(() => !!document.querySelector('.engage-bar.active'))) return fail('draftPresent');
+  await page.keyboard.press('Escape');
+  try {
+    await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 2000 });
+  } catch {
+    const blank = await page.evaluate(() => {
+      const root = document.querySelector('#noteContainer');
+      const layer = root?.closest('.note-detail-mask, .note-mask, .note-detail-overlay');
+      if (!layer) return null;
+      const x = root.getBoundingClientRect().left / 2,
+        y = innerHeight / 2;
+      return x > 5 && document.elementFromPoint(x, y) === layer ? { x, y } : null;
+    });
+    if (!blank) return fail('closeFailed');
+    await page.mouse.click(blank.x, blank.y);
+    await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 3000 });
+  }
+  for (let i = 0; i < 10; i++) {
+    const card = await page.evaluate(readResults, { keyword: old.keyword, id: old.id });
+    if (card && Math.abs(card.top - old.top) < 12) {
+      delete ctx.state.opened;
+      return { ok: true };
+    }
+    await delay(200);
+  }
+  return fail('searchPositionChanged');
+}
+
+// 只在「排序依据」这一组内匹配，避免点击同名推荐词或卡片文字。
+function filterTarget(label) {
+  const all = [...document.querySelectorAll('button,div,span,li')];
+  const text = (el) => el.innerText?.trim();
+  const shown = (el) => el.getBoundingClientRect().width > 0;
+  const match = (el, word) =>
+    shown(el) && text(el) === word && ![...el.children].some((child) => shown(child) && text(child) === word);
+  const headings = all.filter((el) => match(el, '排序依据'));
+  let scope = headings[0]?.parentElement;
+  while (scope && scope !== document.body && !scope.innerText.includes('最多评论')) scope = scope.parentElement;
+  if (label === '收起') {
+    while (scope && scope !== document.body && !scope.innerText.includes(label)) scope = scope.parentElement;
+  }
+  const panel = headings.length === 1 && scope && scope !== document.body;
+  const hits = all.filter((el) => match(el, label) && (label === '筛选' || (panel && scope.contains(el))));
+  if (hits.length !== 1) return null;
+  const el = hits[0];
+  return {
+    nth: all.indexOf(el),
+    active: !!el.closest('.active,.selected,[aria-checked="true"],[aria-selected="true"]'),
+  };
+}
+
+async function sort_notes(page, cfg, ctx) {
+  if (!['综合', '最多评论', '最新', '最多点赞', '最多收藏'].includes(cfg.sort)) return fail('badParams');
+  if (!(await page.evaluate(readResults, { keyword: cfg.keyword }))) return fail('searchChanged');
+  const click = async (target) =>
+    humanClickLocator(
+      page,
+      { kind: 'css', value: 'button,div,span,li', nth: target.nth, preventScroll: true },
+      ctx.human.profiles.browse,
+    );
+  let target = await page.evaluate(filterTarget, cfg.sort);
+  if (!target) {
+    const toggle = await page.evaluate(filterTarget, '筛选');
+    if (!toggle) return { ok: true, unavailable: true };
+    if (!(await click(toggle)).ok) return fail('filterUnavailable');
+    await delay(450);
+    target = await page.evaluate(filterTarget, cfg.sort);
+  }
+  if (!target || (!target.active && !(await click(target)).ok)) return fail('sortUnavailable');
+  await delay(900);
+  const after = await page.evaluate(filterTarget, cfg.sort);
+  if (after) {
+    if (!after.active) return fail('sortUnconfirmed');
+    const close = (await page.evaluate(filterTarget, '收起')) || (await page.evaluate(filterTarget, '筛选'));
+    if (!close || !(await click(close)).ok) return fail('filterCloseFailed');
+    await delay(350);
+  }
+  if (await page.evaluate(filterTarget, cfg.sort)) return fail('filterCloseFailed');
+  return { ok: true };
+}
+
+function scrollRegion(comments) {
+  const root = comments
+    ? document.querySelector('#noteContainer .comments-container')
+    : document.querySelector('section.note-item');
+  if (!root) return null;
+  let el = root;
+  while (el && el !== document.body && !(/auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight))
+    el = el.parentElement;
+  if (!el || el === document.body) {
+    if (comments) return { end: true };
+    el = document.scrollingElement;
+  }
+  const r =
+    el === document.scrollingElement
+      ? { left: 0, top: 0, width: innerWidth, height: innerHeight }
+      : el.getBoundingClientRect();
+  const x = r.left + r.width / 2,
+    y = r.top + r.height * 0.6;
+  if (!el.contains(document.elementFromPoint(x, y))) return null;
+  return {
+    x,
+    y,
+    top: el.scrollTop,
+    height: el.scrollHeight,
+    distance: Math.max(100, Math.floor(r.height * 0.64)),
+    bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
+  };
+}
+
+async function move(page, cfg, ctx) {
+  const comments = cfg.op === 'scroll_comments';
+  if (!comments && !(await page.evaluate(readResults, { keyword: cfg.keyword }))) return fail('searchChanged');
+  const before = await page.evaluate(scrollRegion, comments);
+  if (!before) return fail('scrollRegionMissing');
+  if (before.end) return { ok: true, end: true };
+  await humanMove(page, { x: before.x, y: before.y }, ctx.human.profiles.browse);
+  await page.mouse.wheel(0, before.distance);
+  await delay(1100);
+  const after = await page.evaluate(scrollRegion, comments);
+  if (!after) return fail('scrollRegionMissing');
+  const stopped = before.top === after.top && before.height === after.height;
+  if (stopped && !after.bottom) return fail('scrollBlocked');
+  return { ok: true, end: stopped };
+}
+
+export const navigation = {
+  list_notes,
+  open_note,
+  close_note,
+  sort_notes,
+  scroll_results: move,
+  scroll_comments: move,
+};

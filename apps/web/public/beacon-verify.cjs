@@ -11,6 +11,11 @@ const baselines = {
   '1.0.1': '4b4d04705d2d7212c703a6dc17557dffb223660cfb4c9c86da717ba384a1958f',
   '1.0.2': 'dca4fdecd7ec9134cfb26c479dc2aff6c17053d9f243b54938988a987989393d',
   '1.0.3': '6fec31f35f83216f72cd1d403a5034b7411f5ebea374920b436aef8907911943',
+  '1.0.4': '4f7cb859b41690f2dea65f3cbd6c92321425818562bcd184a2a17118e9078bf2',
+  '1.0.5': 'ed4f27558ac61df420a6dee4d42c7e614c53808adb36deb8505751ba701d936b',
+  '1.0.6': 'a1d94cfeb7540842ccbc1c16c1f4a62e389847c5fe1ab1730b6cca0849ed9f79',
+  '1.0.7': '225b2d9fbbbe621fc28503cac0d5aee85b9865a538d183b2dc328f01503dd5bf',
+  '1.0.8': 'ab0dd566b965b5d5da92402c33511cfcc38e0e333d92f120adc64036086e7de9',
 }
 const report = { platform: process.platform, scope: '安装文件和隔离执行器，不含真实站点', checks: [] }
 let stage = '查找 Beacon 数据目录'
@@ -36,6 +41,7 @@ function inspect(root) {
     assert.match(name, /^[a-zA-Z][\w.-]+$/)
     assert.ok(fs.readFileSync(path.join(dir, name)).equals(Buffer.from(base64, 'base64')))
   }
+  report.commentReplies = Boolean(pack.files['xhs-comments.js'])
   report.files = files.length
   report.guides = files.map(([name]) => name).filter((name) => name.endsWith('.md'))
   assert.equal(report.guides.length, 3)
@@ -70,17 +76,21 @@ async function verify(run, tmp) {
       item.error = error.code || 'UNEXPECTED_RESULT'
     }
   }
+  const replies = report.commentReplies
   function job(kind, params = {}, write = false) {
+    const comments = replies && kind === 'xhs_leads'
     const folder = fs.mkdtempSync(path.join(tmp, 'case-'))
     const events = [], calls = []
     const order = {
-      task: { kind, mode: 'script', params, limit: 4, nodes: [{ type: 'run' }] },
+      task: { kind, mode: comments ? 'hybrid' : 'script', params, limit: comments ? 1 : 4, nodes: [{ type: 'run' }] },
       account: { account: 'self', platform: kind.startsWith('xhs') ? '小红书' : kind.startsWith('dy') ? '抖音' : '诚猎通' },
-      project: { keywords: ['验收'] }, start: Date.now() - 1000, deadline: Date.now() + 60000, write,
+      project: { id: 'fixture', keywords: ['验收'], xhsReplies: ['测试话术'] }, start: Date.now() - 1000, deadline: Date.now() + 60000, write,
     }
     const execute = (reply, connected = true) => run({
       folder, scripts: folder, order, signal: AbortSignal.timeout(5000), connected: () => connected,
       progress: async (event) => { events.push(event) },
+      decide: comments ? async (_, data) => data.cards ? { notes: [0] }
+        : { decisions: data.comments.map(({ index }) => ({ index, template: 1, expand: false })) } : undefined,
       tool: async (op, args) => {
         calls.push(op)
         return reply(op, args)
@@ -96,7 +106,20 @@ async function verify(run, tmp) {
       await assert.rejects(test.execute(() => ({ identity: 'other' })), /账号与项目绑定不符/)
       assert.deepEqual(test.calls, ['check', 'end'])
     })
-    await check(label + ' · 同一人三条意向，丢弃无关内容，不触发写动作', async () => {
+    if (site === 'xhs' && replies) {
+      await check('小红书 · 预演只选话术，既不提交也不保存线索', async () => {
+        const test = job(kind)
+        const id = 'a'.repeat(24)
+        const comments = [{ text: '想报名', nickname: '访客', user_id: 'visitor', comment_id: 'c1' }]
+        const stats = await test.execute(() => ({
+          self_user_id: 'self', notes: [{ note_id: id }], note_id: id, author_id: 'author', comments,
+        }))
+        assert.equal(stats.sent, 0)
+        assert.ok(test.events.some((e) => e.message.includes('预演选用话术')))
+        assert.ok(test.events.every((e) => !e.leads && !e.xhs))
+        assert.deepEqual(test.calls, ['check', 'search', 'list_notes', 'open_note', 'read_comments', 'close_note', 'end'])
+      })
+    } else await check(label + ' · 同一人三条意向，丢弃无关内容，不触发写动作', async () => {
       const test = job(kind, { intent: ['报名'] })
       const href = 'https://example.invalid/sample'
       const comments = ['想报名', '无关文字', '报名时间', '怎么报名'].map((text, i) => ({

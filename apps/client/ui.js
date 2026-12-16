@@ -6,7 +6,7 @@ const el = (tag, text, cls = '') => {
   item.className = cls
   return item
 }
-let current
+let current, copiedAttempt
 function render(d) {
   if (!current) get('url').value = d.url
   current = d
@@ -44,6 +44,19 @@ function render(d) {
   const jobs = d.jobs.map((j) => {
     const div = el('div', '', 'item')
     div.append(el('b', j.name), el('p', j.project + ' · ' + j.step))
+    if (j.workspace) div.append(el('p', j.workspace.cwd))
+    if (j.mode === 'folder' && j.status === 'started' && j.workspace) {
+      const id = j.workspace.attemptId
+      const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'text')
+      copy.onclick = async () => {
+        if (await act('folder-prompt', id)) {
+          copiedAttempt = id
+          render(current)
+          setTimeout(() => { if (copiedAttempt === id) copiedAttempt = undefined }, 2500)
+        }
+      }
+      div.append(copy)
+    }
     return div
   })
   if (!jobs.length) {
@@ -55,7 +68,10 @@ function render(d) {
   const env = {
     ...d.env.env,
     'WorkBuddy 接单': d.buddyStatus,
-    Profile: d.env.profiles.join('、') || '未检测到',
+    Profile: d.env.profiles.map((id) => {
+      const name = d.env.profileNames?.[id]
+      return typeof name === 'string' && name && name !== id ? name + '（' + id + '）' : id
+    }).join('、') || '未检测到',
     执行组件: d.version,
   }
   get('env').replaceChildren(
@@ -85,6 +101,8 @@ get('connect').onsubmit = async (e) => {
 }
 get('setup').onclick = () => {
   const f = get('options').elements
+  f.directoryMode.value = ''
+  label('workspacePath', current.workspaceRoot)
   f.ego.value = current.ego || ''
   f.url.value = current.model.url
   f.key.value = ''
@@ -95,6 +113,21 @@ get('setup').onclick = () => {
   f.key.placeholder = current.model.keySet ? '已设置，留空保持不变' : '填写本机 API_SERVER_KEY'
   label('formError', '')
   get('settings').showModal()
+}
+get('openWorkspace').onclick = () => act('open-workspace')
+get('chooseWorkspace').onclick = async () => {
+  try {
+    const path = await window.beacon('choose-workspace')
+    if (!path) return
+    get('options').elements.directoryMode.value = 'selected'
+    label('workspacePath', path)
+  } catch (err) {
+    label('formError', err.message)
+  }
+}
+get('defaultWorkspace').onclick = () => {
+  get('options').elements.directoryMode.value = 'default'
+  label('workspacePath', current.defaultWorkspaceRoot)
 }
 get('options').onsubmit = async (e) => {
   e.preventDefault()

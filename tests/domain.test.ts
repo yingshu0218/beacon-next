@@ -6,7 +6,7 @@ import { emptyState, type Kind } from '../packages/core/model.ts'
 export function fixture() {
   const s = emptyState(),
     now = Date.now()
-  s.components.push({ version: '1', active: true, files: [], published: now })
+  s.components.push({ version: '1', active: true, files: ['xhs-comments.js'], published: now })
   s.devices.push({
     id: 'win',
     name: 'Windows',
@@ -23,7 +23,7 @@ export function fixture() {
     group: '',
   })
   const accounts = ['小红书', '抖音', '诚猎通'].map((platform) => ({ platform, account: 'abc', profile: 'A' }))
-  command(s, { op: 'project', project: { name: 'test', accounts, keywords: ['音乐'] } })
+  command(s, { op: 'project', project: { name: 'test', accounts, xhsReplies: ['已批准'], keywords: ['音乐'] } })
   const create = (kind: Kind = 'xhs_leads') => {
     command(s, { op: 'task', task: { projectId: s.projects[0].id, kind, name: kind } })
     return s.tasks[0].id
@@ -34,6 +34,14 @@ export function fixture() {
   }
   return { s, now, run, create }
 }
+test('立即下发留言单沿用本次请求的时间，首个回执直接进入队列', () => {
+  const { s, now, create } = fixture()
+  const instant = now - 1000
+  const [order] = command(s, { op: 'run', taskId: create() }, instant)
+  assert.equal(order.task.limit, 100)
+  assert.equal(order.start, instant)
+  assert.equal(order.status, 'queued')
+})
 test('WorkBuddy 要求兼容组件和接单会话，不能由已连接的 Hermes 代领', () => {
   const { s, now, create } = fixture()
   const taskId = create()
@@ -51,7 +59,7 @@ test('同 Profile 跨平台并行，账号互斥，领取只发生一次', () =>
   const a = run(),
     b = run(),
     c = run('dy_leads')
-  assert.equal(claim(s, 'win', now), a)
+  assert.equal(claim(s, 'win', now)?.id, a.id)
   assert.equal(claim(s, 'win', now), c)
   assert.equal(claim(s, 'win', now), undefined)
   assert.equal(b.status, 'queued')
@@ -62,13 +70,13 @@ test('同 Profile 跨平台并行，账号互斥，领取只发生一次', () =>
 })
 test('一人三条意向，重传和重读的同一条不重复累计', () => {
   const { s, now, run } = fixture()
-  const o = run()
+  const o = run('dy_leads')
   claim(s, 'win', now)
   const leads = ['a', 'b', 'c', 'b'].map((commentId) => ({
     commentId,
     nickname: '同一人',
     text: '怎么报名',
-    url: 'https://www.xiaohongshu.com/explore/abc',
+    url: 'https://www.douyin.com/video/1234',
   }))
   const evt = { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'done', message: '完成', leads, step: 4 }
   assert.throws(() => report(s, 'mac', evt))
@@ -80,7 +88,7 @@ test('一人三条意向，重传和重读的同一条不重复累计', () => {
 })
 test('执行单冻结模板，离线只允许指定设备，超时不重新派发', () => {
   const { s, now, run } = fixture()
-  assert.throws(() => run('xhs_leads', { write: true }))
+  assert.throws(() => run('dy_leads', { write: true }))
   assert.throws(() => run('screen', { offline: true }))
   const o = run('screen', { offline: true, deviceId: 'win', start: now + 10000 })
   s.tasks[0].version++

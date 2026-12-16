@@ -15,6 +15,7 @@ import {
 import { templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
 
 export type Page =
+  | 'overview'
   | 'today'
   | 'schedule'
   | 'orders'
@@ -28,26 +29,31 @@ export type Page =
   | 'downloads'
 export type Route = { page: Page; id?: string; tab?: string }
 export type Command = { op: string; [key: string]: unknown }
-export type WebState = State & { publicDebug: boolean }
+export type WebState = State & { publicDebug: boolean; orderIds?: string[] }
 export type Editor = {
+  prepare?: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'accounts' | 'task'
   type: 'order' | 'plan' | 'task' | 'project'
   id?: string
   taskId?: string
+  accountIds?: string[]
   projectId?: string
   kind?: Kind
   date?: string
   time?: string
+  profile?: string
+  platform?: import('../../packages/core/model').Platform
   deviceId?: string
 }
 export type AppContext = {
   s: WebState
+  problem: string
   busy: boolean
   projectId: string
   route: Route
   scope: (id: string) => void
   edit: (e: Editor | null) => void
   notify: (message: string) => void
-  command: (c: Command, msg?: string) => Promise<State | null>
+  command: (c: Command, msg?: string) => Promise<WebState | null>
   refresh: () => void
 }
 export const Context = createContext<AppContext | null>(null)
@@ -64,12 +70,13 @@ export const dateLabel = (date: string) => Number(date.slice(5, 7)) + ' 月 ' + 
 export const weekday = (date: string) => '周' + '日一二三四五六'[new Date(date).getUTCDay()]
 export const dateTime = (n: number) => (n ? day(n).slice(5) + ' ' + time(n) : '尚未回报')
 export const unit = (k: Kind) =>
-  ({ xhs_leads: '篇', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人' })[k]
+  ({ xhs_leads: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人' })[k]
 export const modeNames: Record<Mode, string> = {
   script: '固定脚本',
   hybrid: '脚本与 Hermes 协作',
   hermes: 'Hermes 自主执行',
   workbuddy: 'WorkBuddy 桌面版',
+  folder: '本地 Agent（文件）',
 }
 export const kinds = Object.keys(templates) as Kind[]
 export const platforms = [...new Set(Object.values(templates).map((t) => t.platform))]
@@ -78,11 +85,12 @@ export const splitList = (v: string) =>
     .split(/[,，、\n]/)
     .map((x) => x.trim())
     .filter(Boolean)
-export const isLeads = (k: Kind) => k === 'dy_leads' || k === 'xhs_leads'
+export const isLeads = (k: Kind) => k === 'dy_leads'
 export const active = (o: Order) => ['running', 'waiting', 'paused'].includes(o.status)
+export const occupying = (o: Order, now: number) => o.status === 'running' && o.start <= now && now < o.deadline
 export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped'].includes(o.status)
 export const quantity = (o: Order) =>
-  !o.write || isLeads(o.task.kind) ? o.stats.read : o.task.kind === 'post' ? o.stats.posted : o.stats.sent
+  o.task.kind === 'xhs_leads' ? o.stats.sent : !o.write || isLeads(o.task.kind) ? o.stats.read : o.task.kind === 'post' ? o.stats.posted : o.stats.sent
 export const progress = (o: Order) => quantity(o) ?? 0
 export const statuses: Record<Status, [string, typeof Check]> = {
   scheduled: ['已安排', CalendarDays],
@@ -223,14 +231,14 @@ export function Sheet({
     </dialog>
   )
 }
-export function Submit({ children, cancel }: { children: ReactNode; cancel: () => void }) {
+export function Submit({ children, cancel, disabled = false }: { children: ReactNode; cancel: () => void; disabled?: boolean }) {
   const { busy } = useApp()
   return (
     <footer className="actions">
       <button type="button" className="btn" onClick={cancel}>
         取消
       </button>
-      <button type="submit" className="primary" disabled={busy}>
+      <button type="submit" className="primary" disabled={busy || disabled}>
         {busy ? '正在保存…' : children}
       </button>
     </footer>
@@ -241,19 +249,21 @@ export function Confirm({
   children,
   action,
   danger = false,
+  disabled = false,
   label = title,
 }: {
   title: string
   children: ReactNode
   action: () => Promise<unknown>
   danger?: boolean
+  disabled?: boolean
   label?: string
 }) {
   const [open, setOpen] = useState(false)
   const { busy } = useApp()
   return (
     <>
-      <button className={danger ? 'btn red' : 'btn'} disabled={busy} onClick={() => setOpen(true)}>
+      <button className={danger ? 'btn red' : 'btn'} disabled={busy || disabled} onClick={() => setOpen(true)}>
         {label}
       </button>
       {open && (
@@ -264,7 +274,7 @@ export function Confirm({
               取消
             </button>
             <button
-              disabled={busy}
+              disabled={busy || disabled}
               className={danger ? 'primary danger' : 'primary'}
               onClick={async () => {
                 if (await action()) setOpen(false)

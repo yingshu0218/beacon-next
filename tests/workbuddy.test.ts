@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -219,11 +219,13 @@ test(
     })
     const task = await cmd({
       op: 'task',
-      task: { projectId: project.projects[0].id, name: '测试', kind: 'dy_leads', mode: 'workbuddy' },
+      task: { projectId: project.projects[0].id, name: '测试', kind: 'dy_leads', mode: 'workbuddy', workDir: '测试/协作' },
     })
     await cmd({ op: 'run', taskId: task.tasks[0].id })
     await agent.cycle()
     assert.equal(agent.state.jobs.length, 0)
+    for (let i = 0; i < 120 && agent.state.checking; i++) await pause(30)
+    assert.equal(agent.state.diagnostic?.passed, 4, '升级后自动完成组件验收')
     assert.deepEqual(await agent.request('device/tasks'), [])
     const waiting = call('next')
     for (let i = 0; i < 60 && !agent.buddy.ready; i++) await pause(25)
@@ -232,9 +234,14 @@ test(
     const plan = await waiting
     assert.equal(plan.state, 'decision')
     assert.equal(plan.input.write, false)
+    const workspace = plan.context.workspace
+    assert.equal(workspace.cwd, join(realpathSync(dir), 'workspaces', '测试', '协作'))
+    assert.deepEqual(agent.view().jobs[0].workspace, workspace)
+    assert.equal(JSON.parse(readFileSync(join(workspace.runDir, 'run.json'), 'utf8')).taskId, task.tasks[0].id)
     assert.ok((await call('reply', { id: plan.id, answer: { count: 1 } })).accepted)
     const question = await call('next')
     assert.equal(question.input.comments[0][1], '怎么报名')
+    assert.deepEqual(question.context.workspace, workspace)
     assert.ok((await call('reply', { id: question.id, answer: { indexes: [0] } })).accepted)
     for (let i = 0; i < 100 && agent.state.jobs[0].state !== 'terminal'; i++) await pause(30)
     assert.equal(agent.state.outbox.at(-1)?.status, 'done', JSON.stringify(agent.state.logs))

@@ -48,16 +48,16 @@
       "id": "list_notes",
       "group": "read",
       "summary": "读取当前结果页的笔记卡片",
-      "params": ["max?"],
-      "pass": "返回 note_id / href / title / author / likes",
+      "params": ["keyword", "max?"],
+      "pass": "只返回当前可见的笔记编号、标题及作者",
       "impl": "list_notes"
     },
     {
       "id": "open_note",
       "group": "navigate",
-      "summary": "用卡片 href 打开笔记详情",
-      "params": ["href"],
-      "pass": "#noteContainer 或 .note-content 可见，标题可读",
+      "summary": "在搜索页单击唯一匹配卡片，保留当前标签页",
+      "params": ["note_id", "keyword"],
+      "pass": "核对详情层的笔记和作者标识",
       "impl": "open_note"
     },
     {
@@ -88,7 +88,7 @@
       "id": "reply_comment",
       "group": "input",
       "summary": "在指定评论下回复留言；armed=false 时只准备并取消",
-      "params": ["comment_id", "nickname?", "text", "armed"],
+      "params": ["comment_id", "nickname", "text", "armed", "expectedNoteId", "expectedUserId", "expectedParent", "expectedText", "selfUserId", "deadline"],
       "pass": "回复条目标/引用一致，输入回读一致；armed 时回读到自己的子评论",
       "impl": "reply_comment"
     },
@@ -119,11 +119,15 @@
     {
       "id": "check",
       "group": "read",
-      "summary": "检查登录态、验证码、频控、笔记状态，并解析自己的昵称",
+      "summary": "核对登录状态和账号 ID",
       "params": ["selfName?"],
-      "pass": "返回 loggedIn 与 selfName；异常返回对应失败码",
+      "pass": "返回登录账号的 self_user_id",
       "impl": "check"
-    }
+    },
+    {"id": "sort_notes", "group": "navigate", "summary": "切换搜索排序", "params": ["keyword", "sort"], "impl": "sort_notes", "pass": "选中指定排序"},
+    {"id": "scroll_results", "group": "navigate", "summary": "滚动搜索列表", "params": ["keyword"], "impl": "scroll_results", "pass": "当前结果下移或到底"},
+    {"id": "scroll_comments", "group": "navigate", "summary": "滚动当前笔记评论", "params": ["expectedNoteId"], "impl": "scroll_comments", "pass": "只滚动评论容器"},
+    {"id": "close_note", "group": "navigate", "summary": "优先 Esc 关闭笔记详情", "params": ["keyword", "expectedNoteId"], "impl": "close_note", "pass": "原关键词和卡片位置一致"}
   ],
   "notActions": {
     "展开与回复": "数字是展开子评论，图标才是进入回复；动作层已分开绑定",

@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { WorkBuddy } from '../apps/client/workbuddy.ts'
+import { claim, command, report } from '../packages/core/domain.ts'
+import { emptyState } from '../packages/core/model.ts'
+import { createTool, type Result, type Tool } from '../packages/runtime/ego.ts'
+import type { Decide } from '../packages/runtime/hermes.ts'
+import { run, type Progress } from '../packages/runtime/run.ts'
+
+const ids = ['a', 'b', 'c'].map((c) => c.repeat(24))
+const row = (comment_id: string, user_id: string, extra = {}) => ({
+  comment_id,
+  user_id,
+  nickname: '同名',
+  text: '询价原文',
+  ...extra,
+})
+
+function fixture(write = true, limit = 3, perNoteLimit?: number) {
+  const s = emptyState()
+  s.components.push({
+    version: 'test',
+    active: true,
+    files: ['xhs-comments.js', 'workbuddy-mcp.cjs'],
+    published: s.now,
+  })
+  s.devices.push({
+    id: 'pc',
+    name: '测试',
+    version: 'test',
+    component: 'test',
+    autoUpdate: true,
+    lastSeen: s.now,
+    os: 'win32',
+    group: '',
+    paused: false,
+    capacity: 1,
+    bots: ['default'],
+    env: {},
+    profiles: ['p'],
+  })
+  command(s, {
+    op: 'project',
+    project: {
+      name: '测试',
+      keywords: ['音乐'],
+      xhsReplies: ['话术一', '话术二，原样发送'],
+      accounts: [{ platform: '小红书', profile: 'p', account: 'self' }],
+    },
+  })
+  command(s, {
+    op: 'task',
+    task: { kind: 'xhs_leads', projectId: s.projects[0].id, name: '留言', limit, params: { perNoteLimit } },
+  })
+  const dispatch = () => {
+    command(s, { op: 'run', taskId: s.tasks[0].id, write })
+    return claim(s, 'pc')!
+  }
+  const o = dispatch()
+  const folder = mkdtempSync(join(tmpdir(), 'beacon-xhs-'))
+  const events: Progress[] = []
+  const actions: Result[] = []
+  const noteRows = [
+    [
+      row('author', 'author'),
+      row('mine', 'self'),
+      row('old', 'answered', { has_our_reply: true }),
+      row('again', 'answered'),
+      row('c1', 'one', { can_expand: true }),
+      row('c2', 'one'),
+      row('missing', ''),
+    ],
+    [row('c3', 'one'), row('c4', 'two')],
+    [row('c5', 'three')],
+  ]
+  const tool: Tool = async (op, p = {}) => {
+    actions.push({ op, ...p })
+    switch (op) {
+      case 'check':
+        return { self_user_id: 'self' }
+      case 'list_notes':
+        return { notes: ids.map((note_id) => ({ note_id })), end: true }
+      case 'open_note':
+        return { note_id: p.note_id, author_id: 'author' }
+      case 'read_comments':
+        return { note_id: p.expectedNoteId, comments: noteRows[ids.indexOf(String(p.expectedNoteId))] }
+      case 'expand_replies':
+        noteRows[0].push(row('sub', 'two', { is_sub: true, parent_comment_id: 'c1' }))
+        return { expanded: true }
+      case 'scroll_comments':
+        return { end: true }
+      case 'reply_comment':
+        return {
+          posted: true,
+          our_comment_id: 'posted-' + p.comment_id,
+          reply_text: p.text,
+          note_id: p.expectedNoteId,
+          target: { comment_id: p.comment_id, user_id: p.expectedUserId },
+        }
+      case 'sort_notes':
+        return { unavailable: true }
+      case 'close_note':
+      case 'end':
+      case 'search':
+        return { ok: true }
+      default:
+        throw Error('非授权动作 ' + op)
+    }
+  }
+  const decide: Decide = async (_goal, data) => {
+    const d = data as Result
+    if (d.cards) return { notes: d.cards.map((_: unknown, index: number) => index), keywords: ['声乐'] }
+    return {
+      decisions: d.comments.map((r: Result) => ({ index: r.index, template: 2, expand: r.canExpand })),
+    }
+  }
+  const execute = (action = tool, model = decide) =>
+    run({
+      order: o,
+      folder,
+      tool: action,
+      decide: model,
+      scripts: folder,
+      signal: AbortSignal.timeout(5000),
+      model: { url: '' },
+      progress: async (e) => {
+        events.push(e)
+      },
+    })
+  return { s, o, folder, dispatch, events, actions, noteRows, execute, tool, decide }
+}
+
+test('同篇同用户只回复一次、同名不同人及跨篇同用户允许，按预设编号发送，不回传线索', async () => {
+  const { s, o, events, actions, execute, dispatch } = fixture(true, 3, 2)
+  assert.deepEqual(await execute(), { sent: 3, uncertain: 0 })
+  const replies = actions.filter((a) => a.op === 'reply_comment')
+  assert.deepEqual(
+    replies.map((a) => a.comment_id),
+    ['c1', 'sub', 'c3'],
+  )
+  assert.ok(replies.every((a) => a.text === '话术二，原样发送'))
+  assert.equal(actions.filter((a) => a.op === 'close_note').length, 2)
+  assert.doesNotMatch(JSON.stringify(events), /询价原文|同名|话术二/)
+  const send = (data: object, seq: number, status = 'running') =>
+    report(s, 'pc', {
+      id: o.id,
+      attempt: o.attempts[0].id,
+      seq,
+      status,
+      step: 4,
+      message: '完成',
+      ...data,
+    })
+  events.forEach((event, i) => send(event, i + 1))
+  assert.throws(
+    () =>
+      send(
+        { leads: [{ commentId: 'c', text: '数据', url: 'https://www.xiaohongshu.com/' }] },
+        events.length + 1,
+      ),
+    /不接受线索/,
+  )
+  send({}, events.length + 1, 'done')
+  assert.equal(s.leads.length, 0)
+  assert.equal(s.orders[0].stats.sent, 3)
+  assert.deepEqual(s.projects[0].xhsKeywords, ['声乐'])
+  assert.deepEqual(dispatch().processedNotes, ids.slice(0, 2))
+})
+
+test('默认每篇 50，确认后换篇，达到总目标立即收尾', async () => {
+  const { o, noteRows, execute, actions } = fixture(true, 51)
+  assert.equal(o.task.params.perNoteLimit, 50)
+  noteRows[0] = Array.from({ length: 60 }, (_, i) => row('r' + i, 'u' + i))
+  assert.equal((await execute()).sent, 51)
+  assert.equal(actions.filter((a) => a.op === 'reply_comment' && a.expectedNoteId === ids[0]).length, 50)
+  assert.equal(actions.at(-1)?.op, 'end')
+})
+
+test('预演只读，不写已处理记录，动作白名单和话术快照独立拦截越权', async () => {
+  const { o, events, execute, actions, folder } = fixture(false, 1)
+  assert.equal((await execute()).sent, 0)
+  assert.ok(!actions.some((a) => a.op === 'reply_comment'))
+  assert.ok(events.every((e) => !e.leads && !e.xhs))
+  const create = () => createTool(o, folder, join(process.cwd(), 'components/ego'), AbortSignal.timeout(1000))
+  const preview = await create()
+  await assert.rejects(preview('reply_comment', { armed: true }), /未在执行单中授权/)
+  o.write = true
+  const actual = await create()
+  await assert.rejects(actual('reply_comment', { template: 1, text: '生成内容', selfUserId: 'self' }), /话术/)
+  await assert.rejects(actual('message'), /未在执行单中授权/)
+})
+
+test('拒绝模型自拟文本、越界话术和笔记变更，校验整批后才允许操作', async () => {
+  for (const bad of [{ template: 3 }, { text: '自拟' }, { index: 100 }]) {
+    const { execute, actions, tool, decide } = fixture()
+    await assert.rejects(
+      execute(tool, async (g, d) =>
+        (d as Result).cards
+          ? decide(g, d)
+          : {
+              decisions: [
+                { index: 3, template: 1, expand: false },
+                { index: 4, template: 2, expand: false, ...bad },
+              ],
+            },
+      ),
+      /格式|编号/,
+    )
+    assert.ok(!actions.some((a) => a.op === 'reply_comment'))
+  }
+  const { execute, tool, actions } = fixture()
+  await assert.rejects(
+    execute((op, p) =>
+      op === 'read_comments' ? Promise.resolve({ note_id: ids[1], comments: [] }) : tool(op, p),
+    ),
+    /归属/,
+  )
+  assert.ok(!actions.some((a) => a.op === 'reply_comment'))
+})
+
+test('未决回执不计数且阻止重发，预先处理过的笔记直接跳过', async () => {
+  const { o, execute, events, actions, tool } = fixture()
+  o.processedNotes = [ids[0]]
+  await assert.rejects(
+    execute((op, p) => (op === 'reply_comment' ? Promise.resolve({ posted: true }) : tool(op, p))),
+    /未核实/,
+  )
+  assert.deepEqual(events.at(-1)?.stats, { sent: 0, uncertain: 1 })
+  await assert.rejects(execute(), /上次留言/)
+  assert.ok(!actions.some((a) => a.note_id === ids[0] || a.op === 'reply_comment'))
+})
+
+test('WorkBuddy 能接收选卡和话术编号，无法在判断中传入替换文案', async () => {
+  const { o } = fixture()
+  const buddy = new WorkBuddy()
+  const ask = buddy.decide(o, AbortSignal.timeout(3000))
+  for (const result of [
+    { notes: [1], keywords: ['吉他'] },
+    { decisions: [{ index: 0, template: 1, expand: false }] },
+  ]) {
+    const promise = ask(JSON.stringify(result), {})
+    const q = await buddy.next(0)
+    assert.equal(q.state, 'decision')
+    assert.throws(() => buddy.reply(q.id, { ...result, text: '改写' }))
+    buddy.reply(q.id, result)
+    assert.deepEqual(await promise, result)
+  }
+})
+
+test('原评论消失仅跳过本条，编辑器异常可安全重试，均不记为未决发送', async () => {
+  const { execute, tool, actions, events } = fixture(true, 1)
+  await assert.rejects(
+    execute((op, p) =>
+      op === 'reply_comment' ? Promise.resolve({ beforeSubmit: true, code: 'editorMissing' }) : tool(op, p),
+    ),
+    /未提交留言/,
+  )
+  assert.deepEqual(events.at(-1)?.stats, { sent: 0, uncertain: 0 })
+  const stats = await execute((op, p) =>
+    op === 'reply_comment' && p?.comment_id === 'c1'
+      ? Promise.resolve({ beforeSubmit: true, skipTarget: true, code: 'notFound' })
+      : tool(op, p),
+  )
+  assert.deepEqual(stats, { sent: 1, uncertain: 0 })
+  assert.deepEqual(
+    actions.filter((a) => a.op === 'reply_comment').map((a) => a.comment_id),
+    ['c2'],
+  )
+})
+
+test('综合连续三屏无新笔记才切换排序，切词后先恢复综合', async () => {
+  const { execute, tool, o } = fixture(true, 1)
+  o.project.keywords.push('声乐')
+  const seen: string[] = []
+  let sort = '综合'
+  const result = await execute(async (op, p = {}) => {
+    if (op === 'sort_notes') {
+      sort = String(p.sort)
+      return { ok: true }
+    }
+    if (op === 'list_notes') {
+      seen.push(p.keyword + ' ' + sort)
+      if (p.keyword === '音乐') return { notes: [], end: sort !== '综合' }
+    }
+    if (op === 'scroll_results') return { end: false }
+    return tool(op, p)
+  })
+  assert.deepEqual(seen, [
+    '音乐 综合',
+    '音乐 综合',
+    '音乐 综合',
+    '音乐 最多评论',
+    '音乐 最新',
+    '音乐 最多点赞',
+    '音乐 最多收藏',
+    '声乐 综合',
+  ])
+  assert.equal(result.sent, 1)
+})

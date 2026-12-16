@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
+import { xhsNotes, xhsComments } from '../../packages/core/xhs.ts'
+import type { Workspace } from '../../packages/core/workspace.ts'
 import type { Order } from '../../packages/core/model.ts'
 import type { Decide } from '../../packages/runtime/hermes.ts'
 import { atomic } from './updates.ts'
@@ -49,12 +51,41 @@ export function configureDesktop(
 }
 
 const answers = z.union([
+  xhsNotes,
+  xhsComments,
   z.strictObject({ stop: z.literal(true) }),
   z.strictObject({ count: z.int().min(1).max(500), keyword: z.string().max(200).optional() }),
   z.strictObject({ indexes: z.array(z.int().nonnegative()).max(500) }),
   z.strictObject({ ready: z.boolean() }),
   z.strictObject({ send: z.boolean() }),
 ])
+// 文件和桌面连接器都只接受本步骤允许的判断，不接受命令、路径或任意话术。
+export function decisionAnswer(goal: string, data: unknown) {
+  const answer = answers.safeParse(data)
+  if (!answer.success) throw Error('answer 需要是符合 goal 要求的 JSON 对象')
+  const value = answer.data
+  if (!('stop' in value)) {
+    const expected = ['notes', 'decisions', 'count', 'indexes', 'ready', 'send'].find((key) =>
+      goal.includes('"' + key + '"'),
+    )
+    if (!expected || !(expected in value)) throw Error('请按当前 goal 返回指定字段')
+  }
+  return value
+}
+
+export function decisionContext(order: Order, workspace?: Workspace) {
+  const { name, description, audience } = order.project
+  return {
+    task: order.task.name,
+    workspace,
+    kind: order.task.kind,
+    name,
+    description: description.slice(0, 4000),
+    audience: audience.slice(0, 2000),
+    knowledge: (order.documents || []).map((d) => d.title + '\n' + d.body).join('\n').slice(0, 12000),
+  }
+}
+
 type Question = {
   id: string
   goal: string
@@ -111,38 +142,18 @@ export class WorkBuddy {
   reply(id: string, data: unknown) {
     const item = this.pending.get(id)
     if (!item?.claimed || item.question.expires <= Date.now()) throw Error('该判断请求已失效或已处理')
-    const answer = answers.safeParse(data)
-    if (!answer.success) throw Error('answer 需要是符合 goal 要求的 JSON 对象')
-    const value = answer.data
-    if (!('stop' in value)) {
-      const expected = ['count', 'indexes', 'ready', 'send'].find((key) =>
-        item.question.goal.includes('"' + key + '"'),
-      )
-      if (!expected || !(expected in value)) throw Error('请按当前 goal 返回指定字段')
-    }
+    const value = decisionAnswer(item.question.goal, data)
     this.until = Date.now() + 60000
     item.finish('stop' in value ? Error('WorkBuddy 请求人工接手') : value)
     return { accepted: true }
   }
-  decide(order: Order, signal: AbortSignal): Decide {
-    const { name, description, audience } = order.project
-    const knowledge = (order.documents || [])
-      .map((d) => d.title + '\n' + d.body)
-      .join('\n')
-      .slice(0, 12000)
+  decide(order: Order, signal: AbortSignal, workspace?: Workspace): Decide {
+    const context = decisionContext(order, workspace)
     return (goal, input) =>
       new Promise((resolve, reject) => {
         signal.throwIfAborted()
         const id = crypto.randomUUID()
         const expires = Math.min(order.deadline, Date.now() + 120000)
-        const context = {
-          task: order.task.name,
-          kind: order.task.kind,
-          name,
-          description: description.slice(0, 4000),
-          audience: audience.slice(0, 2000),
-          knowledge,
-        }
         const question = { id, expires, goal, input, context }
         const cancel = () => finish(Error('本次判断已取消'))
         const timeout = setTimeout(

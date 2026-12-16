@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { emptyState, type State } from '../../packages/core/model.ts'
+import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('hex')
@@ -15,7 +16,7 @@ export type Store = {
   debugManagement?: string
   sink?: string
   pairs: Record<string, { id: string; expires: number; approved: boolean; auto?: { name: string; os: string } }>
-  seen: Record<string, number>
+  seen: Record<string, number | { at: number; orderIds: string[] }>
   versions: Record<string, State['tasks']>
 }
 /** 单进程中台。同步事务内不允许跨网络等待，防止并发设备覆盖对方的状态。 */
@@ -30,12 +31,22 @@ export function openStore(folder: string) {
   let live: Store = row
     ? JSON.parse(row.data as string)
     : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
+  // 旧版启用中的计划只授权了当时唯一的账号。必须在项目首次增加绑定前固定它。
+  for (const plan of live.state.plans) {
+    if (!plan.enabled || plan.accountIds) continue
+    const task = live.state.tasks.find((t) => t.id === plan.taskId)
+    const project = live.state.projects.find((p) => p.id === task?.projectId)
+    const matches = task && project ? taskAccounts(project, { kind: task.kind }) : []
+    if (matches.length === 1) plan.accountIds = [matches[0].account]
+    else plan.enabled = false
+  }
   function tx<T>(fn: (s: Store) => T): T {
     const next = structuredClone(live)
     const now = Date.now()
     tick(next.state, now)
     for (const [k, v] of Object.entries(next.pairs)) if (v.expires <= now) delete next.pairs[k]
-    for (const [k, v] of Object.entries(next.seen)) if (v < now - 86400000) delete next.seen[k]
+    for (const [k, v] of Object.entries(next.seen))
+      if ((typeof v === 'number' ? v : v.at) < now - 86400000) delete next.seen[k]
     const result = fn(next)
     if (result instanceof Promise) throw Error('异步操作不允许占用数据库事务')
     save.run(JSON.stringify(next))

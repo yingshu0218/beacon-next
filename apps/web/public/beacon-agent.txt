@@ -1,23 +1,23 @@
-﻿Beacon 1.0.1 / 1.0.2 / 1.0.3 | Windows Agent 操作规范验收
+﻿Beacon 1.0.1 / 1.0.2 / 1.0.3 / 1.0.4 / 1.0.5 / 1.0.6 / 1.0.7 / 1.0.8 | Windows Agent 操作规范验收
 
 请在安装了 Beacon 的那台 Windows 上实际执行以下检查，并在当前 Agent 对话里汇报。仅授权这次本机只读验收，不修改项目、配置、组件或排期。无需 GitHub、Hermes 或模型服务。不要把日志、账号、令牌、Profile ID、用户原文或报告提交到公网站点。
 
 一、确认正在核对的版本
 
-1. 在 Beacon 客户端「查看日志 → 打开数据目录」或当前用户的 %APPDATA%\Beacon 找到 active.json。用 UTF-8 读取其中的版本号，确认是 1.0.1、1.0.2 或 1.0.3。目录为 versions\<当前版本号>。其他版本只报告差异，不切换、不覆盖。
+1. 在 Beacon 客户端「查看日志 → 打开数据目录」或当前用户的 %APPDATA%\Beacon 找到 active.json。用 UTF-8 读取其中的版本号，确认是 1.0.1、1.0.2、1.0.3、1.0.4、1.0.5、1.0.6、1.0.7 或 1.0.8。目录为 versions\<当前版本号>。其他版本只报告差异，不切换、不覆盖。
 2. 如果你有本机 MCP 或 PowerShell 权限，使用该目录下的 local-mcp.json 在进程内读取 token，仅向 http://127.0.0.1:19601/mcp 发送 POST JSON-RPC，禁止重定向。Content-Type 为 application/json，Authorization 使用 Bearer 加本机 token，不带 Origin。绝不打印、保存或转发 token。按 initialize、notifications/initialized、tools/list、tools/call 的顺序，只调用 beacon_queue，参数为空对象。核对服务名 beacon-local、版本、连接状态和队列数量。不要调用同步、领单或停止工具。无法访问 MCP 时单列阻塞，不影响文件检查。
 3. 先读本次版本目录内的 ego-operation-guide.md，再读 ego-executor-instructions.md、xiaohongshu-human-ops.md 和 actions.json。核对小红书、抖音两类任务各自的前置条件、预期回读、跳过和停止条件。另看 ops.json、xhs-actions.json、xhs-human.json 和对应的 *-flow.js。脚本含占位符，不可直接运行。目录是草案，不授予动作权限；历史回复说明不允许本次发言。文档相互矛盾或引用缺失时记为差异，采用更保守的停止条件。
 
 二、在本机核对安装文件和执行器
 
-以下 PowerShell 只下载固定版本验收工具到独立临时目录。先核对 SHA-256 并检查文件，确认无误后再运行。工具验证已安装组件的签名、基准和全部文件（1.0.1 共 27 个，1.0.2 和 1.0.3 各 28 个），仅将签名执行器的副本与隔离动作接口配合运行，不会打开第三方页面或下发真实任务。可直接用本机 Node.js 20 以上版本；没有 Node 时，使用运行中的 Beacon 自带运行时。
+以下 PowerShell 只下载固定版本验收工具到独立临时目录。先核对 SHA-256 并检查文件，确认无误后再运行。工具验证已安装组件的签名、基准和全部文件（1.0.1 共 27 个，1.0.2 和 1.0.3 各 28 个，1.0.4 至 1.0.6 各 29 个，1.0.7 和 1.0.8 各 30 个），仅将签名执行器的副本与隔离动作接口配合运行，不会打开第三方页面或下发真实任务。可直接用本机 Node.js 20 以上版本；没有 Node 时，使用运行中的 Beacon 自带运行时。
 
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:TEMP ('BeaconCheck-' + [guid]::NewGuid().ToString('N'))
 New-Item -Path $dir -ItemType Directory | Out-Null
 $file = Join-Path $dir 'beacon-verify.cjs'
 Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri 'https://test.fpigeon.fun/beacon-verify.cjs' -OutFile $file
-if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne '903004699257364A4288CCC993557F107DAD9F16923EE745A66F7BB440F96B7B') { throw '验收工具指纹不一致，请停止' }
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne '7C5E2BD80987BD6E8F7CAF369F9310DD7410754E36256BAD2501EA8580B51285') { throw '验收工具指纹不一致，请停止' }
 Get-Content -LiteralPath $file -Encoding UTF8
 
 确认工具与授权范围相符后，在同一个 PowerShell 进程继续。
@@ -44,7 +44,7 @@ if ($node -and ([int](& $node.Source -p 'parseInt(process.versions.node)') -ge 2
 
 运行 ego-browser skill，按本机指南操作。若命令未进 PATH，可检查 %USERPROFILE%\.local\share\ego\active_version_dir\ego-browser.exe。只使用本次新建的独立任务空间和非业务测试环境，不接管已有标签页或正在工作的 Profile。无法确认隔离条件时跳过这一段，说明原因。
 1. 打开 https://test.fpigeon.fun/#components，等待页面有实际内容。确认唯一的组件标题，读取当前版本和文件清单，与本机版本、三份说明及 actions.json 对照。不要切换组件版本。
-2. 先观察、定位，再移入「设备」导航，单击一次，确认地址变为 #devices 且设备页标题出现。只读核对在线状态、执行组件、Ego、Hermes 和本地 MCP，1.0.2 和 1.0.3 另核对 WorkBuddy 安装及运行状态、是否接单，勿启用连接器或开始接单，不输出机器名或具体账号。若有多台 Windows 无法区分，记为未确认，不猜测。
+2. 先观察、定位，再移入「设备」导航，单击一次，确认地址变为 #devices 且设备页标题出现。只读核对在线状态、执行组件、Ego、Hermes 和本地 MCP，1.0.2 至 1.0.8 另核对 WorkBuddy 安装及运行状态、是否接单，勿启用连接器或开始接单，不输出机器名或具体账号。1.0.4 起另查看只读诊断和组件自动验收状态，不触发额外测试。1.0.5 起核对 Profile 名称和编号是否对应，报告时不附具体名称。1.0.6 起只读核对客户端「运行设置」的任务运行根目录，不更改位置或上报绝对路径。1.0.8 起自动验收包含临时目录内的两轮文件交互，无需读取业务任务文件。若有多台 Windows 无法区分，记为未确认，不猜测。
 3. 定位唯一的设备搜索框，确认空白后用鼠标取得焦点。键盘输入 Beacon验收42，回读完整值、筛选反馈和焦点。只清除本次输入，再输入 Windows，读回原值并确认筛选仅出现对应系统或明确空结果。清除本次输入，确认列表恢复。中文字符串回读不能代替原生输入法候选确认测试。
 4. 回到组件库。确有可滚动区域时，分段滚动到最后一项并读回文件名；无需滚动时标为不适用。每个动作前后核对同一对象，禁止用 DOM 直接点击、改值或强制滚动。没有唯一目标、出现验证、限频或状态异常时停下。按指南结束本次空间。
 5. 本次不访问第三方业务账号，不发消息、不关注、不提交岗位、不操作开聊、不触发执行单。真实业务站点、平台回执及原生输入法未验证的项目必须保留为待验，不能以隔离测试替代。

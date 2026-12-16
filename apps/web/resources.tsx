@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { BookOpen, Check, Copy, Download, Monitor, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { online, type Asset, type Device, type Doc } from '../../packages/core/model'
+import { Diagnostics } from './diagnostics'
 import { api } from './api'
 import { Confirm, dateTime, Empty, Field, go, Heading, ProjectSelect, Sheet, Submit, time, useApp } from './ui'
 
@@ -275,6 +276,10 @@ export function Devices() {
                   </button>
                 </div>
               </div>
+              <hr />
+              <Diagnostics key={d.id} device={d} />
+              <hr />
+              <h3>设备配置</h3>
               <dl className="kv">
                 <dt>分组</dt>
                 <dd>{d.group || '未分组'}</dd>
@@ -289,8 +294,8 @@ export function Devices() {
                 </dd>
                 <dt>Hermes 实例</dt>
                 <dd>{d.bots.join('、') || '未报告'}</dd>
-                <dt>Profile</dt>
-                <dd>{d.profiles.join('、') || '未报告'}</dd>
+                <dt>Profile 数量</dt>
+                <dd>{d.profiles.length}</dd>
               </dl>
               <hr />
               <h3>运行环境</h3>
@@ -308,7 +313,7 @@ export function Devices() {
               {work.map((o) => (
                 <div key={o.id}>
                   <a href={'#orders/' + o.id}>
-                    {o.project.name} · {o.task.name}
+                    {o.project.name} · {o.task.name} · {o.account.account}
                   </a>
                   <p>{o.message}</p>
                 </div>

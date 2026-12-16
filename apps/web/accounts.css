@@ -1,0 +1,48 @@
+.account-picker {
+  min-width: 0;
+  padding: 0.7rem 1rem 0.85rem;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.account-picker legend {
+  font-weight: 600;
+  padding: 0 0.35rem;
+}
+.account-picker .bar {
+  margin-bottom: 0.55rem;
+  font-size: 0.95rem;
+}
+.account-picker .tools {
+  margin-left: auto;
+}
+.account-options {
+  max-height: min(36dvh, 20rem);
+  overflow: auto;
+  margin: 0 -0.4rem;
+}
+.account-options label {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 0.55rem 0.45rem;
+  border-radius: 0.45rem;
+  cursor: pointer;
+}
+.account-options label:has(:checked) {
+  background: #f2f3ff;
+}
+.account-options label + label {
+  margin-top: 0.22rem;
+}
+.account-options span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-options span small {
+  display: block;
+}
+.account-options label:hover {
+  background: var(--selection);
+}

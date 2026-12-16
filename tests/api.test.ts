@@ -60,10 +60,10 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
   const projectId = (
     await cmd({
       op: 'project',
-      project: { name: '测试', accounts: [{ profile: 'a', account: 'A', platform: '小红书' }] },
+      project: { name: '测试', accounts: [{ profile: 'a', account: 'A', platform: '抖音' }] },
     })
   ).projects[0].id
-  const taskId = (await cmd({ op: 'task', task: { projectId, name: '采集', kind: 'xhs_leads' } })).tasks[0].id
+  const taskId = (await cmd({ op: 'task', task: { projectId, name: '采集', kind: 'dy_leads' } })).tasks[0].id
   for (let i = 0; i < 2; i++) await cmd({ op: 'run', taskId }, 'req1')
   assert.equal((await state()).orders.length, 1)
   const order = (await poll()).json().order
@@ -76,7 +76,7 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
     status: 'done',
     message: '完成',
     step: 4,
-    leads: [{ commentId: '1', nickname: 'test', text: '我要报名', url: 'https://www.xiaohongshu.com/explore/aa' }],
+    leads: [{ commentId: '1', nickname: 'test', text: '我要报名', url: 'https://www.douyin.com/video/1234' }],
   }
   for (let i = 0; i < 2; i++) assert.equal((await post('/api/device/report', evt, p.token)).statusCode, 200)
   const { token } = (await post('/api/key', {}, '', cookie)).json()
@@ -136,9 +136,9 @@ test('指定测试站免登录，真机自动接入，业务记录和原有设�
   }
   const project = await cmd({
     op: 'project',
-    project: { name: '测试', accounts: [{ profile: 'A', account: 'a', platform: '小红书', deviceId: device.id }] },
+    project: { name: '测试', accounts: [{ profile: 'A', account: 'a', platform: '抖音', deviceId: device.id }] },
   })
-  const tasks = await cmd({ op: 'task', task: { projectId: project.projects[0].id, name: '采集', kind: 'xhs_leads' } })
+  const tasks = await cmd({ op: 'task', task: { projectId: project.projects[0].id, name: '采集', kind: 'dy_leads' } })
   const taskId = tasks.tasks[0].id
   const history = '/api/tasks/' + taskId + '/versions'
   assert.equal((await get(history)).json()[0].id, taskId)

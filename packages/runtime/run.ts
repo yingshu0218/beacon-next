@@ -1,18 +1,21 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
+import type { Workspace } from '../core/workspace.ts'
 import type { Order, NodeSpec } from '../core/model.ts'
 import type { Report } from '../core/domain.ts'
 import { dateKey } from '../core/domain.ts'
 import { createTool, digest, type Result, type Tool } from './ego.ts'
 import { hermes, type Decide, type ModelSettings } from './hermes.ts'
+import { commentJob } from './xhs.ts'
 import { Ledger } from './ledger.ts'
 
 type Leads = Report['leads']
-export type Progress = { step: number; message: string; leads?: Leads; stats: Record<string, number> }
+export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; stats: Record<string, number> }
 export interface RunOptions {
   order: Order
   signal: AbortSignal
   folder: string
+  workspace?: Workspace
   scripts: string
   ego?: string
   model: ModelSettings
@@ -81,14 +84,16 @@ export async function screenComments(rows: Result[], o: Order, decide?: Decide) 
   const keep = pick(selected.indexes, valid.length)
   return valid.filter((_, i) => keep.has(i))
 }
-export async function run(opts: RunOptions) {
+export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const { order: o, signal, folder } = opts
   const { kind, limit, mode } = o.task,
     p = o.task.params as Result
   if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
-  const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal)
-  const executor = mode === 'workbuddy' ? 'WorkBuddy' : 'Hermes'
-  const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego))
+  if (mode === 'folder' && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
+  if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
+  const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
+  const executor = mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
+  const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace))
   const stats: Record<string, number> = {
     read: 0,
     comments: 0,
@@ -106,7 +111,7 @@ export async function run(opts: RunOptions) {
     if (!o.offline && opts.connected && !opts.connected()) throw Error('中台已断开，等待重新授权')
   }
   const emit = async (step: number, message: string, leads?: Leads) =>
-    opts.progress({ step, message, leads, stats: { ...stats } })
+    opts.progress({ step, message, leads, stats: { ...(comments?.stats ?? stats) } })
   let opened = false
   async function act(op: string, args: Result = {}) {
     check()
@@ -115,16 +120,17 @@ export async function run(opts: RunOptions) {
   }
   async function write(op: string, key: string, args: Result, confirm: (r: Result) => boolean) {
     check()
-    if (!o.write || kind.endsWith('leads')) throw Error('本单未授权写入')
+    if (!o.write || kind === 'dy_leads') throw Error('本单未授权写入')
     stats.uncertain = 1
     await emit(2, '正在核对本次操作，等待平台回执')
     const value = await ledger.once(op, key, () => act(op, args), confirm)
     stats.uncertain = 0
     return value
   }
+  const comments = kind === 'xhs_leads' ? commentJob(o, folder, act, model, opts.progress, check) : undefined
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
-  if (model && (mode === 'hermes' || mode === 'workbuddy')) {
+  if (!comments && model && (mode === 'hermes' || mode === 'workbuddy' || mode === 'folder')) {
     const choices = Array.from(new Set([keyword, ...o.project.keywords].filter(Boolean)))
     const plan = await model(
       '在授权范围内决定本轮执行量和检索词，返回 {"count":1,"keyword":"候选词"}。无需检索时省略 keyword。',
@@ -147,19 +153,13 @@ export async function run(opts: RunOptions) {
   async function leads() {
     await login()
     await emit(1, '搜索「' + wanted(keyword, '关键词') + '」')
-    const xhs = kind === 'xhs_leads'
     const found = await act('search', { keyword })
-    const notes: Result[] = xhs ? (await act('list_notes', { max: Math.min(budget, 50) })).notes : found.notes
+    const notes: Result[] = found.notes
     if (!notes?.length) throw Error('没有可核对的内容，请确认搜索结果和登录状态')
     for (const n of notes.slice(0, budget - stats.read)) {
       await emit(2, '读取第 ' + (stats.read + 1) + ' 条内容的评论')
       if (!n.href) continue
-      const openedNote = xhs ? await act('open_note', { href: n.href }) : n
-      const origin = new URL(
-        openedNote.url || n.href,
-        xhs ? 'https://www.xiaohongshu.com' : 'https://www.douyin.com',
-      )
-      if (xhs && openedNote.note_id && n.note_id !== openedNote.note_id) throw Error('笔记标识变化')
+      const origin = new URL(n.url || n.href, 'https://www.douyin.com')
       origin.search = ''
       origin.hash = ''
       const result = await act('read_comments', { href: n.href, max: 100 })
@@ -365,9 +365,10 @@ export async function run(opts: RunOptions) {
         ? screen
         : kind === 'chat'
           ? chat
-          : kind.endsWith('leads')
+          : comments ? comments.run : kind === 'dy_leads'
             ? leads
             : mutual
+  const remaining = () => comments ? !comments.finished() : stats.read < budget
   async function steps(nodes: NodeSpec[]) {
     for (const n of nodes) {
       check()
@@ -376,18 +377,18 @@ export async function run(opts: RunOptions) {
         const from = n.min || 0
         await sleep(1000 * (from + Math.random() * ((n.max ?? from) - from)), undefined, { signal })
       } else if (n.type === 'repeat') {
-        for (let i = 0; i < (n.count || 1) && stats.read < budget; i++) await steps(n.children || [])
+        for (let i = 0; i < (n.count || 1) && remaining(); i++) await steps(n.children || [])
       } else if (n.type === 'if') {
-        if (!!(stats.selected || stats.sent || stats.posted) === (n.condition === 'results'))
+        if (!!(comments?.stats.sent || stats.selected || stats.sent || stats.posted) === (n.condition === 'results'))
           await steps(n.children || [])
-      } else if (stats.read < budget) {
+      } else if (remaining()) {
         await execute()
       }
     }
   }
   try {
     await steps(o.task.nodes)
-    return stats
+    return comments?.stats ?? stats
   } finally {
     if (opened) await tool('end').catch(() => {})
   }

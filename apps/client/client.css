@@ -250,6 +250,10 @@ dialog .bar {
 .buddy .text {
   margin-top: 5px;
 }
+#workspacePath,
+.item p {
+  overflow-wrap: anywhere;
+}
 #history {
   width: 660px;
 }

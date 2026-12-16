@@ -1,5 +1,6 @@
 import type { State } from '../../packages/core/model.ts'
 import { templates } from '../../packages/core/model.ts'
+import { mcpAccountIds } from '../../packages/core/accounts.ts'
 import { z } from 'zod'
 const string = { type: 'string' }
 const tools = [
@@ -7,7 +8,7 @@ const tools = [
   {
     name: 'beacon_dispatch',
     description: '请求 Beacon 下发已有任务。管理 Agent 只可提交只读任务，站点写入需在中台明确授权。',
-    properties: { taskId: string, deviceId: string, start: { type: 'integer' } },
+    properties: { taskId: string, deviceId: string, accountIds: mcpAccountIds, start: { type: 'integer' } },
     required: ['taskId'],
   },
   { name: 'beacon_order', description: '查询单次执行进度与成果', properties: { id: string }, required: ['id'] },
@@ -24,7 +25,7 @@ const tools = [
     required: ['id', 'component'],
   },
 ]
-export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State) {
+export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { orderIds?: string[] }) {
   const msg = z
     .object({ id: z.union([z.string(), z.number()]).optional(), method: z.string(), params: z.any().optional() })
     .parse(body)
@@ -64,17 +65,23 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State) {
       case 'beacon_status':
         return output({
           templates,
-          projects: s.projects.map(({ id, name }) => ({ id, name })),
+          projects: s.projects.map(({ id, name, accounts }) => ({
+            id, name, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),
+          })),
           devices: s.devices,
-          tasks: s.tasks.map(({ id, kind, name, version, projectId }) => ({ id, kind, name, version, projectId })),
-          orders: s.orders.slice(0, 30).map(({ id, status, message, stats }) => ({ id, status, message, stats })),
+          tasks: s.tasks.map(({ id, kind, name, version, projectId, accountIds }) => ({ id, kind, name, version, projectId, accountIds })),
+          orders: s.orders.slice(0, 30).map(({ id, batchId, account, status, message, stats }) => ({
+            id, batchId, account: account.account, status, message, stats,
+          })),
           components: s.components,
         })
-      case 'beacon_dispatch':
-        return output({
-          id: exec({ op: 'run', taskId: a.taskId, deviceId: a.deviceId, start: a.start, write: false }).orders[0]
-            .id,
+      case 'beacon_dispatch': {
+        const { orderIds } = exec({
+          op: 'run', taskId: a.taskId, deviceId: a.deviceId, accountIds: a.accountIds, start: a.start, write: false,
         })
+        if (!orderIds?.length) throw Error('未找到本次下发的执行单，请核对幂等键')
+        return output({ id: orderIds[0], orderIds })
+      }
       case 'beacon_order':
         return output({
           order: s.orders.find((o) => o.id === a.id),

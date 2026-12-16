@@ -349,7 +349,21 @@ export function standardFor(
   const site = xhs ? '小红书' : '抖音'
   const work = xhs ? '笔记' : '视频'
   const xhsMutual = id === 'xiaohongshu_mutual_follow'
-  const steps = xhsMutual
+  const commentJob = id === 'xiaohongshu_leads'
+  const steps = commentJob ? [
+    step('核对身份和话术池', '核对项目、设备、Profile、登录用户 ID、有效期和执行单授权。',
+      ['space', 'tabs', 'read'], '确认是当前绑定账号，已有项目预设话术。', '预演只读。', '身份、话术或权限不明时停。'),
+    step('搜索和选择笔记', '综合优先。AI 优先选同行笔记和求助内容，按配置拓展检索词。',
+      ['locate', 'type', 'press', 'read', 'scroll'], '核实搜索词、可见笔记和作者。', '跳过项目已处理笔记。', '遇到登录、验证或限频时停止。'),
+    step('打开详情并读取评论', '单击当前标签页的笔记卡片，分屏读取评论，按 AI 判断展开咨询讨论。',
+      ['click', 'read', 'scroll'], '核实笔记、作者和原评论标识。', '排除本人、作者及单篇已回复用户。', '页面归属不明时停。'),
+    step('选择预设话术并回复', '只接受话术编号。有明确写入授权时，进入目标评论的回复框，核对引用和原文后只提交一次。',
+      ['dedupe', 'click', 'focus', 'type', 'read', 'cancel'], '仅确认自己在原评论下新增、内容相符的唯一回复。',
+      '预演不输入、不提交。禁止一级留言和私信。', '提交结果不明时停，禁止自动重发。'),
+    step('记录数量并返回', '只计已核验的回复，不上传线索。单篇达到上限或到底时按 Esc 退出详情。',
+      ['reconcile', 'press', 'reacquire', 'close'], '确认返回原词和原卡片位置，记录已完成笔记。',
+      '新笔记允许再次回复同一用户。', '达到整单目标时收尾，原列表无法核对时停止，不刷新。'),
+  ] : xhsMutual
     ? xhsMutualSteps()
     : [
         step(
@@ -461,9 +475,9 @@ export function standardFor(
         ),
       ]
   return {
-    version: xhsMutual ? 4 : 1,
+    version: xhsMutual ? 4 : commentJob ? 2 : 1,
     status: 'draft',
-    name: site + (leads ? '留言获客' : '私信互关'),
+    name: site + (commentJob ? '评论区留言获客' : leads ? '评论线索采集' : '私信互关'),
     ...source,
     steps,
     rules: [
@@ -472,7 +486,7 @@ export function standardFor(
       xhsMutual
         ? '仅复用 Mac 已验证的拟人动作。Windows 历史仅供参考，搜索和滚动的实测不代表关注或私信已验证。'
         : xhs
-          ? '小红书评论动作以现有 xhs-human.json 和 xhs-actions.js 为参照，原有预演、额度和异常处理继续生效。'
+          ? '每篇默认最多 50 条。按执行单的成功留言目标计量，同一用户在不同笔记下分别判断。'
           : '抖音没有经过本机核验的统一节奏参数。只继承单步、观察和回读原则，不套用猎聘或小红书的间隔、坐标、额度及选择器。',
       '登录失效、验证、频率限制即停并交人工。普通加载失败只允许按已批准的恢复预算做只读复查，写入结果不明时不得重发。',
       '找不到适用动作时，报告当前步骤、预期、实际、已检查的实现与证据。未经批准不得新建脚本、复制修补版或修改共用动作。',

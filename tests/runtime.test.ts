@@ -45,15 +45,14 @@ test('脚本占位符一次渲染，输入不能改变程序结构', () => {
   const code = renderScreeningScript('const cfg=__BEACON_OP__;return cfg', '/tmp', op, '/tmp', '/tmp')
   assert.deepEqual(new Function(code)(), op)
 })
-for (const kind of ['xhs_leads', 'dy_leads'] as const)
-  test(kind + ' 丢弃无意向原文，不调用写动作', async () => {
+test('抖音丢弃无意向原文，不调用写动作', async () => {
+    const kind = 'dy_leads'
     const { exec, events } = harness(kind, { intent: ['报名'] })
-    const href =
-      kind === 'xhs_leads' ? 'https://www.xiaohongshu.com/explore/abc' : 'https://www.douyin.com/video/1234'
+    const href = 'https://www.douyin.com/video/1234'
     const tool: Tool = async (op) => {
-      assert.ok(['check', 'search', 'list_notes', 'open_note', 'read_comments', 'end'].includes(op))
+      assert.ok(['check', 'search', 'read_comments', 'end'].includes(op))
       if (op === 'check') return { identity: 'abc' }
-      if (op === 'search' || op === 'list_notes') return { notes: [{ href }] }
+      if (op === 'search') return { notes: [{ href }] }
       return {
         url: href,
         comments: ['我想报名', '无效内容不得落库', '可以报名吗', '报名时间'].map((text, i) => ({

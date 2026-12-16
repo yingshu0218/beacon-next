@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
+import type { Workspace } from '../core/workspace.ts'
 import type { Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 export function renderScreeningScript(
@@ -85,7 +86,8 @@ export function invokeEgo(
   })
 }
 const ops: Record<string, string[]> = {
-  xhs_leads: ['check', 'search', 'list_notes', 'open_note', 'read_comments', 'end'],
+  xhs_leads: ['check', 'search', 'sort_notes', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
+    'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
   xhs_mutual: [
     'check',
     'preview',
@@ -103,16 +105,18 @@ const ops: Record<string, string[]> = {
   screen: ['quota', 'scan', 'greetById', 'end'],
   chat: ['list', 'open', 'send', 'end'],
 }
-export const writeOps = new Set(['follow_home', 'message', 'follow', 'greetById', 'send'])
+export const writeOps = new Set(['reply_comment', 'follow_home', 'message', 'follow', 'greetById', 'send'])
 export async function createTool(
   o: Order,
   base: string,
   scripts: string,
   signal: AbortSignal,
   executable?: string,
+  workspace?: Workspace,
 ): Promise<Tool> {
   const attempt = o.attempts.at(-1)!.id
-  const work = join(base, 'work', attempt),
+  // 浏览器中间文件按尝试隔离。所有 Agent 的工作目录和共享路径保持一致。
+  const work = workspace?.runDir ?? join(base, 'work', attempt),
     state = join(base, 'accounts', digest(o.account.platform + ':' + o.account.account))
   const content = join(state, 'content')
   const kind = o.task.kind,
@@ -141,6 +145,7 @@ export async function createTool(
       ...params,
       ...session,
       op,
+      workspace,
       profile: o.account.profile,
       profileId: o.account.profile,
       accountId: o.account.account,
@@ -152,6 +157,19 @@ export async function createTool(
       stopFile: join(work, 'STOP'),
       dryRun: !o.write,
       armed: false,
+    }
+    if (kind === 'xhs_leads') {
+      cfg.comments = true
+      cfg.deadline = o.deadline
+      cfg.maxReplies = o.task.limit - (o.stats?.sent || 0)
+      cfg.perNoteLimit = p.perNoteLimit ?? 50
+      if (op === 'reply_comment') {
+        const n = Number(params.template)
+        const text = o.project.xhsReplies?.[n - 1]
+        if (!Number.isInteger(n) || !text || text !== params.text || params.selfUserId !== o.account.account ||
+            !o.write || Date.now() >= o.deadline) throw Error('留言不符合本单账号、话术或授权范围')
+        cfg.armed = true
+      }
     }
     if (kind === 'xhs_mutual') {
       Object.assign(cfg, {
@@ -169,7 +187,7 @@ export async function createTool(
     const rendered = renderScreeningScript(source, work, cfg, scripts, runState)
     const raw = await invokeEgo(
       rendered,
-      work,
+      workspace?.cwd ?? work,
       closing ? AbortSignal.timeout(15000) : signal,
       executable,
       kind === 'post' ? 600000 : 300000,
@@ -177,6 +195,8 @@ export async function createTool(
     const result = raw.mutualPreview ? raw.report : raw
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
+    if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted)
+      return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
       throw Error(String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100) + '，请人工核对')
     }

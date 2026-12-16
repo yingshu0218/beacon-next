@@ -3,12 +3,13 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { atomic, read } from './updates.ts'
 import type { Agent } from './agent.ts'
+import { mcpAccountIds } from '../../packages/core/accounts.ts'
 
-function tool(name: string, description: string, properties: Record<string, object> = {}) {
+function tool(name: string, description: string, properties: Record<string, object> = {}, required = Object.keys(properties)) {
   return {
     name,
     description,
-    inputSchema: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
+    inputSchema: { type: 'object', properties, required, additionalProperties: false },
   }
 }
 const tools = [
@@ -16,7 +17,9 @@ const tools = [
   tool('beacon_emergency_stop', '停止本机任务并暂停接单'),
   tool('beacon_sync', '请求中台同步已授权的执行单与签名更新'),
   tool('beacon_tasks', '列出明确绑定本机的业务任务'),
-  tool('beacon_request', '向中台申请本机已绑定的只读执行单', { taskId: { type: 'string' } }),
+  tool('beacon_request', '申请本机已绑定的只读执行单，多账号时请指定范围', {
+    taskId: { type: 'string' }, accountIds: mcpAccountIds,
+  }, ['taskId']),
 ]
 const desktopTools = [
   tool('beacon_workbuddy_status', '只读查看 Beacon 版本、连接和执行环境，不领取任务'),
@@ -34,6 +37,17 @@ const desktopTools = [
         properties: {
           count: { type: 'integer' },
           keyword: { type: 'string' },
+          notes: { type: 'array', items: { type: 'integer' } },
+          keywords: { type: 'array', items: { type: 'string' } },
+          decisions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { index: { type: 'integer' }, template: { type: 'integer' }, expand: { type: 'boolean' } },
+              required: ['index', 'template', 'expand'],
+              additionalProperties: false,
+            },
+          },
           indexes: { type: 'array', items: { type: 'integer' } },
           ready: { type: 'boolean' },
           send: { type: 'boolean' },
@@ -103,7 +117,9 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
           }
         } else if (params.name === 'beacon_tasks') data = await agent.request('device/tasks')
         else if (params.name === 'beacon_request')
-          data = await agent.request('device/request', { taskId: params.arguments?.taskId })
+          data = await agent.request('device/request', {
+            taskId: params.arguments?.taskId, accountIds: params.arguments?.accountIds,
+          })
         else if (params.name === 'beacon_emergency_stop') agent.stop()
         else if (params.name === 'beacon_sync') await agent.cycle()
         else if (params.name !== 'beacon_queue') throw Error()
