@@ -9,6 +9,15 @@ import {
 } from './model.ts'
 import { taskAccounts } from './accounts.ts'
 
+// 主页分享链接可能带有临时参数。只取路径里的 ID，不请求短链或保存分享参数。
+export function xhsProfileId(input: string) {
+  const value = input.trim()
+  const id = /^[\w-]{1,120}$/.test(value)
+    ? value
+    : /^https:\/\/(?:www\.)?xiaohongshu\.com\/user\/profile\/([\w-]{1,120})\/?(?:[?#]\S*)?$/i.exec(value)?.[1]
+  return id && id !== 'self' ? id : undefined
+}
+
 export function xhsAccounts(project: Project | undefined, task?: Task) {
   if (!project) return []
   if (!task) return project.accounts.filter((a) => a.platform === '小红书')
@@ -36,11 +45,14 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
       ? device.component
       : s.components.find((c) => c.active)?.version
   const release = s.components.find((c) => c.version === version)
+  const scoped = xhsAccounts(project, task)
+  const staleTask = Array.isArray(task?.accountIds) && !scoped.length
   const bound = !!(
     account &&
+    xhsProfileId(account.account) === account.account &&
     device &&
     (!account.deviceId || account.deviceId === device.id) &&
-    xhsAccounts(project, task).some((a) => a.account === account.account && a.profile === account.profile) &&
+    scoped.some((a) => a.account === account.account && a.profile === account.profile && a.deviceId === account.deviceId) &&
     device.profiles.includes(account.profile) &&
     !s.projects.some(
       (p) =>
@@ -78,9 +90,9 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
     keywords: !!keywords.size,
     replies: !!replies.length,
     account: bound,
-    task: !!task && task.mode !== 'script',
+    task: !!task && task.mode !== 'script' && !staleTask,
   }
-  return { docCount, keywords, replies, issue, steps }
+  return { docCount, keywords, replies, issue, steps, staleTask }
 }
 
 export function acquisitionSetup(s: State, project?: Project, tid = '', uid = '', did = '') {

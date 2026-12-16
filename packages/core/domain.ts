@@ -1,6 +1,7 @@
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
+import { xhsProfileId } from './acquisition.ts'
 import { z } from 'zod'
 import {
   templates,
@@ -211,6 +212,8 @@ function snapshot(
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if (task.kind === 'xhs_leads') {
     need(task.mode !== 'script', '请为留言任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
+    need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
+    if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
     need(project.xhsReplies?.length, '请先在项目中填写小红书回复话术')
     need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
     need(s.components.find(c => c.version === version)?.files.includes('xhs-comments.js'),
@@ -258,9 +261,14 @@ export function command(s: State, body: unknown, now = Date.now()) {
   switch (op) {
     case 'project': {
       const project = projectSchema.parse(input.project)
+      const existing = s.projects.find(x => x.id === project.id)
       const accounts = new Set<string>()
       const profiles = new Set<string>()
       for (const a of project.accounts) {
+        const previous = existing?.accounts.some(b =>
+          b.platform === a.platform && b.deviceId === a.deviceId && b.profile === a.profile && b.account === a.account)
+        const newXhs = !previous && project.purpose === 'acquisition' && a.platform === '小红书'
+        if (newXhs) need(xhsProfileId(a.account) === a.account, '请填写小红书个人主页中的用户 ID')
         const identity = JSON.stringify([a.platform, a.account])
         need(!accounts.has(identity), '同一平台账号不能重复绑定')
         accounts.add(identity)
@@ -271,8 +279,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         if (a.platform === '诚猎通' && a.account.startsWith('lp_')) need(a.deviceId, '本机账号必须指定设备')
         if (a.deviceId) {
           const device = find(s.devices, a.deviceId)
-          const previous = s.projects.find(x => x.id === project.id)?.accounts.some(b =>
-            b.platform === a.platform && b.deviceId === a.deviceId && b.profile === a.profile && b.account === a.account)
+          if (newXhs) need(device.profiles.includes(a.profile), '所选设备未上报该小红书 Profile')
           need(previous || profileReady(a, device), '请在该客户端核验猎聘 Profile 后选择本机绑定')
           need(!profileTaken(s, a, a.deviceId, project.id), '此设备的 Profile 已绑定其他项目的同平台账号')
         }
@@ -492,7 +499,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
   if (!profileReady(o.account, d)) return false
-  if (d.profiles.length && !d.profiles.includes(o.account.profile)) return false
+  if ((d.profiles.length || o.task.kind === 'xhs_leads') && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!hasExecutor(d, o.task)) return false

@@ -101,6 +101,12 @@ test('AI 与表单共用项目，局部更新保留已绑定账号和拓展词�
   assert.equal(saved.task.params.expandKeywords, false)
   assert.equal(saved.task.limit, 40)
   assert.deepEqual(saved.task.accountIds, ['user'])
+  save({ op: 'project', project: { ...s.projects[0], accounts: [{ ...accounts[0], account: 'new-user' }] } })
+  const check = call('beacon_project_check', { projectId, taskId: saved.task.id })
+  assert.equal(check.steps.task, false)
+  assert.deepEqual(check.missing, ['原任务账号已移除或更名，请编辑留言任务重新选择账号'])
+  assert.deepEqual(s.tasks[0].accountIds, ['user'])
+  assert.deepEqual(s.orders, [])
 })
 
 test('先存项目再补配置，检查不操作设备，创建任务不授权、不排期、不发单', () => {

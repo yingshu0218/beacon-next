@@ -11,6 +11,7 @@ import type { Decide } from '../packages/runtime/hermes.ts'
 import { run, type Progress } from '../packages/runtime/run.ts'
 
 const ids = ['a', 'b', 'c'].map((c) => c.repeat(24))
+const selfId = 'd'.repeat(24)
 const row = (comment_id: string, user_id: string, extra = {}) => ({
   comment_id,
   user_id,
@@ -48,7 +49,7 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
       name: '测试',
       keywords: ['音乐'],
       xhsReplies: ['话术一', '话术二，原样发送'],
-      accounts: [{ platform: '小红书', profile: 'p', account: 'self' }],
+      accounts: [{ platform: '小红书', profile: 'p', account: selfId }],
     },
   })
   command(s, {
@@ -69,7 +70,7 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
   const noteRows = [
     [
       row('author', 'author'),
-      row('mine', 'self'),
+      row('mine', selfId),
       row('old', 'answered', { has_our_reply: true }),
       row('again', 'answered'),
       row('c1', 'one', { can_expand: true }),
@@ -83,7 +84,7 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
     actions.push({ op, ...p })
     switch (op) {
       case 'check':
-        return { self_user_id: 'self' }
+        return { self_user_id: selfId }
       case 'list_notes':
         return { notes: ids.map((note_id) => ({ note_id })), end: true }
       case 'open_note':
@@ -192,7 +193,7 @@ test('预演只读，不写已处理记录，动作白名单和话术快照独�
   await assert.rejects(preview('reply_comment', { armed: true }), /未在执行单中授权/)
   o.write = true
   const actual = await create()
-  await assert.rejects(actual('reply_comment', { template: 1, text: '生成内容', selfUserId: 'self' }), /话术/)
+  await assert.rejects(actual('reply_comment', { template: 1, text: '生成内容', selfUserId: selfId }), /话术/)
   await assert.rejects(actual('message'), /未在执行单中授权/)
 })
 

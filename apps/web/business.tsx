@@ -1,4 +1,5 @@
 import { normalizeWorkDir } from '../../packages/core/workspace'
+import { xhsProfileId } from '../../packages/core/acquisition'
 import { XhsStart } from './xhs-start'
 import { Workflow } from './workflow'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
@@ -16,7 +17,7 @@ import {
   type Task,
 } from '../../packages/core/model'
 import { api, localKey } from './api'
-import { AccountPicker, accountSummary, BindingStatus, ClientBindingSelect, formatCompanies, parseCompanies, verificationPath } from './accounts'
+import { AccountPicker, accountSummary, BindingStatus, ClientBindingSelect, formatCompanies, parseCompanies, verificationPath, XhsBindingFields } from './accounts'
 import { accountLabel, bindingBlocked, bindingFor, bindingKey, isLocal } from './bindings'
 import {
   Empty,
@@ -203,6 +204,7 @@ export function Projects() {
 type FormProps = { editor: Editor; close: () => void }
 const accountDraft = (account: Account) => ({
   ...account,
+  original: account,
   key: localKey(),
   manual: account.platform === '诚猎通' && !!account.account && !isLocal(account),
   mapping: formatCompanies(account.companies),
@@ -212,9 +214,12 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   const [base] = useState(() => s.projects.find((p) => p.id === e.id))
   const [purpose, setPurpose] = useState<Project['purpose']>(e.prepare ? 'acquisition' : base?.purpose)
   const acquisition = purpose === 'acquisition'
-  const accountOnly = !!base && (e.focusAccounts || !!e.profile)
+  const xhsOnly = !!base && e.prepare === 'accounts'
+  const accountOnly = !!base && (xhsOnly || e.focusAccounts || !!e.profile)
   const [accounts, set] = useState(() => {
     const rows = (base?.accounts || []).map(accountDraft)
+    if (xhsOnly && !rows.some(a => a.platform === '小红书'))
+      rows.push(accountDraft({ platform: '小红书', profile: '', account: '' }))
     if (e.platform && e.profile && e.deviceId &&
         !rows.some((a) => a.platform === e.platform && a.profile === e.profile && a.deviceId === e.deviceId))
       rows.push(accountDraft({ deviceId: e.deviceId, profile: e.profile, platform: e.platform, account: e.bindingAccount || '' }))
@@ -233,7 +238,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   const lastAccount = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const input = lastAccount.current || prepForm.current?.querySelector<HTMLSelectElement>(
-      '[data-account-row]:last-child select[aria-label="客户端猎聘绑定"]',
+      '[data-account-row]:last-child select[aria-label="客户端猎聘绑定"], [data-account-row]:last-child select[data-xhs-profile]',
     )
     if (input && !input.value && (base || !e.profile || accounts.length > 1)) {
       input.focus()
@@ -243,7 +248,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   const update = (i: number, change: Partial<(typeof accounts)[number]>) =>
     set(accounts.map((a, j) => (j === i ? { ...a, ...change } : a)))
   const otherAccounts = s.projects.filter(p => p.id !== base?.id).flatMap(p => p.accounts)
-  const removed = base?.accounts.filter(previous => isLocal(previous) &&
+  const removed = base?.accounts.filter(previous => (xhsOnly ? previous.platform === '小红书' : isLocal(previous)) &&
     !accounts.some(row => bindingKey(row) === bindingKey(previous)))
   async function save(ev: FormEvent<HTMLFormElement>) {
     ev.preventDefault()
@@ -253,11 +258,21 @@ export function ProjectForm({ editor: e, close }: FormProps) {
     const bindings: Account[] = []
     for (const row of accounts) {
       const { platform, deviceId } = row
-      const account = row.account.trim(), profile = row.profile.trim()
-      if (!profile || !account) return notify('请填写平台账号和 Profile ID')
-      const display = accountLabel(s.devices, row)
-      if (row.manual && account.startsWith('lp_')) return notify('客户端绑定请直接从已核验列表选择')
+      if (xhsOnly && platform !== '小红书') {
+        bindings.push(row.original)
+        continue
+      }
       const unchanged = base?.accounts.some(a => bindingKey(a) === bindingKey(row))
+      const checkXhs = acquisition && platform === '小红书' && (!unchanged || xhsOnly)
+      const account = checkXhs ? xhsProfileId(row.account) : row.account.trim()
+      const profile = row.profile.trim()
+      if (checkXhs && !account) return notify('请核对小红书个人主页链接或用户 ID')
+      if (checkXhs && (deviceId || xhsOnly && !unchanged) &&
+          !s.devices.some(d => d.id === deviceId && d.profiles.includes(profile)))
+        return notify('请重新选择小红书账号的执行电脑与 Ego Profile')
+      if (!profile || !account) return notify('请填写平台账号和 Profile ID')
+      const display = accountLabel(s.devices, { ...row, account })
+      if (row.manual && account.startsWith('lp_')) return notify('客户端绑定请直接从已核验列表选择')
       if (!unchanged && bindingBlocked(s.devices, row)) return notify('绑定已变化，请在客户端核验后重新选择')
       const sameAccount = (x: Account) => x.platform === platform && x.account === account
       const sameProfile = (x: Account) => x.platform === platform && (x.deviceId || '') === (deviceId || '') && x.profile === profile
@@ -275,6 +290,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
     const latest = s.projects.find(p => p.id === base?.id)
     if (base && (!latest || JSON.stringify(latest.accounts) !== JSON.stringify(base.accounts)))
       return notify('项目账号已在其他窗口变更，请重新打开后核对')
+    if (xhsOnly && latest?.purpose !== 'acquisition') return notify('项目用途已变化，请重新核对')
     if (base && !accountOnly && JSON.stringify(latest) !== JSON.stringify(base))
       return notify('项目资料已更新，请重新打开后核对')
     const project: Project = accountOnly && latest ? { ...latest, accounts: bindings } : {
@@ -288,7 +304,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
       xhsReplies: acquisition ? val('xhsReplies').split(/\r?\n/).map(x => x.trim()).filter(Boolean) : base?.xhsReplies,
       accounts: bindings,
     }
-    const next = await command({ op: 'project', project }, '项目已保存')
+    const next = await command({ op: 'project', project }, xhsOnly ? '小红书账号已保存，未下发任务' : '项目已保存')
     if (next) {
       close()
       if (!base) scope('')
@@ -296,7 +312,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
     }
   }
   return (
-    <Sheet title={accountOnly ? '配置平台账号' : base ? '编辑项目' : e.prepare ? '新建获客项目' : '新建项目'} close={close}>
+    <Sheet title={xhsOnly ? '配置小红书账号' : accountOnly ? '配置平台账号' : base ? '编辑项目' : e.prepare ? '新建获客项目' : '新建项目'} close={close}>
       <form ref={prepForm} onSubmit={save}>
         <div className="pad stack">
           {!accountOnly && <>
@@ -351,7 +367,12 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               添加账号
             </button>
           </div>
-          {accounts.some(a => a.platform === '诚猎通') ? (
+          {xhsOnly ? (
+            <small>
+              {s.publicDebug && '公开测试站会显示用户 ID 和浏览器环境。'}
+              仅保存用户 ID，链接参数会自动去除。执行时将核对实际登录账号。
+            </small>
+          ) : accounts.some(a => a.platform === '诚猎通') ? (
             <div className="banner info binding-guide">
               <b>{verificationPath}</b>
               <small>完整身份仅保存在本机。改名保留绑定，换号或换机前请先解除。</small>
@@ -359,13 +380,13 @@ export function ProjectForm({ editor: e, close }: FormProps) {
           ) : <small>同一平台可绑定多个账号。每台设备的每个 Profile 在同一平台只绑定一个账号。</small>}
           {!!removed?.length && (
             <div className="banner warn" role="alert">
-              已更换或移除 {removed.length} 个原绑定。请复核各账号的岗位表、任务范围和日程。旧单不会自动改派。
+              已更换或移除 {removed.length} 个原绑定。请复核{xhsOnly ? '' : '各账号的岗位表、'}任务范围和日程。旧单不会自动改派。
             </div>
           )}
-          {accounts.map((a, i) => (
+          {accounts.map((a, i) => xhsOnly && a.platform !== '小红书' ? null : (
             <div className="box pad stack account-draft" data-account-row key={a.key}>
               <div className="bar">
-                <select
+                {xhsOnly ? <b>小红书</b> : <select
                   aria-label="平台"
                   value={a.platform}
                   onChange={(e) => update(i, {
@@ -376,7 +397,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                   {platforms.map((p) => (
                     <option key={p}>{p}</option>
                   ))}
-                </select>
+                </select>}
                 <button type="button" className="link red" onClick={() => set(accounts.filter((_, j) => i !== j))}>
                   移除绑定
                 </button>
@@ -391,12 +412,20 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                   })}
                 />
               )}
-              {(a.platform !== '诚猎通' || a.manual) && <>
-              <Field label="账号标识" hint={a.platform === '诚猎通' ? '适用于旧版手填账号' : '填写主页地址中的用户 ID'}>
+              {xhsOnly ? (
+                <XhsBindingFields
+                  row={a}
+                  others={[...otherAccounts, ...accounts.filter(x => x.key !== a.key)]}
+                  change={fields => update(i, fields)}
+                />
+              ) : (a.platform !== '诚猎通' || a.manual) && <>
+              <Field label="账号标识" hint={a.platform === '小红书' && acquisition
+                ? '粘贴小红书网页版个人主页链接或用户 ID。保存时会去除链接参数。'
+                : a.platform === '诚猎通' ? '适用于旧版手填账号' : '填写主页地址中的用户 ID'}>
                 <input
                   ref={i === accounts.length - 1 ? lastAccount : undefined}
                   required
-                  maxLength={120}
+                  maxLength={a.platform === '小红书' && acquisition ? undefined : 120}
                   value={a.account}
                   onChange={(e) => update(i, { account: e.target.value })}
                 />
@@ -459,7 +488,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
             </div>
           ))}
         </div>
-        <Submit cancel={close}>保存项目</Submit>
+        <Submit cancel={close}>{xhsOnly ? '保存账号' : '保存项目'}</Submit>
       </form>
     </Sheet>
   )
@@ -819,7 +848,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
     const matches = accountsFor(id, k)
     return matches.length === 1 ? [matches[0].account] : []
   }
-  const [selection, choose] = useState<AccountSelection>(() => initial?.accountIds || defaultIds(projectId, kind))
+  const [selection, choose] = useState<AccountSelection>(() => initial?.accountIds || e.accountIds || defaultIds(projectId, kind))
   const options = accountsFor(projectId, kind)
   const ids = selection === 'all' ? options.map((a) => a.account) : selection
   const selected = options.filter((a) => ids.includes(a.account))

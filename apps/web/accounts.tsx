@@ -1,9 +1,71 @@
 import { taskAccounts } from '../../packages/core/accounts'
-import { profileLabel, type Account, type AccountSelection, type Device, type Project, type Task } from '../../packages/core/model'
+import { xhsProfileId } from '../../packages/core/acquisition'
+import { online, profileLabel, type Account, type AccountSelection, type Device, type Project, type Task } from '../../packages/core/model'
 import { accountLabel, bindingFor, bindingKey, bindingLabels, isLocal, localAccount, type Binding } from './bindings'
 import { dateTime, Field, useApp } from './ui'
 
 export const verificationPath = 'Windows Beacon → 运行环境 → 管理猎聘账号与 Profile'
+
+export function XhsBindingFields({ row, others, change }: {
+  row: Account
+  others: Account[]
+  change: (fields: Partial<Account>) => void
+}) {
+  const { s } = useApp()
+  const id = xhsProfileId(row.account)
+  const key = (deviceId: string, profile: string) => JSON.stringify([deviceId, profile])
+  const value = row.profile ? key(row.deviceId || '', row.profile) : ''
+  const choices = s.devices.flatMap(d => d.profiles.map(profile => ({
+    value: key(d.id, profile),
+    device: d,
+    profile,
+    taken: others.some(a => a.platform === '小红书' && a.deviceId === d.id && a.profile === profile),
+  })))
+  const selected = choices.find(option => option.value === value)
+  const invalid = row.account.trim() && !id
+  return (
+    <>
+      <Field label="执行电脑与 Ego Profile">
+        <select
+          data-xhs-profile
+          required
+          value={value}
+          onChange={event => {
+            const option = choices.find(c => c.value === event.target.value)
+            if (option && !option.taken) change({ deviceId: option.device.id, profile: option.profile })
+          }}
+        >
+          <option value="" disabled>{choices.length ? '选择登录了本账号的浏览器环境' : '暂无环境，请在客户端重新检测'}</option>
+          {value && !selected && (
+            <option value={value} disabled>{row.profile} · {row.deviceId ? '原环境已失效' : '原绑定未限定设备'}</option>
+          )}
+          {choices.map(({ device, profile, value, taken }) => (
+            <option key={value} value={value} disabled={taken}>
+              {device.name} · {profileLabel(device, profile)}
+              {taken ? ' · 已占用' : !online(device, s.now) ? ' · 离线' : device.paused ? ' · 已暂停' : ''}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="小红书个人主页链接或用户 ID">
+        <input
+          placeholder="https://www.xiaohongshu.com/user/profile/…"
+          required
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={!!invalid}
+          value={row.account}
+          onChange={event => change({ account: event.target.value })}
+        />
+      </Field>
+      <small aria-live="polite" className={invalid ? 'warn' : id ? 'good' : ''}>
+        {invalid ? '请粘贴网页版个人主页链接或路径中的用户 ID。昵称、笔记链接和分享短链无法用于绑定。'
+          : id ? '将保存用户 ID　' + id
+          : '在所选环境打开小红书网页版，点击「我」，复制浏览器地址栏中的链接。'}
+      </small>
+    </>
+  )
+}
 
 function checkedInfo({ link }: Binding) {
   return link ? '上次核验 ' + dateTime(link.checkedAt) + ' · ' + link.jobs + ' 岗' : ''

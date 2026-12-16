@@ -89,6 +89,8 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 ## 小红书评论区留言获客
 
+获客项目的 `accounts[].account` 保存个人主页路径 `/user/profile/<ID>` 中的用户 ID。中台表单会从网页版主页链接中提取 ID，调用 `op: 'project'` 时只传 ID。新绑定指定设备时，Profile 必须在该设备上报的列表中。配置匹配只说明绑定与上报信息一致，实际执行仍要核对登录身份。原任务指定的账号被移除或更名时，`beacon_project_check` 会提示重新选择，不会把任务转给其他账号。
+
 原任务类型 `xhs_leads` 继续使用。项目的 `xhsReplies` 为预设回复数组，每项一行。项目搜索词由 `keywords` 与 `xhsKeywords`（拓展词）组成。客户端只使用下发时的项目话术快照。任务的 `limit` 表示每账号成功留言目标，默认 100，`params.perNoteLimit` 默认为 50，`params.expandKeywords` 默认为 true，`params.keyword` 可指定首个搜索词。支持 hybrid、hermes、workbuddy 和 folder。旧固定脚本任务需要先改选判断引擎。
 
 下发需要包含 `xhs-comments.js` 的新版组件。下发或启用计划均须在中台明确授权。管理 MCP 和设备请求入口不支持下发留言任务。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。

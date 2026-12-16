@@ -61,6 +61,11 @@
 .account-draft {
   gap: 0.8rem;
   padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.account-draft select[data-xhs-profile] {
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .account-draft textarea {
   min-height: 4.5rem;

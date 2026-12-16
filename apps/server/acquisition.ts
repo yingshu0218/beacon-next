@@ -130,11 +130,12 @@ export const acquisitionTools = [
         !steps.brief && '补充业务、地区和适用人群（可填不限）或项目资料',
         !steps.keywords && '补充搜索词',
         !steps.replies && '确认邀请私信的短话术',
-        !steps.account &&
+        !steps.account && !(r.staleTask && p.accounts.some(a => a.platform === '小红书')) &&
           (r.accounts.length > 1 && !r.account
             ? '指定要核对的小红书账号'
             : '在中台核对小红书账号、电脑和 Ego Profile 绑定'),
-        !steps.task && (r.tasks.length ? '选择留言任务' : '保存留言任务配置'),
+        !steps.task && (r.staleTask ? '原任务账号已移除或更名，请编辑留言任务重新选择账号'
+          : r.tasks.length ? '选择留言任务' : '保存留言任务配置'),
       ].filter(Boolean)
       return {
         projectId,

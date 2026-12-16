@@ -47,7 +47,10 @@ export function XhsStart() {
   const editProject = (focus: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'accounts') =>
     edit({ type: 'project', id: project?.id, kind: 'xhs_leads', prepare: project ? focus : 'name' })
   const editTask = () =>
-    edit({ type: 'task', kind: 'xhs_leads', id: task?.id, projectId: project?.id, prepare: 'task' })
+    edit({
+      type: 'task', kind: 'xhs_leads', id: task?.id, projectId: project?.id, prepare: 'task',
+      accountIds: !task && account ? [account.account] : undefined,
+    })
   const editLink = (title: string, action: () => void) => (
     <button className="link" onClick={action}>
       {title}
@@ -153,7 +156,7 @@ export function XhsStart() {
               done={steps.account}
               action={project && editLink('配置账号', () => editProject('accounts'))}
             >
-              {accounts.length > 1 && (
+              {(accounts.length > 1 || (accounts.length === 1 && !account)) && (
                 <select
                   aria-label="小红书账号"
                   value={account?.account || ''}
@@ -171,12 +174,14 @@ export function XhsStart() {
               {account ? (
                 <p>
                   {account.account} · {profileLabel(device, account.profile)} ·{' '}
-                  {steps.account ? '绑定匹配' : '请确认设备和 Profile'}
+                  {steps.account ? '配置匹配，执行时核对登录身份' : '请核对主页用户 ID、设备和 Profile'}
                 </p>
               ) : accounts.length ? (
                 '选择要核对的账号。'
+              ) : r.staleTask && project?.accounts.some(a => a.platform === '小红书') ? (
+                '项目已有小红书账号，请在留言任务中重新选择。'
               ) : (
-                '在目标电脑选择 Ego Profile，并填写小红书个人主页链接中的用户 ID。'
+                '选择已登录的 Ego Profile，粘贴小红书个人主页链接或用户 ID。'
               )}
             </Item>
             <Item
@@ -185,7 +190,7 @@ export function XhsStart() {
               done={steps.task}
               action={project && editLink(task ? '编辑任务' : '新建任务', editTask)}
             >
-              {tasks.length > 1 && (
+              {(tasks.length > 1 || (tasks.length === 1 && !task)) && (
                 <select
                   aria-label="留言任务"
                   value={task?.id || ''}
@@ -211,6 +216,7 @@ export function XhsStart() {
               ) : (
                 '按确认发送数计量。默认每账号目标 100 条，每篇最多 50 条。'
               )}
+              {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
               <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>
             </Item>
           </ol>
