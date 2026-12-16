@@ -17,6 +17,8 @@ const baselines = {
   '1.0.7': '225b2d9fbbbe621fc28503cac0d5aee85b9865a538d183b2dc328f01503dd5bf',
   '1.0.8': 'ab0dd566b965b5d5da92402c33511cfcc38e0e333d92f120adc64036086e7de9',
   '1.0.9': 'aaf9bc44442f1210a294b037d61069d5a9599f5b4fa2d498ec82fb8f1198b085',
+  '1.0.10': 'f6edd0298cfa19cfc182066c8d8b7eba097df2e26e248facf63c736a3d7d004d',
+  '1.0.11': 'ec8b23c57a5c16ca591d618d67d088fb3dac1cdd05b40054fe44676410704e8a',
 }
 const report = { platform: process.platform, scope: '安装文件和隔离执行器，不含真实站点', checks: [] }
 let stage = '查找 Beacon 数据目录'

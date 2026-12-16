@@ -1,3 +1,5 @@
+import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/core/profile-check.ts'
+import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
 import { prepareWorkspace, workspaceRoot } from './workspace.ts'
 import { folderDecide, writeProgress } from './folder-agent.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
@@ -44,6 +46,8 @@ export type Settings = {
   model: ModelSettings
   workbuddy?: boolean
   workspaceParent?: string
+  liepin?: LocalLink[]
+  lastProfileCheck?: number
   pause?: boolean
   startup?: boolean
 }
@@ -141,6 +145,9 @@ export class Agent {
   readonly buddy = new WorkBuddy()
   busy = false
   private checking?: AbortController
+  private inspecting?: AbortController
+  private profileReceipt?: ProfileReceipt
+  private profileStatus = ''
   private active = new Map<string, AbortController>()
   private queueFile: string
   private versions: string
@@ -249,6 +256,7 @@ export class Agent {
   stop(id?: string, action = 'stop') {
     if (!id) {
       this.checking?.abort()
+      this.inspecting?.abort()
       this.config.pause = true
       this.persist()
     }
@@ -281,6 +289,7 @@ export class Agent {
         : undefined
       this.push(job, 'running', '开始执行 · v' + order.component + (workspace ? ' · 目录 ' + order.workDir : ''))
       const options: RunOptions = {
+        liepinIdentity: localIdentity(this.config, order.account),
         order,
         scripts,
         signal: ctrl.signal,
@@ -311,6 +320,13 @@ export class Agent {
           : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
       )
     } catch (e) {
+      if (/accountMismatch/.test(String(e)) && order.account.platform === '诚猎通') {
+        const link = links(this.config).find(row => row.account === order.account.account)
+        if (link) {
+          link.status = 'changed'
+          this.persist()
+        }
+      }
       const reason = ctrl.signal.reason
       this.push(
         job,
@@ -366,8 +382,11 @@ export class Agent {
       } else if (this.config.pause || this.paused || this.state.jobs.length) {
         receipt.error = 'interrupted'
       } else {
+        const pinned = check.kind === 'account' && check.platform === '诚猎通' && check.profile && check.expected
+          ? localIdentity(this.config, { platform:check.platform, deviceId:this.config.pair?.id, profile:check.profile, account:check.expected })
+          : undefined
         receipt.error = await runDiagnostic(
-          check,
+          pinned ? { ...check, expected:pinned } : check,
           this.folder,
           this.config.ego,
           ctrl.signal,
@@ -395,6 +414,56 @@ export class Agent {
       this.log('设备诊断 · ' + (receipt.error || '通过'))
     }
   }
+  forgetProfile(profile: string) {
+    if (this.inspecting || this.checking || this.state.jobs.length) throw Error('设备忙，请在空闲时解除绑定')
+    const link = links(this.config).find(row => row.profile === profile)
+    if (!link) throw Error('此 Profile 尚未绑定')
+    this.config.liepin = this.config.liepin!.filter(row => row !== link)
+    this.persist()
+    this.profileStatus = '已解除本机绑定，原执行单不能继续使用该绑定'
+  }
+  async inspect(profile: string, permit?: Permit) {
+    if (this.checking || this.inspecting || this.state.jobs.length || !this.config.approved ||
+        !this.config.pair || this.config.pause || this.paused || (!permit && this.busy))
+      throw Error('请在本机空闲且已连接时核验')
+    const request = permit ? checkPermit(permit, origin(this.config.url)) : undefined
+    const id = request?.id || crypto.randomUUID()
+    if (request) {
+      if (request.deviceId !== this.config.pair.id || request.version !== this.version ||
+          request.profile !== profile || request.issued <= (this.config.lastProfileCheck ?? 0)) {
+        this.profileReceipt = { id, error: 'expired' }
+        return
+      }
+      this.config.lastProfileCheck = request.issued
+      this.persist()
+    }
+    const ctrl = new AbortController()
+    this.inspecting = ctrl
+    this.profileStatus = '核验中 · ' + profile
+    try {
+      this.env = await probe(this.folder, this.config)
+      this.lastProbe = Date.now()
+      let result: ProfileReceipt
+      if (ctrl.signal.aborted || !this.env.profiles.includes(profile) ||
+          (request && (this.env.profileNames?.[profile] || '') !== request.name)) result = {id, error:'profile'}
+      else result = await inspectProfile(this.folder, this.config, this.version, profile, id, ctrl.signal, this.env.profileNames?.[profile] || '')
+      this.persist()
+      if (request) this.profileReceipt = result
+      const reasons = {
+        login:'请先在该 Profile 登录猎聘或完成页面验证', identity:'无法唯一确认猎聘登录身份',
+        changed:'账号已变化，原绑定已停用', duplicate:'该账号已绑定本机其他 Profile',
+        menu:'未找到岗位菜单', incomplete:'岗位列表未读全', close:'未确认关闭核验空间',
+        browser:'请检查 Ego 和猎聘页面', profile:'Profile 已变化，请重新检测', busy:'设备忙', expired:'授权已过期',
+      }
+      this.profileStatus = profile + ' · ' + (result.error ? reasons[result.error] : '已核验 ' + result.titles!.length + ' 个岗位')
+      this.log('猎聘绑定 · ' + this.profileStatus)
+    } catch {
+      this.profileStatus = '核验未完成，请检查本机设置'
+      if (request) this.profileReceipt = { id, error: 'browser' }
+    } finally {
+      this.inspecting = undefined
+    }
+  }
   async cycle() {
     if (this.busy) return
     this.busy = true
@@ -414,7 +483,7 @@ export class Agent {
         this.persist()
         this.log('设备已授权')
       }
-      if (!this.checking && Date.now() - this.lastProbe > 60000) {
+      if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > 60000) {
         this.lastProbe = Date.now()
         this.env = await probe(this.folder, this.config)
       }
@@ -422,21 +491,26 @@ export class Agent {
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
       await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
+      const sentReceipt = this.profileReceipt
       const result = await this.request('device/poll', {
         name: hostname(),
         os,
         version: this.version,
         component: this.version,
         ...this.env,
+        liepinProfiles: publishedLinks(this.config),
+        profileBusy: !!this.inspecting,
+        profileReceipt: sentReceipt,
         workbuddy: this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
         known,
         canWorkspace: true,
         folderAgent: true,
         canDiagnose: existsSync(join(this.versions, this.version, 'manifest.json')),
-        diagnosticReady: !this.config.pause && !known.length && !this.checking,
+        diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
         diagnosticReceipt: this.state.diagnostic,
-        accept: !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
+        accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
       })
+      if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
       this.capacity = result.capacity
       this.name = result.name
@@ -448,7 +522,12 @@ export class Agent {
         (this.state.diagnostic?.id !== result.diagnostic?.id || this.config.pause || this.paused)
       )
         this.checking.abort()
-      if (result.diagnostic && !this.checking && result.diagnostic.id !== this.state.diagnostic?.id) {
+      if (this.inspecting && (this.config.pause || this.paused)) this.inspecting.abort()
+      if (result.profilePermit && !this.inspecting && !result.diagnostic && !result.order) {
+        const request = checkPermit(result.profilePermit, origin(this.config.url))
+        void this.inspect(request.profile, result.profilePermit).catch(() => { this.profileStatus = '设备忙，暂时不能核验' })
+      }
+      if (result.diagnostic && !this.inspecting && !this.checking && result.diagnostic.id !== this.state.diagnostic?.id) {
         void this.diagnose(result.diagnostic, result.publicDebug !== false).catch(() => {
           this.message = '诊断结果无法保存'
         })
@@ -484,7 +563,7 @@ export class Agent {
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
         if (job.state === 'queued' && !job.scripts) job.scripts = await this.ensure(job.order.component)
-      if (!this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
+      if (!this.inspecting && !this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
       }
@@ -510,6 +589,10 @@ export class Agent {
       code: approved ? undefined : pair?.code,
       approved,
       workbuddy: !!this.config.workbuddy,
+      localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>
+        ({profile, display:identity.split(':')[1], checkedAt, jobs, status})),
+      profileBusy: !!this.inspecting,
+      profileStatus: this.profileStatus,
       workspaceRoot: workspaceRoot(this.folder, this.config.workspaceParent),
       defaultWorkspaceRoot: workspaceRoot(this.folder),
       buddyStatus: this.buddyStatus(),

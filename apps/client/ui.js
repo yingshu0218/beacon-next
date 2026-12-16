@@ -6,10 +6,46 @@ const el = (tag, text, cls = '') => {
   item.className = cls
   return item
 }
-let current, copiedAttempt
+let current, copiedAttempt, profileKey
+get('manageProfiles').onclick = () => get('profilesDialog').showModal()
+function profileRows(d) {
+  const key = JSON.stringify([d.env.profiles, d.env.profileNames, d.localLinks, d.profileBusy, d.profileStatus])
+  if (key === profileKey) return
+  profileKey = key
+  const rows = [...new Set([...d.env.profiles, ...d.localLinks.map(row => row.profile)])]
+  label('profileState', d.profileStatus || (rows.length ? '换号前先解除原绑定。改名无需解绑。' : '未检测到 Profile，请启动 Ego 后重新检测。'))
+  get('profileRows').replaceChildren(...rows.map(id => {
+    const saved = d.localLinks.find(row => row.profile === id)
+    const found = d.env.profiles.includes(id)
+    const row = el('div', '', 'item')
+    const bar = el('div', '', 'bar')
+    const name = d.env.profileNames?.[id]
+    bar.append(el('b', name && name !== id ? name + '（' + id + '）' : id), el('span', '', 'grow'))
+    if (saved) {
+      const remove = el('button','解除','text')
+      remove.disabled = d.profileBusy
+      remove.onclick = () => act('profile-remove', id)
+      bar.append(remove)
+    }
+    const check = el('button', saved ? '重新核验' : '核验并绑定')
+    check.disabled = !found || d.profileBusy
+    check.onclick = async () => {
+      check.disabled = true
+      label('profileState', '正在核验 ' + id + '…')
+      if (!(await act('profile-check', id))) check.disabled = false
+    }
+    bar.append(check)
+    row.append(bar)
+    if (!found) row.append(el('p','Ego 未报告该 Profile，已停用'))
+    else if (saved) row.append(el('p', saved.display + ' · ' +
+      (saved.status === 'verified' ? '已核验 ' + saved.jobs + ' 岗' : '待重新核验') + ' · ' + new Date(saved.checkedAt).toLocaleString('zh-CN')))
+    return row
+  }))
+}
 function render(d) {
   if (!current) get('url').value = d.url
   current = d
+  profileRows(d)
   label('name', d.name)
   label('version', 'v' + d.version)
   get('macTest').hidden = !d.macTest
@@ -88,7 +124,7 @@ async function act(action, body) {
     render(await window.beacon(action, body))
     return true
   } catch (err) {
-    label(get('settings').open ? 'formError' : 'error', err.message)
+    label(get('profilesDialog').open ? 'profileState' : get('settings').open ? 'formError' : 'error', err.message)
     return false
   }
 }

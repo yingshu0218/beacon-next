@@ -148,6 +148,14 @@ function profileTaken(s: State, account: Account, deviceId: string, exceptProjec
   ))
 }
 
+function profileReady(a: Account, device?: Device) {
+  if (a.platform !== '诚猎通') return true
+  const link = device?.liepinProfiles?.find(row => row.profile === a.profile)
+  if (!link && !a.account.startsWith('lp_')) return true
+  return !!device && a.deviceId === device.id && device.profiles.includes(a.profile) &&
+    link?.account === a.account && link.status === 'verified'
+}
+
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
@@ -171,6 +179,7 @@ function snapshot(
   need(!p.deviceId || !account.deviceId || account.deviceId === p.deviceId, '这个账号绑定在另一台电脑')
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
+  need(profileReady(account, device), '请在绑定的客户端重新核验猎聘 Profile')
   if (device) need(!profileTaken(s, account, device.id), '所选设备的 Profile 已绑定其他同平台账号')
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
   if (p.dependsOn) find(s.orders, p.dependsOn)
@@ -250,8 +259,12 @@ export function command(s: State, body: unknown, now = Date.now()) {
         need(!profiles.has(binding), '同一设备的同一 Profile 只能绑定一个同平台账号')
         profiles.add(binding)
         if (a.companies) need(a.platform === '诚猎通', '只有诚猎通账号可配置岗位与企业映射')
+        if (a.platform === '诚猎通' && a.account.startsWith('lp_')) need(a.deviceId, '本机账号必须指定设备')
         if (a.deviceId) {
-          find(s.devices, a.deviceId)
+          const device = find(s.devices, a.deviceId)
+          const previous = s.projects.find(x => x.id === project.id)?.accounts.some(b =>
+            b.platform === a.platform && b.deviceId === a.deviceId && b.profile === a.profile && b.account === a.account)
+          need(previous || profileReady(a, device), '请在该客户端核验猎聘 Profile 后选择本机绑定')
           need(!profileTaken(s, a, a.deviceId, project.id), '此设备的 Profile 已绑定其他项目的同平台账号')
         }
         need(
@@ -459,6 +472,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
+  if (!profileReady(o.account, d)) return false
   if (d.profiles.length && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false

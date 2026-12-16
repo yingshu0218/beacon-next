@@ -19,6 +19,7 @@ export interface RunOptions {
   workspace?: Workspace
   scripts: string
   ego?: string
+  liepinIdentity?: string
   model: ModelSettings
   progress: (data: Progress) => Promise<void>
   tool?: Tool
@@ -95,7 +96,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
   const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
   const executor = mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
-  const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace))
+  const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace, opts.liepinIdentity))
   const stats: Record<string, number> = {
     read: 0,
     comments: 0,

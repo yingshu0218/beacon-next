@@ -94,6 +94,15 @@ export function start(folder: string, version: string, ready: () => void, macTes
           agent.lastProbe = 0
           await agent.cycle()
         }
+        if (action === 'profile-check') await agent.inspect(String(body))
+        if (action === 'profile-remove') {
+          const answer = await dialog.showMessageBox(win, {
+            type:'warning', buttons:['取消','解除本机绑定'], defaultId:0, cancelId:0,
+            message:'解除 ' + String(body) + ' 的猎聘绑定？',
+            detail:'中台原绑定将无法派单。不会退出 Ego、清空登录状态或删除历史记录。',
+          })
+          if (answer.response === 1) agent.forgetProfile(String(body))
+        }
         if (action === 'logs') await shell.openPath(folder)
         if (action === 'open-workspace') {
           const error = await shell.openPath(ensureRoot(folder, config.workspaceParent))

@@ -117,7 +117,9 @@ export function AccountPicker({
                 }
               />
               <span>
-                <b>{a.account}</b>
+                <b>{a.platform === '诚猎通' && a.account.startsWith('lp_')
+                  ? (d?.liepinProfiles?.some(link => link.account === a.account && link.status === 'verified') ? '本机已核验' : '需在客户端核验')
+                  : a.account}</b>
                 <small>
                   {d?.name || (id ? '设备已移除' : '自动分配')} · Profile {profileLabel(d, a.profile)}
                 </small>

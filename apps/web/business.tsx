@@ -140,7 +140,10 @@ export function Projects() {
                   <div key={JSON.stringify([a.platform, a.account])} className="list-line">
                     <div>
                       <b>
-                        {a.platform} · {a.account}
+                        {a.platform} · {a.account.startsWith('lp_') ?
+                          (s.devices.find(d => d.id === a.deviceId)?.liepinProfiles?.some(row =>
+                            row.account === a.account && row.profile === a.profile && row.status === 'verified') ?
+                            '本机已核验' : '绑定待核验') : a.account}
                       </b>
                       <small>Profile {profileLabel(s.devices.find((d) => d.id === a.deviceId), a.profile)}</small>
                       {a.companies && <small>{Object.keys(a.companies).length} 项独立岗位映射</small>}
@@ -303,7 +306,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               添加账号
             </button>
           </div>
-          <small>同一平台可绑定多个账号。同一台设备上，每个 Profile 在同一平台只能绑定一个账号。诚猎通填写页头显示名，小红书和抖音填写主页地址中的用户 ID。</small>
+          <small>同一平台可绑定多个账号。同一台设备上，每个 Profile 在同一平台只能绑定一个账号。诚猎通优先选择客户端已核验的绑定，小红书和抖音填写主页地址中的用户 ID。</small>
           {accounts.map((a, i) => (
             <div className="box pad stack" key={a.key}>
               <div className="bar">
@@ -320,6 +323,29 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                   移除绑定
                 </button>
               </div>
+              {a.platform === '诚猎通' && (
+                <Field label="客户端猎聘绑定" hint="在对应电脑的 Beacon 运行环境中管理猎聘账号。换号后请重新选择并核对岗位。">
+                  <select value={a.account.startsWith('lp_') ? a.account : ''}
+                    onChange={(event) => {
+                      const key = event.target.value
+                      const device = s.devices.find(d => d.liepinProfiles?.some(row => row.account === key))
+                      const link = device?.liepinProfiles?.find(row => row.account === key)
+                      if (link && device) update(i, { deviceId:device.id, profile:link.profile, account:key,
+                        mapping:a.account !== key ? '' : a.mapping })
+                      else update(i, { deviceId:'', profile:'', account:'', mapping:'' })
+                    }}>
+                    <option value="">选择已核验的绑定，或使用旧版手填方式</option>
+                    {s.devices.flatMap(d => (d.liepinProfiles || []).map(row =>
+                      <option key={row.account} value={row.account} disabled={row.status !== 'verified'}>
+                        {d.name} · {profileLabel(d,row.profile)} · {row.status === 'verified' ? row.jobs + ' 岗' : '待核验'}
+                      </option>))}
+                  </select>
+                  {a.account.startsWith('lp_') && !s.devices.some(d => d.id === a.deviceId && d.liepinProfiles?.some(
+                    row => row.account === a.account && row.profile === a.profile && row.status === 'verified')) &&
+                    <small role="alert">原绑定已失效，请在客户端核验后重新选择。</small>}
+                </Field>
+              )}
+              {!(a.platform === '诚猎通' && a.account.startsWith('lp_')) && <>
               <Field label="账号标识">
                 <input
                   ref={i === accounts.length - 1 ? lastAccount : undefined}
@@ -374,6 +400,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                   </datalist>
                 </Field>
               </div>
+              </>}
               {a.platform === '诚猎通' && (
                 <Field label="账号岗位与企业" hint="每行填写 岗位·城市=企业。填写后，此账号筛选简历时将整表替代任务的共用映射。留空沿用任务设置。">
                   <textarea

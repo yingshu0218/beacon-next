@@ -1,3 +1,4 @@
+import type { ProfileLink } from './profile-check.ts'
 import type { Diagnostic } from './diagnostics.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
@@ -89,6 +90,7 @@ export type Device = {
   workbuddy?: 'desktop'
   profiles: string[]
   profileNames?: Record<string, string>
+  liepinProfiles?: ProfileLink[]
 }
 
 // 名称可重复、可修改。绑定和执行始终使用同一设备中的 Profile ID。

@@ -11,6 +11,8 @@ import { hasExecutor, type State, type Asset } from '../../packages/core/model.t
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
+import { profileChecks } from './profile-check.ts'
+import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string }
@@ -21,6 +23,9 @@ const environment = z.object({
   name: clean,
   env: z.record(clean, z.string().max(250)),
   profiles: z.array(clean).max(100),
+  liepinProfiles: z.array(linkSchema).max(100).optional(),
+  profileReceipt: receipt.optional(),
+  profileBusy: z.boolean().optional(),
   profileNames: z.record(clean, z.string().trim().min(1).max(120)).optional(),
   bots: z.array(clean).max(50),
   canDiagnose: z.boolean().optional(),
@@ -309,6 +314,11 @@ export function makeServer(opts: Options) {
     })
     return { approved: true }
   })
+  const checks = profileChecks()
+  api.post('/api/profile-check', async (r) => {
+    rate(r, 60)
+    return checks.submit(r.body, opts.origin || r.protocol + '://' + r.headers.host, db.data.state.devices)
+  })
   api.post('/api/device/poll', async (r) => {
     const id = device(r),
       env = environment.parse(r.body)
@@ -327,6 +337,8 @@ export function makeServer(opts: Options) {
         workbuddy: env.workbuddy,
         version: env.version,
         profiles: env.profiles,
+        liepinProfiles: env.liepinProfiles?.map(row =>
+          env.profiles.includes(row.profile) ? row : { ...row, status: 'unavailable' }),
         profileNames: env.profileNames
           ? Object.fromEntries(Object.entries(env.profileNames).filter(([id]) => env.profiles.includes(id)))
           : undefined,
@@ -344,15 +356,17 @@ export function makeServer(opts: Options) {
         d,
         !!debugOrigin,
         changed,
-        !!env.diagnosticReady && !recovery,
+        !!env.diagnosticReady && !recovery && !env.profileBusy,
         env.diagnosticReceipt,
       )
-      const order = recovery ? forDevice(s, recovery) : (accept && !diagnostic ? claim(s, id) : undefined)
+      const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
+      const order = recovery ? forDevice(s, recovery) : (accept && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
+        profilePermit,
         diagnostic,
         publicDebug: !!debugOrigin,
         controls,

@@ -17,6 +17,7 @@ async function fixture(t: TestContext, names = ['A','B','C'], jobs = { A:'甲', 
   await writeFile(join(dir, 'content/screening.job-companies.json'), JSON.stringify({ jobs }));
   await writeFile(join(dir, 'human.js'), 'export const humanClick = (page, point) => page.mouse.click(point.x,point.y), humanClickLocator = null, humanDelay = null;');
   await writeFile(join(dir, 'locate.js'), 'export const resolve = null;');
+  await writeFile(join(dir, 'liepin-account.js'), 'export const inspectHeader = async () => ({identity:"lpname:测试"});');
   const source = await readFile(new URL('../components/ego/screen-flow.js', import.meta.url), 'utf8');
   const run = async (op: object, variant = '') => {
     const entry = join(dir, 'run.mjs');
@@ -109,6 +110,15 @@ test('虚拟菜单区分页面岗位与映射岗位，缺岗、错城市、滚�
   for (const variant of ['stuck', 'jump', 'short']) assert.equal((await run(args, variant)).code, 'jobListIncomplete');
   assert.deepEqual(await readdir(scans), []);
 });
+
+test('本机核验读取岗位而不选岗，不写扫描文件，换号时停止', async t => {
+  const { run, scans } = await fixture(t)
+  const args = { op:'profile', spaceName:'new-space', profileId:'account-profile', guarded:true, dryRun:true }
+  assert.deepEqual(await run(args), { op:'profile', identity:'lpname:测试', titles:['A','B','C'] })
+  assert.equal((await run({ ...args, expected:'lpname:他人' })).error, 'changed')
+  assert.equal((await run({ ...args, spaceName:'claim-space' })).code, 'spaceUnavailable')
+  assert.deepEqual(await readdir(scans), [])
+})
 
 const greet = { op:'greet', resId:'card1', name:'测试候选', job:'B', detailLabel:'p2' };
 const claimed = { ...greet, guarded: true, spaceName: 'claim-space', profileId: 'account-profile' };
@@ -279,12 +289,14 @@ const shared = {evaluate:async(fn,arg)=>fn(arg), waitForTimeout:async()=>{}, scr
     menu.scrollTop=Math.max(0,Math.min(menu.scrollHeight-menu.clientHeight,menu.scrollTop+delta));
     renderMenu();
   }}, keyboard:{press:async()=>{opened=false}}, fill:async(_,txt)=>{input.value=txt}};
-const list = {...shared,label:'p1',url:async()=>location.href, click:async()=>{opened=!opened}, waitForEvent:async()=>detail};
+const list = {...shared,label:'p1',url:async()=>location.href,goto:async()=>{},waitForSelector:async()=>{}, click:async()=>{opened=!opened}, waitForEvent:async()=>detail};
 const detail = {...shared,label:'p2',url:async()=>location.href+'showresumedetail/',waitForLoadState:async()=>{}};
-const listTaskSpaces = async()=>[{id:1,name:'claim-space',ownership:'agent',
+let spaceName = 'claim-space';
+const listTaskSpaces = async()=>[{id:1,name:spaceName,ownership:'agent',
   profileId:variant==='otherProfile'?'wrong-profile':'account-profile'}];
 const taskSpace = async(name,options)=>{
   if(name==='preview-space' && options?.profileId!=='account-profile') throw Error('wrong preview profile');
+  if(name==='new-space') spaceName=name;
   return {spaceId:1,page:label=>label==='p2'?detail:list,pages:async()=>[list,detail],finish:async()=>{}};
 };
 `;

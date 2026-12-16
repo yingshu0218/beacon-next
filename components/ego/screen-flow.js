@@ -16,10 +16,11 @@ const cfg = __BEACON_OP__;
 const OP = cfg.op;
 const report = result => { console.log(JSON.stringify({ op: OP, ...result })); process.exit(0); };
 const CONTENT = `${STATE}/content`;
-const COMPANIES = OP === "end" ? {} : await fs.readFile(`${CONTENT}/screening.job-companies.json`, "utf8")
+const inspectProfile = OP === "profile";
+const COMPANIES = OP === "end" || inspectProfile ? {} : await fs.readFile(`${CONTENT}/screening.job-companies.json`, "utf8")
   .then((raw) => JSON.parse(raw).jobs ?? {})
   .catch(() => report({ ok: false, code: "contentUnavailable" }));
-if (OP !== "end" && !Object.keys(COMPANIES).length) report({ ok: false, code: "contentUnavailable" });
+if (!inspectProfile && OP !== "end" && !Object.keys(COMPANIES).length) report({ ok: false, code: "contentUnavailable" });
 
 const spaceFile = `${ROOT}/data/screening/space.json`;
 let task;
@@ -27,7 +28,7 @@ if (cfg.profileId && cfg.spaceName) {
   try {
     const entries = (await listTaskSpaces()).filter(space => space.name === cfg.spaceName);
     const [entry] = entries;
-    if (entries.length > 1 || (entry && (entry.ownership !== "agent" ||
+    if ((inspectProfile && entry) || entries.length > 1 || (entry && (entry.ownership !== "agent" ||
         (entry.profileId && entry.profileId !== cfg.profileId)))) {
       report({ ok: false, code: "spaceUnavailable" });
     }
@@ -39,7 +40,7 @@ if (cfg.profileId && cfg.spaceName) {
       if (entry) await (await taskSpace(entry.id)).finish({ keep: [] });
       report({ ok: true, closed: true, spaceId: entry?.id });
     }
-    if (!entry && !["scan", "quota", "preview"].includes(OP)) report({ ok: false, code: "spaceUnavailable" });
+    if (!entry && !["scan", "quota", "preview", "profile"].includes(OP)) report({ ok: false, code: "spaceUnavailable" });
     task = entry ? await taskSpace(entry.id) : await taskSpace(cfg.spaceName, { profileId: cfg.profileId });
     if (cfg.projectSpace && !entry) {
       await fs.mkdir(`${ROOT}/data/screening`, { recursive: true });
@@ -49,7 +50,7 @@ if (cfg.profileId && cfg.spaceName) {
     report({ ok: false, code: "spaceUnavailable" });
   }
 } else {
-  if (cfg.guarded || OP === "preview") report({ ok: false, code: "spaceUnavailable" });
+  if (inspectProfile || cfg.guarded || OP === "preview") report({ ok: false, code: "spaceUnavailable" });
   let spaceId;
   try { spaceId = JSON.parse(await fs.readFile(spaceFile, "utf8")).spaceId; } catch {}
   if (OP === "end" && !spaceId) report({ ok: true, closed: false, error: "noSpace" });
@@ -603,7 +604,37 @@ async function saveLedger(ledger) {
 
 /* ---------------- 分派 ---------------- */
 
-if (OP === "preview") {
+// 本机绑定只读取登录入口和岗位菜单，不触及推荐卡、额度、台账或开聊操作。
+async function inspectLiepin() {
+  const { inspectHeader } = await import(`${SCRIPTS}/liepin-account.js`);
+  await home.goto("https://h.liepin.com/", { timeout: 30000, waitUntil: "domcontentloaded" });
+  await home.waitForSelector(".job-filter-wrapper", { state: "visible", timeout: 12000 }).catch(() => {});
+  if (await pageIssue()) return { error: "login" };
+  await home.waitForTimeout(950);
+  const { identity, markers, counts } = await inspectHeader(home, cfg.expected || cfg.alias || "");
+  if (cfg.expected && cfg.expected !== identity) return { error: "changed" };
+  if (await pageIssue()) return { error: "login" };
+  await home.click(".job-filter-wrapper", { label: "核对在招岗位列表", timeout: 5000 });
+  await home.waitForSelector(".job-filter-list-item", { state: "visible", timeout: 5000 }).catch(() => {});
+  const menu = await dropdownJobs();
+  await home.keyboard.press("Escape");
+  if (!identity) return { error: "identity", markers, counts, observed: menu?.positions.size ?? 0 };
+  if (!menu) return { error: "incomplete", markers, counts };
+  if ((await inspectHeader(home, identity)).identity !== identity) return { error: "changed" };
+  return { identity, titles: [...menu.positions.keys()] };
+}
+
+if (inspectProfile) {
+  let result;
+  try { result = await inspectLiepin(); } catch { result = { error: "browser" }; }
+  try {
+    const entry = (await listTaskSpaces()).find(s => s.id === task.spaceId);
+    if (!entry || entry.name !== cfg.spaceName || entry.ownership !== "agent" ||
+        (entry.profileId && entry.profileId !== cfg.profileId)) throw Error();
+    await task.finish({ keep: [] });
+  } catch { result = { error: "close" }; }
+  report(result);
+} else if (OP === "preview") {
   await gotoHome();
   if (cfg.accountId) await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId).catch(()=>report({ok:false,code:"accountMismatch"}));
   const issue = await pageIssue();

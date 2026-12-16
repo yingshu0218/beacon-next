@@ -48,6 +48,7 @@
           <article>
             <h2>运行环境<button class="text" id="refresh">重新检测</button></h2>
             <div id="env"></div>
+            <button class="text" id="manageProfiles">管理猎聘账号与 Profile</button>
             <div class="bottom">
               <button class="text" data-go="downloads">安装依赖 ↗</button
               ><button class="text" data-go="devices">设备管理 ↗</button>
@@ -61,10 +62,17 @@
       <button id="logs">查看日志</button><button id="openWorkspace">运行目录</button><span id="version"></span><span class="grow"></span
       ><button class="danger" id="stop">■　紧急停止</button>
     </footer>
+    <dialog id="profilesDialog">
+      <h1>猎聘账号与 Profile</h1>
+      <p>选择本机已登录猎聘的 Ego Profile。核验会打开猎聘首页读取登录身份和岗位列表，账号身份保存在本机。</p>
+      <div id="profileRows"></div>
+      <p id="profileState" role="status"></p>
+      <div class="bar"><button data-close>关闭</button></div>
+    </dialog>
     <dialog id="settings">
       <form id="options">
         <h1>运行设置</h1>
-        <p>任务、Profile 和并发上限由中台分配。</p>
+        <p>中台分配任务和并发上限。猎聘账号在本机「管理猎聘账号与 Profile」中核验。</p>
         <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
         <section class="buddy">
           <div class="bar">

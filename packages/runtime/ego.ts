@@ -113,6 +113,7 @@ export async function createTool(
   signal: AbortSignal,
   executable?: string,
   workspace?: Workspace,
+  liepinIdentity?: string,
 ): Promise<Tool> {
   const attempt = o.attempts.at(-1)!.id
   // 浏览器中间文件按尝试隔离。所有 Agent 的工作目录和共享路径保持一致。
@@ -148,7 +149,7 @@ export async function createTool(
       workspace,
       profile: o.account.profile,
       profileId: o.account.profile,
-      accountId: o.account.account,
+      accountId: o.account.platform === '诚猎通' && liepinIdentity ? liepinIdentity : o.account.account,
       spaceName: 'Beacon ' + attempt,
       guarded: true,
       projectSpace: true,
