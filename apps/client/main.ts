@@ -4,13 +4,13 @@ import { folderPrompt } from './folder-agent.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
-import { atomic, supportsMacTest } from './updates.ts'
+import { atomic, supportsMacTest, type WindowsBundle } from './updates.ts'
 import { openSettings, testEndpoint } from './settings.ts'
 import { endpoint } from '../../packages/runtime/hermes.ts'
 import { startLocal } from './local.ts'
 import { configureDesktop, workBuddyPrompt } from './workbuddy.ts'
 const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage, dialog, clipboard } = require('electron')
-export function start(folder: string, version: string, ready: () => void, macTest = false) {
+export function start(folder: string, version: string, ready: () => void, macTest = false, bundle?: WindowsBundle) {
   let win: any,
     tray: any,
     quitting = false
@@ -27,13 +27,14 @@ export function start(folder: string, version: string, ready: () => void, macTes
     .whenReady()
     .then(async () => {
       const { config, persist } = openSettings(folder, defaults, macTest, () => require('electron').safeStorage)
+      if (bundle) config.url = testEndpoint(config.url)
       const agent = new Agent(folder, config, version, persist, (target) => {
         if (macTest && !supportsMacTest(join(folder, 'versions', target)))
           throw Error('该版本不支持 Mac 测试配置，已保留当前组件')
         atomic(join(folder, 'active.json'), target)
         app.relaunch()
         app.quit()
-      })
+      }, bundle)
       const icon = nativeImage.createFromPath(join(__dirname, 'mark.png'))
       tray = new Tray(icon.resize({ width: 18, height: 18 }))
       tray.setToolTip('Beacon · 执行客户端')
@@ -82,7 +83,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
       let selectedParent: string | undefined
       ipcMain.handle('beacon', async (e: any, action: string, body: any) => {
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
-        if (action === 'connect') await agent.connect(macTest ? testEndpoint(String(body)) : String(body))
+        if (action === 'connect') await agent.connect(macTest || bundle ? testEndpoint(String(body)) : String(body))
         if (action === 'open')
           await shell.openExternal(config.url + (body === 'downloads' ? '#downloads' : '#devices'))
         if (action === 'pause') {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkPack } from './updates.ts'
+import { checkPack, type WindowsBundle } from './updates.ts'
 import type { Settings } from './agent.ts'
 import type { ProfileLink, ProfileReceipt } from '../../packages/core/profile-check.ts'
 import { receipt } from '../../packages/core/profile-check.ts'
@@ -50,10 +50,10 @@ export function applyIdentity(config: Settings, profile: string, id: string,
 }
 
 export async function inspectProfile(folder: string, config: Settings, version: string,
-    profile: string, id: string, signal: AbortSignal, alias: string): Promise<ProfileReceipt> {
+    profile: string, id: string, signal: AbortSignal, alias: string, bundle?: WindowsBundle): Promise<ProfileReceipt> {
   const expected = links(config).find(row => row.profile === profile)?.identity
   try {
-    const dir = checkPack(join(folder, 'versions'), version)
+    const dir = checkPack(join(folder, 'versions'), version, bundle)
     const src = readFileSync(join(dir, 'screen-flow.js'), 'utf8')
     const script = renderScreeningScript(src, folder, { op:'profile', profileId:profile, expected, alias, guarded:true,
       dryRun:true, spaceName:'Beacon 猎聘核验 ' + id }, dir, folder)

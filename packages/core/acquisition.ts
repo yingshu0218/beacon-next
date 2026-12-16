@@ -1,4 +1,5 @@
 import {
+  componentFor,
   hasExecutor,
   online,
   type Account,
@@ -40,11 +41,7 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
       .filter(Boolean),
   )
   const replies = (project?.xhsReplies || []).filter((t) => !!t.trim())
-  const version =
-    device && !device.autoUpdate && device.component
-      ? device.component
-      : s.components.find((c) => c.active)?.version
-  const release = s.components.find((c) => c.version === version)
+  const release = componentFor(s, device)
   const scoped = xhsAccounts(project, task)
   const staleTask = Array.isArray(task?.accountIds) && !scoped.length
   const bound = !!(

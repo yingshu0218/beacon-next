@@ -38,8 +38,11 @@ export function install(folder: string, version: string, box: Envelope) {
   atomic(join(temp, 'manifest.json'), box)
   renameSync(temp, join(folder, version))
 }
-export function checkPack(folder: string, version: string) {
+// 仅随 Windows 测试安装包启动的进程持有该对象，网络数据不能指定目录或校验函数。
+export type WindowsBundle = { version: string; verify: () => string }
+export function checkPack(folder: string, version: string, bundle?: WindowsBundle) {
   if (!versionPattern.test(version)) throw Error('组件版本非法')
+  if (bundle && version === bundle.version) return bundle.verify()
   const dir = join(folder, version)
   const files = unpack(read(join(dir, 'manifest.json'), { payload: '', signature: '' }), version)
   for (const [name, data] of Object.entries(files)) {

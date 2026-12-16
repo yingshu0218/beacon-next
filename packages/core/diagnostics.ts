@@ -7,9 +7,9 @@ export const diagnosticNames = {
   account: '账号核验',
 } as const
 export const diagnosticSteps = {
-  environment: ['组件验签和文件校验', '隔离执行器自测', '刷新本机服务', '检测 Ego Profile'],
-  browser: ['组件验签和文件校验', '确认 Profile', '打开隔离页', '定位并输入', '回读和清空', '关闭测试空间'],
-  account: ['组件验签和文件校验', '确认 Profile', '打开平台首页', '核对绑定账号', '关闭测试空间'],
+  environment: ['组件完整性检查', '隔离执行器自测', '刷新本机服务', '检测 Ego Profile'],
+  browser: ['组件完整性检查', '确认 Profile', '打开隔离页', '定位并输入', '回读和清空', '关闭测试空间'],
+  account: ['组件完整性检查', '确认 Profile', '打开平台首页', '核对绑定账号', '关闭测试空间'],
 } as const
 export const diagnosticErrors = {
   package: '组件校验失败，请切换到上一个可用版本并检查安装文件。',

@@ -15,11 +15,16 @@ import {
 import { resolve, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 const downloads = resolve('release/downloads')
-const app = resolve('dist/app')
+const winTest = process.argv.includes('--win-test')
+const app = resolve(winTest ? 'dist/app-windows-test' : 'dist/app')
+if (winTest && (process.argv.includes('--mac') || process.argv.includes('--mac-test')))
+  throw Error('Windows 测试安装包不能和 Mac 一起打包')
 const macTest = process.argv.includes('--mac-test')
 if (macTest && (process.platform !== 'darwin' || process.argv.includes('--win')))
   throw Error('--mac-test 仅适用于 macOS 测试包')
-const version = JSON.parse(JSON.parse(readFileSync(join(app, 'builtin.json'), 'utf8')).payload).version
+const version = winTest ? JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).version
+  : JSON.parse(JSON.parse(readFileSync(join(app, 'builtin.json'), 'utf8')).payload).version
+if (winTest && !/^\d+\.\d+\.\d+-wintest$/.test(version)) throw Error('请先构建 Windows 测试组件')
 // Keep intermediate .app bundles out of the project and Spotlight's application results.
 const build = mkdtempSync(join(tmpdir(), 'beacon-pack-'))
 const sh = (cmd, args, cwd = build, env = {}) =>
@@ -44,10 +49,13 @@ function windows() {
   const archive = resolve(process.env.ELECTRON_WINDOWS || '.local/cache/win.zip')
   check(archive, '25ea6cfdc06deba58dafa6a3fc1fbd6dcda9e06a14035150ee1d9f73bca2e651')
   const dir = join(build, 'win')
-  sh('unzip', ['-q', archive, '-d', dir])
+  const native = process.platform === 'win32'
+  if (native) sh('7z.exe', ['x', '-bso0', '-bsp0', '-o' + dir, archive])
+  else sh('unzip', ['-q', archive, '-d', dir])
   renameSync(join(dir, 'electron.exe'), join(dir, 'Beacon.exe'))
   cpSync(app, join(dir, 'resources/app'), { recursive: true })
-  sh('zip', ['-q', '-r', '-3', join(build, 'client.zip'), '.'], dir)
+  if (native) sh('7z.exe', ['a', '-bso0', '-bsp0', '-tzip', '-mx=3', join(build, 'client.zip'), '.'], dir)
+  else sh('zip', ['-q', '-r', '-3', join(build, 'client.zip'), '.'], dir)
   copyFileSync('scripts/windows/main.go', join(build, 'main.go'))
   const name = 'Beacon-Setup-' + version + '-x64.exe'
   sh('go', ['build', '-trimpath', '-ldflags=-s -w -H=windowsgui', '-o', join(downloads, name), 'main.go'], build, {
@@ -57,7 +65,7 @@ function windows() {
     GOCACHE: resolve('.local/go-cache'),
     GOPROXY: 'off',
   })
-  asset('Beacon 客户端', 'Windows x64', name)
+  asset(winTest ? 'Beacon Windows 测试客户端' : 'Beacon 客户端', 'Windows x64', name)
 }
 function mac() {
   const cache = join(homedir(), 'Library/Caches/electron')
@@ -105,7 +113,11 @@ try {
       ...JSON.parse(readFileSync('release/downloads.json', 'utf8')).filter((a) => !a.platform.startsWith('macOS')),
     )
   if (!process.argv.includes('--mac') && !macTest) windows()
-  if (process.platform === 'darwin' && !process.argv.includes('--win')) mac()
+  if (winTest && existsSync('release/downloads.json')) {
+    entries.push(...JSON.parse(readFileSync('release/downloads.json', 'utf8')).filter(a =>
+      !/^\/downloads\/Beacon-Setup-.*-x64\.exe$/.test(a.url)))
+  }
+  if (!winTest && process.platform === 'darwin' && !process.argv.includes('--win')) mac()
   writeFileSync('release/downloads.json', JSON.stringify(entries, null, 2))
   console.log(entries.map((a) => a.url))
 } finally {

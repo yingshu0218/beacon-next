@@ -12,9 +12,9 @@ import { invokeEgo, renderScreeningScript } from '../../packages/runtime/ego.ts'
 import type { Order } from '../../packages/core/model.ts'
 import { prepareWorkspace } from './workspace.ts'
 import { folderDecide } from './folder-agent.ts'
-import { checkPack } from './updates.ts'
+import { checkPack, type WindowsBundle } from './updates.ts'
 
-// 实际加载当前签名执行器，只注入内存动作。与业务队列、账号台账、模型及真实浏览器隔离。
+// 实际加载当前执行器，只注入内存动作。与业务队列、账号台账、模型及真实浏览器隔离。
 async function smoke(dir: string, signal: AbortSignal) {
   const { run } = createRequire(join(dir, 'package.json'))(join(dir, 'runner.cjs'))
   const folder = mkdtempSync(join(tmpdir(), 'beacon-self-check-'))
@@ -95,11 +95,12 @@ export async function runDiagnostic(
   signal: AbortSignal,
   refresh: () => Promise<string[]>,
   progress: (passed: number) => void,
+  bundle?: WindowsBundle,
 ): Promise<DiagnosticError | undefined> {
   const { id, kind, profile, platform, expected, version } = request
   let failure: DiagnosticError = 'package'
   try {
-    const dir = checkPack(join(folder, 'versions'), version)
+    const dir = checkPack(join(folder, 'versions'), version, bundle)
     progress(1)
     if (kind === 'environment') {
       failure = 'runner'
@@ -141,10 +142,10 @@ export async function runDiagnostic(
 // 只由设备和版本限定的签名授权调用。登录核验不配置绑定，不返回账号标识。
 export async function checkXhsSession(
   folder: string, executable: string | undefined, version: string, profile: string, alias: string,
-  id: string, signal: AbortSignal,
+  id: string, signal: AbortSignal, bundle?: WindowsBundle,
 ): Promise<import('../../packages/core/profile-check.ts').ProfileReceipt> {
   try {
-    const dir = checkPack(join(folder, 'versions'), version)
+    const dir = checkPack(join(folder, 'versions'), version, bundle)
     const source = readFileSync(join(dir, 'diagnostic-flow.js'), 'utf8')
     const script = renderScreeningScript(source, folder,
       { id, kind:'xhs-session', platform:'小红书', profile, alias }, dir, folder)

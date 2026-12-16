@@ -87,7 +87,7 @@ function render(d) {
   if (get('settings').open) renderDsh(d)
   profileRows(d)
   label('name', d.name)
-  label('version', 'v' + d.version)
+  label('version', (d.windowsTest ? 'Windows 测试版 · ' : '') + 'v' + d.version)
   get('macTest').hidden = !d.macTest
   label('buddyState', (d.env.env.WorkBuddy || '正在检测') + ' · ' + d.buddyStatus)
   label('buddyToggle', d.workbuddy ? '断开接入' : '接入 WorkBuddy')

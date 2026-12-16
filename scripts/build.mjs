@@ -2,15 +2,17 @@ import { build } from 'esbuild'
 import { build as vite } from 'vite'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { deflateSync, crc32 } from 'node:zlib'
-import { sign, verify } from 'node:crypto'
+import { createHash, sign, verify } from 'node:crypto'
 import { publicKey } from '../packages/core/trust.ts'
 import { standardFor, scenarios } from '../packages/runtime/standard.ts'
 import { appVersion } from '../apps/client/version.ts'
 
 for (const dir of ['dist/app', 'dist/component', 'release/components', 'release/downloads'])
   mkdirSync(dir, { recursive: true })
-const pack = (entry, out) =>
+const winTest = process.argv.includes('--win-test')
+const pack = (entry, out, define = {}) =>
   build({
+    define,
     entryPoints: [entry],
     outfile: out,
     platform: 'node',
@@ -95,11 +97,28 @@ files['package.json'] = Buffer.from('{"type":"module","beaconMacTest":true}').to
 files['actions.json'] = Buffer.from(
   JSON.stringify(Object.fromEntries(scenarios.map((s) => [s, standardFor(s)]))),
 ).toString('base64')
-const version = process.env.BEACON_VERSION || appVersion
+const version = process.env.BEACON_VERSION || (winTest ? '1.0.14-wintest' : appVersion)
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
 const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'
-if (process.argv.includes('--prepare-signing')) {
+if (winTest) {
+  if (!/^\d+\.\d+\.\d+-wintest$/.test(version) || process.argv.includes('--prepare-signing'))
+    throw Error('Windows 测试包需使用独立的 x.y.z-wintest 版本')
+  const root = 'dist/app-windows-test'
+  const hashes = {}
+  mkdirSync(root + '/component', { recursive: true })
+  for (const [name, value] of Object.entries(files)) {
+    const bytes = Buffer.from(value, 'base64')
+    hashes[name] = createHash('sha256').update(bytes).digest('hex')
+    writeFileSync(root + '/component/' + name, bytes)
+  }
+  await pack('apps/client/windows-boot.ts', root + '/main.cjs', { WINDOWS_BUILD: JSON.stringify({version, hashes}) })
+  writeJSON(root + '/package.json', { name: 'beacon', productName: 'Beacon', version, main: 'main.cjs' })
+  // 中台只登记安装包的能力和文件名，不提供可下载的独立测试组件。
+  mkdirSync('release/windows-test', { recursive: true })
+  writeJSON('release/windows-test/' + version + '.json', { ...JSON.parse(payload), files: Object.keys(files) })
+  console.log('已构建 Windows 测试版 ' + version + '，使用安装包内置组件')
+} else if (process.argv.includes('--prepare-signing')) {
   const target = 'dist/component-' + version + '.payload.json'
   writeFileSync(target, payload)
   console.log('已生成待签名文件 ' + target + '，不可直接发布。')

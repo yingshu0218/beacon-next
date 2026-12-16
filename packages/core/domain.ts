@@ -9,6 +9,7 @@ import {
   online,
   hasExecutor,
   validDshModel,
+  componentFor,
   type Account,
   type Project,
   type Task,
@@ -192,22 +193,21 @@ function snapshot(
   if (device) need(!profileTaken(s, account, device.id), '所选设备的 Profile 已绑定其他同平台账号')
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
   if (p.dependsOn) find(s.orders, p.dependsOn)
-  const component = need(
-    s.components.find((c) => c.active),
-    '当前没有已发布的执行组件',
-  ).version
-  const version = device && !device.autoUpdate ? device.component || component : component
-  const selected = s.components.find((c) => c.version === version)
+  const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
+    d.profiles.includes(account.profile) && hasExecutor(d, task)
+  const testDevice = !device && task.dshModel
+    ? s.devices.find(d => d.windowsTest && d.autoUpdate && matches(d) && componentFor(s, d)?.dshAuto)
+    : undefined
+  const selected = need(componentFor(s, device || testDevice), '当前没有已发布的执行组件')
+  const version = selected.version
   const supportsDirectory = selected?.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
   if (task.mode === 'dsh') {
     need(supportsDirectory && selected.dshAgent, '执行组件不支持 DSH 文件接入，请先更新组件')
     if (task.dshModel) {
       need(selected?.dshAuto, '执行组件不支持 DSH 自动调用，请更新组件或核对锁定版本')
-      const candidates = device ? [device] : s.devices.filter(d =>
-        (!p.group || d.group === p.group) && !profileTaken(s, account, d.id))
-      need(candidates.some(d => (d.autoUpdate || !d.component || d.component === version) &&
-        d.profiles.includes(account.profile) && hasExecutor(d, task)),
+      const candidates = device ? [device] : s.devices
+      need(candidates.some(d => componentFor(s, d)?.version === version && matches(d)),
         '执行电脑未开放所选 DSH 模型，请检查客户端运行设置并重新检测')
     }
   }
@@ -437,7 +437,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
         changes = deviceSchema.parse(input)
       if (changes.component)
         need(
-          s.components.some((c) => c.version === changes.component),
+          s.components.some(c => c.version === changes.component &&
+            (!c.windowsTest || (d.windowsTest && c.version === d.version))),
           '组件版本不可用',
         )
       Object.assign(d, changes)
@@ -453,7 +454,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
     }
     case 'component': {
       need(
-        s.components.some((c) => c.version === input.version),
+        s.components.some((c) => !c.windowsTest && c.version === input.version),
         '找不到已签名的版本',
       )
       for (const c of s.components) c.active = c.version === input.version
@@ -514,6 +515,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if ((d.profiles.length || o.task.kind === 'xhs_leads') && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
+  if (o.component.endsWith('-wintest') && (!d.windowsTest || d.version !== o.component)) return false
   if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
   if (!hasExecutor(d, o.task)) return false
   const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)

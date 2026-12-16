@@ -60,7 +60,7 @@ function CheckResult({ item, device, compact = false }: { item: Diagnostic; devi
       )}
       {item.error && <p className="warn">{diagnosticErrors[item.error]}</p>}
       {!compact && done && item.kind === 'environment' && (
-        <small>已检查签名、执行器和 Ego。模型服务及接单状态见运行环境。</small>
+        <small>已检查组件完整性、执行器和 Ego。模型服务及接单状态见运行环境。</small>
       )}
     </div>
   )

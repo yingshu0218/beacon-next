@@ -33,6 +33,7 @@ const environment = z.object({
   canWorkspace: z.boolean().optional(),
   folderAgent: z.boolean().optional(),
   dshAgent: z.boolean().optional(),
+  windowsTest: z.boolean().optional(),
   dshModels: z.array(z.string().refine(validDshModel)).max(200).optional(),
   dshDefault: z.string().refine(validDshModel).optional(),
   diagnosticReady: z.boolean().optional(),
@@ -100,6 +101,21 @@ export function makeServer(opts: Options) {
     const version =
       current && versions.some((c) => c.version === current.version) ? current.version : versions[0]?.version
     s.components = versions.map((c) => ({ ...c, active: c.version === version }))
+    // 仅由测试站的部署目录登记 Windows 整包。上传接口、组件下载接口均不处理测试包。
+    const dir = join(opts.release, 'windows-test')
+    if (debugOrigin && existsSync(dir)) {
+      const schema = z.object({
+        version: z.string().regex(/^\d+\.\d+\.\d+-wintest$/), published: z.number(),
+        files: z.array(z.string().regex(/^[\w.-]+$/)), taskWorkspace: z.boolean(),
+        folderAgent: z.boolean(), dshAgent: z.boolean(), dshAuto: z.boolean(),
+      })
+      for (const file of readdirSync(dir).filter(f => /^\d+\.\d+\.\d+-wintest\.json$/.test(f))) {
+        const meta = schema.parse(JSON.parse(readFileSync(join(dir, file), 'utf8')))
+        if (meta.version + '.json' !== file || s.components.some(c => c.version === meta.version))
+          throw Error('Windows 测试组件版本冲突')
+        s.components.push({ ...meta, windowsTest: true, active: false })
+      }
+    }
   }
   db.tx(({ state }) => releases(state))
   api.addHook('onRequest', async (r, rep) => {
@@ -191,6 +207,7 @@ export function makeServer(opts: Options) {
     if (!management || !same(management, tokenHash(r, bearer(r)))) fail('管理密钥无效', 401)
     const box = z.object({ payload: z.string(), signature: z.string() }).parse(r.body)
     const version = z.string().regex(versionPattern).parse(JSON.parse(box.payload).version)
+    if (version.endsWith('-wintest')) fail('Windows 测试版仅通过整包安装')
     unpack(box, version)
     if (existsSync(componentFile(version + '.json'))) fail('版本号已使用，请发布新版本', 409)
     atomic(join(uploaded, version + '.json'), box)
@@ -338,6 +355,8 @@ export function makeServer(opts: Options) {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
         folderAgent: env.folderAgent,
+        windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
+          s.components.some(c => c.windowsTest && c.version === env.version)),
         dshAgent: env.dshAgent,
         dshModels: env.dshAgent && env.dshModels ? [...new Set(env.dshModels)] : undefined,
         dshDefault: env.dshAgent && env.dshDefault && env.dshModels?.includes(env.dshDefault) ? env.dshDefault : undefined,
@@ -387,7 +406,7 @@ export function makeServer(opts: Options) {
         capacity: d.capacity,
         paused: d.paused,
         autoUpdate: d.autoUpdate,
-        version: d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
+        version: d.windowsTest ? d.version : d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
       }
     })
   })
@@ -441,7 +460,7 @@ export function makeServer(opts: Options) {
   api.get('/api/components/:version', async (r, rep) => {
     device(r)
     const { version } = z.object({ version: clean.regex(/^[a-zA-Z0-9_.-]+$/) }).parse(r.params)
-    if (!db.data.state.components.some((c) => c.version === version)) fail('没有此版本', 404)
+    if (!db.data.state.components.some((c) => !c.windowsTest && c.version === version)) fail('没有此版本', 404)
     return rep.type('application/json').send(readFileSync(componentFile(version + '.json')))
   })
   let sending = false

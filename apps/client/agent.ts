@@ -12,7 +12,7 @@ import type { Report } from '../../packages/core/domain.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
-import { atomic, read, install, checkPack, versionPattern } from './updates.ts'
+import { atomic, read, install, checkPack, versionPattern, type WindowsBundle } from './updates.ts'
 import { WorkBuddy } from './workbuddy.ts'
 import {
   diagnosticNames,
@@ -168,6 +168,7 @@ export class Agent {
     public version: string,
     private persist: () => void,
     private switchVersion: (version: string) => void,
+    private bundle?: WindowsBundle,
   ) {
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     this.queueFile = join(folder, 'queue.json')
@@ -219,6 +220,8 @@ export class Agent {
   }
   async ensure(version: string) {
     if (!versionPattern.test(version)) throw Error('组件版本不合法')
+    if (this.bundle && version === this.bundle.version) return this.bundle.verify()
+    if (version.endsWith('-wintest')) throw Error('请在执行电脑安装对应 Windows 测试包')
     if (!existsSync(join(this.versions, version))) {
       const pack = await this.request('components/' + version)
       install(this.versions, version, pack)
@@ -288,7 +291,7 @@ export class Agent {
     this.save()
     const timer = setTimeout(() => ctrl.abort('expired'), Math.max(0, order.deadline - Date.now()))
     try {
-      const scripts = checkPack(this.versions, order.component)
+      const scripts = checkPack(this.versions, order.component, this.bundle)
       if (order.task.mode === 'workbuddy' && !this.config.workbuddy)
         throw Error('请在本机运行设置中接入 WorkBuddy')
       const lib = createRequire(join(scripts, 'package.json'))(join(scripts, 'runner.cjs'))
@@ -425,6 +428,7 @@ export class Agent {
               this.save()
             }
           },
+          this.bundle,
         )
         if (ctrl.signal.aborted) receipt.error = 'interrupted'
         if (!receipt.error) receipt.passed = diagnosticSteps[check.kind].length
@@ -471,8 +475,8 @@ export class Agent {
       if (ctrl.signal.aborted || !this.env.profiles.includes(profile) ||
           (request && (this.env.profileNames?.[profile] || '') !== request.name)) result = {id, error:'profile'}
       else if (request?.op === 'beacon.xhs.session.v1')
-        result = await checkXhsSession(this.folder,this.config.ego,this.version,profile,request.name,id,ctrl.signal)
-      else result = await inspectProfile(this.folder, this.config, this.version, profile, id, ctrl.signal, this.env.profileNames?.[profile] || '')
+        result = await checkXhsSession(this.folder,this.config.ego,this.version,profile,request.name,id,ctrl.signal,this.bundle)
+      else result = await inspectProfile(this.folder, this.config, this.version, profile, id, ctrl.signal, this.env.profileNames?.[profile] || '', this.bundle)
       this.persist()
       if (request) this.profileReceipt = result
       if (request?.op === 'beacon.xhs.session.v1') {
@@ -530,6 +534,7 @@ export class Agent {
         os,
         version: this.version,
         component: this.version,
+        windowsTest: !!this.bundle,
         ...this.env,
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,
@@ -542,7 +547,7 @@ export class Agent {
         dshModels: this.dshEnabled ? this.dsh.models : undefined,
         dshDefault: this.dshEnabled ? this.config.dshDefault : undefined,
         canCheckXhs: true,
-        canDiagnose: existsSync(join(this.versions, this.version, 'manifest.json')),
+        canDiagnose: !!this.bundle || existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
         diagnosticReceipt: this.state.diagnostic,
         accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
@@ -600,7 +605,7 @@ export class Agent {
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
         if (job.state === 'queued' && !job.scripts) job.scripts = await this.ensure(job.order.component)
-      if (!this.inspecting && !this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
+      if (!this.bundle && !this.inspecting && !this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
       }
@@ -626,6 +631,7 @@ export class Agent {
       code: approved ? undefined : pair?.code,
       approved,
       workbuddy: !!this.config.workbuddy,
+      windowsTest: !!this.bundle,
       dsh: this.dsh,
       dshDefault: this.config.dshDefault,
       localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>

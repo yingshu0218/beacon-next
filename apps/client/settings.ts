@@ -11,7 +11,7 @@ type Vault = {
 export function testEndpoint(raw: string) {
   const url = origin(raw.trim())
   if (url !== 'https://test.fpigeon.fun' && !['localhost', '127.0.0.1'].includes(new URL(url).hostname))
-    throw Error('此 Mac 测试版仅连接 test.fpigeon.fun 或本机测试服务')
+    throw Error('此测试版仅连接 test.fpigeon.fun 或本机测试服务')
   return url
 }
 

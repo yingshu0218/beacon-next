@@ -19,6 +19,7 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "check": "tsc --noEmit",
     "package": "node scripts/package.mjs",
+    "package:win-test": "node scripts/build.mjs --win-test && node scripts/package.mjs --win-test",
     "test:e2e": "BEACON_E2E=1 node --import tsx --test tests/client.test.ts"
   },
   "dependencies": {

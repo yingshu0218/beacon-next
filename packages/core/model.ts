@@ -93,6 +93,7 @@ export type Device = {
   canWorkspace?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
+  windowsTest?: boolean
   dshModels?: string[]
   dshDefault?: string
   diagnostics?: Diagnostic[]
@@ -208,6 +209,7 @@ export type Component = {
   taskWorkspace?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
+  windowsTest?: boolean
   dshAuto?: boolean
   version: string
   published: number
@@ -244,10 +246,17 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
+// 测试版按本机安装包确定默认组件。显式锁定的旧组件及普通客户端仍走原版本策略。
+export function componentFor(s: Pick<State, 'components'>, d?: Device) {
+  if (d && !d.autoUpdate && d.component)
+    return s.components.find(c => c.version === d.component && (!c.windowsTest || (d.windowsTest && d.version === c.version)))
+  if (d?.windowsTest) return s.components.find(c => c.windowsTest && c.version === d.version)
+  return s.components.find(c => c.active && !c.windowsTest)
+}
 // 同一账号可由多台设备领取，跨账号的任务只展示每个账号都能用的模型。
 export function dshOptions(state: Pick<State, 'devices' | 'components'>, accounts: Account[]) {
   const available = state.devices.filter(d => d.dshAgent && d.canWorkspace && d.dshModels?.length &&
-    state.components.some(c => (d.autoUpdate || !d.component ? c.active : c.version === d.component) && c.dshAuto))
+    componentFor(state, d)?.dshAuto)
   const groups = accounts.length ? accounts.map(a => available.filter(d =>
     (!a.deviceId || a.deviceId === d.id) && d.profiles.includes(a.profile))) : [available]
   const models = [...new Set(groups[0].flatMap(d => d.dshModels || []))].filter(id =>

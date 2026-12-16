@@ -65,8 +65,11 @@ export function Downloads() {
       <div className="stack">
         <div className="box pad stack">
           <h2>客户端与运行依赖</h2>
-          <p>Windows 在本页下载 Beacon、Ego 和 Hermes。Beacon 自带运行时和业务脚本，无需安装 Git 或访问 GitHub。</p>
-          {activeComponent && <p>当前默认执行组件为 {activeComponent.version}。安装包版本可以早于组件版本，已开启自动更新的客户端会在连接中台且队列清空后自动升级。</p>}
+          <p>Windows 请安装 Beacon 和 Ego。根据执行方式选择 DSH、WorkBuddy 或 Hermes。</p>
+          {assets?.some(a => a.version.endsWith('-wintest')) && (
+            <p>Windows 测试版内置执行组件。升级前请等待队列清空，再从托盘退出 Beacon，安装新版后保留原配对和设置。</p>
+          )}
+          {activeComponent && <p>使用签名更新的客户端默认组件为 {activeComponent.version}，空闲时自动更新。</p>}
           {assets?.some((a) => a.url.endsWith('-test-mac-arm64.zip')) && (
             <p>Mac 测试版使用独立目录，不需要系统钥匙串。首次使用需连接一次，Hermes 密钥仅在本次启动期间有效。</p>
           )}
@@ -136,6 +139,7 @@ export function Downloads() {
             <div>
               <h3>选择执行方式</h3>
               <p>固定脚本可跳过这一步。Windows 和 macOS 客户端从组件 1.0.2 起自动检测 WorkBuddy 桌面版。</p>
+              <p><b>DSH</b>　在 Windows 测试版「运行设置」检测本机模型，选择默认模型并允许自动调用。开启后，公开测试站可使用这些模型的额度。新建任务时可单独选模型。</p>
               <p><b>WorkBuddy 桌面版</b>　在客户端「运行设置」点「接入 WorkBuddy」，再刷新 WorkBuddy 的 MCP 连接器或重启应用。点「复制接单指令」，发给 WorkBuddy 新会话。在「设备」看到「接单中」后，即可派发 WorkBuddy 任务。</p>
               <p><b>Hermes</b>　在 Hermes 选择模型、开启 API Server 并启动网关。在客户端「运行设置」填写本机 API 地址、API_SERVER_KEY 和 Bot 名称。默认 Bot 为 default，多个名称用逗号分开。</p>
               <CopyValue text="http://127.0.0.1:8642" />
@@ -145,7 +149,7 @@ export function Downloads() {
             <b>5</b>
             <div>
               <h3>配置项目和任务</h3>
-              <p>在「任务与模板」选择项目和模板，再从「今日」新建执行单。小红书留言需单独授权。后续在「组件库」切换默认版本，客户端空闲时自动验签并更新。</p>
+              <p>在「任务与模板」选择项目和模板，再从「今日」新建执行单。小红书留言需单独授权。</p>
             </div>
           </div>
           <div className="tools">
@@ -291,7 +295,7 @@ export function Devices() {
                 </dd>
                 <dt>组件</dt>
                 <dd>
-                  {d.component || '未指定'} · {d.autoUpdate ? '自动更新' : '锁定版本'}
+                  {d.component || '未指定'} · {d.autoUpdate ? d.windowsTest ? '随安装包更新' : '自动更新' : '锁定版本'}
                 </dd>
                 <dt>Hermes 实例</dt>
                 <dd>{d.bots.join('、') || '未报告'}</dd>
@@ -362,13 +366,13 @@ function DeviceForm({ d, close }: { d: Device; close: () => void }) {
           </Field>
           <label className="check">
             <input type="checkbox" checked={auto} onChange={(e) => set(e.target.checked)} />
-            自动跟随默认组件版本
+            {d.windowsTest ? '使用 Windows 测试版内置组件' : '自动跟随默认组件版本'}
           </label>
           {!auto && (
             <Field label="锁定组件版本">
               <select name="component" required defaultValue={d.component}>
                 <option value="">选择版本</option>
-                {s.components.map((c) => (
+                {s.components.filter(c => !c.windowsTest || (d.windowsTest && c.version === d.version)).map((c) => (
                   <option key={c.version}>{c.version}</option>
                 ))}
               </select>
@@ -385,13 +389,14 @@ export function Components() {
   const { s, command } = useApp()
   const [current, set] = useState('')
   const c = s.components.find((c) => c.version === current) || s.components.find((c) => c.active) || s.components[0]
-  const devices = s.devices.filter((d) => d.autoUpdate)
+  const devices = s.devices.filter(d => d.autoUpdate && (c?.windowsTest
+    ? d.windowsTest && d.version === c.version : !d.windowsTest))
   return (
     <>
-      <Heading title="组件库" sub="管理已签名的组件版本，已下发的执行单保留原版本">
+      <Heading title="组件库" sub="Windows 测试版随安装包更新。其他客户端使用签名组件，已下发的执行单保留原版本">
         <a className="btn" href="/beacon-agent.txt" target="_blank" rel="noreferrer">
           <ShieldCheck />
-          Windows 验证指令
+          签名版验证指令
         </a>
       </Heading>
       {!c ? (
@@ -404,7 +409,7 @@ export function Components() {
                 <ShieldCheck />
                 <div>
                   <b>
-                    v{x.version} {x.active ? ' · 默认' : ''}
+                    v{x.version} {x.windowsTest ? ' · Windows 内置' : x.active ? ' · 默认' : ''}
                   </b>
                   <small>{dateTime(x.published)} 发布</small>
                 </div>
@@ -414,7 +419,7 @@ export function Components() {
           <div className="box pad stack">
             <div className="bar">
               <h2>组件包 v{c.version}</h2>
-              {!c.active && (
+              {!c.active && !c.windowsTest && (
                 <Confirm
                   title="切换默认版本"
                   action={() => command({ op: 'component', version: c.version }, '已切换默认版本')}
@@ -423,14 +428,15 @@ export function Components() {
                 </Confirm>
               )}
             </div>
-            <h3>自动更新设备</h3>
+            {c.windowsTest && <p>仅随 Windows 测试安装包提供。<a href="#downloads">前往下载中心</a></p>}
+            <h3>{c.windowsTest ? '使用此安装包的设备' : '自动更新设备'}</h3>
             <div className="tools">
               {devices.map((d) => (
                 <a key={d.id} href={'#devices/' + d.id}>
                   {d.name}
                 </a>
               ))}
-              {!devices.length && <p>暂无设备自动跟随版本</p>}
+              {!devices.length && <p>暂无关联设备</p>}
             </div>
             <h3>文件清单 · {c.files.length}</h3>
             <div className="file-list">
