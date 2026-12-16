@@ -9,14 +9,22 @@ export function readResults({ keyword, id }) {
   const url = new URL(location.href);
   if (
     url.origin !== 'https://www.xiaohongshu.com' ||
-    url.pathname !== '/search_result' ||
+    !/^\/search_result(?:_ai)?\/?$/.test(url.pathname) ||
     document.querySelector('#noteContainer') ||
     document.querySelector('#channel-container #user.active')
   )
     return null;
-  const word = url.searchParams.get('keyword');
-  const field = document.querySelector('#search-input')?.value;
-  if (!(word || field) || (word && word !== keyword) || (field && field !== keyword)) return null;
+  // URLSearchParams 已解码一层。部分 UI 搜索会再编码一层，仅在原值不匹配时多解一次。
+  const words = url.searchParams.getAll('keyword');
+  if (!keyword || words.length > 1) return null;
+  if (words.length && words[0] !== keyword) {
+    try { if (decodeURIComponent(words[0]) !== keyword) return null; }
+    catch { return null; }
+  }
+  const fields = [...document.querySelectorAll('#search-input, #search-input-ai, #search-input-in-feeds')]
+    .filter(el => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+    .map(el => el.value).filter(Boolean);
+  if ((!words.length && !fields.length) || fields.some(value => value !== keyword)) return null;
   const visible = (el) => {
     const r = el.getBoundingClientRect(),
       x = r.left + r.width / 2,
@@ -29,7 +37,7 @@ export function readResults({ keyword, id }) {
     const card = cover.closest('section.note-item');
     const note_id =
       card.getAttribute('data-note-id') ||
-      cover.getAttribute('href')?.match(/\/(?:search_result|explore)\/([a-f0-9]{24})/)?.[1];
+      cover.getAttribute('href')?.match(/\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})(?:[/?#]|$)/)?.[1];
     if (!note_id || !visible(cover)) continue;
     const box = cover.getBoundingClientRect();
     notes.push({
@@ -86,7 +94,7 @@ async function open_note(page, cfg, ctx) {
     const root = document.querySelector('#noteContainer');
     const author = root.querySelector('.author-wrapper .author a.name');
     return {
-      note_id: location.pathname.match(/^\/(?:explore|search_result)\/([a-f0-9]{24})\/?$/)?.[1],
+      note_id: location.pathname.match(/^\/(?:explore|search_result(?:_ai)?)\/([a-f0-9]{24})\/?$/)?.[1],
       author_id:
         author?.getAttribute('data-user-id') || author?.getAttribute('href')?.match(/^\/user\/profile\/([\w-]+)/)?.[1],
       title: root.querySelector('.title')?.innerText,

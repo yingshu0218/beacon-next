@@ -225,7 +225,7 @@ if (OP !== 'check' && await page.evaluate(() => {
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};
 if (['read_comments','scroll_comments','reply_comment','expand_replies','close_note'].includes(OP)) {
-  const current = new URL(await page.url()).pathname.match(/^\/(?:search_result|explore)\/([a-f0-9]{24})\/?$/)?.[1];
+  const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
 if (OP === 'reply_comment' && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||

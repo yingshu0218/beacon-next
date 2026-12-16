@@ -20,7 +20,8 @@ export type XhsAction = (
 export const ACTIONS: Record<string, XhsAction>;
 export function readMutualList(input: {tab: 'note'|'user'; keyword:string; self:string}): unknown;
 export function readMutualHome(target:string): unknown;
-export function readMutualSearch(input?:{keyword?:string;point?:{x:number;y:number}}): unknown;
+export function readSearchControl(input?:{keyword?:string;point?:{x:number;y:number};comments?:boolean}): unknown;
+export { readSearchControl as readMutualSearch };
 export function readMutualChat(input:{target:string;action:string;track?:string}): unknown;
 
 interface ReplySnapshot {

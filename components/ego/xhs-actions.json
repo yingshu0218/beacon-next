@@ -39,9 +39,9 @@
     {
       "id": "search",
       "group": "navigate",
-      "summary": "在发现页搜索关键词并等到结果卡片出现",
+      "summary": "点击唯一可用的搜索框，核对输入后搜索并等待笔记卡片",
       "params": ["keyword", "tab?"],
-      "pass": "URL 进入 search_result，且 section.note-item 可见",
+      "pass": "在 search_result 或 search_result_ai 结果页核对关键词和可见笔记卡片",
       "impl": "search"
     },
     {

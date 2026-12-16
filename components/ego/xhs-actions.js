@@ -254,12 +254,15 @@ async function recover(page, params, ctx) {
   });
 }
 
-// Use the discovery-header variants observed by the deployed comment workflow.
-// Only return fixed selectors and booleans. Editor contents stay on the page.
-export function readMutualSearch({keyword,point}={}) {
+// 留言和互关共用搜索入口。旧输入框可能隐藏，新版 textarea 还会有同尺寸的测高副本。
+// 在页面内判定能实际点到的唯一控件，只返回定位信息和核对结果。
+export function readSearchControl({keyword,point,comments=false}={}) {
   const missing = {stage:'search_missing'};
   if (location.origin !== 'https://www.xiaohongshu.com') return missing;
-  const searchArea='[class*="search" i],[role="search"],#search-input';
+  if (comments && (!/^\/(?:explore|search_result(?:_ai)?)\/?$/.test(location.pathname) ||
+      document.querySelector('#noteContainer,.login-container,.login-modal,#captcha,.captcha,iframe[src*="captcha"]')))
+    return {stage:'search_blocked'};
+  const searchArea='[class*="search" i],[role="search"],#search-input,#search-input-in-feeds,#search-input-ai,textarea[placeholder="搜索小红书"]';
   const value = [
     'input#search-input','input.search-input','input[type="search"]','input[role="searchbox"]',
     'input[placeholder*="搜索"]','input[aria-label*="搜索"]','header .input-box input',
@@ -272,13 +275,15 @@ export function readMutualSearch({keyword,point}={}) {
         el.closest('[role="dialog"],.chat-container,.message-list,#noteContainer,.comment-item,.note-item,[aria-hidden="true"]')) return false;
     const r=el.getBoundingClientRect(), style=getComputedStyle(el);
     const editor=el.tagName==='TEXTAREA'||el.isContentEditable;
+    if (comments && editor && !el.matches('textarea#search-input-in-feeds,textarea#search-input-ai,textarea#search-input,textarea[placeholder="搜索小红书"]')) return false;
     if (editor ? (!el.closest(searchArea) || r.width<100 || el.closest('button,a,[role="button"]'))
       : !['text','search'].includes(el.type)) return false;
     const x=r.left+r.width/2,y=r.top+r.height/2;
     return r.width>=32 && r.height>=10 && y>=0 && y<Math.min(190,innerHeight) && x>=0 && x<innerWidth
-      && style.visibility!=='hidden' && style.display!=='none' && style.opacity!=='0';
+      && style.visibility!=='hidden' && style.display!=='none' && style.opacity!=='0' && style.pointerEvents!=='none';
   });
   if (!visible.length) {
+    if (comments) return missing;
     const expand='header button.min-width-search-icon, header .search-trigger, header button[aria-label="搜索"], header [role="button"][title="搜索"], .top-bar .search-trigger';
     const all=[...document.querySelectorAll(expand)];
     const triggers=all.filter(el=>{
@@ -291,13 +296,18 @@ export function readMutualSearch({keyword,point}={}) {
     if (triggers.length===1) return {kind:'expand',value:expand,nth:all.indexOf(triggers[0])};
     return triggers.length ? {stage:'search_multiple'} : missing;
   }
-  if (visible.length!==1) return {stage:'search_multiple'};
-  const el=visible[0], r=el.getBoundingClientRect();
-  const hit=document.elementFromPoint(point?.x??r.left+r.width/2,point?.y??r.top+r.height/2);
-  if (!hit || (hit!==el && !el.contains?.(hit))) return {stage:'search_covered'};
+  const reachable=visible.filter(el=>{
+    const r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  if (reachable.length!==1) return {stage:reachable.length?'search_multiple':'search_covered'};
+  const el=reachable[0];
+  if (point && !el.contains(document.elementFromPoint(point.x,point.y))) return {stage:'search_covered'};
   return {kind:'input',value,nth:nodes.indexOf(el),focused:document.activeElement===el,
     matches:(el.isContentEditable?el.innerText:el.value)===keyword && typeof keyword==='string'};
 }
+
+export { readSearchControl as readMutualSearch };
 
 async function search(page, params, ctx) {
   const keyword = String(params.keyword || '').trim();
@@ -308,19 +318,31 @@ async function search(page, params, ctx) {
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000 });
     await sleep(rint(700, 1400));
   }
-  const click = ctx?.previewClick || ((selector) => humanClickLocator(page, { kind: 'css', value: selector }, profileOf(ctx, 'browse')));
+  const comments=!!ctx?.comments;
+  const control = (options={}) => page.evaluate(readSearchControl, {comments,...options});
+  const click = ctx?.previewClick || ((value,nth) => humanClickLocator(page, {kind:'css',value,nth,preventScroll:true}, {
+    ...profileOf(ctx,'browse'),
+    beforePress:async point=>{
+      const box=await control({point});
+      return box.kind==='input' && box.value===value && box.nth===nth;
+    },
+  }));
   const measured = ctx?.measured || ((_name, fn) => fn());
-  let box = {value:'#search-input'};
-  if (!(await waitVisible(page, '#search-input', ctx?.mutual ? 2500 : 10_000))) {
+  const until=Date.now()+(ctx?.mutual ? 2500 : 10_000);
+  let box=await control();
+  while (box.stage==='search_missing' && Date.now()<until) {
+    await sleep(250);
+    box=await control();
+  }
+  if (box.kind!=='input') {
     const p = await probe(page);
-    if (p.risk || !ctx?.mutual)
-      return fail('search', riskCode(p.risk) || 'searchInputMissing', { risk: p.risk, href: p.href });
-    box=await page.evaluate(readMutualSearch);
-    if (box.kind==='expand') {
+    if (p.risk || box.stage==='search_blocked')
+      return fail('search',riskCode(p.risk) || 'blocked',{risk:p.risk});
+    if (ctx?.mutual && box.kind==='expand') {
       const expanded=await measured('expand',()=>click(box.value,box.nth));
       if (!expanded.ok) return fail('search','searchInputMissing',{stage:'expand'});
       await pause(ctx);
-      box=await page.evaluate(readMutualSearch);
+      box=await control();
     }
     if (box.kind!=='input') return fail('search','searchInputMissing',{stage:box.stage});
   }
@@ -329,8 +351,8 @@ async function search(page, params, ctx) {
   if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
   await sleep(rint(300, 600));
 
-  const focused = () => page.evaluate(({value,nth}) => document.activeElement===document.querySelectorAll(value)[nth??0],box);
-  if ((ctx?.previewClick || ctx?.comments) && !(await focused())) return fail('search', 'searchFocusFailed');
+  // 聚焦时页面可能把首页输入框切换为顶部输入框，只允许当前唯一搜索框接收键盘操作。
+  if (!(await control()).focused) return fail('search', 'searchFocusFailed');
   await measured('type', async () => {
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
     await page.keyboard.press('Backspace');
@@ -338,21 +360,13 @@ async function search(page, params, ctx) {
   });
   if (ctx?.previewClick) await sleep(rint(200, 500));
 
-  const typed = await page.evaluate(function readSearchText({value,nth}) {
-    const el=document.querySelectorAll(value)[nth??0];
-    return (el?.isContentEditable?el.innerText:el?.value) || '';
-  },box);
-  if (norm(typed) !== norm(keyword)) return fail('search', 'valueNotStuck', { wrote: keyword, readback: typed });
-
   await sleep(rint(300, 800));
-  if (ctx?.previewClick && !await page.evaluate(({value,nth,word}) => {
-    const el=document.activeElement;
-    return el===document.querySelectorAll(value)[nth??0] && (el?.isContentEditable?el.innerText:el?.value)===word;
-  }, {...box,word:keyword})) return fail('search', 'valueNotStuck');
+  const typed=await control({keyword});
+  if (!typed.focused || !typed.matches) return fail('search', 'valueNotStuck');
   await measured('enter', () => page.keyboard.press('Enter'));
-  await page.waitForURL(/search_result/, { timeout: 20_000 }).catch(() => {});
-  if (!(await waitVisible(page, ctx?.mutual ? 'section.note-item >> nth=0' : 'section.note-item', 20_000))
-      && !(ctx?.mutual && await page.evaluate(()=>location.pathname==='/search_result' &&
+  await page.waitForURL(/^https:\/\/www\.xiaohongshu\.com\/search_result(?:_ai)?\/?(?:[?#]|$)/, { timeout: 20_000 }).catch(() => {});
+  if (!(await waitVisible(page, 'section.note-item >> nth=0', 20_000))
+      && !(ctx?.mutual && await page.evaluate(()=>/^\/search_result(?:_ai)?\/?$/.test(location.pathname) &&
         !!document.querySelector('section.note-item, #channel-container #user')))) {
     const p = await probe(page);
     if (ctx?.comments && !p.risk && /暂无相关|没有找到|没有相关/.test(p.bodyText))
@@ -368,6 +382,8 @@ async function search(page, params, ctx) {
   }
 
   await pause(ctx, 'browse');
+  if (comments && !(await navigation.list_notes(page,{keyword})).ok)
+    return fail('search','searchChanged');
   const count = await page.evaluate(() => document.querySelectorAll('section.note-item[data-note-id]').length);
   return { op: 'search', ok: true, keyword, url: await page.url(), count };
 }
@@ -507,7 +523,7 @@ async function cancelReply(page, ctx) {
 // 整个函数传给浏览器。只取选中的评论及当前账号的回复，原文与核对用的规范化文本分开。
 export function readReplySnapshot({ commentId, selfUserId }) {
   const node = document.getElementById('comment-' + commentId);
-  const note_id = location.pathname.match(/^\/(?:explore|search_result)\/([0-9a-f]{24})\/?$/)?.[1];
+  const note_id = location.pathname.match(/^\/(?:explore|search_result(?:_ai)?)\/([0-9a-f]{24})\/?$/)?.[1];
   if (!node || !note_id) return null;
   const textOf = el => {
     const content = el.querySelector('.content .note-text');
@@ -771,7 +787,7 @@ export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
   const users = tab === 'user';
   if (location.origin !== 'https://www.xiaohongshu.com') return {ok:false,stage:'list_route'};
   const fieldSelector='input.search-input, input[placeholder*="搜索"], input[aria-label*="搜索"], header input[type="search"], input[role="searchbox"]';
-  const fields=[...document.querySelectorAll('input#search-input, '+fieldSelector)];
+  const fields=[...document.querySelectorAll('input#search-input, textarea#search-input-ai, textarea#search-input-in-feeds, '+fieldSelector)];
   if (!fields.length) fields.push(document.querySelector('#search-input') || document.querySelector(fieldSelector));
   const values=fields.filter(el=>el && (!el.getBoundingClientRect || el.getBoundingClientRect().width>0)
     && !el.closest?.('[role="dialog"],.chat-container,.message-list')).map(el=>el.value).filter(Boolean);
@@ -939,7 +955,7 @@ export async function previewMutual(page, cfg, ctx) {
   const capturePage=async()=>{
     const view=await page.evaluate(readMutualPage,cfg.keyword).catch(()=>null);
     if (!view?.route) return;
-    const control=await page.evaluate(readMutualSearch).catch(()=>null);
+    const control=await page.evaluate(readSearchControl).catch(()=>null);
     pageEvidence={...view,search:control?.kind??control?.stage};
   };
   const stop = code => ({ok:false, code, stage, timing,...stats,...(pageEvidence?{page:pageEvidence}:{})});
@@ -1086,7 +1102,7 @@ export async function previewMutual(page, cfg, ctx) {
       const beforePress = async point => {
         await current();
         if (value.includes('header .input-box input') || value.includes('min-width-search-icon')) {
-          const current=await page.evaluate(readMutualSearch,{point});
+          const current=await page.evaluate(readSearchControl,{point});
           return current?.value===value && current.nth===nth;
         }
         return page.evaluate(({point,loc}) => {
@@ -1113,9 +1129,9 @@ export async function previewMutual(page, cfg, ctx) {
       if (blocked) return stop(blocked);
       const view=await measured('observe',async()=>{
         await capturePage();
-        const search=await page.evaluate(readMutualSearch);
+        const search=await page.evaluate(readSearchControl);
         const layout=await page.evaluate(()=>({
-          page:location.pathname==='/explore'?'explore':location.pathname==='/search_result'?'results':'other',
+          page:location.pathname==='/explore'?'explore':/^\/search_result(?:_ai)?\/?$/.test(location.pathname)?'results':'other',
           ready:document.readyState==='complete',
           width:innerWidth,height:innerHeight,
           cards:document.querySelectorAll('section.note-item').length,
@@ -1167,7 +1183,7 @@ export async function previewMutual(page, cfg, ctx) {
     const seen = new Set(live?cfg.seen:[]), skipped = new Set(), observed=[];
     const args = { keyword:cfg.keyword, tab:cfg.tab, self:cfg.identity };
     const readList=async()=>{
-      const current=await page.evaluate(readMutualSearch,{keyword:cfg.keyword});
+      const current=await page.evaluate(readSearchControl,{keyword:cfg.keyword});
       return page.evaluate(readMutualList,{...args,confirmedEditor:current?.matches===true});
     };
     if (directed) {
