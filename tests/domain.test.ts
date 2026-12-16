@@ -25,7 +25,8 @@ export function fixture() {
   const accounts = ['小红书', '抖音', '诚猎通'].map((platform) => ({ platform, account: 'abc', profile: 'A' }))
   command(s, { op: 'project', project: { name: 'test', accounts, xhsReplies: ['已批准'], keywords: ['音乐'] } })
   const create = (kind: Kind = 'xhs_leads') => {
-    command(s, { op: 'task', task: { projectId: s.projects[0].id, kind, name: kind } })
+    const params = kind === 'screen' ? { criteria: '运营', companies: { 岗位: '企业' } } : {}
+    command(s, { op: 'task', task: { projectId: s.projects[0].id, kind, name: kind, params } })
     return s.tasks[0].id
   }
   const run = (kind: Kind = 'xhs_leads', opts = {}) => {

@@ -302,7 +302,7 @@ export class Agent {
       const stats = await lib.run(options)
       ctrl.signal.throwIfAborted()
       job.stats = stats
-      job.step = templates[order.task.kind].steps.length - 1
+      if (order.task.kind !== 'screen') job.step = templates[order.task.kind].steps.length - 1
       this.push(
         job,
         'done',

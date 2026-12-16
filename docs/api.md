@@ -24,7 +24,8 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 - `Project.accounts[]` 按平台和 `account` 唯一，同一平台账号仅归属一个项目。同一设备的同一 Profile 每个平台只能绑定一个账号。不同设备可使用相同 Profile ID。自动分配时会跳过该 Profile 已绑定其他同平台账号的设备。
 - `Task.accountIds`、`run.accountIds` 和 `plan.accountIds` 取值为非空且无重复的账号标识数组（例如 `["user8","user4"]`），或字符串 `"all"`。标识取自平台账号 `account`，平台由任务模板决定。任务选择项目中的账号，运行和计划只能在任务范围内再选。省略时沿用任务的选择。两处都省略且平台有多个账号时，须明确选择。多账号真实提交还需在 run 或 plan 中显式传入 accountIds，页面应提交用户核对过的具体数组。
-- 诚猎通账号可配置 `companies`，键为下拉中的完整岗位名（含城市，忽略空白），值为企业名。生成 screen 执行单时，账号映射整表覆盖 `task.params.companies`，没有账号映射则沿用任务映射。指定岗位必须在对应的表中。
+- 诚猎通账号可配置 `companies`，键为下拉中的完整岗位名（含城市，忽略空白），值为企业名。生成 screen 执行单时，账号映射整表覆盖 `task.params.companies`，没有账号映射则沿用任务映射。生成执行单前逐账号检查非空映射与筛选条件 `criteria`。显式指定 `jobTitle` 时，目标必须在对应映射和下拉中，且当天未筛过。目标不满足时停止。留空则按页面顺序选取当天未筛的映射岗位。
+- 1.0.9 起，猎聘筛选滚动核对下拉列表，单个运行节点仍只筛一个岗位，最多读取 20 张且受本单剩余读取量限制。只读执行继承当天正式去重记录，新增记录仅在本次执行内有效。进度中 `stats.discoveredJobs` 是下拉岗位总数，`mappedJobs` 是匹配当前映射的岗位数，`remainingJobs` 是排除已筛和本次选中岗位后可供轮换的数量。已确认开聊但剩余额度读不到时，保留 `sent`、回报 `quotaUnknown: 1`、清除旧额度并停止后续操作。
 - 选择多个账号会生成多张单，整批验证后一次入队。每张单的 `task.limit` 都是该账号的目标量，设备、Profile、组件、回执和重试相互独立。多单共享 `batchId`，快照的 `project.accounts` 和 `task.accountIds` 只含本单账号。跨设备下发时不要指定统一的 deviceId。run 响应在 State 上附加 `orderIds: string[]`，重放同一幂等键仍返回原单号。
 - 启用计划时将账号选择固定为数组。新增绑定不扩展已启用计划。账号移除或移出任务范围后，下次无法生成完整批次时计划停用。变更任务所属项目或模板也会停用关联计划。已生成的单保留原快照。
 - 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。多账号时 `beacon_request` 必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口均只允许申请只读任务。

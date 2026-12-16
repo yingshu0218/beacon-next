@@ -165,6 +165,10 @@ function OrderDetail({ o }: { o: Order }) {
     followed: '已关注',
     selected: '已筛选',
     quota: '剩余额度',
+    quotaUnknown: '额度待核对',
+    discoveredJobs: '下拉岗位',
+    mappedJobs: '已映射岗位',
+    remainingJobs: '剩余岗位',
     uncertain: '提交待核对',
   }
   return (

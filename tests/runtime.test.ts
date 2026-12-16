@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { run, type Progress } from '../packages/runtime/run.ts'
 import { renderScreeningScript, type Tool } from '../packages/runtime/ego.ts'
 import { emptyState, type Kind, type Order } from '../packages/core/model.ts'
-import { command } from '../packages/core/domain.ts'
+import { command, eventSchema } from '../packages/core/domain.ts'
 function harness(kind: Kind, params: Record<string, unknown>, write = false) {
   const s = emptyState(),
     now = Date.now()
@@ -168,4 +168,52 @@ test('所有平台入口仅替换预设参数，支持 Windows 路径和可解�
     assert.doesNotMatch(rendered, /__BEACON_(WORKSPACE|SCRIPTS_URL|STATE|OP|SPEC)__/)
     await transform(rendered, { format: 'esm' })
   }
+})
+
+const screenParams = { criteria: '研发', companies: { '研发·重庆':'甲', '研发·上海':'乙' } }
+
+test('旧执行单缺少筛选参数或只有分隔符时在打开页面前被拒绝', async () => {
+  for (const params of [{ companies: {} }, { criteria:' ，, ' }, { criteria:undefined }]) {
+    const { order, exec } = harness('screen', screenParams)
+    order.task.params = { ...screenParams, ...params }
+    let calls = 0
+    await assert.rejects(exec(async () => { calls++; return {} }), /companies|criteria/)
+    assert.equal(calls, 0)
+  }
+})
+
+test('指定岗位不允许改选，模板循环也不重复筛选；只读回执带有岗位数量', async () => {
+  const params = { ...screenParams, jobTitle: '研发 ·重庆' }
+  const { order, exec, events } = harness('screen', params)
+  order.task.nodes = [{ type:'repeat', label:'重复', count:3, children:order.task.nodes }]
+  const calls: string[] = []
+  const stats = await exec(async (op) => {
+    calls.push(op)
+    return { job:'研发·重庆', cards:[], quota:3, discoveredJobs:21, mappedJobs:2, remaining_jobs:['研发·上海'] }
+  })
+  assert.deepEqual(calls, ['scan', 'end'])
+  assert.equal(stats.discoveredJobs, 21)
+  assert.equal(stats.mappedJobs, 2)
+  assert.equal(stats.remainingJobs, 1)
+  assert.equal(events.at(-1)?.step, 2)
+  await assert.rejects(exec(async () => ({ job:'研发·上海', cards:[], quota:3 })), /实际岗位/)
+})
+
+test('已确认开聊后额度为空，停止下一位并保证所有事件可以依次上报', async () => {
+  const { exec, events } = harness('screen', screenParams, true)
+  let greetings = 0
+  await assert.rejects(exec(async (op) => {
+    if (op === 'scan') return { job:'研发·重庆', quota:5, cards:[
+      { resId:'1', name:'甲', expect:'研发' }, { resId:'2', name:'乙', expect:'研发' },
+    ] }
+    if (op === 'greetById') greetings++
+    return { greeted:true, quotaAfter:null }
+  }), /剩余额度未知/)
+  assert.equal(greetings, 1)
+  const stats = events.at(-1)!.stats
+  assert.equal(stats.sent, 1)
+  assert.equal(stats.uncertain, 0)
+  assert.equal(stats.quotaUnknown, 1)
+  assert.equal(stats.quota, undefined)
+  events.forEach((event, i) => eventSchema.parse({ ...event, id:'a', attempt:'b', seq:i+1, status:'running' }))
 })

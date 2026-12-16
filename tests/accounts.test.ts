@@ -277,3 +277,32 @@ test('管理 MCP 与 Web 按批次返回全部单号，重放仍是同一批。�
   assert.deepEqual((await command(direct, 'web')).orderIds, orderIds)
   assert.equal((await send('/api/state')).orders.length, 7)
 })
+
+test('筛选下发前逐个校验账号映射和条件，缺一项都不生成部分执行单', () => {
+  const { s, task, run } = fixture([binding(8), { ...binding(4), companies: {} }], 'all')
+  assert.throws(() => run(), /companies/)
+  task.params.companies = { 运营: '乙' }
+  for (const criteria of ['', '  ，, ', null]) {
+    task.params.criteria = criteria
+    assert.throws(() => run(), /criteria/)
+  }
+  assert.equal(s.orders.length, 0)
+  task.params.criteria = '研发'
+  const [a, b] = run()
+  assert.deepEqual(a.task.params.companies, a.account.companies)
+  assert.deepEqual(b.task.params.companies, { 运营:'乙' })
+})
+
+test('已开聊但额度未读到时，保留已发计数，移除上一条进度的旧额度', () => {
+  const { s, run } = fixture(undefined, ['user8'])
+  run({ write: true })
+  const o = claim(s, 'pc', now)!
+  const base = { id:o.id, attempt:o.attempts[0].id, message:'核对', step:3, status:'running' }
+  report(s, 'pc', { ...base, seq:1, stats:{ quota:12, discoveredJobs:21, mappedJobs:18, remainingJobs:17 } }, now)
+  report(s, 'pc', { ...base, seq:2, stats:{ quotaUnknown:1, sent:1, uncertain:0 } }, now)
+  assert.equal(o.stats.quota, undefined)
+  assert.equal(o.stats.sent, 1)
+  assert.equal(o.stats.mappedJobs, 18)
+  report(s, 'pc', { ...base, seq:3, stats:{ quota:11 } }, now)
+  assert.equal(o.stats.quotaUnknown, undefined)
+})

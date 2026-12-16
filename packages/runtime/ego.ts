@@ -193,12 +193,28 @@ export async function createTool(
       kind === 'post' ? 600000 : 300000,
     )
     const result = raw.mutualPreview ? raw.report : raw
+    if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
+      session.previewJobs = [...(session.previewJobs || []), result.job]
+      session.previewIds = [...(session.previewIds || []), ...result.cards.map((card: Result) => card.resId)]
+    }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted)
       return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
-      throw Error(String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100) + '，请人工核对')
+      const code = String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100)
+      if (kind === 'screen') {
+        const reasons: Record<string, string> = {
+          jobListIncomplete: '岗位下拉未能完整读取，请检查列表滚动或同名岗位',
+          noMappedJobs: '当前账号没有匹配的岗位，请核对岗位名称、城市与企业映射',
+          unknownJob: '指定岗位未在当前账号的下拉与企业映射中同时找到',
+          jobAlreadyScanned: '指定岗位今天已经筛过，未改选其他岗位',
+          jobsExhausted: '今天已筛完当前账号的映射岗位',
+          switchFailed: '未能确认切换到目标岗位',
+        }
+        if (Object.hasOwn(reasons, code)) throw Error(reasons[code])
+      }
+      throw Error(code + '，请人工核对')
     }
     return result
   }

@@ -1,6 +1,6 @@
 import { normalizeWorkDir, overlaps, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
-import { resolveAccounts, taskAccounts } from './accounts.ts'
+import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { z } from 'zod'
 import {
   templates,
@@ -204,8 +204,7 @@ function snapshot(
   let params = task.params
   if (task.kind === 'screen') {
     if (account.companies && Object.keys(account.companies).length) params = { ...params, companies: account.companies }
-    const title = String(params.jobTitle || '').replace(/\s+/g, '')
-    if (title) need(params.companies && Object.hasOwn(params.companies, title), '指定岗位不在所选账号的岗位映射中')
+    screenCriteria(params)
   }
   return structuredClone({
     id: id(),
@@ -582,6 +581,10 @@ export function report(s: State, deviceId: string, data: unknown, now = Date.now
     o.stats.leads = (o.stats.leads || 0) + 1
   }
   for (const [k, v] of Object.entries(r.stats)) if (!['leads', 'duplicates'].includes(k)) o.stats[k] = v
+  if (o.task.kind === 'screen') {
+    if (r.stats.quotaUnknown === 1) delete o.stats.quota
+    else if (r.stats.quota !== undefined) delete o.stats.quotaUnknown
+  }
   a.logs.push({ at: now, step: r.step, message: r.message })
   o.step = r.step
   o.message = r.message

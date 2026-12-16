@@ -29,3 +29,17 @@ export function resolveAccounts(project: Project, task: Scope, ids?: AccountSele
   if (!ids && !task.accountIds && allowed.length > 1) throw Error('项目有多个同平台账号，请指定执行账号或全选')
   return select(allowed, ids)
 }
+
+// 新单在中台逐账号检查，客户端对已冻结的旧单执行同一校验。
+export function screenCriteria(params: Task['params']) {
+  const jobs = params.companies
+  if (!jobs || typeof jobs !== 'object' || Array.isArray(jobs) || !Object.keys(jobs).length ||
+      Object.entries(jobs).some(([key, value]) => !key.trim() || typeof value !== 'string' || !value.trim()))
+    throw Error('请先配置岗位与企业映射 companies')
+  const criteria = typeof params.criteria === 'string' ? params.criteria.trim() : ''
+  const terms = criteria.split(/[,，\n]+/).map(word => word.trim()).filter(Boolean)
+  if (!terms.length) throw Error('请先填写简历筛选条件 criteria')
+  const title = String(params.jobTitle || '').replace(/\s+/g, '')
+  if (title && !Object.hasOwn(jobs, title)) throw Error('指定岗位不在所选账号的岗位映射中')
+  return { title, criteria, terms }
+}

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Workspace } from '../core/workspace.ts'
 import type { Order, NodeSpec } from '../core/model.ts'
 import type { Report } from '../core/domain.ts'
+import { screenCriteria } from '../core/accounts.ts'
 import { dateKey } from '../core/domain.ts'
 import { createTool, digest, type Result, type Tool } from './ego.ts'
 import { hermes, type Decide, type ModelSettings } from './hermes.ts'
@@ -88,6 +89,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const { order: o, signal, folder } = opts
   const { kind, limit, mode } = o.task,
     p = o.task.params as Result
+  const screening = kind === 'screen' ? screenCriteria(p) : undefined
   if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
   if (mode === 'folder' && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
   if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
@@ -272,19 +274,23 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     await emit(3, o.write ? '平台已确认提交' : '表单预演结束，未发布')
   }
   async function screen() {
-    if (!p.companies || !Object.keys(p.companies).length) throw Error('请配置岗位与企业映射 companies')
+    const { title, criteria, terms } = screening!
     await emit(0, '核对岗位、历史台账与开聊额度')
     const scan = await act('scan', {
-      job: p.jobTitle || undefined,
+      job: title || undefined,
       limit: Math.min(20, budget - stats.read),
       onlyNew: true,
     })
+    if (!Object.hasOwn(p.companies, scan.job) || (title && title !== scan.job))
+      throw Error('实际岗位与本单配置不符，已停止筛选')
+    if (!Number.isSafeInteger(scan.quota) || scan.quota < 0) throw Error('未能读取主动沟通额度')
+    if (Number.isSafeInteger(scan.discoveredJobs) && scan.discoveredJobs >= 0) stats.discoveredJobs = scan.discoveredJobs
+    if (Number.isSafeInteger(scan.mappedJobs) && scan.mappedJobs >= 0) stats.mappedJobs = scan.mappedJobs
+    if (Array.isArray(scan.remaining_jobs)) stats.remainingJobs = scan.remaining_jobs.length
     const cards: Result[] = scan.cards
     stats.quota = scan.quota
     stats.read += cards.length
     await emit(1, '已读取 ' + cards.length + ' 份简历，剩余额度 ' + scan.quota)
-    const criteria = String(p.criteria || '').trim()
-    if (!criteria) throw Error('请先填写简历筛选条件 criteria')
     const selected = model
       ? pick(
           (
@@ -305,14 +311,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
           cards.length,
         )
       : new Set(
-          cards.flatMap((r, i) =>
-            criteria
-              .split(/[,，\n]+/)
-              .filter(Boolean)
-              .every((w) => JSON.stringify(r).includes(w.trim()))
-              ? [i]
-              : [],
-          ),
+          cards.flatMap((r, i) => terms.every((w) => JSON.stringify(r).includes(w)) ? [i] : []),
         )
     stats.selected += selected.size
     await emit(2, '匹配 ' + selected.size + ' 位候选人')
@@ -323,9 +322,16 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
       const result = await write('greetById', resId, { resId, name, job: scan.job }, (r) => r.greeted || r.already)
       if (result.greeted) {
         stats.sent++
+        if (!Number.isSafeInteger(result.quotaAfter) || result.quotaAfter < 0) {
+          delete stats.quota
+          stats.quotaUnknown = 1
+          await emit(3, '已确认开聊 ' + stats.sent + ' 次，剩余额度无法读取')
+          throw Error('开聊已确认，剩余额度未知，已停止后续操作')
+        }
         stats.quota = result.quotaAfter
       }
       await emit(3, '已核对 ' + stats.sent + ' 次开聊回执')
+      if (stats.quota === 0) break
     }
   }
   async function chat() {
@@ -368,7 +374,12 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
           : comments ? comments.run : kind === 'dy_leads'
             ? leads
             : mutual
-  const remaining = () => comments ? !comments.finished() : stats.read < budget
+  const remaining = () => {
+    if (comments) return !comments.finished()
+    if (screening && stats.quota !== undefined && (screening.title || stats.remainingJobs === 0 || stats.quota === 0))
+      return false
+    return stats.read < budget
+  }
   async function steps(nodes: NodeSpec[]) {
     for (const n of nodes) {
       check()

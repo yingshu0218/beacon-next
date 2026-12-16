@@ -44,6 +44,15 @@ let source=''
 for await(const chunk of process.stdin)source+=chunk
 if(source.includes('await profiles()')){console.error(JSON.stringify({items:['Default']}));process.exit()}
 const args=JSON.parse(source.match(/^const cfg = (.+?);?$/m)[1])
+if(args.op==='scan') {
+  if(!args.dryRun || args.armed || !args.onlyNew) process.exit(2)
+  const second=args.previewJobs?.length===1
+  if(second && (args.previewJobs[0]!=='研发·重庆'||args.previewIds[0]!=='fake1'))process.exit(3)
+  console.log(JSON.stringify({ok:true,quota:20,job:second?'研发·上海':'研发·重庆',
+    discoveredJobs:21,mappedJobs:2,remaining_jobs:second?[]:['研发·上海'],
+    cards:[{name:'测试简历',resId:second?'fake2':'fake1',expect:'开发'}]}))
+  process.exit()
+}
 if(args.comments) {
   const note_id='a'.repeat(24)
   const target={comment_id:'c1',user_id:'reader'}
@@ -181,6 +190,38 @@ comments:['第一个测试评论','我有意向','怎么报名','未保留的原
       assert.equal(final.orders[0].status, 'done')
       assert.equal(final.leads.length, 3)
       assert.equal(calls, 3)
+    })
+    await t.test('签名筛选组件按只读执行单轮换岗位，回传数量和实际步骤，不传候选人', async () => {
+      const project = await cmd({ op: 'project', project: {
+        name: '筛选联调', accounts: [{ platform:'诚猎通', account:'test', profile:'Default',
+          companies: { '研发·重庆':'公司甲', '研发·上海':'公司乙' } }],
+      } })
+      const created = await cmd({ op:'task', task: {
+        kind:'screen', name:'联调', projectId:project.projects[0].id, mode:'script',
+        params:{ criteria:'开发' }, limit:10,
+        nodes:[{ type:'repeat', label:'轮换', count:3, children:[{ type:'run', label:'筛选' }] }],
+      } })
+      await cmd({ op:'run', taskId:created.tasks[0].id })
+      for (let i = 0; i < 60 && !recovered.state.jobs.length; i++) {
+        await recovered.cycle()
+        if (!recovered.state.jobs.length) await pause(80)
+      }
+      assert.equal(recovered.view().jobs.length, 1)
+      for (let i = 0; i < 100 && recovered.state.jobs[0].state !== 'terminal'; i++) await pause(60)
+      assert.equal(recovered.state.outbox.at(-1)?.status, 'done', JSON.stringify(recovered.state.logs))
+      assert.doesNotMatch(JSON.stringify(recovered.state.outbox), /测试简历|fake1|fake2/)
+      await recovered.cycle()
+      assert.equal(recovered.state.outbox.length, 0)
+      const { orders } = (await server.inject({ url:'/api/state', headers:{ cookie } })).json<State>()
+      const o = orders[0]
+      assert.equal(o.status, 'done')
+      assert.equal(o.step, 2)
+      assert.equal(o.stats.read, 2)
+      assert.equal(o.stats.selected, 2)
+      assert.equal(o.stats.discoveredJobs, 21)
+      assert.equal(o.stats.mappedJobs, 2)
+      assert.equal(o.stats.remainingJobs, 0)
+      assert.equal(o.stats.sent, 0)
     })
     writeFileSync(join(installed, 'human.js'), 'corrupt')
     assert.throws(() => checkPack(root, appVersion), /完整性/)

@@ -130,12 +130,100 @@ async function pageIssue(page = home) {
   });
 }
 
-async function dropdownJobs() {
+// 虚拟列表滚动时会复用节点。每一屏重新读取名称和命中位置，不缓存 DOM 或点击坐标。
+async function dropdownFrame() {
   return home.evaluate(() => {
     const list = document.querySelector(".job-filter-list");
     if (!list) return null;
-    return [...list.querySelectorAll(".job-filter-list-item")].map(li => li.innerText.replace(/\s+/g, ""));
+    const items = [...list.querySelectorAll(".job-filter-list-item")];
+    let box = list;
+    let aboveList = 0;
+    for (let el = items[0]?.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) {
+        box = el;
+        break;
+      }
+      // 兼容选项外的虚拟滚动容器和列表外的弹层，避免把整页当作下拉。
+      if (el === list || aboveList) aboveList++;
+      if (aboveList > 3) break;
+    }
+    const rect = box.getBoundingClientRect();
+    const left = Math.max(0, rect.left), right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+    if (bottom <= top || right <= left || !box.clientHeight) return null;
+    const x = (left + right) / 2, y = (top + bottom) / 2;
+    const rows = [];
+    for (const el of items) {
+      const name = el.innerText.replace(/\s+/g, "");
+      const r = el.getBoundingClientRect();
+      const h = Math.min(bottom, r.bottom) - Math.max(top, r.top);
+      if (!name || h < 1 || r.right <= left || r.left >= right) continue;
+      const px = (Math.max(left, r.left) + Math.min(right, r.right)) / 2;
+      const py = Math.max(top, r.top) + h / 2;
+      const hit = el.contains(document.elementFromPoint(px, py));
+      rows.push({ name, h, point: hit ? { x: px, y: py } : null });
+    }
+    const expected = Number(items[0]?.getAttribute?.("aria-setsize")) || 0;
+    return { rows, expected, x, y, height: bottom - top, offset: box.scrollTop,
+      max: Math.max(0, box.scrollHeight - box.clientHeight), canScroll: box.contains(document.elementFromPoint(x, y)) };
   });
+}
+
+async function scrollMenu(frame, delta) {
+  if (!frame.canScroll) return null;
+  await home.mouse.move(frame.x, frame.y);
+  await home.mouse.wheel(0, Math.round(delta), { label: "滚动核对猎聘岗位" });
+  for (let i = 0; i < 4; i++) {
+    await home.waitForTimeout(240);
+    const next = await dropdownFrame();
+    if (!next) return null;
+    if (next.rows.length && (next.offset - frame.offset) * Math.sign(delta) > 0) return next;
+  }
+  return null;
+}
+
+async function dropdownJobs() {
+  let frame = await dropdownFrame();
+  // 菜单可能保留上次所选岗位的位置。先回到顶部，再按有重叠的窗口向下读。
+  for (let i = 0; frame && frame.offset > 1 && i < 5; i++) frame = await scrollMenu(frame, -frame.offset);
+  if (!frame || frame.offset > 1) return null;
+  const positions = new Map();
+  let previous = new Set();
+  for (let step = 0; step < 80; step++) {
+    if (!frame?.rows.length) return null;
+    if (frame.offset >= frame.max - 1) {
+      // 等待到底后的异步渲染或增量加载。
+      await home.waitForTimeout(400);
+      frame = await dropdownFrame();
+      if (!frame?.rows.length) return null;
+    }
+    const names = new Set(frame.rows.map(row => row.name));
+    if (previous.size && !frame.rows.some(row => previous.has(row.name))) return null;
+    if (names.size !== frame.rows.length) return null;
+    for (const { name, h, point } of frame.rows) {
+      const old = positions.get(name);
+      if (old && !previous.has(name)) return null;
+      if (!old || (point && h > old.visible)) positions.set(name, { offset: frame.offset, visible: point ? h : 0 });
+    }
+    if (frame.offset >= frame.max - 1) {
+      if (frame.expected > positions.size) return null;
+      return { positions, frame };
+    }
+    previous = names;
+    frame = await scrollMenu(frame, Math.min(frame.max - frame.offset, Math.max(1, Math.floor(frame.height * 0.6))));
+  }
+  return null;
+}
+
+async function locateJob(menu, want) {
+  const offset = menu.positions.get(want).offset;
+  let frame = menu.frame;
+  for (let i = 0; frame && i < 5 && Math.abs(offset - frame.offset) > 1; i++) {
+    frame = await scrollMenu(frame, offset - frame.offset);
+  }
+  if (!frame) return null;
+  const matches = (await dropdownFrame())?.rows.filter(row => row.name === want);
+  return matches?.length === 1 ? matches[0].point : null;
 }
 
 // 复用本机当天的扫描记录。一次执行提前收尾后，下一单接着筛其余岗位。
@@ -145,8 +233,8 @@ async function scannedToday() {
   if (cfg.guarded) start.setTime(Date.parse(businessDay(start) + "T00:00:00+08:00"));
   else start.setHours(0, 0, 0, 0);
   const since = start.toISOString().replace(/\D/g, "").slice(0, 12);
-  const seen = new Set();
-  const excluded = new Set();
+  const seen = new Set(cfg.dryRun ? cfg.previewJobs : []);
+  const excluded = new Set(cfg.dryRun ? cfg.previewIds : []);
   for (const name of await fs.readdir(dir)) {
     if (!/^scan-\d{12,17}\.json$/.test(name) || name.slice(5, 17) < since) continue;
     const row = JSON.parse(await fs.readFile(`${dir}/${name}`, "utf8"));
@@ -160,41 +248,35 @@ async function scannedToday() {
 /* 切岗位：点开下拉 → 按全等名定位 → 按坐标点 → 回读筛选器文字确认。
  * 回读不一致就 Esc 关掉重试一次；两次都不行就报错，绝不闷头读旧列表。 */
 async function selectJob(job, seen) {
-  let want = String(job || "").replace(/\s+/g, "").trim();
+  const requested = String(job || "").replace(/\s+/g, "").trim();
   const current = async () => (await filterText()).replace(/\s+/g, "");
-  if (!seen && want && (await current()) === want) return { ok: true, filter: await filterText(), jobs: null, switched: false };
+  if (!seen && requested && (await current()) === requested) return { ok: true, filter: await filterText(), jobs: null, switched: false };
 
   let jobs = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     await home.click(".job-filter-wrapper").catch(() => {});
     await home.waitForTimeout(700);
-    jobs = await dropdownJobs();
-    if (!jobs) {
+    const menu = await dropdownJobs();
+    if (!menu) {
       await home.keyboard.press("Escape");
       await home.waitForTimeout(400);
-      if (attempt === 1) { await gotoHome(true); }
+      if (attempt === 1) return { ok: false, code: "jobListIncomplete" };
       continue;
     }
-    const available = jobs.filter(name => !seen?.has(name) && COMPANIES[name]);
-    if (seen && !available.includes(want)) want = available[0];
-    if (!want) {
+    jobs = [...menu.positions.keys()];
+    const mapped = jobs.filter(name => Object.hasOwn(COMPANIES, name) && COMPANIES[name]);
+    const available = mapped.filter(name => !seen?.has(name));
+    const want = requested || available[0];
+    const fail = async code => {
       await home.keyboard.press("Escape");
-      return { ok: false, code: "jobsExhausted", jobs: [] };
-    }
-    if (!jobs.includes(want)) return { ok: false, code: "unknownJob", jobs, filter: await filterText() };
-    // 下拉菜单本身可滚动，最后一项的原坐标可能落在菜单外。
-    const target = await home.evaluate(name => {
-      const options = [...document.querySelectorAll(".job-filter-list .job-filter-list-item")]
-        .filter(li => li.innerText.replace(/\s+/g, "") === name);
-      if (options.length !== 1) return null;
-      const li = options[0];
-      li.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
-      const r = li.getBoundingClientRect();
-      const x = r.x + r.width / 2, y = r.y + r.height / 2;
-      return li.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
-    }, want);
-    if (!target) return { ok: false, code: "switchFailed", jobs, filter: await filterText() };
+      return { ok: false, code, jobs: available, filter: await filterText() };
+    };
+    if (!want) return fail(mapped.length ? "jobsExhausted" : "noMappedJobs");
+    if (!mapped.includes(want)) return fail("unknownJob");
+    if (seen?.has(want)) return fail("jobAlreadyScanned");
     const oldFirst = await firstResId();
+    const target = await locateJob(menu, want);
+    if (!target) return fail("switchFailed");
     await home.mouse.click(target.x, target.y, { label: "切换到 " + want });
     await home.waitForTimeout(2600);
     for (let i = 0; i < 8; i++) {
@@ -203,9 +285,13 @@ async function selectJob(job, seen) {
     }
     if ((await current()) === want) {
       for (let i = 0; i < 6; i++) { if ((await firstResId()) !== oldFirst) break; await home.waitForTimeout(600); }
-      await home.evaluate(() => window.scrollTo(0, 0));
+      const scrollY = await home.evaluate(() => window.scrollY);
+      if (scrollY > 0) {
+        await home.mouse.move(760, 500);
+        await home.mouse.wheel(0, -Math.ceil(scrollY), { label: "回到推荐卡片顶部" });
+      }
       await home.waitForTimeout(500);
-      return { ok: true, job: want, filter: await filterText(), jobs: available, switched: true };
+      return { ok: true, job: want, filter: await filterText(), jobs: available, discoveredJobs: jobs.length, mappedJobs: mapped.length, switched: true };
     }
     await home.keyboard.press("Escape");
     await home.waitForTimeout(500);
@@ -527,7 +613,7 @@ if (OP === "preview") {
   const sw = await selectJob(undefined, new Set());
   if (!sw.ok) report({ ok: false, code: sw.code, quota });
   const cards = await readCards(1, []);
-  report({ ok: true, quota, mappedJobs: sw.jobs.length, cardsObserved: cards.length });
+  report({ ok: true, quota, discoveredJobs: sw.discoveredJobs, mappedJobs: sw.mappedJobs, cardsObserved: cards.length });
 } else if (OP === "scan") {
   await gotoHome();
   if (cfg.accountId) await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId).catch(()=>report({ok:false,code:"accountMismatch"}));
@@ -554,8 +640,9 @@ if (OP === "preview") {
   const file = `${cfg.scanDir || ROOT + "/data/screening"}/scan-${stamp}.json`;
   const batch = { job: sw.job, scannedAt: new Date().toISOString(), quota, filter: sw.filter, count: cards.length, cards };
   if (cfg.onlyNew) batch.onlyNew = true;
-  await fs.writeFile(file, JSON.stringify(batch, null, 2), "utf8");
-  out = { ...out, ok: true, file, ...batch, remaining_jobs: sw.jobs.filter(j => j !== sw.job) };
+  if (!cfg.dryRun) await fs.writeFile(file, JSON.stringify(batch, null, 2), "utf8");
+  out = { ...out, ok: true, file: cfg.dryRun ? undefined : file, ...batch,
+    discoveredJobs: sw.discoveredJobs, mappedJobs: sw.mappedJobs, remaining_jobs: sw.jobs.filter(j => j !== sw.job) };
 } else if (OP === "open") {
   const r = await openDetail(cfg.resId);
   out = { ...out, ...r };
