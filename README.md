@@ -54,6 +54,8 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 
 ## 本机开发
 
+Windows 端 Codex 主导开发、调试、发布维护和 GitHub 同步，Mac 端按需协助。参见[项目约定](AGENTS.md)和[开发分工与交接](docs/handoff.md)。
+
 需要 Node.js 24.12 或更高版本与 npm。在仓库根目录执行以下命令。
 
 ```sh
