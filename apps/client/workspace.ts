@@ -1,9 +1,18 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Order } from '../../packages/core/model.ts'
 import { normalizeWorkDir, taskDirectory, type Workspace } from '../../packages/core/workspace.ts'
 
-export function workspaceRoot(folder: string, parent?: string) {
+export function workspaceRoot(folder: string, parent?: string, direct = false) {
+  if (parent && direct) return parent
   return parent ? join(parent, 'BeaconWork') : join(folder, 'workspaces')
 }
 
@@ -26,20 +35,58 @@ function inside(parent: string, path: string) {
   return !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep)
 }
 
-export function ensureRoot(folder: string, parent?: string) {
+export function ensureRoot(folder: string, parent?: string, direct = false) {
   try {
     const home = realpathSync.native(folder)
     if (!parent) return child(home, 'workspaces')
     const base = realpathSync.native(parent)
-    if (!isAbsolute(parent) || relative(resolve(parent), base) || inside(home, base) ||
-        inside(workspaceRoot(home, base), home)) throw Error()
-    return child(base, 'BeaconWork')
+    if (
+      !isAbsolute(parent) ||
+      relative(resolve(parent), base) ||
+      inside(home, base) ||
+      (!direct && inside(workspaceRoot(home, base), home))
+    )
+      throw Error()
+    const path = direct ? base : child(base, 'BeaconWork')
+    accessSync(path, constants.R_OK | constants.W_OK)
+    return path
   } catch {
     throw Error('请在 Beacon 数据目录之外选择可写的本机文件夹')
   }
 }
 
-export function prepareWorkspace(folder: string, parent: string | undefined, order: Order): Workspace {
+// 只接受原生选择器返回的路径。新建仅允许单层目录名，不覆盖已有目录。
+export function selectRoot(home: string, selected: string, name?: string) {
+  if (name === undefined) return ensureRoot(home, selected, true)
+  const leaf = normalizeWorkDir(name)
+  if (!leaf || leaf.includes('/')) throw Error('请输入单个新文件夹名称')
+  if (inside(realpathSync.native(home), selected)) throw Error('请在 Beacon 数据目录之外选择父目录')
+  const target = join(selected, leaf)
+  try {
+    mkdirSync(target, { mode: 0o700 })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw Error('文件夹已存在，请选择「使用已有目录」')
+    throw Error('无法新建目录，请检查父目录的写入权限')
+  }
+  return ensureRoot(home, target, true)
+}
+
+export function rootStatus(folder: string, parent?: string, direct = false) {
+  try {
+    const root = ensureRoot(folder, parent, direct)
+    accessSync(root, constants.R_OK | constants.W_OK)
+    return parent ? '自定义目录可用' : '默认目录可用'
+  } catch {
+    return '不可用，请检查目录和权限'
+  }
+}
+
+export function prepareWorkspace(
+  folder: string,
+  parent: string | undefined,
+  order: Order,
+  direct = false,
+): Workspace {
   const taskId = order.task.id
   const orderId = order.id
   const attemptId = order.attempts.at(-1)?.id
@@ -49,9 +96,10 @@ export function prepareWorkspace(folder: string, parent: string | undefined, ord
     !order.workDir ||
     order.workDir !== normalizeWorkDir(order.workDir) ||
     order.workDir !== taskDirectory(order.task)
-  ) throw Error('执行单运行目录无效，请重新下发')
+  )
+    throw Error('执行单运行目录无效，请重新下发')
   try {
-    const root = ensureRoot(folder, parent)
+    const root = ensureRoot(folder, parent, direct)
     const cwd = order.workDir.split('/').reduce(child, root)
     const runDir = child(child(cwd, 'runs'), attemptId)
     const info = { taskId, orderId, attemptId }

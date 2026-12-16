@@ -46,3 +46,73 @@
 .account-options label:hover {
   background: var(--selection);
 }
+
+.binding-select,
+.device-bindings {
+  display: grid;
+  min-width: 0;
+  gap: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.binding-select select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.account-draft {
+  gap: 0.8rem;
+  padding: 1rem;
+}
+.account-draft textarea {
+  min-height: 4.5rem;
+}
+.binding-guide small,
+.account-picker > small {
+  display: block;
+  margin-top: 0.35rem;
+}
+.binding-row > div:first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.binding-row a {
+  gap: 0.25rem;
+}
+.binding-row a svg {
+  width: 1rem;
+  height: 1rem;
+}
+.binding-row small.binding-status,
+.account-options small.binding-status,
+small.binding-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.55rem;
+  align-items: center;
+  margin-top: 0.2rem;
+  font-variant-numeric: tabular-nums;
+}
+.binding-status > span {
+  flex: none;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.binding-status > span::before {
+  content: '';
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 100%;
+  background: currentColor;
+}
+.account-options label:has(:disabled:not(:checked)) {
+  cursor: default;
+  background: var(--soft);
+}
+.device-bindings {
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--rule);
+}
+.device-bindings > small {
+  margin-top: 0.25rem;
+}

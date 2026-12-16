@@ -56,8 +56,11 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
     task: { kind: 'xhs_leads', projectId: s.projects[0].id, name: '留言', limit, params: { perNoteLimit } },
   })
   const dispatch = () => {
-    command(s, { op: 'run', taskId: s.tasks[0].id, write })
-    return claim(s, 'pc')!
+    command(s, { op: 'run', taskId: s.tasks[0].id, write: true })
+    const order = claim(s, 'pc')!
+    // 仅在本地模拟执行器中覆盖授权，项目不提供试运行入口。
+    order.write = write
+    return order
   }
   const o = dispatch()
   const folder = mkdtempSync(join(tmpdir(), 'beacon-xhs-'))

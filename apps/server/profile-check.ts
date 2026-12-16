@@ -20,7 +20,8 @@ export function profileChecks() {
       }
       const d = devices.find(row => row.id === scope.deviceId)
       if (!d || d.paused || Date.now() - d.lastSeen > 30000 || d.version !== scope.version ||
-          !d.liepinProfiles || !d.profiles.includes(scope.profile) ||
+          (scope.op === 'beacon.xhs.session.v1' ? !d.canCheckXhs : !d.liepinProfiles) ||
+          !d.profiles.includes(scope.profile) ||
           (d.profileNames?.[scope.profile] || '') !== scope.name) throw Error('设备或 Profile 已变化')
       if ([...pending.values()].some(q => !q.result && q.device === d.id)) throw Error('请先完成本机正在进行的核验')
       pending.set(scope.id, { permit, device: d.id, expires: scope.issued + 180000 })

@@ -38,23 +38,10 @@ async function detect(platform: NodeJS.Platform) {
       throw e
     }
   }
-  const powershell = win32.join(
-    process.env.SystemRoot || 'C:\\Windows',
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe',
-  )
-  const code = [
-    "$ErrorActionPreference='SilentlyContinue'",
-    "if(Get-Process -Name 'WorkBuddy','WorkBuddy AI','WorkBuddyAI','WorkBuddy-AI'){'running';exit}",
-    "$keys='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
-    "if(Get-ItemProperty $keys | Where-Object { $_.DisplayName -match '^WorkBuddy( ?AI)?( |$)' } | Select-Object -First 1){'installed'}else{'absent'}",
-  ].join(';')
-  const { stdout } = await exec(powershell, ['-NoProfile', '-NonInteractive', '-Command', code], options)
-  const state = stdout.trim()
-  if (!['running', 'installed', 'absent'].includes(state)) throw Error('检测未返回有效状态')
-  return state
+  const { wb } = await windowsDesktop()
+  if (desktopStatus(wb, false).source) return 'running'
+  if (wb === 'installed' || wb === 'absent') return wb
+  throw Error('检测未返回有效状态')
 }
 
 export async function probeWorkBuddy(
@@ -71,4 +58,80 @@ export async function probeWorkBuddy(
   } catch {
     return installed ? '已安装 · 运行状态未知' : '检测失败'
   }
+}
+
+// 仅在本机匹配两个目标应用。进程、窗口、安装路径和其他软件清单都不离开本机。
+export const desktopScript = String.raw`
+$ErrorActionPreference = 'SilentlyContinue'
+$apps = @(Get-Process -ErrorAction Stop)
+$keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+$installed = @(Get-ItemProperty $keys | Where-Object { $_.DisplayName -match 'Work[ _-]*Buddy|DeepSeek[ _-]*Harness' })
+function Get-DesktopStatus([string]$pattern) {
+  $entries = @($installed | Where-Object { $_.DisplayName -match $pattern })
+  $paths = @($entries | ForEach-Object { if ($_.InstallLocation) { $_.InstallLocation.TrimEnd('\') + '\' } })
+  $current = @($apps | Where-Object { $_.ProcessName -match $pattern -and $_.ProcessName -notmatch 'updat|unins|crashpad|setup|helper' })
+  if ($current.Count -gt 0) {
+    if ($current.ProcessName -match '^(WorkBuddy|WorkBuddy AI|WorkBuddyAI|WorkBuddy-AI)$') { return 'name' }
+    return 'variant'
+  }
+  foreach ($proc in $apps) {
+    if ($proc.ProcessName -match '^(chrome|msedge|firefox|brave|opera|iexplore|explorer|powershell|pwsh|cmd|WindowsTerminal|ApplicationFrameHost)$|updat|unins|crashpad|setup|helper') { continue }
+    $path = $proc.Path
+    if ($path -and $path -match ('\\[^\\]*' + $pattern + '[^\\]*\\[^\\]+\.exe$')) { return 'path' }
+    foreach ($dir in $paths) {
+      if ($path -and $dir.Length -gt 5 -and $dir -match $pattern -and $path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase)) { return 'install' }
+    }
+    if ($proc.MainWindowHandle -ne 0 -or $proc.ProcessName -match 'buddy|electron|deepseek|harness|tencent') {
+      $info = $proc.MainModule.FileVersionInfo
+      if ($info.ProductName -match $pattern -or $info.FileDescription -match $pattern) { return 'product' }
+      if ($proc.MainWindowTitle -match ('^' + $pattern + '( AI)?($| [-|])') -and $proc.ProcessName -match 'buddy|electron|deepseek|harness|tencent') { return 'window' }
+    }
+  }
+  if ($entries.Count -gt 0) { return 'installed' }
+  return 'absent'
+}
+$wb = Get-DesktopStatus 'Work[ _-]*Buddy'
+$dsh = Get-DesktopStatus 'DeepSeek[ _-]*Harness'
+$cli = [bool](Get-Command dsh.exe,dsh.cmd,dsh.bat -CommandType Application -ErrorAction SilentlyContinue)
+foreach ($app in $apps | Where-Object { $_.ProcessName -match 'DeepSeek[ _-]*Harness' }) {
+  if ($app.Path) {
+    $bin = Join-Path (Split-Path $app.Path) 'resources\runtime\cli\bin'
+    if (Test-Path (Join-Path $bin 'dsh*')) { $cli = $true }
+  }
+}
+[PSCustomObject]@{ wb=$wb; dsh=$dsh; cli=$cli } | ConvertTo-Json -Compress
+`
+
+const evidence: Record<string, string> = {
+  name: '标准进程名',
+  variant: '其他进程名',
+  path: '程序路径',
+  install: '安装目录',
+  product: '产品信息',
+  window: '应用窗口',
+}
+export function desktopStatus(value: unknown, installed: boolean) {
+  if (typeof value === 'string' && Object.hasOwn(evidence, value))
+    return { state: '已运行', source: evidence[value] }
+  if (value === 'absent' || value === 'installed')
+    return { state: installed || value === 'installed' ? '已安装 · 未发现运行进程' : '未检测到' }
+  return { state: installed ? '已安装 · 运行状态未知' : '检测失败' }
+}
+
+export async function windowsDesktop() {
+  const powershell = win32.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  )
+  const { stdout } = await exec(powershell, ['-NoProfile', '-NonInteractive', '-Command', desktopScript], {
+    windowsHide: true,
+    timeout: 9000,
+    maxBuffer: 4096,
+    encoding: 'utf8',
+  })
+  const { wb, dsh, cli } = JSON.parse(stdout.trim())
+  return { wb, dsh, cli: cli === true }
 }

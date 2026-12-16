@@ -41,6 +41,8 @@ export type Editor = {
   date?: string
   time?: string
   profile?: string
+  bindingAccount?: string
+  focusAccounts?: boolean
   platform?: import('../../packages/core/model').Platform
   deviceId?: string
 }
@@ -76,6 +78,7 @@ export const modeNames: Record<Mode, string> = {
   hybrid: '脚本与 Hermes 协作',
   hermes: 'Hermes 自主执行',
   workbuddy: 'WorkBuddy 桌面版',
+  dsh: 'DeepSeek Harness（DSH · 文件）',
   folder: '本地 Agent（文件）',
 }
 export const kinds = Object.keys(templates) as Kind[]

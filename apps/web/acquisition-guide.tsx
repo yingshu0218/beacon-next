@@ -1,0 +1,47 @@
+import { Copy, Download } from 'lucide-react'
+import { useApp } from './ui'
+
+const skill = '/skills/beacon-acquisition/SKILL.md'
+
+export function AcquisitionGuide({ projectId }: { projectId?: string }) {
+  const { notify } = useApp()
+  const endpoint = location.origin + '/mcp'
+  async function copy() {
+    const instruction = [
+      projectId
+        ? '请用 beacon-acquisition 继续配置小红书留言获客项目，先用 beacon_project_get 读取 projectId ' +
+          projectId +
+          '。'
+        : '请用 beacon-acquisition 引导我新建一个小红书评论区留言获客项目。先问我的业务和服务范围。',
+      '使用 Beacon 管理 MCP ' + endpoint + '，若未安装 Skill，请先阅读 ' + location.origin + skill + '。',
+      '优先拓宽覆盖，逐步确认搜索词和邀请私信的短话术。只保存我确认的配置，不绑定账号、不下发任务、不发消息。',
+      '无法连接时整理成可手填的字段并说明未保存。',
+    ].join('\n')
+    try {
+      await navigator.clipboard.writeText(instruction)
+      notify('已复制，粘贴到 AI 对话中即可开始')
+    } catch {
+      window.prompt('请复制到 AI 对话', instruction)
+    }
+  }
+
+  return (
+    <div className="stack guide">
+      <h3>{projectId ? '用 AI 补齐配置' : '用 AI 开始'}</h3>
+      <p>将指令发给 Codex、Hermes 或 WorkBuddy，确认搜索词和短话术后再保存。</p>
+      <button className="primary" onClick={copy}>
+        <Copy />
+        复制 AI 引导指令
+      </button>
+      <details>
+        <summary>接入管理 MCP 与下载 Skill</summary>
+        <p>在 AI 工具中连接下方中台地址。未接入时也可复制 AI 整理的内容手动填写。</p>
+        <code>{endpoint}</code>
+        <a className="btn" href={skill} download="SKILL.md">
+          <Download />
+          下载获客 Skill
+        </a>
+      </details>
+    </div>
+  )
+}

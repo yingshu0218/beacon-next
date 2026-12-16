@@ -263,7 +263,7 @@ test(
       script,
       `#!/usr/bin/env node
 let input='';for await(const s of process.stdin)input+=s
-if(input.includes('await profiles()')) console.log(JSON.stringify({items:[{id:'A',name:'模拟名称',extra:'neverUpload'}]}))
+if(input.includes('items:(await profiles())')) console.log(JSON.stringify({items:[{id:'A',name:'模拟名称',extra:'neverUpload'}]}))
 else if(input.includes('"kind":"browser"')&&input.includes('Beacon验收42'))console.log(JSON.stringify({passed:6,debug:'neverUpload'}))
 else process.exit(2)`,
       { mode: 0o700 },
@@ -357,5 +357,36 @@ test('登录核验在独立空间只报告匹配、账号不符、需要验证�
     assert.equal(result.error, error)
     assert.equal(result.passed === 5, !error)
     assert.ok(!JSON.stringify(result).includes('self'))
+  }
+})
+
+test('指定 Profile 的登录核对不需要项目绑定，只看首页，结果不包含本机账号', async () => {
+  const src = readFileSync('components/ego/diagnostic-flow.js','utf8')
+  const source = renderScreeningScript(src, '', {id:'login',kind:'xhs-session',profile:'A',alias:'太极',platform:'小红书'},'','')
+  const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
+  const invoke = new AsyncFunction('profiles','listTaskSpaces','taskSpace','console',source)
+  for (const [name,identity,expected] of [
+    ['太极',{id:'user-secret'},undefined],
+    ['太极',{error:'login'},'login'],
+    ['太极',{login:true},'login'],
+    ['其他',{id:'user-secret'},'profile'],
+    ['太极',{},'unknown'],
+  ] as const) {
+    let visits=0, active=false
+    let result:{error?:string;passed?:number}={}
+    await invoke(async()=>[{id:'A',name}],async()=>active?[{name:'Beacon 诊断 login',id:1,ownership:'agent'}]:[],
+      async (_name:string, cfg:{profileId:string})=>{
+        assert.equal(cfg.profileId,'A')
+        active=true
+        return {spaceId:1,page:()=>({
+          goto:async(url:string)=>{assert.equal(url,'https://www.xiaohongshu.com/explore'); visits++},
+          evaluate:async()=>identity,waitForTimeout:async()=>{},
+        }),finish:async()=>{active=false}}
+      },{log:(s:string)=>{result=JSON.parse(s)}})
+    assert.equal(active,false)
+    assert.equal(visits,name==='太极'?1:0)
+    assert.equal(result.error,expected)
+    assert.equal(result.passed===5,!expected)
+    assert.doesNotMatch(JSON.stringify(result),/user-secret|太极/)
   }
 })

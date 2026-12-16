@@ -256,3 +256,15 @@ test(
     assert.match(state.leads[0].reason, /WorkBuddy/)
   },
 )
+
+test('Windows 检测兼容进程别名、产品名和安装目录，仅回传枚举依据', async () => {
+  const { desktopStatus } = await import('../apps/client/workbuddy-probe.ts')
+  for (const match of ['name','variant','path','install','product','window']) {
+    const status = desktopStatus(match,false)
+    assert.equal(status.state,'已运行')
+    assert.ok(status.source)
+  }
+  assert.equal(desktopStatus('installed',false).state,'已安装 · 未发现运行进程')
+  assert.equal(desktopStatus('absent',false).state,'未检测到')
+  assert.equal(desktopStatus('C:/敏感目录',true).state,'已安装 · 运行状态未知')
+})

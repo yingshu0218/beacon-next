@@ -29,8 +29,10 @@ const environment = z.object({
   profileNames: z.record(clean, z.string().trim().min(1).max(120)).optional(),
   bots: z.array(clean).max(50),
   canDiagnose: z.boolean().optional(),
+  canCheckXhs: z.boolean().optional(),
   canWorkspace: z.boolean().optional(),
   folderAgent: z.boolean().optional(),
+  dshAgent: z.boolean().optional(),
   diagnosticReady: z.boolean().optional(),
   diagnosticReceipt: feedback.optional(),
   workbuddy: z.literal('desktop').optional(),
@@ -84,9 +86,9 @@ export function makeServer(opts: Options) {
       .filter((f) => /^[\w.-]+\.json$/.test(f))
       .map((f) => {
         const { payload } = JSON.parse(readFileSync(componentFile(f), 'utf8'))
-        const { version, published, files, taskWorkspace, folderAgent } = JSON.parse(payload)
+        const { version, published, files, taskWorkspace, folderAgent, dshAgent } = JSON.parse(payload)
         return {
-          version, published, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true,
+          version, published, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true, dshAgent: dshAgent === true,
           files: Object.keys(files), active: false,
         }
       })
@@ -127,6 +129,7 @@ export function makeServer(opts: Options) {
       js: 'application/javascript',
       cjs: 'application/octet-stream',
       txt: 'text/plain; charset=utf-8',
+      md: 'text/markdown; charset=utf-8',
       css: 'text/css',
       svg: 'image/svg+xml',
       html: 'text/html',
@@ -135,7 +138,7 @@ export function makeServer(opts: Options) {
       msixbundle: 'application/msixbundle',
     }
     const file = path === '/' ? 'index.html' : path.slice(1)
-    if (!/^(?:assets\/|downloads\/)?[\w.-]+\.[a-z]+$/.test(file))
+    if (file !== 'skills/beacon-acquisition/SKILL.md' && !/^(?:assets\/|downloads\/)?[\w.-]+\.[a-z]+$/.test(file))
       return rep.code(404).send({ error: '找不到资源' })
     const dir = file.startsWith('downloads/') ? opts.release : 'dist/web'
     const type = mime[file.split('.').at(-1)!]
@@ -332,6 +335,8 @@ export function makeServer(opts: Options) {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
         folderAgent: env.folderAgent,
+        dshAgent: env.dshAgent,
+        canCheckXhs: env.canCheckXhs,
         env: env.env,
         bots: env.bots,
         workbuddy: env.workbuddy,
@@ -389,7 +394,7 @@ export function makeServer(opts: Options) {
     const d = s.devices.find((x) => x.id === id)!
     return s.tasks.flatMap((t) => {
       const p = s.projects.find((x) => x.id === t.projectId)
-      if (!p || !hasExecutor(d, t)) return []
+      if (!p || t.kind === 'xhs_leads' || !hasExecutor(d, t)) return []
       try {
         const accountIds = taskAccounts(p, t)
           .filter((a) => a.deviceId === id && d.profiles.includes(a.profile))

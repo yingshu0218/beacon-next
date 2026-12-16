@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { ensureRoot, workspaceRoot } from './workspace.ts'
+import { ensureRoot, selectRoot } from './workspace.ts'
 import { folderPrompt } from './folder-agent.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
@@ -105,22 +105,22 @@ export function start(folder: string, version: string, ready: () => void, macTes
         }
         if (action === 'logs') await shell.openPath(folder)
         if (action === 'open-workspace') {
-          const error = await shell.openPath(ensureRoot(folder, config.workspaceParent))
+          const error = await shell.openPath(ensureRoot(folder, config.workspaceParent, config.workspaceDirect))
           if (error) throw Error('无法打开运行根目录')
         }
         if (action === 'choose-workspace') {
           const result = await dialog.showOpenDialog(win, {
-            title: '选择存放 BeaconWork 的文件夹',
+            title: body === 'create' ? '选择新目录的存放位置' : '使用所选文件夹作为工作根目录',
             properties: ['openDirectory', 'createDirectory'],
           })
           if (result.canceled || !result.filePaths.length) return
           selectedParent = realpathSync.native(result.filePaths[0])
-          return workspaceRoot(folder, selectedParent)
+          return selectedParent
         }
         if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
         if (action === 'folder-prompt') {
           const job = agent.state.jobs.find((j) =>
-            j.order.task.mode === 'folder' && j.state === 'started' && j.workspace?.attemptId === body,
+            (j.order.task.mode === 'folder' || j.order.task.mode === 'dsh') && j.state === 'started' && j.workspace?.attemptId === body,
           )
           if (!job?.workspace || job.order.deadline <= Date.now()) throw Error('本次执行已结束')
           clipboard.writeText(folderPrompt(job.workspace, job.order.deadline))
@@ -148,12 +148,19 @@ export function start(folder: string, version: string, ready: () => void, macTes
           for (const bot of bots) endpoint(model, bot)
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))
             throw Error('请指定 ego-browser 可执行文件')
-          if (body.directoryMode === 'default' || body.directoryMode === 'selected') {
+          if (['default', 'selected', 'create'].includes(body.directoryMode)) {
             if (agent.state.jobs.length) throw Error('队列清空后才能更改运行根目录')
-            if (body.directoryMode === 'selected' && !selectedParent) throw Error('请重新选择文件夹')
-            const parent = body.directoryMode === 'selected' ? selectedParent : undefined
-            ensureRoot(folder, parent)
-            config.workspaceParent = parent
+            if (body.directoryMode === 'default') {
+              ensureRoot(folder)
+              delete config.workspaceParent
+              delete config.workspaceDirect
+            } else {
+              if (!selectedParent) throw Error('请重新选择文件夹')
+              config.workspaceParent = selectRoot(folder, selectedParent,
+                body.directoryMode === 'create' ? String(body.newDirectory || '') : undefined)
+              config.workspaceDirect = true
+            }
+            selectedParent = undefined
           }
           config.ego = String(body.ego)
           config.model = model

@@ -14,7 +14,7 @@ export const envelope = z.strictObject({
 })
 export type Permit = z.infer<typeof envelope>
 const scope = z.strictObject({
-  op: z.literal('beacon.liepin.profile.v1'), id: z.uuid(),
+  op: z.enum(['beacon.liepin.profile.v1','beacon.xhs.session.v1']), id: z.uuid(),
   origin: z.string().max(200), deviceId: z.uuid(), version: label, profile: label, name: z.string().max(120),
   issued: z.int().positive(),
 })
@@ -30,6 +30,7 @@ export function checkPermit(input: unknown, origin: string, now = Date.now()) {
 
 export const receipt = z.strictObject({
   id: z.uuid(),
+  loggedIn: z.literal(true).optional(),
   error: z.enum(['busy','profile','login','identity','changed','duplicate','menu','incomplete','close','browser','expired']).optional(),
   // 仅授权持有人可取回。账号身份、候选人信息、页面原文均不在协议内。
   titles: z.array(label).max(500).optional(),

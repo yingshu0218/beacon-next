@@ -30,7 +30,7 @@ export function fixture() {
     return s.tasks[0].id
   }
   const run = (kind: Kind = 'xhs_leads', opts = {}) => {
-    command(s, { op: 'run', start: now, taskId: create(kind), ...opts }, now)
+    command(s, { op: 'run', start: now, taskId: create(kind), write: kind === 'xhs_leads', ...opts }, now)
     return s.orders[0]
   }
   return { s, now, run, create }
@@ -38,7 +38,7 @@ export function fixture() {
 test('立即下发留言单沿用本次请求的时间，首个回执直接进入队列', () => {
   const { s, now, create } = fixture()
   const instant = now - 1000
-  const [order] = command(s, { op: 'run', taskId: create() }, instant)
+  const [order] = command(s, { op: 'run', taskId: create(), write: true }, instant)
   assert.equal(order.task.limit, 100)
   assert.equal(order.start, instant)
   assert.equal(order.status, 'queued')
@@ -47,9 +47,9 @@ test('WorkBuddy 要求兼容组件和接单会话，不能由已连接的 Hermes
   const { s, now, create } = fixture()
   const taskId = create()
   s.tasks[0].mode = 'workbuddy'
-  assert.throws(() => command(s, { op: 'run', taskId, start: now }, now), /不支持 WorkBuddy/)
+  assert.throws(() => command(s, { op: 'run', taskId, start: now, write: true }, now), /不支持 WorkBuddy/)
   s.components[0].files.push('workbuddy-mcp.cjs')
-  command(s, { op: 'run', taskId, start: now }, now)
+  command(s, { op: 'run', taskId, start: now, write: true }, now)
   assert.equal(claim(s, 'win', now), undefined)
   s.devices[0].workbuddy = 'desktop'
   s.devices[0].bots = []
@@ -100,7 +100,7 @@ test('执行单冻结模板，离线只允许指定设备，超时不重新派�
 })
 test('周期计划幂等，暂停须设备确认后才能恢复', () => {
   const { s, now, create } = fixture()
-  command(s, { op: 'plan', plan: { start: now, taskId: create(), repeat: 'daily' } }, now)
+  command(s, { op: 'plan', plan: { start: now, taskId: create(), repeat: 'daily', write: true } }, now)
   tick(s, now + 1)
   assert.equal(s.orders.length, 1)
   const o = claim(s, 'win', now)!

@@ -1,8 +1,16 @@
 # Beacon
 
-Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化任务。Beacon 管理项目、账号绑定、流程、执行单和成果。客户端调用 Ego Browser 执行操作，按任务选择固定脚本、Hermes 或 WorkBuddy 桌面版。
+Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化任务。Beacon 管理项目、账号绑定、流程、执行单和成果。客户端调用 Ego Browser 执行操作，按任务选择固定脚本、Hermes、WorkBuddy 桌面版或本地 Agent（文件）。
 
 **测试中台** [今日](https://test.fpigeon.fun/) · [下载中心](https://test.fpigeon.fun/#downloads) · [设备](https://test.fpigeon.fun/#devices)
+
+## 获客类项目启动
+
+在「项目 → 新建项目」手动选择项目类型，或进入 [AI 引导创建获客项目](https://test.fpigeon.fun/#projects/new/prepare)。当前引导适用于小红书评论区留言。信息检索、人才沟通等项目使用各自的人工配置。旧项目默认未分类，可在「编辑项目」确认用途。平台、账号和历史话术均不决定项目类型。
+
+将「复制 AI 引导指令」粘贴到 Codex、Hermes 或 WorkBuddy 的对话中。可下载 [获客 Skill](apps/web/public/skills/beacon-acquisition/SKILL.md)，使用中台 [管理 MCP](docs/api.md#获客项目管理-mcp) 保存配置。未接入时可将整理好的内容填入表单。项目可分次保存，测试站只填写可公开的资料。
+
+先写业务、服务范围和真实限制。没有人群限制可填「不限」。重点覆盖同行笔记、用户问法和相邻需求。逐条确认邀请私信的短回复。小红书用户 ID 和 Ego Profile 在中台手动绑定，可先保存任务配置。保存不会创建执行单。实际下发或启用计划需另行授权。
 
 ## 先使用
 
@@ -10,9 +18,27 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 2. 客户端填写测试中台地址，点击「申请连接」。测试站自动接入，几秒后可在「设备」查看在线状态。关闭客户端窗口后仍在托盘或菜单栏工作，退出应用会停止运行。
 3. 在 Ego 完成首次引导并登录业务账号。在「项目」填写平台账号和检测到的 Profile ID。
 4. 固定脚本可独立运行。用 Hermes 时，开启本地 API，把地址、Bot 名称和 API 密钥填入客户端。用 WorkBuddy 桌面版时，在客户端「运行设置」点「接入 WorkBuddy」，刷新连接器后把「复制接单指令」的内容发给 WorkBuddy 新会话。详见[接入和状态说明](docs/发布与更新.md#workbuddy-桌面版)。
-5. 从「任务与模板」建立项目任务，先核对只读执行结果。选择「日程」设置周期或在「今日」单次下发。涉及提交的执行单需要另行勾选授权。
+5. 从「任务与模板」建立项目任务。选择「日程」设置周期或在「今日」单次下发。涉及提交的执行单需要另行勾选授权。
 
 **测试站对公网开放。** 任何访客都能看到真实数据、接入设备、更改设置和向真机派单。Hermes 可直接连接中台的 `/mcp`。请勿在项目、任务或知识库中填写密码、密钥或私密资料。
+
+## 从中台检查设备
+
+进入[设备页](https://test.fpigeon.fun/#devices)，选中已更新到 1.0.4 或更高版本的电脑。先看「组件自动验收」和「运行环境」，再选择 Ego Profile。1.0.5 起公开显示名称和编号，同名时请核对编号。「浏览器验收」在独立的本地测试页上输入、回读并清空固定文字。「绑定项目」预填设备及 Profile，填写账号并保存才生效。免登录站禁止通过诊断核验真实平台账号。
+
+[只读诊断说明](docs/09-开发路线与验收标准.md#104-设备诊断)列出了每项检查能证明的范围。
+
+## 设置任务运行目录
+
+在[任务与模板](https://test.fpigeon.fun/#tasks)新建或编辑任务，按需填写「任务子目录」，例如 `易行千里/线索整理`。新任务留空时默认按「项目名 / 任务名」建立目录，同名自动加序号。旧任务保留原有路径。执行电脑上的 Beacon 默认在用户数据目录下创建 `workspaces`，点击客户端底部「运行目录」可打开。在「运行设置 → 任务运行根目录」可直接使用已有目录，也可以选父目录后填写新目录名称并保存。每台电脑独立设置。已有文件不会自动搬迁。
+
+同一台电脑上，同一任务的不同 Agent 使用同一个目录。每次尝试单独存放在 `runs/<尝试 ID>`。中台只保存相对路径，已下发的单保留原来的路径。需要跨次复用文件时，请把账号或任务固定到同一台电脑。不同电脑不会自动同步文件。
+
+### 让本机 Agent 接着执行
+
+1. 打开执行电脑上的 DeepSeek Harness，任务中选择「DeepSeek Harness（DSH · 文件）」。其他本机应用选择「本地 Agent（文件）」。子目录可以留空。保存和下发分开操作。
+2. 任务开始后，在该电脑的 Beacon 队列点「复制任务指令」，粘贴给已获准读写这个目录的本机 Agent。Beacon 不会自动启动外部程序。请求可能含业务资料，只交给可信的 Agent。
+3. Agent 读取当前请求并写回判断，Beacon 校验后继续执行。中途换 Agent 时，先停掉上一个 Agent，再把同一执行单的指令交给下一个。每步最多等 5 分钟，最迟到执行窗口结束。详见[文件约定](docs/api.md#本地-agent-文件接入)。
 
 ## 仓库
 
@@ -22,7 +48,7 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 | [apps/server](apps/server) | Fastify、单进程 SQLite、设备协议、管理 MCP、业务同步 |
 | [apps/client](apps/client) | 桌面启动器、设备授权、本地队列、验签更新、本机 MCP |
 | [packages/core](packages/core) | 类型、任务快照、调度规则与结果处理 |
-| [packages/runtime](packages/runtime) | Hermes 与 WorkBuddy 判断、七项任务和写操作回执 |
+| [packages/runtime](packages/runtime) | Hermes、WorkBuddy 与本地 Agent 判断、七项任务和写操作回执 |
 | [components/ego](components/ego) | Ego 浏览器入口、拟人操作、站点定位与读回 |
 | [scripts](scripts) · [deploy](deploy) | 构建、签名、打包、测试环境部署及线上检查 |
 

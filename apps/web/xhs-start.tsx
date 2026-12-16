@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { Check, ChevronLeft } from 'lucide-react'
 import { online, profileLabel } from '../../packages/core/model'
-import { inspectXhs, previewCommand, xhsAccounts } from './xhs-preparation'
-import { Confirm, dateTime, Field, go, Heading, modeNames, ProjectSelect, statuses, useApp } from './ui'
+import { acquisitionSetup } from '../../packages/core/acquisition'
+import { AcquisitionGuide } from './acquisition-guide'
+import { Field, go, Heading, modeNames, useApp } from './ui'
 import './xhs-start.css'
 
 function Item({
@@ -33,36 +34,16 @@ function Item({
 }
 
 export function XhsStart() {
-  const { s, route, edit, scope, command, busy, problem } = useApp()
-  const project = s.projects.find((p) => p.id === route.id)
+  const { s, route, edit, scope, problem } = useApp()
+  const projects = s.projects.filter((p) => p.purpose === 'acquisition')
+  const project = projects.find((p) => p.id === route.id)
   const [tid, pickTask] = useState('')
   const [uid, pickAccount] = useState('')
   const [did, pickDevice] = useState('')
-  const tasks = s.tasks.filter((t) => t.kind === 'xhs_leads' && t.projectId === project?.id)
-  const task = tasks.find((t) => t.id === tid) ?? (tasks.length === 1 && !tid ? tasks[0] : undefined)
-  const accounts = xhsAccounts(project, task)
-  const account =
-    accounts.find((a) => a.account === uid) ?? (accounts.length === 1 && !uid ? accounts[0] : undefined)
-  const devices = s.devices.filter((d) =>
-    account?.deviceId ? d.id === account.deviceId : !account || d.profiles.includes(account.profile),
-  )
-  const available = devices.filter((d) => online(d, s.now) && !d.paused)
-  const device =
-    devices.find((d) => d.id === (account?.deviceId || did)) ??
-    (did ? undefined : available.length === 1 ? available[0] : devices.length === 1 ? devices[0] : undefined)
-  const r = inspectXhs(s, project, task, account, device)
-  const env = r.environment
-  const ready = !!device && !r.issue && env?.status === 'done' && !problem
-  const canPreview = r.canPreview && !problem
+  const r = acquisitionSetup(s, project, tid, uid, did)
+  const { tasks, task, accounts, account, devices, device, steps } = r
+  const ready = !!device && !r.issue && !problem
   const docs = r.docCount ? ' · ' + r.docCount + ' 份补充资料' : ''
-  const configured = [
-    r.brief || !!r.docCount,
-    !!r.keywords.size,
-    !!r.replies.length,
-    r.bound,
-    !!task && task.mode !== 'script',
-    r.selected,
-  ]
   const editProject = (focus: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'accounts') =>
     edit({ type: 'project', id: project?.id, kind: 'xhs_leads', prepare: project ? focus : 'name' })
   const editTask = () =>
@@ -72,21 +53,24 @@ export function XhsStart() {
       {title}
     </button>
   )
-  const last = r.last
-  const previewStatus = last
-    ? r.pending
-      ? statuses[last.status][0]
-      : r.stale
-        ? '配置已变化，需重新预演'
-        : r.selected
-          ? '已为目标评论选中预设话术，未发送'
-          : last.status === 'done'
-            ? '预演结束，未选中话术。可调整搜索词或检查目标笔记。'
-            : statuses[last.status][0] + ' · ' + last.message
-    : ''
+  if (route.id && route.id !== 'new' && !project)
+    return (
+      <div className="box pad stack">
+        <h2>此引导仅适用于获客项目</h2>
+        <p>请在项目里确认类型。信息检索、人才沟通等项目沿用各自的配置。</p>
+        <div>
+          <button className="btn" onClick={() => go('projects', route.id)}>
+            返回项目
+          </button>
+        </div>
+      </div>
+    )
   return (
     <div className="xhs-start">
-      <Heading title="小红书启动准备" sub="补齐项目资料，检查执行环境，再用一个账号预演留言。">
+      <Heading
+        title={project ? '获客项目配置' : 'AI 引导创建获客项目'}
+        sub="小红书评论区留言 · 可用 AI 引导或手动填写。保存任务后不会自动发送。"
+      >
         <button className="btn" onClick={() => go('projects', project?.id)}>
           <ChevronLeft />
           返回项目
@@ -96,13 +80,13 @@ export function XhsStart() {
         <section className="box launch-steps">
           <div className="bar pad">
             <h2>{project?.name || '新项目'}</h2>
-            <small>{configured.filter(Boolean).length} / 6 项完成</small>
+            <small>{Object.values(steps).filter(Boolean).length} / 5 项完成</small>
           </div>
           <ol>
             <Item
               number={1}
               title="项目资料"
-              done={configured[0]}
+              done={steps.brief}
               action={
                 <button className={project ? 'link' : 'primary'} onClick={() => editProject('description')}>
                   {project ? '编辑资料' : '填写项目'}
@@ -114,11 +98,11 @@ export function XhsStart() {
                     project.description.trim() ? '已填业务简介' : '缺业务简介',
                     project.audience.trim() ? '已填目标用户' : '缺目标用户',
                   ].join(' · ') + docs
-                : '写清提供什么服务、服务地区、目标用户和常见咨询。资料可以分次保存。'}
+                : '写明业务和服务地区。没有人群限制可填「不限」，资料可以分次保存。'}
               <details>
                 <summary>查看资料提纲</summary>
                 <p>业务与地区 · 服务内容、适用城市、线上或线下。</p>
-                <p>目标用户 · 谁会问、会怎么问、哪些明显不相关。</p>
+                <p>目标用户 · 包括相关兴趣、相邻需求和代人咨询的人群。</p>
                 <p>笔记来源 · 同行名称、行业常用词、咨询或求助的常见表达。</p>
                 <p>回复口径 · 哪些服务可以提供，哪些价格、结果或时效不能承诺。</p>
               </details>
@@ -131,7 +115,7 @@ export function XhsStart() {
             <Item
               number={2}
               title="搜索词与笔记来源"
-              done={configured[1]}
+              done={steps.keywords}
               action={project && editLink('编辑搜索词', () => editProject('keywords'))}
             >
               {r.keywords.size ? (
@@ -146,7 +130,7 @@ export function XhsStart() {
             <Item
               number={3}
               title="项目回复话术"
-              done={configured[2]}
+              done={steps.replies}
               action={project && editLink('维护话术', () => editProject('xhsReplies'))}
             >
               {r.replies.length ? (
@@ -159,19 +143,19 @@ export function XhsStart() {
                   ))}
                 </details>
               ) : (
-                '针对询价、咨询和同求分别准备邀请私信的回复，每行一条。'
+                '准备几句明确邀请私信的短回复，每行一条。'
               )}
               <p>模型只选编号，按原文回复。</p>
             </Item>
             <Item
               number={4}
               title="小红书账号与浏览器"
-              done={configured[3]}
+              done={steps.account}
               action={project && editLink('配置账号', () => editProject('accounts'))}
             >
               {accounts.length > 1 && (
                 <select
-                  aria-label="预演账号"
+                  aria-label="小红书账号"
                   value={account?.account || ''}
                   onChange={(e) => {
                     pickAccount(e.target.value)
@@ -187,24 +171,18 @@ export function XhsStart() {
               {account ? (
                 <p>
                   {account.account} · {profileLabel(device, account.profile)} ·{' '}
-                  {r.bound ? '绑定匹配，登录在预演时核对' : '请确认设备和 Profile'}
+                  {steps.account ? '绑定匹配' : '请确认设备和 Profile'}
                 </p>
               ) : accounts.length ? (
-                '选择本次预演使用的账号。'
+                '选择要核对的账号。'
               ) : (
                 '在目标电脑选择 Ego Profile，并填写小红书个人主页链接中的用户 ID。'
-              )}
-              {r.browser && (
-                <p>
-                  隔离页验收 · {r.browser.status === 'done' ? '通过' : '未通过或待完成'} ·{' '}
-                  {dateTime(r.browser.updated)}
-                </p>
               )}
             </Item>
             <Item
               number={5}
               title="留言任务"
-              done={configured[4]}
+              done={steps.task}
               action={project && editLink(task ? '编辑任务' : '新建任务', editTask)}
             >
               {tasks.length > 1 && (
@@ -235,63 +213,27 @@ export function XhsStart() {
               )}
               <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>
             </Item>
-            <Item
-              number={6}
-              title="单账号预演"
-              done={configured[5]}
-              action={
-                <Confirm
-                  key={[project?.id, task?.id, task?.version, account?.account, device?.id].join('/')}
-                  title="下发预演"
-                  disabled={!canPreview || busy}
-                  action={async () =>
-                    canPreview &&
-                    task &&
-                    device &&
-                    account &&
-                    command(previewCommand(task, device, account), '已下发单账号预演')
-                  }
-                >
-                  将在 {device?.name} 使用账号 {account?.account} 打开小红书，按任务「{task?.name}
-                  」检查登录、搜索和话术选择。不会输入或发送评论。
-                </Confirm>
-              }
-            >
-              {last && (
-                <p role="status">
-                  <a href={'#orders/' + last.id}>查看预演记录</a> · {previewStatus}
-                </p>
-              )}
-              <p>预演不发送评论、不写入已处理笔记。实发需另建执行单并授权。</p>
-              {!canPreview && !r.pending && (
-                <p className="warn">
-                  {!project
-                    ? '请先填写项目。'
-                    : !task
-                      ? '请先创建或选择留言任务。'
-                      : !r.keywords.size
-                        ? '请补充搜索词。'
-                        : !r.replies.length
-                          ? '请补充预设话术。'
-                          : !r.bound
-                            ? '请选择匹配的账号、设备和 Profile。'
-                            : problem || r.issue}
-                </p>
-              )}
-            </Item>
           </ol>
         </section>
         <aside className="stack">
           <section className="box pad stack">
-            <h3>当前项目</h3>
-            <ProjectSelect
+            <h3>获客项目</h3>
+            <select
+              aria-label="获客项目"
               value={project?.id || ''}
-              all="准备新项目"
-              set={(id) => {
+              onChange={(e) => {
                 scope('')
-                go('projects', id || 'new', 'prepare')
+                go('projects', e.target.value || 'new', 'prepare')
               }}
-            />
+            >
+              <option value="">新建获客项目</option>
+              {projects.map((p) => (
+                <option value={p.id} key={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <AcquisitionGuide projectId={project?.id} />
             {s.publicDebug && (
               <small>公开测试站。只填写可公开的资料，请勿上传密码、客户名单或内部文件。</small>
             )}
@@ -299,7 +241,7 @@ export function XhsStart() {
           <section className="box pad stack" aria-live="polite">
             <div className="bar">
               <h3>执行环境</h3>
-              <b className={ready ? 'check-pass' : 'warn'}>{ready ? '检测通过' : '待检查'}</b>
+              <b className={ready ? 'check-pass' : 'warn'}>{ready ? '设备可用' : device ? '暂不可用' : '未选择'}</b>
             </div>
             <Field label="执行电脑">
               <select
@@ -326,23 +268,22 @@ export function XhsStart() {
                   <dd>{device.profiles.length} 个环境</dd>
                   <dt>Hermes</dt>
                   <dd>{device.env.Hermes || '未检测'}</dd>
+                  <dt>DSH</dt>
+                  <dd>{device.env.DSH || '未检测'}</dd>
+                  {device.env['DSH 命令行'] && <><dt>DSH 命令行</dt><dd>{device.env['DSH 命令行']}</dd></>}
                   <dt>WorkBuddy</dt>
+                  <dd>{device.env.WorkBuddy || '未检测'}</dd>
+                  <dt>WorkBuddy 接单</dt>
                   <dd>{device.env['WorkBuddy 接单'] || '未检测'}</dd>
-                  <dt>环境检测</dt>
-                  <dd>
-                    {env
-                      ? (env.status === 'done' ? '通过' : env.status === 'failed' ? '未通过' : '检测中') +
-                        ' · ' +
-                        dateTime(env.updated)
-                      : '暂无记录'}
-                  </dd>
+                  <dt>工作根目录</dt>
+                  <dd>{device.env['工作根目录'] || '未检测'}</dd>
                 </dl>
-                <small>运行根目录由客户端设置。环境检测不核验小红书登录和模型推理。</small>
+                <small>运行根目录由客户端设置。此处仅显示设备上报的状态。</small>
               </>
             )}
             {(problem || r.issue) && <p className="warn">{problem || r.issue}</p>}
             <button className="btn" onClick={() => go('devices', device?.id)}>
-              查看设备与诊断
+              查看设备
             </button>
           </section>
         </aside>

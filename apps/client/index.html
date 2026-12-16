@@ -47,8 +47,8 @@
           </article>
           <article>
             <h2>运行环境<button class="text" id="refresh">重新检测</button></h2>
-            <div id="env"></div>
             <button class="text" id="manageProfiles">管理猎聘账号与 Profile</button>
+            <div id="env"></div>
             <div class="bottom">
               <button class="text" data-go="downloads">安装依赖 ↗</button
               ><button class="text" data-go="devices">设备管理 ↗</button>
@@ -62,12 +62,16 @@
       <button id="logs">查看日志</button><button id="openWorkspace">运行目录</button><span id="version"></span><span class="grow"></span
       ><button class="danger" id="stop">■　紧急停止</button>
     </footer>
-    <dialog id="profilesDialog">
-      <h1>猎聘账号与 Profile</h1>
-      <p>选择本机已登录猎聘的 Ego Profile。核验会打开猎聘首页读取登录身份和岗位列表，账号身份保存在本机。</p>
-      <div id="profileRows"></div>
+    <dialog id="profilesDialog" aria-labelledby="profilesTitle">
+      <h1 id="profilesTitle">猎聘账号与 Profile</h1>
+      <p>选择本机已登录猎聘的 Ego Profile。核验只读取登录身份和岗位列表，完整身份仅保存在本机。</p>
+      <div id="profileRows" role="group" aria-label="本机 Profile"></div>
       <p id="profileState" role="status"></p>
-      <div class="bar"><button data-close>关闭</button></div>
+      <div class="profile-guide">
+        <p>上次核验结果不保证持续在线。改名保留绑定，换号或换机前请先解除。解除后保留 Ego 和平台登录。</p>
+        <p>核验后到中台项目选择「客户端猎聘绑定」，复核岗位、任务和日程。旧单不会自动改派。</p>
+      </div>
+      <div class="bar"><button data-close autofocus>关闭</button></div>
     </dialog>
     <dialog id="settings">
       <form id="options">
@@ -84,13 +88,15 @@
           <button type="button" id="buddyCopy" class="text" hidden>复制接单指令</button>
         </section>
         <section class="buddy">
-          <div class="bar">
-            <b>任务运行根目录</b>
-            <button type="button" id="chooseWorkspace">选择位置</button>
-          </div>
+          <b>任务运行根目录</b>
           <p id="workspacePath"></p>
+          <div class="bar">
+            <button type="button" id="chooseWorkspace">使用已有目录</button>
+            <button type="button" id="createWorkspace">新建目录</button>
+          </div>
           <input type="hidden" name="directoryMode" />
-          <p>选择位置后会在其中创建 BeaconWork 文件夹。保存后生效，已有文件不会移动。</p>
+          <div id="newDirectoryRow" hidden><label>新目录名称<input name="newDirectory" maxlength="60" value="BeaconWork" /></label></div>
+          <p>首次执行时自动创建「项目名 / 任务名」。保存后生效，已有文件不会移动。</p>
           <button class="text" type="button" id="defaultWorkspace">恢复默认位置</button>
         </section>
         <label>Ego 命令路径<input name="ego" placeholder="自动检测 ego-browser" /></label>

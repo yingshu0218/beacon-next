@@ -1,6 +1,73 @@
 import { taskAccounts } from '../../packages/core/accounts'
-import { profileLabel, type Account, type AccountSelection, type Project, type Task } from '../../packages/core/model'
-import { useApp } from './ui'
+import { profileLabel, type Account, type AccountSelection, type Device, type Project, type Task } from '../../packages/core/model'
+import { accountLabel, bindingFor, bindingKey, bindingLabels, isLocal, localAccount, type Binding } from './bindings'
+import { dateTime, Field, useApp } from './ui'
+
+export const verificationPath = 'Windows Beacon → 运行环境 → 管理猎聘账号与 Profile'
+
+function checkedInfo({ link }: Binding) {
+  return link ? '上次核验 ' + dateTime(link.checkedAt) + ' · ' + link.jobs + ' 岗' : ''
+}
+
+export function BindingStatus({ binding }: { binding: Binding }) {
+  return (
+    <small className="binding-status">
+      <span className={binding.status === 'verified' ? 'check-pass' : 'warn'}>
+        {bindingLabels[binding.status]}
+      </span>
+      {checkedInfo(binding)}
+    </small>
+  )
+}
+
+export function ClientBindingSelect({ row, manual, others, change }: {
+  row: Account
+  manual: boolean
+  others: Account[]
+  change: (account: Account, manual: boolean) => void
+}) {
+  const { s } = useApp()
+  const choices = s.devices.flatMap(d => (d.liepinProfiles || []).map(link => {
+    const account = localAccount(d, link)
+    const binding = bindingFor(s.devices, account)!
+    const taken = others.some(a => a.platform === '诚猎通' && (a.account === link.account ||
+      (a.deviceId === d.id && a.profile === link.profile)))
+    return { key: bindingKey(account), account, binding, taken }
+  }))
+  const key = manual ? 'manual' : isLocal(row) ? bindingKey(row) : ''
+  const current = bindingFor(s.devices, row)
+  const stale = current && current.status !== 'verified'
+  return (
+    <div className="binding-select">
+      <Field label="客户端猎聘绑定">
+        <select
+          aria-label="客户端猎聘绑定"
+          required
+          value={key}
+          onChange={e => {
+            const choice = choices.find(item => item.key === e.target.value)
+            if (choice && (choice.taken || choice.binding.status !== 'verified')) return
+            change(choice?.account || { platform: '诚猎通', account: '', deviceId: '', profile: '' }, e.target.value === 'manual')
+          }}
+        >
+          <option value="" disabled>选择已核验的设备与 Profile</option>
+          {isLocal(row) && !manual && !choices.some(item => item.key === key) &&
+            <option value={key} disabled>{accountLabel(s.devices, row)} · 原绑定已失效</option>}
+          {choices.map(({ key: value, account, binding, taken }) => (
+            <option key={value} value={value} disabled={taken || binding.status !== 'verified'}>
+              {accountLabel(s.devices, account)}
+              {key !== value && ' · ' + (taken ? '已绑定项目' : bindingLabels[binding.status] + ' · ' + checkedInfo(binding))}
+            </option>
+          ))}
+          <option value="manual">旧版手填方式</option>
+        </select>
+      </Field>
+      {current && <BindingStatus binding={current} />}
+      {stale && <small role="alert" className="warn">请在原客户端核对身份，重新选择绑定。旧单不会改派。</small>}
+      {!key && <small>仅可选择已核验且未被占用的绑定。</small>}
+    </div>
+  )
+}
 
 export function formatCompanies(value: unknown) {
   return Object.entries(value || {})
@@ -40,17 +107,20 @@ export function initialAccounts(project?: Project, task?: Task, selection?: Acco
   return options.map((a) => a.account)
 }
 
-export function accountSummary(project: Project | undefined, task: Task, selection = task.accountIds) {
+export function accountSummary(devices: Device[], project: Project | undefined, task: Task, selection = task.accountIds) {
   const { options, problem } = allowedAccounts(project, task)
   if (problem) return '账号绑定已变更'
   if (Array.isArray(selection)) {
-    return selection.some((id) => !options.some((a) => a.account === id))
-      ? '账号范围已变更，请重新选择'
-      : selection.join('、')
+    const chosen = options.filter(a => selection.includes(a.account))
+    if (chosen.length !== selection.length) return '账号范围已变更，请重新选择'
+    return chosen.map(a => {
+      const binding = bindingFor(devices, a)
+      return accountLabel(devices, a) + (binding && binding.status !== 'verified' ? '（' + bindingLabels[binding.status] + '）' : '')
+    }).join('、')
   }
   if (!options.length) return '未绑定账号'
   if (selection === 'all') return '全部 ' + options.length + ' 个账号'
-  return options.length === 1 ? options[0].account : '待选择账号'
+  return options.length === 1 ? accountLabel(devices, options[0]) : '待选择账号'
 }
 
 export function AccountPicker({
@@ -71,6 +141,9 @@ export function AccountPicker({
   const { s } = useApp()
   const selected = options.filter((a) => ids.includes(a.account)).map((a) => a.account)
   const missing = ids.filter((id) => !selected.includes(id))
+  const rows = options.map(a => ({ a, binding: bindingFor(s.devices, a, deviceId) }))
+  const available = rows.filter(({ binding }) => !binding || binding.status === 'verified')
+  const blocked = available.length !== rows.length
   return (
     <fieldset className="account-picker">
       <legend>
@@ -85,8 +158,8 @@ export function AccountPicker({
         )}
         {!dynamic?.value && (
           <div className="tools">
-            <button type="button" className="link" onClick={() => change(options.map((a) => a.account))}>
-              全选当前账号
+            <button type="button" className="link" disabled={!available.length} onClick={() => change(available.map(({ a }) => a.account))}>
+              {blocked ? '全选可用账号' : '全选当前账号'}
             </button>
             <button type="button" className="link" onClick={() => change([])}>
               清空
@@ -96,12 +169,12 @@ export function AccountPicker({
       </div>
       {!!missing.length && (
         <p className="warn" role="alert">
-          「{missing.join('、')}」已不在可选范围，请重新选择。
+          有 {missing.length} 个账号已不在可选范围，请重新选择。
         </p>
       )}
       {!ids.length && <small>请选择一个或多个账号。</small>}
       <div className="account-options">
-        {options.map((a) => {
+        {rows.map(({ a, binding }) => {
           const id = a.deviceId || deviceId
           const d = s.devices.find((x) => x.id === id)
           const checked = selected.includes(a.account)
@@ -111,24 +184,25 @@ export function AccountPicker({
               <input
                 type="checkbox"
                 checked={checked}
-                disabled={dynamic?.value}
+                disabled={dynamic?.value || (!checked && !!binding && binding.status !== 'verified')}
                 onChange={() =>
                   change(checked ? selected.filter((name) => name !== a.account) : [...selected, a.account])
                 }
               />
               <span>
-                <b>{a.platform === '诚猎通' && a.account.startsWith('lp_')
-                  ? (d?.liepinProfiles?.some(link => link.account === a.account && link.status === 'verified') ? '本机已核验' : '需在客户端核验')
-                  : a.account}</b>
-                <small>
+                <b>{accountLabel(s.devices, a)}</b>
+                {!isLocal(a) && <small>
                   {d?.name || (id ? '设备已移除' : '自动分配')} · Profile {profileLabel(d, a.profile)}
-                </small>
+                </small>}
+                {binding && <BindingStatus binding={binding} />}
               </span>
               {screen && <small>{jobs ? '独立映射 ' + jobs + ' 项' : '共用映射'}</small>}
             </label>
           )
         })}
       </div>
+      {blocked && <small className="warn">待核验的账号无法执行。请取消勾选或在客户端重新核验。</small>}
+      {rows.some(row => row.binding) && <small>上次核验结果仅供参考，执行时会再次核对身份。</small>}
     </fieldset>
   )
 }

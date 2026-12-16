@@ -279,3 +279,83 @@ pre {
   text-overflow: ellipsis;
   max-width: 195px;
 }
+#manageProfiles {
+  align-self: flex-start;
+  margin: 9px 16px 5px;
+}
+#profilesDialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(610px, 94vw);
+  max-height: 93vh;
+  padding: 20px 22px;
+}
+#profilesDialog h1 {
+  font-size: 18px;
+}
+#profilesDialog .bar {
+  margin: 0;
+  gap: 10px;
+}
+#profileRows {
+  overflow: auto;
+  min-height: 0;
+  border-block: 1px solid #e2e5ed;
+}
+#profileRows:empty,
+#profileState:empty {
+  display: none;
+}
+#profileRows .item {
+  padding: 10px 1px;
+}
+#profileRows b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#profileRows button {
+  font-size: 13px;
+}
+#profileRows button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#profileRows .unbind {
+  color: #a52b39;
+}
+.profile-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: #616a7d;
+  font-size: 12px;
+}
+.profile-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.profile-status.verified {
+  color: #087451;
+}
+.profile-status.changed,
+.profile-status.unavailable,
+.profile-warning {
+  color: #995000;
+}
+.profile-guide {
+  padding: 9px 12px;
+  background: #f6f7fa;
+  border-radius: 6px;
+}
+.profile-guide p {
+  font-size: 12px;
+}
+#profileState {
+  overflow-wrap: anywhere;
+  color: #3730ac;
+}

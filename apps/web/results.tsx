@@ -19,6 +19,8 @@ import {
   useApp,
 } from './ui'
 import { Metrics, Steps } from './calendar'
+import { BindingStatus, verificationPath } from './accounts'
+import { accountLabel, isLocal, orderBinding, originalSelection } from './bindings'
 import { orderGroup } from './overview-data'
 
 export function Orders() {
@@ -37,7 +39,7 @@ export function Orders() {
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
       (!state || state === o.status || (state === 'other' && orderGroup(o.status) === 'other')) &&
-      [o.task.name, o.project.name, o.id, o.account.account, o.batchId].some((v) => v?.includes(q.trim())),
+      [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
   const order = s.orders.find((o) => o.id === route.id)
   if (order) return <OrderDetail key={order.id} o={order} />
@@ -113,7 +115,7 @@ export function Orders() {
                 <tr key={o.id}>
                   <td>
                     <a href={'#orders/' + o.id}>{o.task.name}</a>
-                    <small>{o.project.name} · {o.account.platform} · {o.account.account}</small>
+                    <small>{o.project.name} · {o.account.platform} · {accountLabel(s.devices, o.account)}</small>
                     {o.batchId && !batch && <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a>}
                   </td>
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
@@ -146,10 +148,11 @@ export function Orders() {
 }
 function OrderDetail({ o }: { o: Order }) {
   const { s, command, busy, edit } = useApp()
-  const sameTask = s.tasks.some((t) => t.id === o.task.id && t.projectId === o.project.id && t.kind === o.task.kind)
+  const binding = orderBinding(s, o)
+  const blocked = binding && binding.status !== 'verified'
   const [selected, pick] = useState('')
   const attempt = o.attempts.find((a) => a.id === selected) || o.attempts.at(-1)
-  const d = s.devices.find((x) => x.id === o.deviceId)
+  const d = s.devices.find((x) => x.id === (o.deviceId || o.account.deviceId))
   const uncertain = o.write && o.stats.uncertain === 1
   const canStop = ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
   const retry = ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
@@ -183,7 +186,7 @@ function OrderDetail({ o }: { o: Order }) {
         title={o.task.name}
         sub={
           <>
-            {o.project.name} · {o.account.account} · <code>{o.id}</code>
+            {o.project.name} · {accountLabel(s.devices, o.account)} · <code>{o.id}</code>
             {o.batchId && <> · <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a></>}
           </>
         }
@@ -191,7 +194,7 @@ function OrderDetail({ o }: { o: Order }) {
         {canStop && !o.control && (
           <>
             {o.status === 'paused' ? (
-              <button className="btn" disabled={busy || uncertain} onClick={() => change('resume')}>
+              <button className="btn" disabled={busy || uncertain || blocked} onClick={() => change('resume')}>
                 恢复执行
               </button>
             ) : (
@@ -205,17 +208,21 @@ function OrderDetail({ o }: { o: Order }) {
           </>
         )}
         {retry && !uncertain && (
-          <Confirm title="重试" action={() => change('retry')}>
+          <Confirm title="重试" disabled={blocked} action={() => change('retry')}>
             将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
           </Confirm>
         )}
         <button
           className="btn"
-          onClick={() => edit({ type: 'order', taskId: o.task.id, accountIds: sameTask ? [o.account.account] : [] })}
+          onClick={() => edit({ type: 'order', taskId: o.task.id, accountIds: originalSelection(s, o) })}
         >
           新建执行单
         </button>
       </Heading>
+      {blocked && <div className="banner warn" role="alert">
+        原猎聘绑定已不可用，旧单不会改派。请在「{verificationPath}」核对原账号。
+        换号或换机后请<a href={'#projects/' + o.project.id + '/accounts'}>复核项目绑定</a>、岗位和日程。
+      </div>}
       <div className="detail-grid">
         <div className="stack">
           <div className="box pad">
@@ -276,10 +283,11 @@ function OrderDetail({ o }: { o: Order }) {
             <h3>执行环境</h3>
             <dl className="kv">
               <dt>执行设备</dt>
-              <dd>{d ? <a href={'#devices/' + d.id}>{d.name}</a> : o.group || '自动分配'}</dd>
+              <dd>{d ? <a href={'#devices/' + d.id}>{d.name}</a> : o.deviceId || o.account.deviceId ? '设备已移除' : o.group || '自动分配'}</dd>
               <dt>账号</dt>
               <dd>
-                {o.account.platform} · {o.account.account}
+                {o.account.platform} · {isLocal(o.account) ? '客户端绑定' : o.account.account}
+                {binding && <BindingStatus binding={binding} />}
               </dd>
               <dt>Profile</dt>
               <dd>{o.account.profile}</dd>

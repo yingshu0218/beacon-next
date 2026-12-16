@@ -96,3 +96,27 @@
     margin-left: 2.7rem;
   }
 }
+.xhs-start aside > section,
+.xhs-start .guide {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.xhs-start .guide {
+  border-top: 1px solid var(--rule);
+  padding-top: 1rem;
+  gap: 0.7rem;
+}
+.xhs-start .guide p {
+  color: var(--muted);
+}
+.xhs-start .guide summary {
+  cursor: pointer;
+  color: var(--primary);
+}
+.xhs-start .guide details > * + * {
+  display: block;
+  margin-top: 0.75rem;
+}
+.xhs-start .guide details .btn {
+  display: inline-flex;
+}

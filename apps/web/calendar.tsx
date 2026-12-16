@@ -11,6 +11,7 @@ import {
   Pause,
 } from 'lucide-react'
 import { hasExecutor, online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import {
   active,
@@ -42,7 +43,8 @@ import {
 const minute = 60000
 const end = (o: Order) => o.start + o.minutes * minute
 function blockName(o: Order) {
-  const { platform, account } = o.account
+  const { platform } = o.account
+  const account = isLocal(o.account) ? o.account.profile : o.account.account
   const short = account.length > 12 ? account.slice(0, 4) + '…' + account.slice(-4) : account
   return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim()
 }
@@ -229,7 +231,7 @@ function Timeline({
                         key={o.id}
                         className={'block ' + o.status + (selected === o.id ? ' selected' : '')}
                         aria-pressed={o.id === selected}
-                        title={[o.project.name, o.task.name, o.account.platform, o.account.account, time(o.start) + ' – ' + time(end(o))].join(' · ')}
+                        title={[o.project.name, o.task.name, o.account.platform, accountLabel(s.devices, o.account), time(o.start) + ' – ' + time(end(o))].join(' · ')}
                         draggable={full && canMove(o)}
                         onDragStart={(e) => e.dataTransfer.setData('text/plain', o.id)}
                         style={{
@@ -373,7 +375,7 @@ export function Today() {
           {current ? (
             <>
               <h2 className="job-title">
-                {current.project.name} · {current.task.name} · {current.account.account}
+                {current.project.name} · {current.task.name} · {accountLabel(s.devices, current.account)}
               </h2>
               <div className="job-meta">
                 <StatusTag order={current} />
@@ -415,7 +417,7 @@ export function Today() {
               <>
                 <div className="bar">
                   <h3>
-                    {wait.project.name} · {wait.task.name} · {wait.account.account}
+                    {wait.project.name} · {wait.task.name} · {accountLabel(s.devices, wait.account)}
                   </h3>
                   <a href={'#orders/' + wait.id}>
                     查看执行单
@@ -505,7 +507,7 @@ export function Schedule() {
                     </td>
                     <td>
                       <a href={'#orders/' + o.id}>{o.task.name}</a>
-                      <small>{o.account.platform} · {o.account.account}</small>
+                      <small>{o.account.platform} · {accountLabel(s.devices, o.account)}</small>
                     </td>
                     <td>{o.project.name}</td>
                     <td>{s.devices.find((d) => d.id === o.deviceId)?.name || '自动分配'}</td>
@@ -584,7 +586,7 @@ function PlanAccounts({ plan }: { plan: Plan }) {
   const task = s.tasks.find((t) => t.id === plan.taskId)
   if (!task) return <>任务已移除</>
   const project = s.projects.find((p) => p.id === task.projectId)
-  return <>{task.name}<small>{accountSummary(project, task, plan.accountIds)}</small></>
+  return <>{task.name}<small>{accountSummary(s.devices, project, task, plan.accountIds)}</small></>
 }
 
 function MoveOrder({ order: o, start, close }: { order: Order; start: number; close: () => void }) {
@@ -611,7 +613,7 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
         }}
       >
         <div className="pad stack">
-          <h3>{o.task.name} · {o.account.account}</h3>
+          <h3>{o.task.name} · {accountLabel(s.devices, o.account)}</h3>
           <div className="cols">
             <Field label="日期">
               <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
@@ -697,7 +699,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [enabled, enable] = useState(existing?.enabled ?? true)
   const [authorization, authorize] = useState('')
   const signature = JSON.stringify([taskId, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
-  const write = authorization === signature
+  const blocked = accounts.some(a => bindingBlocked(s.devices, a, deviceId))
+  const write = !blocked && authorization === signature
+  if (authorization && !write) authorize('')
   const [offline, allowOffline] = useState(existing?.offline ?? false)
   function chooseAccounts(next: string[]) {
     selectAccounts(next)
@@ -719,14 +723,16 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
       (o) => o.deviceId && deviceIds.has(o.deviceId) && !ended(o) && o.start < start + minutes * minute && end(o) > start,
     )
   const readonly = !task || isLeads(task.kind)
-  const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length
+  const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length || (enabled && blocked)
+  const needsConsent = task?.kind === 'xhs_leads' && (!plan || enabled) && !write
   const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
     accounts.length > 1 ? '下发 ' + accounts.length + ' 张执行单' : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
-    if (needSetup) return notify('请确认任务和执行账号')
+    if (needSetup) return notify(blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
+    if (needsConsent) return notify('请先明确授权本次留言')
     if (task.kind === 'xhs_leads' && !project.xhsReplies?.length) return notify('请先编辑项目，填写小红书评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写已批准的私信内容')
@@ -802,7 +808,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
               ) : !options.length ? (
                 <div className="banner warn">
                   请先为项目绑定{templates[task.kind].platform}账号。{' '}
-                  <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId })}>
+                  <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId, focusAccounts: true })}>
                     配置账号
                   </button>
                 </div>
@@ -816,7 +822,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     {task.kind === 'xhs_leads' && (
                       <>
                         <br />每篇最多 {Number(task.params.perNoteLimit || 50)} 条 · {project.xhsReplies?.length || 0} 条预设话术
-                        <br />只回复评论，未授权时仅预演，不计入已处理笔记。
+                        <br />只回复已有评论，按确认发送的条数计量。
                       </>
                     )}
                     {isLeads(task.kind) && (
@@ -850,7 +856,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
                                 : !hasExecutor(d, task)
-                                  ? task.mode === 'folder'
+                                  ? task.mode === 'dsh' ? '请更新客户端并打开 DSH' : task.mode === 'folder'
                                     ? '请更新本地 Agent 文件支持'
                                     : task.mode === 'workbuddy'
                                       ? 'WorkBuddy 未接单'
@@ -860,6 +866,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       ))}
                     </select>
                   </Field>
+                  {task.mode === 'dsh' && (
+                    <div className="banner info">请在 Windows 或 Mac 上打开 DSH，领取后从客户端队列复制任务指令交给 DSH。应用运行状态不能确认会话已接单。</div>
+                  )}
                   {task.mode === 'folder' && (
                     <div className="banner">
                       请在执行电脑上打开对应任务目录，让本机 Agent 处理本次请求。Beacon 不会自动启动外部 Agent。
@@ -945,7 +954,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             .filter((o) => o.project.id === projectId || o.id === existing?.dependsOn)
                             .map((o) => (
                               <option key={o.id} value={o.id}>
-                                {o.task.name} · {o.account.account} · {dateTime(o.start)} · {o.id.slice(0, 8)}
+                                {o.task.name} · {accountLabel(s.devices, o.account)} · {dateTime(o.start)} · {o.id.slice(0, 8)}
                               </option>
                             ))}
                         </select>
@@ -968,7 +977,14 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       启用计划，按排程自动生成执行单。已下发的单据不受影响。
                     </label>
                   )}
-                  {needSetup ? (
+                  {blocked ? (
+                    <div className="banner warn" role="alert">
+                      已选账号有绑定失效，无法下发。请核验后重新选择并确认授权。{' '}
+                      <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId, focusAccounts: true })}>
+                        配置平台账号
+                      </button>
+                    </div>
+                  ) : needSetup ? (
                     <div className="banner info">选择执行账号后可确认权限。</div>
                   ) : readonly ? (
                     <div className="banner info">只读取评论并初筛，不发送消息。</div>
@@ -976,10 +992,10 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <div className="banner warn">
                       <label className="check">
                         <input type="checkbox" checked={write} onChange={(e) => authorize(e.target.checked ? signature : '')} />
-                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map((a) => a.account).join('、')}」真实提交「{templates[task.kind].name}」
+                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map(a => accountLabel(s.devices, a)).join('、')}」真实提交「{templates[task.kind].name}」
                       </label>
                       <small>
-                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}未勾选时只读，不对外提交。
+                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}{task.kind === 'xhs_leads' ? '勾选后才可下发或启用计划。' : '未勾选时只读，不对外提交。'}
                       </small>
                     </div>
                   )}
@@ -988,7 +1004,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
             </>
           )}
         </div>
-        <Submit cancel={close} disabled={needSetup}>{button}</Submit>
+        <Submit cancel={close} disabled={needSetup || needsConsent}>{button}</Submit>
       </form>
     </Sheet>
   )

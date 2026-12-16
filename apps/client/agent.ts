@@ -1,6 +1,6 @@
 import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/core/profile-check.ts'
 import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
-import { prepareWorkspace, workspaceRoot } from './workspace.ts'
+import { prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
 import { folderDecide, writeProgress } from './folder-agent.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
@@ -20,8 +20,8 @@ import {
   type DiagnosticRequest,
   type DiagnosticReceipt,
 } from '../../packages/core/diagnostics.ts'
-import { runDiagnostic } from './diagnostics.ts'
-import { probeWorkBuddy } from './workbuddy-probe.ts'
+import { checkXhsSession, runDiagnostic } from './diagnostics.ts'
+import { desktopEnvironment } from './desktop-probe.ts'
 
 export const os = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
 export function origin(address: string) {
@@ -46,6 +46,7 @@ export type Settings = {
   model: ModelSettings
   workbuddy?: boolean
   workspaceParent?: string
+  workspaceDirect?: boolean
   liepin?: LocalLink[]
   lastProfileCheck?: number
   pause?: boolean
@@ -96,6 +97,7 @@ export const defaults: Settings = {
 }
 export async function probe(folder: string, config: Settings): Promise<Probe> {
   const env: Record<string, string> = {}
+  env['工作根目录'] = rootStatus(folder, config.workspaceParent, config.workspaceDirect)
   let directory = readProfiles([])
   const bots: string[] = []
   const model = config.model
@@ -110,9 +112,7 @@ export async function probe(folder: string, config: Settings): Promise<Probe> {
     } catch {}
   })
   checks.push(
-    probeWorkBuddy().then((status) => {
-      env.WorkBuddy = status
-    }),
+    desktopEnvironment().then(status => { Object.assign(env, status) }),
     (async () => {
       try {
         const res = await invokeEgo(
@@ -281,10 +281,11 @@ export class Agent {
       const lib = createRequire(join(scripts, 'package.json'))(join(scripts, 'runner.cjs'))
       if (order.task.workDir && !order.workDir) throw Error('执行单缺少运行目录，请重新下发')
       const workspace = order.workDir
-        ? prepareWorkspace(this.folder, this.config.workspaceParent, order)
+        ? prepareWorkspace(this.folder, this.config.workspaceParent, order, this.config.workspaceDirect)
         : undefined
       job.workspace = workspace
-      const local = order.task.mode === 'folder' && workspace
+      if (order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
+      const local = (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
         ? folderDecide(order, ctrl.signal, workspace)
         : undefined
       this.push(job, 'running', '开始执行 · v' + order.component + (workspace ? ' · 目录 ' + order.workDir : ''))
@@ -298,7 +299,7 @@ export class Agent {
         model: this.config.model,
         decide: local
           ? (goal, input) => {
-              this.push(job, 'running', '等待本地 Agent 回写 · runs/' + workspace!.attemptId + '/request.json')
+              this.push(job, 'running', (order.task.mode === 'dsh' ? '等待 DSH' : '等待本地 Agent') + ' 回写 · runs/' + workspace!.attemptId + '/request.json')
               return local(goal, input)
             }
           : order.task.mode === 'workbuddy' ? this.buddy.decide(order, ctrl.signal, workspace) : undefined,
@@ -446,9 +447,16 @@ export class Agent {
       let result: ProfileReceipt
       if (ctrl.signal.aborted || !this.env.profiles.includes(profile) ||
           (request && (this.env.profileNames?.[profile] || '') !== request.name)) result = {id, error:'profile'}
+      else if (request?.op === 'beacon.xhs.session.v1')
+        result = await checkXhsSession(this.folder,this.config.ego,this.version,profile,request.name,id,ctrl.signal)
       else result = await inspectProfile(this.folder, this.config, this.version, profile, id, ctrl.signal, this.env.profileNames?.[profile] || '')
       this.persist()
       if (request) this.profileReceipt = result
+      if (request?.op === 'beacon.xhs.session.v1') {
+        this.profileStatus = result.loggedIn ? '小红书登录已核对，未绑定' : '未确认小红书登录状态'
+        this.log(this.profileStatus)
+        return
+      }
       const reasons = {
         login:'请先在该 Profile 登录猎聘或完成页面验证', identity:'无法唯一确认猎聘登录身份',
         changed:'账号已变化，原绑定已停用', duplicate:'该账号已绑定本机其他 Profile',
@@ -471,7 +479,7 @@ export class Agent {
       if (!this.config.pair) {
         if (Date.now() - this.lastProbe > 60000) {
           this.lastProbe = Date.now()
-          this.env.env.WorkBuddy = await probeWorkBuddy()
+          Object.assign(this.env.env, await desktopEnvironment())
         }
         return
       }
@@ -505,6 +513,8 @@ export class Agent {
         known,
         canWorkspace: true,
         folderAgent: true,
+        dshAgent: true,
+        canCheckXhs: true,
         canDiagnose: existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
         diagnosticReceipt: this.state.diagnostic,
@@ -593,7 +603,7 @@ export class Agent {
         ({profile, display:identity.split(':')[1], checkedAt, jobs, status})),
       profileBusy: !!this.inspecting,
       profileStatus: this.profileStatus,
-      workspaceRoot: workspaceRoot(this.folder, this.config.workspaceParent),
+      workspaceRoot: workspaceRoot(this.folder, this.config.workspaceParent, this.config.workspaceDirect),
       defaultWorkspaceRoot: workspaceRoot(this.folder),
       buddyStatus: this.buddyStatus(),
       ego,

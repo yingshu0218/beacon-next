@@ -3,12 +3,11 @@ import {
   online,
   type Account,
   type Device,
-  type Order,
   type Project,
   type State,
   type Task,
-} from '../../packages/core/model.ts'
-import { taskAccounts } from '../../packages/core/accounts.ts'
+} from './model.ts'
+import { taskAccounts } from './accounts.ts'
 
 export function xhsAccounts(project: Project | undefined, task?: Task) {
   if (!project) return []
@@ -19,36 +18,6 @@ export function xhsAccounts(project: Project | undefined, task?: Task) {
   } catch {
     return []
   }
-}
-
-export function previewCommand(task: Task, device: Device, account: Account) {
-  return {
-    op: 'run',
-    taskId: task.id,
-    deviceId: device.id,
-    accountIds: [account.account],
-    write: false,
-    offline: false,
-  } as const
-}
-
-// 用当前项目和本次选中的账号判断，旧任务、其他设备或旧版话术的预演不代表本次通过。
-function sameInputs(s: State, o: Order, p: Project, t: Task) {
-  const previous = o.project
-  const docs = s.documents.filter(
-    (doc, i) =>
-      (!doc.projectId || doc.projectId === p.id) && s.documents.findIndex((d) => d.id === doc.id) === i,
-  )
-  return (
-    t.version === o.task.version &&
-    p.name === previous.name &&
-    p.description === previous.description &&
-    p.audience === previous.audience &&
-    JSON.stringify([p.keywords, p.xhsKeywords ?? [], p.xhsReplies]) ===
-      JSON.stringify([previous.keywords, previous.xhsKeywords ?? [], previous.xhsReplies]) &&
-    docs.length === (o.documents?.length ?? 0) &&
-    docs.every((doc) => o.documents?.some((d) => d.id === doc.id && d.version === doc.version))
-  )
 }
 
 export function inspectXhs(s: State, project?: Project, task?: Task, account?: Account, device?: Device) {
@@ -82,9 +51,6 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
         ),
     )
   )
-  const checks = device?.diagnostics?.filter((c) => c.version === device.version) || []
-  const environment = checks.find((c) => c.kind === 'environment')
-  const browser = checks.find((c) => c.kind === 'browser' && c.profile === account?.profile)
   let issue = ''
   if (!device) issue = '选择执行电脑'
   else if (!online(device, s.now)) issue = '设备离线'
@@ -97,6 +63,8 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
   else if (task?.mode === 'script') issue = '请选择支持判断意向的执行方式'
   else if (task?.mode === 'workbuddy' && !release.files.includes('workbuddy-mcp.cjs'))
     issue = '执行组件不支持 WorkBuddy'
+  else if (task?.mode === 'dsh' && !release.dshAgent) issue = '执行组件不支持 DSH'
+  else if (task?.mode === 'dsh' && !hasExecutor(device, task)) issue = '请更新客户端并在执行电脑启动 DSH'
   else if (task?.mode === 'folder' && !release.folderAgent) issue = '执行组件不支持本地 Agent'
   else if (task && !hasExecutor(device, task))
     issue =
@@ -105,44 +73,29 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
         : task.mode === 'folder'
           ? '本地 Agent 未就绪'
           : 'Hermes 实例未连接'
-  const last =
-    bound && task && project && account && device
-      ? s.orders.find(
-          (o) =>
-            !o.write &&
-            o.task.id === task.id &&
-            o.project.id === project.id &&
-            o.deviceId === device.id &&
-            o.account.profile === account.profile &&
-            o.account.account === account.account &&
-            o.task.kind === 'xhs_leads',
-        )
-      : undefined
-  const stale = !!(
-    last &&
-    task &&
-    project &&
-    (last.component !== version || !sameInputs(s, last, project, task))
-  )
-  const pending = !!last && ['queued', 'scheduled', 'running', 'paused'].includes(last.status)
-  const selected =
-    !stale &&
-    last?.status === 'done' &&
-    !!last.attempts.at(-1)?.logs.some((l) => l.message.includes('预演选用话术'))
-  const canPreview = !!task && bound && !issue && !!keywords.size && !!replies.length && !pending
-  return {
-    docCount,
-    brief,
-    keywords,
-    replies,
-    issue,
-    bound,
-    environment,
-    browser,
-    last,
-    selected,
-    pending,
-    stale,
-    canPreview,
+  const steps = {
+    brief: brief || !!docCount,
+    keywords: !!keywords.size,
+    replies: !!replies.length,
+    account: bound,
+    task: !!task && task.mode !== 'script',
   }
+  return { docCount, keywords, replies, issue, steps }
+}
+
+export function acquisitionSetup(s: State, project?: Project, tid = '', uid = '', did = '') {
+  const tasks = s.tasks.filter((t) => t.kind === 'xhs_leads' && t.projectId === project?.id)
+  const task = tasks.find((t) => t.id === tid) ?? (tasks.length === 1 && !tid ? tasks[0] : undefined)
+  const accounts = xhsAccounts(project, task)
+  const account =
+    accounts.find((a) => a.account === uid) ?? (accounts.length === 1 && !uid ? accounts[0] : undefined)
+  const devices = s.devices.filter((d) =>
+    account?.deviceId ? d.id === account.deviceId : !account || d.profiles.includes(account.profile),
+  )
+  const available = devices.filter((d) => online(d, s.now) && !d.paused)
+  const device =
+    devices.find((d) => d.id === (account?.deviceId || did)) ??
+    (did ? undefined : available.length === 1 ? available[0] : devices.length === 1 ? devices[0] : undefined)
+  const r = inspectXhs(s, project, task, account, device)
+  return { tasks, task, accounts, account, devices, device, ...r }
 }

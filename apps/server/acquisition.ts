@@ -1,0 +1,179 @@
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { acquisitionSetup } from '../../packages/core/acquisition.ts'
+import { projectSchema } from '../../packages/core/domain.ts'
+import type { Project, State } from '../../packages/core/model.ts'
+
+type Save = (command: unknown) => State
+const id = z.string().trim().min(1).max(200)
+const selected = { projectId: id }
+const revision = (p: Project) => createHash('sha256').update(JSON.stringify(p)).digest('hex')
+const edit = { ...selected, revision: id.describe('最近一次读取项目返回的 revision') }
+const fields = projectSchema.shape
+// 局部更新不使用项目整表保存时的默认值，未提供的字段必须原样保留。
+const content = {
+  name: fields.name,
+  description: fields.description.removeDefault().optional(),
+  audience: fields.audience.removeDefault().optional(),
+  keywords: fields.keywords.removeDefault().optional(),
+  xhsKeywords: fields.xhsKeywords.unwrap().removeDefault().optional(),
+  xhsReplies: fields.xhsReplies.describe('经用户确认的固定短回复，每条明确邀请私信'),
+}
+const count = z.int().min(1).max(500)
+function project(s: State, projectId: string, expected?: string) {
+  const p = s.projects.find((p) => p.id === projectId)
+  if (p?.purpose !== 'acquisition') throw Error('仅支持已标记为获客的项目，请先在中台核对项目类型')
+  if (expected && revision(p) !== expected) throw Error('项目已变更，请重新读取并核对修改')
+  return p
+}
+function describe(s: State, p: Project) {
+  return {
+    project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书') },
+    revision: revision(p),
+    tasks: s.tasks
+      .filter((t) => t.projectId === p.id && t.kind === 'xhs_leads')
+      .map(({ id, name, version, accountIds, mode, limit, params }) => ({
+        id,
+        name,
+        version,
+        accountIds,
+        mode,
+        limit,
+        params,
+      })),
+    path: '/#projects/' + p.id + '/prepare',
+  }
+}
+function saveProject(s: State, save: Save, input: Partial<Project> & { name: string }) {
+  if (s.projects.some((p) => p.id !== input.id && p.name.trim() === input.name))
+    throw Error('已存在同名项目，请核对后继续配置或使用其他名称')
+  const next = save({ op: 'project', project: input })
+  const saved = next.projects.find((p) => (input.id ? p.id === input.id : p.name === input.name))
+  if (
+    !saved ||
+    saved.purpose !== 'acquisition' ||
+    Object.entries(input).some(([k, v]) => JSON.stringify(saved[k as keyof Project]) !== JSON.stringify(v))
+  )
+    throw Error('未确认项目保存结果，请重新读取并检查幂等键')
+  return describe(next, saved)
+}
+
+function tool<T extends z.ZodRawShape>(
+  name: string,
+  description: string,
+  shape: T,
+  run: (s: State, args: z.infer<z.ZodObject<T>>, save: Save) => unknown,
+) {
+  const schema = z.strictObject(shape)
+  const inputSchema = z.toJSONSchema(schema, { target: 'draft-7' })
+  return {
+    definition: { name, description, inputSchema },
+    call: (s: State, args: unknown, save: Save) => run(s, schema.parse(args), save),
+  }
+}
+
+export const acquisitionTools = [
+  tool(
+    'beacon_project_get',
+    '仅列出获客项目。传 projectId 读取该项目资料、小红书绑定、留言任务及版本。',
+    {
+      projectId: id.optional(),
+    },
+    (s, { projectId }) =>
+      projectId
+        ? describe(s, project(s, projectId))
+        : {
+            projects: s.projects
+              .filter((p) => p.purpose === 'acquisition')
+              .map(({ id, name }) => ({ id, name })),
+          },
+  ),
+  tool(
+    'beacon_project_create',
+    '按用户确认的内容新建获客项目，可只保存名称。其他类型请使用中台表单。',
+    {
+      purpose: z.literal('acquisition'),
+      ...content,
+    },
+    (s, args, save) => saveProject(s, save, args),
+  ),
+  tool(
+    'beacon_project_update',
+    '仅修改已确认的获客资料。数组整体替换，省略的字段和已有绑定不变。',
+    {
+      ...edit,
+      ...content,
+      name: fields.name.optional(),
+    },
+    (s, { projectId, revision, ...changes }, save) => {
+      const p = project(s, projectId, revision)
+      if (!Object.keys(changes).length) throw Error('请提供要修改的字段')
+      return saveProject(s, save, { ...p, ...changes })
+    },
+  ),
+  tool(
+    'beacon_project_check',
+    '核对获客配置和设备已上报状态。不会访问平台、调用设备或下发任务。',
+    {
+      ...selected,
+      taskId: id.optional(),
+      account: id.optional(),
+      deviceId: id.optional(),
+    },
+    (s, { projectId, taskId, account, deviceId }) => {
+      const p = project(s, projectId)
+      const r = acquisitionSetup(s, p, taskId, account, deviceId)
+      if ((taskId && !r.task) || (account && !r.account) || (deviceId && r.device?.id !== deviceId))
+        throw Error('所选留言任务、账号或设备与项目范围不符')
+      const steps = r.steps
+      const missing = [
+        !steps.brief && '补充业务、地区和适用人群（可填不限）或项目资料',
+        !steps.keywords && '补充搜索词',
+        !steps.replies && '确认邀请私信的短话术',
+        !steps.account &&
+          (r.accounts.length > 1 && !r.account
+            ? '指定要核对的小红书账号'
+            : '在中台核对小红书账号、电脑和 Ego Profile 绑定'),
+        !steps.task && (r.tasks.length ? '选择留言任务' : '保存留言任务配置'),
+      ].filter(Boolean)
+      return {
+        projectId,
+        steps,
+        missing,
+        deviceIssue: r.issue || null,
+        keywordCount: r.keywords.size,
+        replyCount: r.replies.length,
+        taskId: r.task?.id,
+        revision: revision(p),
+      }
+    },
+  ),
+  tool(
+    'beacon_task_create',
+    '仅为获客项目保存小红书留言任务配置，不下发、不排期。默认每账号 100 条、每篇 50 条。',
+    {
+      ...edit,
+      kind: z.literal('xhs_leads'),
+      name: fields.name,
+      accountIds: z.array(id).min(1).optional(),
+      mode: z.enum(['hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).optional(),
+      bot: id.optional(),
+      limit: count.optional(),
+      perNoteLimit: count.optional(),
+      expandKeywords: z.boolean().optional(),
+    },
+    (s, { revision, perNoteLimit, expandKeywords, ...task }, save) => {
+      const p = project(s, task.projectId, revision)
+      if (s.tasks.some((t) => t.projectId === p.id && t.name.trim() === task.name))
+        throw Error('项目已有同名任务，请先核对现有配置')
+      if (p.accounts.some((a) => a.platform === '小红书') && !task.accountIds)
+        throw Error('请明确选择任务使用的已绑定小红书账号')
+      const next = save({ op: 'task', task: { ...task, params: { perNoteLimit, expandKeywords } } })
+      const saved = next.tasks.find(
+        (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,
+      )
+      if (!saved) throw Error('未确认任务保存结果，请重新读取并检查幂等键')
+      return { task: saved, path: '/#projects/' + p.id + '/prepare' }
+    },
+  ),
+]

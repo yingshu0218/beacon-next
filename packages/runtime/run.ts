@@ -92,10 +92,10 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     p = o.task.params as Result
   const screening = kind === 'screen' ? screenCriteria(p) : undefined
   if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
-  if (mode === 'folder' && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
+  if ((mode === 'folder' || mode === 'dsh') && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
   if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
   const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
-  const executor = mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
+  const executor = mode === 'dsh' ? 'DSH' : mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
   const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace, opts.liepinIdentity))
   const stats: Record<string, number> = {
     read: 0,
@@ -133,7 +133,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const comments = kind === 'xhs_leads' ? commentJob(o, folder, act, model, opts.progress, check) : undefined
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
-  if (!comments && model && (mode === 'hermes' || mode === 'workbuddy' || mode === 'folder')) {
+  if (!comments && model && (mode === 'hermes' || mode === 'workbuddy' || mode === 'folder' || mode === 'dsh')) {
     const choices = Array.from(new Set([keyword, ...o.project.keywords].filter(Boolean)))
     const plan = await model(
       '在授权范围内决定本轮执行量和检索词，返回 {"count":1,"keyword":"候选词"}。无需检索时省略 keyword。',

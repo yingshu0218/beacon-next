@@ -40,7 +40,7 @@ export const templates = {
 } as const
 export type Kind = keyof typeof templates
 export type Platform = (typeof templates)[Kind]['platform']
-export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder'
+export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh'
 export type Status =
   | 'scheduled'
   | 'queued'
@@ -60,8 +60,15 @@ export type Account = {
 }
 // 平台由模板确定，标识取自绑定的 account。设备和 Profile 可以变更，不用作账号主键。
 export type AccountSelection = 'all' | string[]
+export const projectPurposes = {
+  acquisition: '获客',
+  research: '信息检索',
+  talent: '人才沟通',
+  other: '其他',
+} as const
 export type Project = {
   id: string
+  purpose?: keyof typeof projectPurposes
   name: string
   description: string
   audience: string
@@ -77,8 +84,10 @@ export type Device = {
   version: string
   lastSeen: number
   canDiagnose?: boolean
+  canCheckXhs?: boolean
   canWorkspace?: boolean
   folderAgent?: boolean
+  dshAgent?: boolean
   diagnostics?: Diagnostic[]
   capacity: number
   paused: boolean
@@ -110,6 +119,7 @@ export type NodeSpec = {
 }
 export type Task = {
   workDir?: string
+  autoWorkDir?: string
   id: string
   projectId: string
   kind: Kind
@@ -189,6 +199,7 @@ export type Asset = { name: string; platform: string; version: string; size: num
 export type Component = {
   taskWorkspace?: boolean
   folderAgent?: boolean
+  dshAgent?: boolean
   version: string
   published: number
   files: string[]
@@ -226,6 +237,7 @@ export function emptyState(): State {
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
 export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir'>) {
   if (task.workDir && !device.canWorkspace) return false
+  if (task.mode === 'dsh') return !!device.dshAgent && !!device.canWorkspace && device.env.DSH === '已运行'
   if (task.mode === 'folder') return !!device.canWorkspace && !!device.folderAgent
   if (task.mode === 'script') return true
   if (task.mode === 'workbuddy') return !!device.workbuddy

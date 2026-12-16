@@ -44,7 +44,8 @@ async function browser(page, result) {
 
 async function account(page, result) {
   const site = sites[cfg.platform]
-  if (!Object.hasOwn(sites, cfg.platform) || !cfg.expected) return 'changed'
+  const sessionOnly = cfg.kind === 'xhs-session' && cfg.platform === '小红书'
+  if (!Object.hasOwn(sites, cfg.platform) || (!sessionOnly && !cfg.expected)) return 'changed'
   await page.goto(site, { timeout: 30000, waitUntil: 'domcontentloaded' })
   const origin = new URL(site).origin
   const probe = async () =>
@@ -86,13 +87,18 @@ async function account(page, result) {
     const state = await probe()
     if (state.error) return state.error
     result.passed = 3
+    if (sessionOnly && state.id && !state.login) {
+      result.passed = 4
+      return
+    }
+    if (sessionOnly && state.login) return 'login'
     if (
       verify
         ? await verify(page, cfg.expected).then(
             () => true,
             () => false,
           )
-        : state.id === cfg.expected
+        : !!cfg.expected && state.id === cfg.expected
     ) {
       result.passed = 4
       return
@@ -108,6 +114,10 @@ async function runCheck() {
   const result = { passed: 2 }
   const name = 'Beacon 诊断 ' + cfg.id
   if ((await listTaskSpaces()).some((s) => s.name === name)) return { ...result, error: 'ego' }
+  if (cfg.kind === 'xhs-session') {
+    const matches = (await profiles()).filter(item => String(item.id) === cfg.profile && item.name?.trim() === cfg.alias)
+    if (matches.length !== 1) return { ...result, error: 'profile' }
+  }
   const space = await taskSpace(name, { profileId: cfg.profile })
   try {
     const page = space.page('p1')

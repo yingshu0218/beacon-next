@@ -2,6 +2,7 @@ import type { State } from '../../packages/core/model.ts'
 import { templates } from '../../packages/core/model.ts'
 import { mcpAccountIds } from '../../packages/core/accounts.ts'
 import { z } from 'zod'
+import { acquisitionTools } from './acquisition.ts'
 const string = { type: 'string' }
 const tools = [
   { name: 'beacon_status', description: '查看在线设备、项目、任务版本和最近执行单', properties: {} },
@@ -47,11 +48,14 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
     return {
       ...meta,
       result: {
-        tools: tools.map(({ name, description, properties, required }) => ({
-          name,
-          description,
-          inputSchema: { type: 'object', properties, required: required || [], additionalProperties: false },
-        })),
+        tools: [
+          ...tools.map(({ name, description, properties, required }) => ({
+            name,
+            description,
+            inputSchema: { type: 'object', properties, required: required || [], additionalProperties: false },
+          })),
+          ...acquisitionTools.map(t => t.definition),
+        ],
       },
     }
   if (msg.method !== 'tools/call') return { ...meta, error: { code: -32601, message: '未知方法' } }
@@ -61,12 +65,14 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
     result: { content: [{ type: 'text', text: JSON.stringify(value) }], isError },
   })
   try {
+    const acquisition = acquisitionTools.find(t => t.definition.name === msg.params?.name)
+    if (acquisition) return output(acquisition.call(s, a, exec))
     switch (msg.params?.name) {
       case 'beacon_status':
         return output({
           templates,
-          projects: s.projects.map(({ id, name, accounts }) => ({
-            id, name, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),
+          projects: s.projects.map(({ id, name, purpose, accounts }) => ({
+            id, name, purpose, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),
           })),
           devices: s.devices,
           tasks: s.tasks.map(({ id, kind, name, version, projectId, accountIds }) => ({ id, kind, name, version, projectId, accountIds })),
@@ -76,6 +82,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
           components: s.components,
         })
       case 'beacon_dispatch': {
+        if (s.tasks.some(t => t.id === a.taskId && t.kind === 'xhs_leads')) throw Error('留言任务请在中台明确授权后下发')
         const { orderIds } = exec({
           op: 'run', taskId: a.taskId, deviceId: a.deviceId, accountIds: a.accountIds, start: a.start, write: false,
         })

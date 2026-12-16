@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { BookOpen, Check, Copy, Download, Monitor, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { online, type Asset, type Device, type Doc } from '../../packages/core/model'
+import { accountLabel } from './bindings'
 import { Diagnostics } from './diagnostics'
 import { api } from './api'
 import { Confirm, dateTime, Empty, Field, go, Heading, ProjectSelect, Sheet, Submit, time, useApp } from './ui'
@@ -127,7 +128,7 @@ export function Downloads() {
             <b>3</b>
             <div>
               <h3>在 Ego 中登录业务账号</h3>
-              <p>完成 ego lite 首次引导，在指定 Profile 登录平台。在客户端点击「重新检测」，将检测到的 Profile ID 与账号填到中台「项目」。</p>
+              <p>完成 ego lite 首次引导，在指定 Profile 登录平台。在客户端点击「重新检测」。猎聘账号请在「运行环境 → 管理猎聘账号与 Profile」核验，再到中台项目选择「客户端猎聘绑定」。其他平台按项目提示填写账号。</p>
             </div>
           </div>
           <div className="instruction">
@@ -143,8 +144,8 @@ export function Downloads() {
           <div className="instruction">
             <b>5</b>
             <div>
-              <h3>从只读任务开始</h3>
-              <p>在「任务与模板」选择项目和模板，再从「今日」新建执行单。后续在「组件库」切换默认版本，客户端空闲时自动验签并更新。</p>
+              <h3>配置项目和任务</h3>
+              <p>在「任务与模板」选择项目和模板，再从「今日」新建执行单。小红书留言需单独授权。后续在「组件库」切换默认版本，客户端空闲时自动验签并更新。</p>
             </div>
           </div>
           <div className="tools">
@@ -313,7 +314,7 @@ export function Devices() {
               {work.map((o) => (
                 <div key={o.id}>
                   <a href={'#orders/' + o.id}>
-                    {o.project.name} · {o.task.name} · {o.account.account}
+                    {o.project.name} · {o.task.name} · {accountLabel(s.devices, o.account)}
                   </a>
                   <p>{o.message}</p>
                 </div>

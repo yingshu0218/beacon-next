@@ -19,8 +19,46 @@ export function normalizeWorkDir(input: string) {
   return path
 }
 
-export function taskDirectory(task: { id: string; workDir?: string }) {
-  return normalizeWorkDir(task.workDir || '') || 'tasks/' + task.id
+export function taskDirectory(task: { id: string; workDir?: string; autoWorkDir?: string }) {
+  return normalizeWorkDir(task.workDir || task.autoWorkDir || '') || 'tasks/' + task.id
+}
+
+// 在保存时固定可读路径。两端使用相同的文件名规则，重命名不会搬动已创建的目录。
+function directoryName(value: string) {
+  const cleaned = value.normalize('NFC').replace(/[<>:"|?*\\/\x00-\x1f\x7f]/g, '_')
+  const name =
+    Array.from(cleaned)
+      .slice(0, 36)
+      .join('')
+      .replace(/^[. ]+|[. ]+$/g, '')
+      .trim() || '_'
+  try {
+    return normalizeWorkDir(name)
+  } catch {
+    return '_' + name
+  }
+}
+
+export function projectTaskDirectory(
+  project: { id: string; name: string },
+  name: string,
+  occupied: { projectId: string; path: string; automatic: boolean }[],
+) {
+  const root = occupied.find((row) => row.automatic && row.projectId === project.id)?.path.split('/')[0]
+  const base = directoryName(project.name)
+  const leaf = directoryName(name)
+  const groups = new Set(
+    occupied
+      .filter((row) => row.projectId !== project.id || !row.path.includes('/'))
+      .map((row) => row.path.split('/')[0].toLowerCase()),
+  )
+  groups.add('tasks')
+  let group = root || base
+  if (!root) for (let n = 2; groups.has(group.toLowerCase()); n++) group = base + ' (' + n + ')'
+  const prefix = group + '/' + leaf
+  let path = prefix
+  for (let n = 2; occupied.some((row) => overlaps(row.path, path)); n++) path = prefix + ' (' + n + ')'
+  return normalizeWorkDir(path)
 }
 
 export function overlaps(a: string, b: string) {

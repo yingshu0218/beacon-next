@@ -1,9 +1,10 @@
-import { normalizeWorkDir, overlaps, taskDirectory } from './workspace.ts'
+import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { z } from 'zod'
 import {
   templates,
+  projectPurposes,
   online,
   hasExecutor,
   type Account,
@@ -38,8 +39,9 @@ const companies = z.record(z.string(), key).transform((jobs, ctx) => {
   }
   return Object.fromEntries(result)
 })
-const projectSchema = z.object({
+export const projectSchema = z.object({
   id: str,
+  purpose: z.enum(Object.keys(projectPurposes) as [keyof typeof projectPurposes]).optional(),
   name: key,
   description: text,
   audience: text,
@@ -68,7 +70,7 @@ const taskSchema = z.object({
   accountIds: accountSelection.optional(),
   kind: z.enum(Object.keys(templates) as [keyof typeof templates]),
   name: key,
-  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder']).default('hybrid'),
+  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).default('hybrid'),
   bot: ident.default('default'),
   limit: z.int().min(1).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
@@ -159,6 +161,10 @@ function profileReady(a: Account, device?: Device) {
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
+  if (task.kind === 'xhs_leads') {
+    need(p.write, '小红书留言需要在中台明确授权后才能下发')
+    need(!project.purpose || project.purpose === 'acquisition', '请确认该项目属于获客类')
+  }
   const accounts = resolveAccounts(project, task, p.accountIds)
   if (p.write && accounts.length > 1) need(p.accountIds, '请明确确认本次提交使用的全部账号')
   const batchId = accounts.length > 1 ? id() : undefined
@@ -191,6 +197,8 @@ function snapshot(
   const selected = s.components.find((c) => c.version === version)
   const supportsDirectory = selected?.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
+  if (task.mode === 'dsh')
+    need(supportsDirectory && selected.dshAgent, '执行组件不支持 DSH 文件接入，请先更新组件')
   if (task.mode === 'folder')
     need(supportsDirectory && selected.folderAgent, '执行组件不支持本地 Agent 文件接入，请先更新组件')
   if (task.mode === 'workbuddy')
@@ -202,7 +210,7 @@ function snapshot(
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if (task.kind === 'xhs_leads') {
-    need(task.mode !== 'script', '请为留言任务选择 Hermes、WorkBuddy 或本地 Agent')
+    need(task.mode !== 'script', '请为留言任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(project.xhsReplies?.length, '请先在项目中填写小红书回复话术')
     need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
     need(s.components.find(c => c.version === version)?.files.includes('xhs-comments.js'),
@@ -218,7 +226,8 @@ function snapshot(
   return structuredClone({
     id: id(),
     batchId,
-    task: { ...task, accountIds: [account.account], params },
+    task: { ...task, accountIds: [account.account], params,
+      ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
     project: { ...project, accounts: [account] },
     account,
     planId,
@@ -304,7 +313,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
         t.params.companies = companies.parse(t.params.companies)
       }
       if (t.kind === 'xhs_leads') {
-        need(t.mode !== 'script', '留言任务需要 Hermes、WorkBuddy 或本地 Agent 判断')
+        need(!project.purpose || project.purpose === 'acquisition', '小红书留言任务仅适用于获客类项目')
+        need(t.mode !== 'script', '留言任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
         t.params = z.object({
           keyword: key.optional(),
           perNoteLimit: z.int().min(1).max(500).default(50),
@@ -319,15 +329,24 @@ export function command(s: State, body: unknown, now = Date.now()) {
       if (prev && t.version !== undefined) need(t.version === prev, '任务已更新，请刷新后再保存')
       // 老客户端保存流程时可能没有该字段。只有显式清空才恢复自动目录。
       const workDir = normalizeWorkDir(t.workDir ?? old?.workDir ?? '')
+      const occupied = [
+        ...s.tasks.filter(other => other.id !== t.id && (other.workDir || other.autoWorkDir)).map(other => ({
+          projectId:other.projectId, path:taskDirectory(other), automatic:!!other.autoWorkDir,
+        })),
+        ...s.orders.filter(o=>o.task.id!==t.id && o.workDir).map(o=>({
+          projectId:o.project.id, path:o.workDir!, automatic:!!o.task.autoWorkDir,
+        })),
+      ]
+      const autoWorkDir = workDir ? undefined : old && old.projectId === t.projectId
+        ? old.autoWorkDir : projectTaskDirectory(project,t.name,occupied)
       if (workDir) {
         need(workDir.split('/')[0].toLowerCase() !== 'tasks', 'tasks 是自动目录，请选择其他名称')
         need(
-          !s.tasks.some((task) => task.id !== t.id && task.workDir && overlaps(workDir, task.workDir)) &&
-            !s.orders.some((o) => o.task.id !== t.id && o.workDir && overlaps(workDir, o.workDir)),
+          !occupied.some(row=>overlaps(workDir,row.path)),
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
-      put(s.tasks, { ...t, accountIds: t.accountIds, workDir, version: prev + 1 })
+      put(s.tasks, { ...t, accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
       // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。
       if (changed) {
         for (const plan of s.plans) if (plan.taskId === t.id) plan.enabled = false

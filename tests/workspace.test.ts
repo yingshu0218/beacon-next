@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { command, claim } from '../packages/core/domain.ts'
 import { emptyState, type Device } from '../packages/core/model.ts'
 import { normalizeWorkDir } from '../packages/core/workspace.ts'
-import { ensureRoot, prepareWorkspace } from '../apps/client/workspace.ts'
+import { ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
 import { createTool } from '../packages/runtime/ego.ts'
 import { hermes } from '../packages/runtime/hermes.ts'
 import { WorkBuddy } from '../apps/client/workbuddy.ts'
@@ -223,3 +223,51 @@ test('Ego 子进程、Hermes 和 WorkBuddy 取得同一个本机目录，并发�
     assert.equal(ego.cwd, workspace.cwd)
     assert.equal(process.cwd(), initial)
   })
+
+test('直接使用已选根目录或创建指定目录，新任务自动按项目和任务分层，不搬动旧目录', () => {
+  const {s,input} = fixture('')
+  const base = realpathSync(mkdtempSync(join(tmpdir(),'beacon-root-')))
+  const home=join(base,'app'), chosen=join(base,'使用已有目录')
+  mkdirSync(home)
+  mkdirSync(chosen)
+  assert.equal(selectRoot(home,chosen),chosen)
+  assert.equal(rootStatus(home,chosen,true),'自定义目录可用')
+  assert.equal(selectRoot(home,base,'运行'),join(base,'运行'))
+  assert.throws(()=>selectRoot(home,base,'运行'),/已存在/)
+  for (const leaf of ['', '../nested', '深/层','NUL','C:\\bad']) assert.throws(()=>selectRoot(home,base,leaf))
+  const o = claim(s,'pc')!
+  assert.equal(o.workDir,'目录验收/整理')
+  const workspace=prepareWorkspace(home,chosen,o,true)
+  assert.equal(workspace.cwd,join(chosen,'目录验收','整理'))
+  assert.ok(existsSync(join(workspace.runDir,'run.json')))
+  assert.equal(existsSync(join(chosen,'BeaconWork')),false)
+  command(s,{op:'task',task:{...s.tasks[0],name:'改名'}})
+  assert.equal(s.tasks[0].autoWorkDir,'目录验收/整理')
+  command(s,{op:'task',task:input})
+  assert.equal(s.tasks[0].autoWorkDir,'目录验收/整理 (2)')
+  command(s,{op:'task',task:{...input,name:'NUL'}})
+  assert.equal(s.tasks[0].autoWorkDir,'目录验收/_NUL')
+  command(s,{op:'project',project:{name:'目录验收'}})
+  command(s,{op:'task',task:{...input,projectId:s.projects[0].id}})
+  assert.equal(s.tasks[0].autoWorkDir,'目录验收 (2)/整理')
+  assert.throws(()=>command(s,{op:'task',task:{...input,workDir:'目录验收/整理'}}), /目录/)
+})
+
+test('DSH 需专用组件和本机已运行状态，不能由 Hermes 或其他文件接入冒领',()=>{
+  const {s,device,input}=fixture('')
+  s.orders=[]
+  command(s,{op:'task',task:{...input,id:s.tasks[0].id,mode:'dsh'}})
+  const run={op:'run',taskId:s.tasks[0].id}
+  assert.throws(()=>command(s,run),/DSH/)
+  s.components[0].dshAgent=true
+  command(s,run)
+  device.bots=['default']
+  device.folderAgent=true
+  device.env.DSH='已运行'
+  assert.equal(claim(s,'pc'),undefined)
+  device.dshAgent=true
+  device.env.DSH='已安装 · 未发现运行进程'
+  assert.equal(claim(s,'pc'),undefined)
+  device.env.DSH='已运行'
+  assert.equal(claim(s,'pc')?.task.mode,'dsh')
+})

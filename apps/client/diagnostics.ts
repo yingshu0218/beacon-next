@@ -137,3 +137,23 @@ export async function runDiagnostic(
     return signal.aborted ? 'interrupted' : failure
   }
 }
+
+// 只由设备和版本限定的签名授权调用。登录核验不配置绑定，不返回账号标识。
+export async function checkXhsSession(
+  folder: string, executable: string | undefined, version: string, profile: string, alias: string,
+  id: string, signal: AbortSignal,
+): Promise<import('../../packages/core/profile-check.ts').ProfileReceipt> {
+  try {
+    const dir = checkPack(join(folder, 'versions'), version)
+    const source = readFileSync(join(dir, 'diagnostic-flow.js'), 'utf8')
+    const script = renderScreeningScript(source, folder,
+      { id, kind:'xhs-session', platform:'小红书', profile, alias }, dir, folder)
+    const result = await invokeEgo(script, folder, signal, executable, 65000)
+    signal.throwIfAborted()
+    if (!result.error && result.passed === 5) return { id, loggedIn:true }
+    if (result.error === 'login' || result.error === 'profile' || result.error === 'close') return { id, error:result.error }
+    return { id, error:result.error === 'unknown' ? 'identity' : 'browser' }
+  } catch {
+    return { id, error:'browser' }
+  }
+}

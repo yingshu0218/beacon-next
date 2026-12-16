@@ -6,39 +6,59 @@ const el = (tag, text, cls = '') => {
   item.className = cls
   return item
 }
-let current, copiedAttempt, profileKey
+let current, copiedAttempt, profileKey, profileAction
 get('manageProfiles').onclick = () => get('profilesDialog').showModal()
+async function manageProfile(action, id) {
+  if (profileAction || current.profileBusy) return
+  profileAction = action
+  for (const button of get('profileRows').querySelectorAll('button')) button.disabled = true
+  if (action === 'profile-check') label('profileState', '正在核验 ' + id + '…')
+  const ok = await act(action, id)
+  const error = ok ? '' : get('profileState').textContent
+  profileAction = undefined
+  profileKey = undefined
+  profileRows(current)
+  if (error) label('profileState', error)
+}
 function profileRows(d) {
   const key = JSON.stringify([d.env.profiles, d.env.profileNames, d.localLinks, d.profileBusy, d.profileStatus])
   if (key === profileKey) return
   profileKey = key
   const rows = [...new Set([...d.env.profiles, ...d.localLinks.map(row => row.profile)])]
-  label('profileState', d.profileStatus || (rows.length ? '换号前先解除原绑定。改名无需解绑。' : '未检测到 Profile，请启动 Ego 后重新检测。'))
+  label('profileState', d.profileStatus || (rows.length ? '' : '未检测到 Profile，请启动 Ego 后重新检测。'))
+  const busy = !!profileAction || d.profileBusy
   get('profileRows').replaceChildren(...rows.map(id => {
     const saved = d.localLinks.find(row => row.profile === id)
     const found = d.env.profiles.includes(id)
     const row = el('div', '', 'item')
     const bar = el('div', '', 'bar')
     const name = d.env.profileNames?.[id]
-    bar.append(el('b', name && name !== id ? name + '（' + id + '）' : id), el('span', '', 'grow'))
+    const title = name && name !== id ? name + '（' + id + '）' : id
+    const status = !found ? 'unavailable' : saved?.status || 'new'
+    const statuses = { verified: '已核验', changed: '账号已变化', unavailable: '暂不可用', new: '未绑定' }
+    row.setAttribute('role', 'group')
+    row.setAttribute('aria-label', title)
+    bar.append(el('b', title), el('span', statuses[status], 'profile-status ' + status), el('span', '', 'grow'))
+    const check = el('button', saved ? '重新核验' : '核验并绑定', saved ? 'text' : '')
+    check.disabled = !found || busy
+    check.onclick = () => manageProfile('profile-check', id)
+    bar.append(check)
     if (saved) {
-      const remove = el('button','解除','text')
-      remove.disabled = d.profileBusy
-      remove.onclick = () => act('profile-remove', id)
+      const remove = el('button', '解除', 'text unbind')
+      remove.disabled = busy
+      remove.onclick = () => manageProfile('profile-remove', id)
       bar.append(remove)
     }
-    const check = el('button', saved ? '重新核验' : '核验并绑定')
-    check.disabled = !found || d.profileBusy
-    check.onclick = async () => {
-      check.disabled = true
-      label('profileState', '正在核验 ' + id + '…')
-      if (!(await act('profile-check', id))) check.disabled = false
-    }
-    bar.append(check)
     row.append(bar)
-    if (!found) row.append(el('p','Ego 未报告该 Profile，已停用'))
-    else if (saved) row.append(el('p', saved.display + ' · ' +
-      (saved.status === 'verified' ? '已核验 ' + saved.jobs + ' 岗' : '待重新核验') + ' · ' + new Date(saved.checkedAt).toLocaleString('zh-CN')))
+    if (saved) {
+      const when = saved.checkedAt ? new Date(saved.checkedAt).toLocaleString('zh-CN', {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+      }) : '尚未回报'
+      row.append(el('p', (status === 'verified' ? '本机绑定 · ' : '原绑定 · ') + saved.display + '　上次核验 ' + when + ' · ' + saved.jobs + ' 岗'))
+    }
+    if (!found) row.append(el('p', 'Ego 未报告此 Profile，已停用。请重新检测运行环境。', 'profile-warning'))
+    else if (status === 'changed') row.append(el('p', '原绑定已停用。请核对登录身份，换号时先解除原绑定。', 'profile-warning'))
+    else if (status === 'unavailable') row.append(el('p', '请检查本机登录状态后重新核验。', 'profile-warning'))
     return row
   }))
 }
@@ -81,7 +101,7 @@ function render(d) {
     const div = el('div', '', 'item')
     div.append(el('b', j.name), el('p', j.project + ' · ' + j.step))
     if (j.workspace) div.append(el('p', j.workspace.cwd))
-    if (j.mode === 'folder' && j.status === 'started' && j.workspace) {
+    if ((j.mode === 'folder' || j.mode === 'dsh') && j.status === 'started' && j.workspace) {
       const id = j.workspace.attemptId
       const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'text')
       copy.onclick = async () => {
@@ -138,6 +158,8 @@ get('connect').onsubmit = async (e) => {
 get('setup').onclick = () => {
   const f = get('options').elements
   f.directoryMode.value = ''
+  get('newDirectoryRow').hidden = true
+  f.newDirectory.value = 'BeaconWork'
   label('workspacePath', current.workspaceRoot)
   f.ego.value = current.ego || ''
   f.url.value = current.model.url
@@ -151,17 +173,22 @@ get('setup').onclick = () => {
   get('settings').showModal()
 }
 get('openWorkspace').onclick = () => act('open-workspace')
-get('chooseWorkspace').onclick = async () => {
+get('chooseWorkspace').onclick = () => chooseWorkspace('selected')
+get('createWorkspace').onclick = () => chooseWorkspace('create')
+async function chooseWorkspace(mode) {
   try {
-    const path = await window.beacon('choose-workspace')
+    const path = await window.beacon('choose-workspace', mode)
     if (!path) return
-    get('options').elements.directoryMode.value = 'selected'
-    label('workspacePath', path)
+    get('options').elements.directoryMode.value = mode
+    get('newDirectoryRow').hidden = mode !== 'create'
+    label('workspacePath', mode === 'create' ? '父目录 · ' + path : path)
+    if (mode === 'create') get('options').elements.newDirectory.select()
   } catch (err) {
     label('formError', err.message)
   }
 }
 get('defaultWorkspace').onclick = () => {
+  get('newDirectoryRow').hidden = true
   get('options').elements.directoryMode.value = 'default'
   label('workspacePath', current.defaultWorkspaceRoot)
 }

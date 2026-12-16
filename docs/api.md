@@ -10,7 +10,7 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 - {op:'project',project:Project} 账号 account 填平台账号标识或客户端绑定编号，profile 填 Ego Profile ID。客户端绑定须指定 deviceId
 - {op:'task',task:Task} 新任务 nodes 默认 [{type:'run',label:'运行业务流程'}]，可前后加等待 min/max 秒、循环 count 次和 if 分支 children，最多 3 层。params 可高级 JSON 编辑，常用 keyword、intent 字符串数组（keyword 为单字符串）、message、target、job（岗位对象）、companies（职位名到公司名的映射）、criteria（筛选要求）、reply（聊天话术）。bot 默认 default。mode 默认为 hybrid。
-- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，小红书留言默认预演。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
+- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，小红书留言必须明确传 `write: true`。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
 - {op:'plan',plan:Plan} 保存周期计划或单次计划，启用自动生成当天执行单。编辑影响未下发的后续实例。{op:'move',id,start} 仅改一次，限未被领取的单。
 - {op:'control',id,action:'pause'|'resume'|'stop'|'retry'} 作用于执行单
 - {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,capacity?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等
@@ -32,7 +32,7 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 ## 任务运行目录
 
-1.0.6 起，`task.workDir` 是可选相对路径，接受斜杠和反斜杠，规范化后最多 100 个字符。保存任务时省略此字段会沿用旧值，显式传空字符串恢复 `tasks/<任务 ID>`。自定义路径不允许绝对地址、盘符、空段、隐藏目录、上级路径、Windows 保留名或占用自动目录 `tasks`。不同任务的路径不能相同或互相包含。
+1.0.6 起，`task.workDir` 是可选相对路径，接受斜杠和反斜杠，规范化后最多 100 个字符。保存任务时省略此字段会沿用旧值，显式传空字符串恢复默认路径。1.0.13 起，新任务留空时中台固定 `autoWorkDir` 为安全的「项目名/任务名」，同名加序号，重命名不移动目录。旧任务保留 `tasks/<任务 ID>` 或指定路径。自定义路径不允许绝对地址、盘符、空段、隐藏目录、上级路径、Windows 保留名或占用自动目录 `tasks`。不同任务的路径不能相同或互相包含。
 
 组件通过签名字段 `taskWorkspace` 声明支持，设备在轮询时上报 `canWorkspace`。中台生成单时将相对路径写入 `order.workDir`，重试复用原单。旧组件无目录能力时拒绝指定路径的任务，旧单继续按原有方式执行。设备不得把本机根目录作为轮询字段上传。
 
@@ -69,8 +69,26 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 客户端 POST /api/device/poll 增加 canDiagnose、diagnosticReady 以及可选的 diagnosticReceipt（仅含 id、passed 和可选 error 枚举）。中台按持有设备凭据的原设备下发 diagnostic。领取响应丢失时重发原 ID，客户端持久化进度，收不到确认时补报。诊断中重启转 interrupted，过期、切换组件或变更相关项目时终止，终态保持不变。旧客户端无需提交这些字段。
 
+设备和签名组件同时支持 `dshAgent` 且 DSH 进程已运行时，`mode: "dsh"` 使用本地文件通道。客户端不自动启动会话，也不切换为其他模型。需在本机将队列指令交给 DSH。设备环境中的应用状态和命令行可用性独立显示。
+
+只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
+
+## 获客项目管理 MCP
+
+项目的 `purpose` 可选 `acquisition`（获客）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
+
+[获客 Skill](../apps/web/public/skills/beacon-acquisition/SKILL.md) 使用中台 `POST /mcp` 的 `tools/list` 和 `tools/call`。五个工具仅处理获客项目，均不下发、不排期、不触发设备操作。
+
+| 工具 | 参数与行为 |
+| --- | --- |
+| `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、小红书绑定和留言任务、`revision` 及配置页路径。 |
+| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`。重名时返回错误。 |
+| `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
+| `beacon_project_check` | 必填 `projectId`，可传 `taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind: "xhs_leads"` 和 `name`。已有小红书绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`perNoteLimit`、`expandKeywords`。只新建配置，不接受授权或执行参数。 |
+
 ## 小红书评论区留言获客
 
-原任务类型 `xhs_leads` 继续使用。项目的 `xhsReplies` 为预设回复数组，每项一行。项目搜索词由 `keywords` 与 `xhsKeywords`（拓展词）组成。客户端只使用下发时的项目话术快照。任务的 `limit` 表示每账号成功留言目标，默认 100，`params.perNoteLimit` 默认为 50，`params.expandKeywords` 默认为 true，`params.keyword` 可指定首个搜索词。支持 hybrid、hermes 和 workbuddy。旧固定脚本任务需要先改选判断引擎。
+原任务类型 `xhs_leads` 继续使用。项目的 `xhsReplies` 为预设回复数组，每项一行。项目搜索词由 `keywords` 与 `xhsKeywords`（拓展词）组成。客户端只使用下发时的项目话术快照。任务的 `limit` 表示每账号成功留言目标，默认 100，`params.perNoteLimit` 默认为 50，`params.expandKeywords` 默认为 true，`params.keyword` 可指定首个搜索词。支持 hybrid、hermes、workbuddy 和 folder。旧固定脚本任务需要先改选判断引擎。
 
-下发需要包含 `xhs-comments.js` 的新版组件。未勾选授权的执行单只预演选词、选卡和选话术，禁止输入或提交，也不更新项目历史。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。
+下发需要包含 `xhs-comments.js` 的新版组件。下发或启用计划均须在中台明确授权。管理 MCP 和设备请求入口不支持下发留言任务。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。
