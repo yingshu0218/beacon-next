@@ -5,26 +5,34 @@ const fail = (code) => ({ ok: false, code });
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const validId = (id) => /^[a-f0-9]{24}$/.test(id);
 
-export function readResults({ keyword, id }) {
+export function readResults({ keyword, id, checkOnly = false }) {
   const url = new URL(location.href);
-  if (
-    url.origin !== 'https://www.xiaohongshu.com' ||
-    !/^\/search_result(?:_ai)?\/?$/.test(url.pathname) ||
-    document.querySelector('#noteContainer') ||
-    document.querySelector('#channel-container #user.active')
-  )
-    return null;
+  // 只回传固定原因，不能把地址、页面内容或输入值带进回执。定位卡片时仍以 null 表示失效。
+  const reject = (code) => id ? null : { ok: false, code };
+  if (url.origin !== 'https://www.xiaohongshu.com') return reject('searchSiteChanged');
+  if (document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container'))
+    return reject('blocked');
+  if (document.querySelector('#noteContainer')) return reject('searchDetailOpen');
+  if (/^\/explore\/?$/.test(url.pathname)) return reject('searchStillOnExplore');
+  if (!/^\/search_result(?:_ai)?\/?$/.test(url.pathname)) return reject('searchRouteChanged');
+  if (document.querySelector('#channel-container #user.active')) return reject('searchUserTab');
   // URLSearchParams 已解码一层。部分 UI 搜索会再编码一层，仅在原值不匹配时多解一次。
   const words = url.searchParams.getAll('keyword');
-  if (!keyword || words.length > 1) return null;
+  if (!keyword || words.length > 1) return reject('searchKeywordInvalid');
   if (words.length && words[0] !== keyword) {
-    try { if (decodeURIComponent(words[0]) !== keyword) return null; }
-    catch { return null; }
+    try { if (decodeURIComponent(words[0]) !== keyword) return reject('searchKeywordMismatch'); }
+    catch { return reject('searchKeywordInvalid'); }
   }
   const fields = [...document.querySelectorAll('#search-input, #search-input-ai, #search-input-in-feeds')]
-    .filter(el => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+    .filter(el => {
+      const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' &&
+        style.display !== 'none' && style.opacity !== '0' && !el.closest('[aria-hidden="true"]');
+    })
     .map(el => el.value).filter(Boolean);
-  if ((!words.length && !fields.length) || fields.some(value => value !== keyword)) return null;
+  if (!words.length && !fields.length) return reject('searchKeywordMissing');
+  if (fields.some(value => value !== keyword)) return reject('searchFieldMismatch');
+  if (checkOnly) return { ok: true };
   const visible = (el) => {
     const r = el.getBoundingClientRect(),
       x = r.left + r.width / 2,
@@ -63,7 +71,7 @@ export function readResults({ keyword, id }) {
 }
 
 async function list_notes(page, cfg) {
-  return (await page.evaluate(readResults, { keyword: cfg.keyword })) || fail('searchChanged');
+  return page.evaluate(readResults, { keyword: cfg.keyword });
 }
 
 async function open_note(page, cfg, ctx) {
@@ -162,7 +170,8 @@ function filterTarget(label) {
 
 async function sort_notes(page, cfg, ctx) {
   if (!['综合', '最多评论', '最新', '最多点赞', '最多收藏'].includes(cfg.sort)) return fail('badParams');
-  if (!(await page.evaluate(readResults, { keyword: cfg.keyword }))) return fail('searchChanged');
+  const state = await page.evaluate(readResults, { keyword: cfg.keyword, checkOnly: true });
+  if (!state.ok) return state;
   const click = async (target) =>
     humanClickLocator(
       page,
@@ -221,7 +230,10 @@ function scrollRegion(comments) {
 
 async function move(page, cfg, ctx) {
   const comments = cfg.op === 'scroll_comments';
-  if (!comments && !(await page.evaluate(readResults, { keyword: cfg.keyword }))) return fail('searchChanged');
+  if (!comments) {
+    const state = await page.evaluate(readResults, { keyword: cfg.keyword, checkOnly: true });
+    if (!state.ok) return state;
+  }
   const before = await page.evaluate(scrollRegion, comments);
   if (!before) return fail('scrollRegionMissing');
   if (before.end) return { ok: true, end: true };

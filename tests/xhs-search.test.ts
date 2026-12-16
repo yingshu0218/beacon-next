@@ -26,8 +26,12 @@ function fixture() {
   const document = {
     activeElement: null as typeof feed | null,
     blocked: false,
+    userTab: false,
+    body: { innerText: '' },
+    readyState: 'complete',
     covered: false,
     querySelector(selector: string) {
+      if (this.userTab && selector.includes('#user.active')) return {}
       return this.blocked && selector.includes('#noteContainer') ? {} : null
     },
     querySelectorAll(selector: string) {
@@ -72,26 +76,32 @@ test('留言和互关选择唯一可点击的搜索框，兼容发现页、顶�
   assert.equal(control().kind, undefined)
 })
 
-test('真实搜索动作在聚焦后能切换到顶栏，回读失败不按回车', async () => {
-  for (const loseFocus of [false, true]) {
+test('搜索聚焦后能切换到顶栏，失焦不回车，停留在发现页不能读取推荐卡片', async () => {
+  for (const state of ['ok', 'lost', 'stalled', 'switch'] as const) {
     const { header, feed, document, evaluate, location } = fixture()
     const presses: string[] = []
     const page = {
       url: async () => location.href,
+      title: async () => '小红书',
       evaluate,
       keyboard: {
         press: async (key: string) => {
           presses.push(key)
-          if (key === 'Enter') location.href = origin + '/search_result_ai?keyword=' + encodeURIComponent(encoded)
+          if (key.endsWith('+A') && state === 'switch') document.activeElement = null
+          if (key === 'Enter' && state !== 'stalled')
+            location.href = origin + '/search_result_ai?keyword=' + encodeURIComponent(encoded)
         },
         type: async (text: string) => {
           assert.equal(document.activeElement, header)
           header.value = text
-          if (loseFocus) document.activeElement = null
+          if (state === 'lost') document.activeElement = null
         },
       },
       waitForURL: async (re: RegExp) => assert.match(location.href, re),
-      waitForSelector: async (selector: string) => assert.equal(selector, 'section.note-item >> nth=0'),
+      waitForSelector: async (selector: string) => {
+        assert.equal(state, 'ok')
+        assert.equal(selector, 'section.note-item >> nth=0')
+      },
     }
     const result = await ACTIONS.search(page, { keyword }, {
       comments: true,
@@ -104,10 +114,36 @@ test('真实搜索动作在聚焦后能切换到顶栏，回读失败不按回�
         return { ok: true }
       },
     })
-    assert.equal(result.ok, !loseFocus)
-    assert.equal(presses.filter(k => k === 'Enter').length, loseFocus ? 0 : 1)
-    if (loseFocus) assert.equal(result.code, 'valueNotStuck')
+    assert.equal(result.ok, state === 'ok')
+    assert.equal(presses.filter(k => k === 'Enter').length, state === 'lost' || state === 'switch' ? 0 : 1)
+    if (state === 'lost') assert.equal(result.code, 'valueNotStuck')
+    if (state === 'switch') assert.equal(result.code, 'searchFocusFailed')
+    if (state === 'stalled') assert.equal(result.code, 'searchStillOnExplore')
   }
+})
+
+test('读列表、排序和滚动在页面或原词变化时返回具体原因且不操作', async () => {
+  const { location, evaluate, document, header } = fixture()
+  const verify = async (code: string) => {
+    for (const op of ['list_notes', 'sort_notes', 'scroll_results']) {
+      const result = await ACTIONS[op]({ evaluate }, { op, keyword, sort: '综合' }, {})
+      assert.equal(result.ok, false)
+      assert.equal(result.code, code)
+    }
+  }
+  await verify('searchStillOnExplore')
+  location.href = origin + '/search_result_ai?keyword=other'
+  await verify('searchKeywordMismatch')
+  location.href = origin + '/search_result_ai?keyword=' + encodeURIComponent(encoded)
+  document.userTab = true
+  await verify('searchUserTab')
+  document.userTab = false
+  header.width = 803
+  header.value = '其他词'
+  await verify('searchFieldMismatch')
+  document.blocked = true
+  await verify('searchDetailOpen')
+  assert.equal((await ACTIONS.open_note({ evaluate }, { keyword, note_id: 'a'.repeat(24) }, {})).code, 'cardChanged')
 })
 
 test('结果页只接受原词和一至两次编码，拒绝错词、错误站点、详情层和可见输入冲突', async () => {

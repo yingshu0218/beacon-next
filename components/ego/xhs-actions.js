@@ -12,7 +12,7 @@
  *   - 失败即返回结构化失败码，由调用方决定跳过还是停，动作本身不猜、不重试。
  */
 
-import { navigation } from './xhs-comments.js';
+import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
 const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
@@ -349,22 +349,34 @@ async function search(page, params, ctx) {
 
   const focus = await measured('focus', () => click(box.value,box.nth));
   if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
-  await sleep(rint(300, 600));
+  await sleep(rint(900, 1500));
 
   // 聚焦时页面可能把首页输入框切换为顶部输入框，只允许当前唯一搜索框接收键盘操作。
   if (!(await control()).focused) return fail('search', 'searchFocusFailed');
-  await measured('type', async () => {
+  const typedInSearch = await measured('type', async () => {
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-    await page.keyboard.press('Backspace');
-    await page.keyboard.type(keyword, { delay: rint(50, 110) });
+    await sleep(rint(250, 450));
+    if (!(await control()).focused) return false;
+    await page.keyboard.type(keyword, { delay: rint(90, 150) });
+    return true;
   });
-  if (ctx?.previewClick) await sleep(rint(200, 500));
+  if (!typedInSearch) return fail('search', 'searchFocusFailed');
 
-  await sleep(rint(300, 800));
+  await sleep(rint(1200, 1800));
   const typed=await control({keyword});
   if (!typed.focused || !typed.matches) return fail('search', 'valueNotStuck');
   await measured('enter', () => page.keyboard.press('Enter'));
-  await page.waitForURL(/^https:\/\/www\.xiaohongshu\.com\/search_result(?:_ai)?\/?(?:[?#]|$)/, { timeout: 20_000 }).catch(() => {});
+  const resultsRoute = /^https:\/\/www\.xiaohongshu\.com\/search_result(?:_ai)?\/?(?:[?#]|$)/;
+  const arrived = await page.waitForURL(resultsRoute, { timeout: 20_000 }).then(() => true, () => false);
+  if (comments) {
+    // 发现页也有 section.note-item。先等搜索结果切换并确认原词，再等待卡片，超时不重复提交。
+    if (arrived) await pause(ctx, 'browse');
+    const state = await page.evaluate(readResults, { keyword, checkOnly: true });
+    if (!state.ok) {
+      const { risk } = await probe(page);
+      return fail('search', riskCode(risk) || state.code);
+    }
+  }
   if (!(await waitVisible(page, 'section.note-item >> nth=0', 20_000))
       && !(ctx?.mutual && await page.evaluate(()=>/^\/search_result(?:_ai)?\/?$/.test(location.pathname) &&
         !!document.querySelector('section.note-item, #channel-container #user')))) {
@@ -381,9 +393,11 @@ async function search(page, params, ctx) {
     if (tab.ok) await sleep(rint(1200, 2000));
   }
 
-  await pause(ctx, 'browse');
-  if (comments && !(await navigation.list_notes(page,{keyword})).ok)
-    return fail('search','searchChanged');
+  if (!comments) await pause(ctx, 'browse');
+  else {
+    const state = await page.evaluate(readResults, { keyword, checkOnly: true });
+    if (!state.ok) return fail('search', state.code);
+  }
   const count = await page.evaluate(() => document.querySelectorAll('section.note-item[data-note-id]').length);
   return { op: 'search', ok: true, keyword, url: await page.url(), count };
 }
