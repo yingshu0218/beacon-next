@@ -70,6 +70,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
     switch (msg.params?.name) {
       case 'beacon_status':
         return output({
+          deliveryOnly: s.deliveryOnly,
           templates,
           projects: s.projects.map(({ id, name, purpose, accounts }) => ({
             id, name, purpose, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),

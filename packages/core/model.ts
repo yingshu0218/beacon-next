@@ -91,6 +91,7 @@ export type Device = {
   canDiagnose?: boolean
   canCheckXhs?: boolean
   canWorkspace?: boolean
+  canDeliver?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
   windowsTest?: boolean
@@ -157,7 +158,7 @@ export type Plan = {
   write: boolean
 }
 export type Log = { at: number; step: number; message: string }
-export type Attempt = { id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string }
+export type Attempt = { id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean }
 export type Order = {
   workDir?: string
   id: string
@@ -217,6 +218,7 @@ export type Component = {
   active: boolean
 }
 export type State = {
+  deliveryOnly?: boolean
   projects: Project[]
   xhsHistory?: Record<string, string[]>
   tasks: Task[]

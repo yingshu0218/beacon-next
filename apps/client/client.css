@@ -201,6 +201,21 @@ select {
 .item p {
   margin-top: 3px;
 }
+#deliveryHelp, #deliverySettings {
+  padding: 10px 18px;
+  background: #f1f1fe;
+  color: #4039a9;
+}
+#jobs .item {
+  overflow-wrap: anywhere;
+}
+#jobs .bar {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+#jobs .bar button {
+  font-size: 13px;
+}
 #env .item {
   display: flex;
   justify-content: space-between;

@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { folderPrompt } from './folder-agent.ts'
+import { deliveryDirectory, deliveryPrompt } from './delivery.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
@@ -118,6 +119,14 @@ export function start(folder: string, version: string, ready: () => void, macTes
           selectedParent = realpathSync.native(result.filePaths[0])
           return selectedParent
         }
+        if (action === 'delivery-prompt' || action === 'delivery-dir') {
+          const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
+          if (!item) throw Error('未找到本次收单记录')
+          if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
+          else if (await shell.openPath(deliveryDirectory(item))) throw Error('无法打开本次任务目录')
+        }
+        if (agent.deliveryOnly && ['buddy-prompt', 'buddy-enable', 'folder-prompt'].includes(action))
+          throw Error('当前仅收单，请从收件箱复制任务指令')
         if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
         if (action === 'folder-prompt') {
           const job = agent.state.jobs.find((j) =>
@@ -148,7 +157,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           }
           if (!bots.length || bots.length > 20) throw Error('请填写 1 至 20 个 Bot')
           for (const bot of bots) endpoint(model, bot)
-          const dshDefault = body.dshAuto ? String(body.dshModel || '') : undefined
+          const dshDefault = agent.deliveryOnly ? config.dshDefault : body.dshAuto ? String(body.dshModel || '') : undefined
           if (body.dshAuto && dshDefault !== config.dshDefault && !agent.dsh.models.includes(dshDefault!))
             throw Error('请重新检测并选择本机 DSH 默认模型')
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))

@@ -2,6 +2,7 @@ import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/co
 import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
 import { dshProjectFolder, prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
 import { folderDecide, writeProgress } from './folder-agent.ts'
+import { saveDelivery, type Delivery } from './delivery.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -56,6 +57,7 @@ export type Settings = {
 }
 type Job = {
   order: Order
+  deliveryOnly?: boolean
   state: 'queued' | 'started' | 'terminal'
   seq: number
   step: number
@@ -66,6 +68,8 @@ type Job = {
   dshTitle?: string
 }
 type Queue = {
+  deliveryOnly?: boolean
+  inbox?: Delivery[]
   diagnostic?: DiagnosticReceipt
   checking?: boolean
   jobs: Job[]
@@ -98,13 +102,13 @@ export const defaults: Settings = {
   url: 'https://test.fpigeon.fun',
   model: { url: 'http://127.0.0.1:8642', bots: ['default'] },
 }
-export async function probe(folder: string, config: Settings, onDsh?: (root?: string) => void): Promise<Probe> {
+export async function probe(folder: string, config: Settings, onDsh?: (root?: string) => void, deliveryOnly = false): Promise<Probe> {
   const env: Record<string, string> = {}
   env['工作根目录'] = rootStatus(folder, config.workspaceParent, config.workspaceDirect)
   let directory = readProfiles([])
   const bots: string[] = []
   const model = config.model
-  const checks = (model.bots?.length ? model.bots : ['default']).map(async (bot) => {
+  const checks = (deliveryOnly ? [] : model.bots?.length ? model.bots : ['default']).map(async (bot) => {
     try {
       const response = await fetch(endpoint(model, bot) + '/models', {
         redirect: 'error',
@@ -130,8 +134,8 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   )
   await Promise.all(checks)
   env['Ego Browser'] = directory.profiles.length ? '已就绪' : '未检测到 Profile'
-  env.Hermes = bots.length ? '已连接' : '未连接'
-  env['模型接口'] = bots.length ? '可访问，运行时核验' : '未连接'
+  env.Hermes = deliveryOnly ? '仅收单，未调用' : bots.length ? '已连接' : '未连接'
+  env['模型接口'] = deliveryOnly ? '未调用' : bots.length ? '可访问，运行时核验' : '未连接'
   env['账号登录'] = '执行时核对'
   return { ...directory, bots, env }
 }
@@ -188,6 +192,24 @@ export class Agent {
   }
   save() {
     atomic(this.queueFile, this.state)
+  }
+  get deliveryOnly() {
+    return this.state.deliveryOnly ?? !!this.bundle
+  }
+  private isDelivery(job: Job) {
+    return this.deliveryOnly || job.deliveryOnly || job.order.attempts.at(-1)?.deliveryOnly
+  }
+  private deliver(job: Job) {
+    try {
+      job.workspace = prepareWorkspace(this.folder, this.config.workspaceParent, job.order, this.config.workspaceDirect)
+      const item = saveDelivery(job.order, job.workspace)
+      const inbox = this.state.inbox ??= []
+      if (!inbox.some(entry => entry.workspace.attemptId === item.workspace.attemptId)) inbox.unshift(item)
+    } catch {
+      this.push(job, 'failed', '任务资料保存失败，请检查客户端运行目录和磁盘权限')
+      return
+    }
+    this.push(job, 'waiting', '已送达客户端，待手动交给 Agent。未自动执行。')
   }
   log(text: string) {
     this.state.logs.unshift(new Date().toLocaleString('zh-CN') + '  ' + text)
@@ -285,6 +307,7 @@ export class Agent {
     }
   }
   async execute(job: Job) {
+    if (this.isDelivery(job)) return
     const order = job.order
     const ctrl = new AbortController()
     this.active.set(order.id, ctrl)
@@ -381,17 +404,23 @@ export class Agent {
   dispatch() {
     const now = Date.now()
     for (const j of this.state.jobs) {
-      if (j.state !== 'queued' || !j.scripts) continue
+      if (j.state !== 'queued') continue
       if (now >= j.order.deadline) {
         this.push(j, 'stopped', '超出授权时间')
         continue
       }
-      if (j.order.start > now || this.config.pause || this.active.size >= this.capacity) continue
+      if (this.config.pause || this.paused) continue
+      if (this.isDelivery(j)) {
+        if (j.order.offline || now - this.lastSeen < 30000) this.deliver(j)
+        continue
+      }
+      if (!j.scripts || j.order.start > now || this.active.size >= this.capacity) continue
       if (!j.order.offline && now - this.lastSeen >= 30000) continue
       void this.execute(j)
     }
   }
   buddyStatus() {
+    if (this.deliveryOnly) return '仅收单，未调用'
     if (!this.config.workbuddy) return '未接入'
     if (!this.localMcp) return '本机 MCP 未启动'
     if (this.buddy.size) return '等待判断 · ' + this.buddy.size
@@ -426,7 +455,7 @@ export class Agent {
           ctrl.signal,
           async () => {
             this.lastProbe = Date.now()
-            this.env = await probe(this.folder, this.config, this.detectDsh)
+            this.env = await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
             return this.env.profiles
           },
           (passed) => {
@@ -476,7 +505,7 @@ export class Agent {
     this.inspecting = ctrl
     this.profileStatus = '核验中 · ' + profile
     try {
-      this.env = await probe(this.folder, this.config, this.detectDsh)
+      this.env = await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
       this.lastProbe = Date.now()
       let result: ProfileReceipt
       if (ctrl.signal.aborted || !this.env.profiles.includes(profile) ||
@@ -527,12 +556,12 @@ export class Agent {
       }
       if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > 60000) {
         this.lastProbe = Date.now()
-        this.env = await probe(this.folder, this.config, this.detectDsh)
+        this.env = await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
       }
       this.env.env['本地 MCP'] = this.localMcp ? '已就绪' : '未启动'
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
       if (this.cli) this.env.env['DSH 命令行'] = '已找到'
-      this.env.env['DSH 自动调用'] = this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
+      this.env.env['DSH 自动调用'] = this.deliveryOnly ? '仅收单，未调用' : this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
       await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       const sentReceipt = this.profileReceipt
@@ -546,19 +575,25 @@ export class Agent {
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,
         profileReceipt: sentReceipt,
-        workbuddy: this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
+        workbuddy: !this.deliveryOnly && this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
         known,
         canWorkspace: true,
+        canDeliver: true,
         folderAgent: true,
         dshAgent: true,
-        dshModels: this.dshEnabled ? this.dsh.models : undefined,
-        dshDefault: this.dshEnabled ? this.config.dshDefault : undefined,
+        dshModels: !this.deliveryOnly && this.dshEnabled ? this.dsh.models : undefined,
+        dshDefault: !this.deliveryOnly && this.dshEnabled ? this.config.dshDefault : undefined,
         canCheckXhs: true,
         canDiagnose: !!this.bundle || existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
         diagnosticReceipt: this.state.diagnostic,
         accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
       })
+      if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
+        this.state.deliveryOnly = result.deliveryOnly
+        this.lastProbe = 0
+        this.save()
+      }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
       this.capacity = result.capacity
@@ -587,20 +622,22 @@ export class Agent {
       }
       if (result.order) {
         const o: Order = result.order
+        const deliveryOnly = this.deliveryOnly || !!o.attempts.at(-1)?.deliveryOnly
         const job: Job = {
           order: o,
+          deliveryOnly,
           state: 'queued',
           step: 0,
-          stats: { ...o.stats },
+          stats: deliveryOnly ? {} : { ...o.stats },
           seq: o.attempts.at(-1)!.logs.length,
-          message: '正在准备组件',
+          message: deliveryOnly ? '正在接收任务资料' : '正在准备组件',
         }
         this.state.jobs.push(job)
         this.save()
         if (job.seq) {
           if (o.write) job.stats.uncertain = 1
           this.push(job, 'waiting', '上次执行记录缺失，请核对结果')
-        } else {
+        } else if (!deliveryOnly) {
           try {
             job.scripts = await this.ensure(o.component)
             this.push(job, 'running', o.start > Date.now() ? '已准备，等待开始时间' : '组件已就绪')
@@ -611,7 +648,7 @@ export class Agent {
       }
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
-        if (job.state === 'queued' && !job.scripts) job.scripts = await this.ensure(job.order.component)
+        if (job.state === 'queued' && !this.isDelivery(job) && !job.scripts) job.scripts = await this.ensure(job.order.component)
       if (!this.bundle && !this.inspecting && !this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
@@ -639,6 +676,8 @@ export class Agent {
       approved,
       workbuddy: !!this.config.workbuddy,
       windowsTest: !!this.bundle,
+      deliveryOnly: this.deliveryOnly,
+      inbox: this.state.inbox || [],
       dsh: this.dsh,
       dshDefault: this.config.dshDefault,
       localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>

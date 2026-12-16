@@ -35,14 +35,15 @@
       <section id="desk" hidden>
         <div class="bar">
           <div>
-            <h1>本机队列</h1>
+            <h1 id="queueTitle">本机队列</h1>
             <p id="count"></p>
           </div>
           <span class="grow"></span><button id="pause">暂停接单</button>
         </div>
         <div class="columns">
           <article>
-            <h2>执行任务</h2>
+            <h2 id="jobTitle">执行任务</h2>
+            <p id="deliveryHelp" hidden>仅收单，不自动执行。每次复制指令可交给一个 Agent，结果分开保存。</p>
             <div id="jobs"></div>
           </article>
           <article>
@@ -78,7 +79,8 @@
         <h1>运行设置</h1>
         <p>中台分配任务和并发上限。猎聘账号在本机「管理猎聘账号与 Profile」中核验。</p>
         <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
-        <section class="buddy">
+        <p id="deliverySettings" hidden>当前仅接收任务资料。已保留 Agent 配置，中台不会自动调用。</p>
+        <section class="buddy" id="dshSettings">
           <div class="bar">
             <b>DeepSeek Harness（DSH）</b>
             <button type="button" id="dshRefresh" class="text">重新检测模型</button>
@@ -89,7 +91,7 @@
           <p>开启后，中台可选择本机模型，公开测试站的访客也能派单。判断内容会发送给模型服务商，可能消耗额度。</p>
           <p>每次执行在项目工作区新建一条 DSH 对话，所有步骤共用。项目资料和判断内容会保存在本机 DSH 历史中。</p>
         </section>
-        <section class="buddy">
+        <section class="buddy" id="buddySettings">
           <div class="bar">
             <b>WorkBuddy 桌面版</b>
             <button type="button" id="buddyToggle">接入 WorkBuddy</button>

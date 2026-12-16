@@ -210,7 +210,7 @@ export function XhsStart() {
               )}
               {task ? (
                 <p>
-                  {task.name} · {executorLabel(task)} · 每账号目标 {task.limit} 条 · 每篇最多{' '}
+                  {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号目标 {task.limit} 条 · 每篇最多{' '}
                   {Number(task.params.perNoteLimit ?? 50)} 条
                 </p>
               ) : (

@@ -195,14 +195,14 @@ function snapshot(
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
     d.profiles.includes(account.profile) && hasExecutor(d, task)
-  const testDevice = !device && task.dshModel
+  const testDevice = !s.deliveryOnly && !device && task.dshModel
     ? s.devices.find(d => d.windowsTest && d.autoUpdate && matches(d) && componentFor(s, d)?.dshAuto)
     : undefined
   const selected = need(componentFor(s, device || testDevice), '当前没有已发布的执行组件')
   const version = selected.version
-  const supportsDirectory = selected?.taskWorkspace
+  const supportsDirectory = s.deliveryOnly || selected.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
-  if (task.mode === 'dsh') {
+  if (!s.deliveryOnly && task.mode === 'dsh') {
     need(supportsDirectory && selected.dshAgent, '执行组件不支持 DSH 文件接入，请先更新组件')
     if (task.dshModel) {
       need(selected?.dshAuto, '执行组件不支持 DSH 自动调用，请更新组件或核对锁定版本')
@@ -211,9 +211,9 @@ function snapshot(
         '执行电脑未开放所选 DSH 模型，请检查客户端运行设置并重新检测')
     }
   }
-  if (task.mode === 'folder')
+  if (!s.deliveryOnly && task.mode === 'folder')
     need(supportsDirectory && selected.folderAgent, '执行组件不支持本地 Agent 文件接入，请先更新组件')
-  if (task.mode === 'workbuddy')
+  if (!s.deliveryOnly && task.mode === 'workbuddy')
     need(
       s.components.find((c) => c.version === version)?.files.includes('workbuddy-mcp.cjs'),
       '执行组件不支持 WorkBuddy，请切换到支持的版本',
@@ -227,7 +227,7 @@ function snapshot(
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
     need(project.xhsReplies?.length, '请先在项目中填写小红书回复话术')
     need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
-    need(s.components.find(c => c.version === version)?.files.includes('xhs-comments.js'),
+    need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
       '该组件仍为旧版评论采集，请先更新留言获客组件')
   }
   need(!p.offline || !!device, '离线任务需要指定设备')
@@ -508,13 +508,14 @@ export function tick(s: State, now = Date.now()) {
   }
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
-function executionComponent(s: State, o: Order, d: Device) {
+function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
   if (!o.component.endsWith('-wintest')) return o.component
   if (!d.windowsTest) return
   if (d.version === o.component) return o.component
   if (!d.autoUpdate || d.version.localeCompare(o.component, 'en', { numeric: true }) <= 0) return
   const installed = componentFor(s, d)
   if (!installed?.windowsTest) return
+  if (deliveryOnly) return installed.version
   if (o.workDir && !installed.taskWorkspace) return
   if (o.task.mode === 'dsh' && (!installed.dshAgent || (o.task.dshModel && !installed.dshAuto))) return
   if (o.task.mode === 'folder' && !installed.folderAgent) return
@@ -531,8 +532,12 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
-  if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
-  if (!hasExecutor(d, o.task)) return false
+  if (s.deliveryOnly) {
+    if (!d.canDeliver || !d.canWorkspace) return false
+  } else {
+    if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
+    if (!hasExecutor(d, o.task)) return false
+  }
   const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
   // 小红书的已处理笔记按项目共享。串行领取实发单，后一账号才能拿到前一账号的最新记录。
   if (o.write && o.task.kind === 'xhs_leads' &&
@@ -550,6 +555,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
 }
 export function claim(s: State, deviceId: string, now = Date.now()) {
   const device = find(s.devices, deviceId)
+  if (s.deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
   tick(s, now)
   for (const o of s.orders
     .slice()
@@ -566,14 +572,20 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     }
     o.status = 'running'
     o.deviceId = deviceId
-    o.message = o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
-    o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId })
+    o.message = s.deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
+    o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
+      ...(s.deliveryOnly && { deliveryOnly: true }) })
     return forDevice(s, o, device)
   }
 }
 export function forDevice(s: State, o: Order, device: Device) {
-  const component = executionComponent(s, o, device)
+  // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
+  const deliveryOnly = s.deliveryOnly || o.attempts.at(-1)?.deliveryOnly
+  if (deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
+  if (!deliveryOnly && o.task.dshModel && !hasExecutor(device, o.task)) return
+  const component = executionComponent(s, o, device, deliveryOnly)
   if (!component) return
+  if (deliveryOnly && !o.workDir) o = { ...o, workDir: taskDirectory(o.task) }
   if (o.task.kind === 'xhs_leads')
     return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [] }
   return component === o.component ? o : { ...o, component }
@@ -608,6 +620,9 @@ export function report(s: State, deviceId: string, data: unknown, now = Date.now
     a = find(o.attempts, r.attempt)
   need(a.deviceId === deviceId, '无权回传')
   if (r.seq <= a.logs.length) return
+  if (a.deliveryOnly)
+    need(['waiting', 'failed', 'paused', 'stopped'].includes(r.status) && !r.leads.length && !r.xhs &&
+      !Object.keys(r.stats).length && r.step === 0, '仅下发的任务只能确认收单，不能回传执行结果')
   need(
     a === o.attempts.at(-1) && a.status === 'running' && r.seq === a.logs.length + 1,
     '批次已结束或回传顺序不正确',

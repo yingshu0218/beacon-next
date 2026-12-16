@@ -64,6 +64,9 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
   if (!device) issue = '选择执行电脑'
   else if (!online(device, s.now)) issue = '设备离线'
   else if (device.paused) issue = '设备已暂停接单'
+  else if (s.deliveryOnly) {
+    if (!device.canDeliver || !device.canWorkspace) issue = '请升级至支持仅收单的客户端'
+  }
   else if (!release?.files.includes('xhs-comments.js')) issue = '执行组件不支持留言，请升级'
   else if ((release.taskWorkspace || task?.workDir) && !device.canWorkspace)
     issue = '客户端需要更新才能使用运行目录'

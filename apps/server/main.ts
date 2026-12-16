@@ -1,6 +1,7 @@
 import { makeServer } from './api.ts'
 const env = process.env
 const app = makeServer({
+  deliveryOnly: env.BEACON_EXECUTION_MODE !== 'automatic',
   folder: env.BEACON_DATA || '.local/db',
   release: env.BEACON_RELEASE || 'release',
   password: env.BEACON_PASSWORD || '',

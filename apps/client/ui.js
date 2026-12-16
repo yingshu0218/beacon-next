@@ -87,6 +87,10 @@ function render(d) {
   if (get('settings').open) renderDsh(d)
   profileRows(d)
   label('name', d.name)
+  label('queueTitle', d.deliveryOnly ? '任务收件箱' : '本机队列')
+  label('jobTitle', d.deliveryOnly ? '中台下发的任务' : '执行任务')
+  get('deliveryHelp').hidden = get('deliverySettings').hidden = !d.deliveryOnly
+  get('dshSettings').hidden = get('buddySettings').hidden = d.deliveryOnly
   label('version', (d.windowsTest ? 'Windows 测试版 · ' : '') + 'v' + d.version)
   get('macTest').hidden = !d.macTest
   label('buddyState', (d.env.env.WorkBuddy || '正在检测') + ' · ' + d.buddyStatus)
@@ -108,7 +112,7 @@ function render(d) {
   label('pause', d.pause ? '恢复接单' : '暂停接单')
   label(
     'count',
-    '运行 ' +
+    d.deliveryOnly ? '已接收 ' + d.inbox.length + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
       d.jobs.filter((j) => j.status === 'started').length +
       ' / ' +
       d.capacity +
@@ -117,7 +121,7 @@ function render(d) {
       ' 条',
   )
   label('logText', d.logs.join('\n') || '尚无运行日志')
-  const jobs = d.jobs.map((j) => {
+  const jobs = d.jobs.filter(j => !d.deliveryOnly || j.status !== 'terminal').map((j) => {
     const div = el('div', '', 'item')
     div.append(el('b', j.name), el('p', j.project + ' · ' + j.step))
     if (j.workspace) div.append(el('p', j.workspace.cwd))
@@ -137,9 +141,33 @@ function render(d) {
     }
     return div
   })
+  for (const item of d.inbox) {
+    const div = el('div', '', 'item')
+    const id = item.workspace.attemptId
+    const when = t => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+    div.append(el('b', item.name), el('p', item.project + ' · ' + item.platform + ' · ' + item.profile),
+      el('p', (item.write ? '有提交权限，测试默认预演' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
+    const buttons = el('div', '', 'bar')
+    const open = el('button', '打开任务目录')
+    open.onclick = () => act('delivery-dir', id)
+    const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'primary')
+    copy.onclick = async () => {
+      if (await act('delivery-prompt', id)) {
+        copiedAttempt = id
+        render(current)
+        setTimeout(() => {
+          if (copiedAttempt === id) { copiedAttempt = undefined; render(current) }
+        }, 1800)
+      }
+    }
+    buttons.append(copy, open)
+    div.append(buttons)
+    jobs.push(div)
+  }
   if (!jobs.length) {
     const empty = el('div', '', 'empty')
-    empty.append(el('div', '✓'), el('b', '当前没有任务'), el('p', '中台下发的执行单会显示在这里。'))
+    empty.append(el('div', '✓'), el('b', d.deliveryOnly ? '等待中台下发' : '当前没有任务'),
+      el('p', d.deliveryOnly ? '收到后可复制指令或打开本次任务目录。' : '中台下发的执行单会显示在这里。'))
     jobs.push(empty)
   }
   get('jobs').replaceChildren(...jobs)

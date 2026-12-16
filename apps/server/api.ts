@@ -15,7 +15,7 @@ import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
 
-type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string }
+type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
 const environment = z.object({
   version: clean,
@@ -31,6 +31,7 @@ const environment = z.object({
   canDiagnose: z.boolean().optional(),
   canCheckXhs: z.boolean().optional(),
   canWorkspace: z.boolean().optional(),
+  canDeliver: z.boolean().optional(),
   folderAgent: z.boolean().optional(),
   dshAgent: z.boolean().optional(),
   windowsTest: z.boolean().optional(),
@@ -50,7 +51,7 @@ export function makeServer(opts: Options) {
   const debugOrigin = opts.publicDebugOrigin === opts.origin ? opts.publicDebugOrigin : undefined
   if (!debugOrigin && opts.password.length < 14) throw Error('需要设置至少 14 位的 BEACON_PASSWORD')
   const api = Fastify({ bodyLimit: 1024 * 1024, trustProxy: 'loopback', logger: false })
-  const db = openStore(opts.folder),
+  const db = openStore(opts.folder, opts.deliveryOnly),
     sessions = new Map<string, number>()
   const limits = new Map<string, number[]>()
   // 精确匹配独立配置的测试站和实际请求。换域名、未配置或配置不一致时均要求管理会话。
@@ -354,6 +355,7 @@ export function makeServer(opts: Options) {
       Object.assign(d, {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
+        canDeliver: env.canDeliver === true,
         folderAgent: env.folderAgent,
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
@@ -390,13 +392,14 @@ export function makeServer(opts: Options) {
       )
       const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
       const order = recovery
-        ? (recovery.task.dshModel && !hasExecutor(d, recovery.task) ? undefined : forDevice(s, recovery, d))
-        : (accept && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
+        ? forDevice(s, recovery, d)
+        : (accept && (!s.deliveryOnly || d.canDeliver) && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
+        deliveryOnly: s.deliveryOnly,
         profilePermit,
         diagnostic,
         publicDebug: !!debugOrigin,
@@ -436,6 +439,7 @@ export function makeServer(opts: Options) {
   api.post('/api/device/request', async (r) => {
     const id = device(r),
       { taskId, accountIds } = z.object({ taskId: clean, accountIds: accountSelection.optional() }).parse(r.body)
+    if (db.data.state.deliveryOnly) fail('当前仅接受中台下发，请在中台安排任务', 403)
     rate(r, 30)
     return db.tx(({ state }) => {
       const task = assigned(state, id).find((t) => t.id === taskId) || fail('任务未绑定本机', 403)
