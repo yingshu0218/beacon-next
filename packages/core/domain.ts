@@ -552,7 +552,8 @@ function eligible(o: Order, d: Device, s: State, now: number) {
     )
   )
     return false
-  return inUse.filter((a) => a.deviceId === d.id).length < d.capacity
+  // 设备并发数只限制自动执行。收件及手动领取由 Agent 安排并行，保留上面的账号和项目互斥。
+  return s.deliveryOnly || inUse.filter((a) => a.deviceId === d.id).length < d.capacity
 }
 export function claim(s: State, deviceId: string, now = Date.now()) {
   const device = find(s.devices, deviceId)

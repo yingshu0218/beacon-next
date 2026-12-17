@@ -4,6 +4,8 @@
 
 `GET /api/state` 和设备轮询响应的 `deliveryOnly: true` 表示当前仅向客户端下发任务。支持收件箱的客户端在轮询时上报 `canDeliver: true` 和 `canWorkspace: true`。不要求模型、Hermes 或 WorkBuddy 在线，保留任务原执行方式和账号、设备、时间、权限约束。设备发起的 `POST /api/device/request` 返回 403。
 
+设备的最大并发数仅用于自动执行。仅下发模式中，收件和手动领取由 Agent 安排并行。同平台的同一账号或同机同一 Profile 仍互斥，同一项目的小红书实发单仍串行，以共享已处理笔记记录。
+
 本次下发在 `attempts` 中标记 `deliveryOnly`。落盘成功后客户端仅通过普通回执回传 `waiting`、步骤 0 和空统计。资料与手工结果保存在本机 `runs/<尝试 ID>`。恢复自动模式后补发同一批次仍然只允许收单。
 
 Windows 1.0.20-wintest 起，DSH 项目对话可手动领取。设备用配对凭据调用 `POST /api/device/manual/claim`，提交原单 id、最新批次 attempt 和对话摘要 owner。仅在原窗口内、收单已确认且资源可用时锁定原批次。相同对话重复领取返回当前单，其他对话不能接管。每次动作前用同样的绑定调用 `POST /api/device/manual/status` 检查 control。
