@@ -5,8 +5,10 @@ import type { Order } from '../../packages/core/model'
 import { day, Empty, go, Heading, StatusTag, Tabs, useApp } from './ui'
 
 export function DataTabs({ contacts = false }: { contacts?: boolean }) {
-  return <Tabs items={{ leads: '有效线索', contacts: '联系记录' }} value={contacts ? 'contacts' : 'leads'}
-    change={tab => go('data', '', tab === 'contacts' ? tab : '')} />
+  const { route } = useApp()
+  return <Tabs items={{ leads: '有效线索', tenders: '招投标线索', contacts: '联系记录' }}
+    value={contacts ? 'contacts' : route.tab === 'tenders' ? 'tenders' : 'leads'}
+    change={tab => go('data', '', tab === 'leads' ? '' : tab)} />
 }
 
 function summary(rows: Contact[]) {

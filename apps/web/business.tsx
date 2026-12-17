@@ -1,6 +1,7 @@
 import { normalizeWorkDir } from '../../packages/core/workspace'
 import { xhsProfileId } from '../../packages/core/acquisition'
 import { XhsStart } from './xhs-start'
+import { ProvinceOptions, TenderWorkspace } from './tenders'
 import { Workflow } from './workflow'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2 } from 'lucide-react'
@@ -49,7 +50,11 @@ export function Projects() {
   const p = list.find((x) => x.id === route.id) || list[0]
   const tasks = s.tasks.filter((t) => t.projectId === p?.id)
   const orders = s.orders.filter((o) => o.project.id === p?.id)
-  const tab = route.tab || 'overview'
+  const tender = p?.purpose === 'tender'
+  const tab = !tender && ['search', 'tenders'].includes(route.tab || '') ? 'overview' :
+    route.tab || (tender ? 'search' : 'overview')
+  const counts = new Map<string, number>()
+  for (const row of s.tenders || []) counts.set(row.projectId, (counts.get(row.projectId) || 0) + 1)
   if (tab === 'prepare') return <XhsStart key={route.id} />
   return (
     <>
@@ -57,7 +62,7 @@ export function Projects() {
         <button className="btn" onClick={() => { scope(''); go('projects', 'new', 'prepare') }}>
           AI 引导创建获客项目
         </button>
-        <button className="primary" onClick={() => edit({ type: 'project' })}>
+        <button className="primary" onClick={() => { setQuery(''); edit({ type: 'project' }) }}>
           <Plus />
           新建项目
         </button>
@@ -77,7 +82,9 @@ export function Projects() {
               <div>
                 <b>{x.name}</b>
                 <small>
-                  {x.purpose ? projectPurposes[x.purpose] + ' · ' : ''}{x.accounts.length} 个账号 · {s.tasks.filter((t) => t.projectId === x.id).length} 项任务
+                  {x.purpose ? projectPurposes[x.purpose] + ' · ' : ''}
+                  {x.purpose === 'tender' ? (counts.get(x.id) || 0) + ' 条线索' :
+                    x.accounts.length + ' 个账号 · ' + s.tasks.filter((t) => t.projectId === x.id).length + ' 项任务'}
                 </small>
               </div>
             </button>
@@ -97,12 +104,20 @@ export function Projects() {
                 编辑项目
               </button>
             </div>
-            <p>{p.description || '暂无业务简介'}</p>
+            {(!tender || p.description) && <p>{p.description || '暂无业务简介'}</p>}
             <Tabs
-              items={{ overview: '概览', accounts: '平台与账号', docs: '项目资料', orders: '执行历史' }}
+              items={tender ? {
+                search: '公告搜索', tenders: '线索库 · ' + (counts.get(p.id) || 0), docs: '项目资料',
+                ...(tasks.length ? { overview: '项目任务' } : {}),
+                ...(p.accounts.length ? { accounts: '平台与账号' } : {}),
+                ...(orders.length ? { orders: '执行历史' } : {}),
+              } : { overview: '概览', accounts: '平台与账号', docs: '项目资料', orders: '执行历史' }}
               value={tab}
               change={(v) => go('projects', p.id, v)}
             />
+            {tender && (tab === 'search' || tab === 'tenders') && (
+              <TenderWorkspace key={JSON.stringify([p.id, p.tenderIndustry, p.tenderProvince, p.keywords])} project={p} saved={tab === 'tenders'} />
+            )}
             {tab === 'overview' && (
               <>
                 <div className="bar">
@@ -216,6 +231,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   const [base] = useState(() => s.projects.find((p) => p.id === e.id))
   const [purpose, setPurpose] = useState<Project['purpose']>(e.prepare ? 'acquisition' : base?.purpose)
   const acquisition = purpose === 'acquisition'
+  const tender = purpose === 'tender'
   const xhsOnly = !!base && e.prepare === 'accounts'
   const accountOnly = !!base && (xhsOnly || e.focusAccounts || !!e.profile)
   const [accounts, set] = useState(() => {
@@ -302,6 +318,8 @@ export function ProjectForm({ editor: e, close }: FormProps) {
       description: val('description'),
       audience: val('audience'),
       keywords: splitList(val('keywords')),
+      tenderProvince: tender ? val('tenderProvince') : base?.tenderProvince,
+      tenderIndustry: tender ? val('tenderIndustry') : base?.tenderIndustry,
       xhsKeywords: acquisition ? splitList(val('xhsKeywords')) : base?.xhsKeywords,
       xhsReplies: acquisition ? val('xhsReplies').split(/\r?\n/).map(x => x.trim()).filter(Boolean) : base?.xhsReplies,
       accounts: bindings,
@@ -327,17 +345,26 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               </select>
             </Field>
             <Field label="项目名称">
-              <input autoFocus={!base || !e.profile} required maxLength={120} name="name" defaultValue={base?.name} placeholder="如 音乐示例项目" />
+              <input autoFocus={!base || !e.profile} required maxLength={120} name="name" defaultValue={base?.name} placeholder={tender ? '如 校园设备采购与合作' : '如 音乐示例项目'} />
             </Field>
-            <Field label="业务简介">
-              <textarea name="description" defaultValue={base?.description} placeholder={acquisition ? '业务和服务地区，只写真实限制' : '简述产品、服务和业务目标'} />
+            <Field label={tender ? '我方产品、服务与资质' : '业务简介'}>
+              <textarea name="description" defaultValue={base?.description} placeholder={tender ? '能直接承接什么，可以为中标方提供哪些配套服务' : acquisition ? '业务和服务地区，只写真实限制' : '简述产品、服务和业务目标'} />
             </Field>
-            <Field label="目标用户">
-              <input name="audience" defaultValue={base?.audience} placeholder={acquisition ? "没有明确限制可填「不限」" : undefined} />
+            <div className={tender ? 'cols' : undefined} hidden={!tender}>
+              <Field label="目标行业">
+                <input name="tenderIndustry" maxLength={60} placeholder="如 教育" defaultValue={base?.tenderIndustry} />
+              </Field>
+              <Field label="默认地区">
+                <select name="tenderProvince" defaultValue={base?.tenderProvince}><ProvinceOptions /></select>
+              </Field>
+            </div>
+            <Field label={tender ? '目标采购单位或合作方' : '目标用户'}>
+              <input name="audience" defaultValue={base?.audience} placeholder={tender ? '如 学校、系统集成商' : acquisition ? "没有明确限制可填「不限」" : undefined} />
             </Field>
             <Field label="关键词">
-              <input name="keywords" defaultValue={base?.keywords.join('、')} placeholder="多个关键词用逗号分隔" />
+              <input name="keywords" defaultValue={base?.keywords.join('、')} placeholder={tender ? '如 智慧教室、录播、音响' : '多个关键词用逗号分隔'} />
             </Field>
+            {tender && <small>保存后可直接搜索公开公告或粘贴原文，无需绑定账号。{s.publicDebug && '测试站公开，请只填可公开的信息。'}</small>}
             <div className={acquisition ? 'stack' : undefined} hidden={!acquisition}>
               <Field label="小红书拓展词" hint="实发任务可将 AI 拓展的搜索词保存到这里，多个词用逗号分隔。">
                 <input name="xhsKeywords" defaultValue={base?.xhsKeywords?.join('、')} />
@@ -348,6 +375,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
             </div>
             <hr />
           </>}
+          {(!tender || accountOnly || accounts.length > 0) && <>
           <div className="bar">
             <h3>{accountOnly ? base?.name : '平台与账号'}</h3>
             <button
@@ -489,6 +517,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               )}
             </div>
           ))}
+          </>}
         </div>
         <Submit cancel={close}>{xhsOnly ? '保存账号' : '保存项目'}</Submit>
       </form>

@@ -2,6 +2,7 @@ import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from 
 import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { xhsProfileId } from './acquisition.ts'
+import { province, saveTender } from './tender-save.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt } from './contacts.ts'
 import {
@@ -54,6 +55,8 @@ export const projectSchema = z.object({
   description: text,
   audience: text,
   keywords: words,
+  tenderProvince: province.optional(),
+  tenderIndustry: z.string().trim().max(60).optional(),
   xhsReplies: z.array(z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/)).max(100).optional(),
   xhsKeywords: words.optional(),
   accounts: z
@@ -274,6 +277,9 @@ export function command(s: State, body: unknown, now = Date.now()) {
   const { op, id: ref } = input
   let created: Order[] = []
   switch (op) {
+    case 'tender':
+      saveTender(s, input, now)
+      break
     case 'project': {
       const project = projectSchema.parse(input.project)
       const existing = s.projects.find(x => x.id === project.id)

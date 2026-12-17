@@ -1,6 +1,7 @@
 import type { ProfileLink } from './profile-check.ts'
 import type { Diagnostic } from './diagnostics.ts'
 import type { Contact } from './contacts.ts'
+import type { TenderLead } from './tenders.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
   xhs_leads: {
@@ -68,6 +69,7 @@ export type Account = {
 export type AccountSelection = 'all' | string[]
 export const projectPurposes = {
   acquisition: '获客',
+  tender: '招投标线索',
   research: '信息检索',
   talent: '人才沟通',
   other: '其他',
@@ -79,6 +81,8 @@ export type Project = {
   description: string
   audience: string
   keywords: string[]
+  tenderProvince?: string
+  tenderIndustry?: string
   xhsReplies?: string[]
   xhsKeywords?: string[]
   accounts: Account[]
@@ -258,6 +262,7 @@ export type State = {
   devices: Device[]
   pending: Pending[]
   leads: Lead[]
+  tenders?: TenderLead[]
   contacts: Contact[]
   documents: Doc[]
   components: Component[]
@@ -273,6 +278,7 @@ export function emptyState(): State {
     devices: [],
     pending: [],
     leads: [],
+    tenders: [],
     contacts: [],
     documents: [],
     components: [],

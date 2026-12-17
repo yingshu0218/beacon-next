@@ -23,6 +23,7 @@ import { BindingStatus, verificationPath } from './accounts'
 import { accountLabel, isLocal, orderBinding, originalSelection } from './bindings'
 import { orderGroup } from './overview-data'
 import { Contacts, DataTabs, OrderContacts } from './contacts'
+import { TenderData } from './tenders'
 
 export function Orders() {
   const { s, projectId, route, edit } = useApp()
@@ -387,6 +388,7 @@ function OrderDetail({ o }: { o: Order }) {
 const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' }
 export function Data() {
   const { route } = useApp()
+  if (route.tab === 'tenders') return <TenderData />
   return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts /> : <Leads />
 }
 function Leads() {

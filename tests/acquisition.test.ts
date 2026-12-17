@@ -43,7 +43,7 @@ test('MCP 获客入口按项目类型隔离，不从平台、旧话术或账号�
     'beacon_task_create',
   ]
   for (const name of tools) assert.ok(names.includes(name))
-  for (const purpose of ['research', 'talent', 'other', undefined]) {
+  for (const purpose of ['research', 'tender', 'talent', 'other', undefined]) {
     const name = '项目' + purpose
     save({
       op: 'project',

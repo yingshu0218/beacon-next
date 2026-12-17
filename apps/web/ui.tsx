@@ -152,7 +152,7 @@ export function Tabs<T extends string>({
   return (
     <nav className="tabs">
       {(Object.keys(items) as T[]).map((k) => (
-        <button key={k} aria-pressed={k === value} onClick={() => change(k)}>
+        <button type="button" key={k} aria-pressed={k === value} onClick={() => change(k)}>
           {items[k]}
         </button>
       ))}

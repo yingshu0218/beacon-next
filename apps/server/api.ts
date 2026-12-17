@@ -15,6 +15,8 @@ import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
 import { publicContacts } from './contact-view.ts'
+import { tenderProject } from '../../packages/core/tender-save.ts'
+import { detailInput, readNotice, searchInput, searchTenders } from './tender-search.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -196,6 +198,20 @@ export function makeServer(opts: Options) {
   api.get('/api/state', async (r) => {
     webAccess(r)
     return webState(r, db.data.state)
+  })
+  api.post('/api/tenders/search', async r => {
+    webAccess(r)
+    rate(r, 15)
+    const { projectId, ...query } = searchInput.parse(r.body)
+    tenderProject(db.data.state, projectId)
+    return searchTenders(query)
+  })
+  api.post('/api/tenders/detail', async r => {
+    webAccess(r)
+    rate(r, 30)
+    const { projectId, url } = detailInput.parse(r.body)
+    tenderProject(db.data.state, projectId)
+    return readNotice(url)
   })
   api.post('/api/key', async (r) => {
     webAccess(r)

@@ -1,0 +1,47 @@
+.tender-query {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.1rem;
+}
+.tender-query .bar { grid-column: 1 / -1 }
+.tender-query .tools { overflow-wrap: anywhere }
+.tender-query .tools button { max-width: 100% }
+.tenders .list-line .tender-meta { display: flex; flex-wrap: wrap; column-gap: .7rem }
+.tender-status { white-space: nowrap }
+.box.stack > .tabs:has(+ .tenders) { margin-bottom: 0 }
+.tender-hint { font-size: .93rem }
+.tender-hint small { flex: 1 1 20rem }
+.tenders .list-line { padding: 1rem 0 }
+.tenders .list-line .grow { flex: 1 1 22rem; overflow-wrap: anywhere }
+.tenders .list-line h3 { margin: .35rem 0 }
+.tenders .tools input.grow { min-width: min(100%, 16rem) }
+.tender-pages { justify-content: center }
+.tender-intro {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.6rem;
+  border-top: 1px solid var(--rule);
+  padding-top: 1.5rem;
+  margin-top: .3rem;
+}
+.tender-intro p { margin-top: .5rem }
+.tender-editor .tabs { margin: 0 }
+.tender-editor summary { cursor: pointer; color: var(--primary); font-weight: 500 }
+.tender-editor details .stack { margin-top: .9rem }
+.tender-editor { overflow-wrap: anywhere }
+.tender-error { position: sticky; bottom: 4.6rem; z-index: 1 }
+.tender-editor .tender-brief { background: var(--soft); border-radius: 7px; padding: 1rem; gap: .5rem }
+.tender-editor input[type='datetime-local'], .tender-editor input[type='date'] { appearance: none }
+@media (max-width: 940px) {
+  .tender-query { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem }
+}
+@media (max-width: 540px) {
+  .tender-intro { grid-template-columns: minmax(0, 1fr); gap: 1rem }
+  .tender-query select { padding-right: .1rem }
+  .tender-query .tools { gap: .45rem }
+  .tender-query .primary { padding-inline: .65rem; margin-left: auto }
+}

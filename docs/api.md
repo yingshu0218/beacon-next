@@ -98,9 +98,21 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
 
+## 招投标线索
+
+项目 `purpose: "tender"` 可选填 `tenderProvince`（省级六位代码，空串表示全国）和 `tenderIndustry`（一个行业词）。`description` 填我方能力，`audience` 填目标采购单位或合作方，`keywords` 是快捷搜索词。以下操作使用中台 Web 会话并校验项目类型。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/tenders/search` | 传 `projectId, sector, stage, province, industry, keyword, period, page`。政府采购、工程建设对应 02、01。阶段为 all、notice 或 award。近三天、十天、一月、三月对应 02 至 05。页码从 1 开始。返回当页 `rows, scanned, hasMore`。同时传关键词和行业时，行业仅过滤当页标题及行业标签。 |
+| `POST /api/tenders/detail` | 传 `projectId, url`。仅访问交易平台固定公告路径，返回纯文本 `text` 和截断标记 `truncated`，不保存原文。其他来源由操作者粘贴正文。 |
+| `POST /api/command` | 传 `{op:"tender", projectId, tender}`，对象字段见 [TenderDraft](../packages/core/tenders.ts)。更新还需顶层 `id, version`，版本冲突后重新核对。公告类型 notice、award、candidate、other，跟进状态 new、follow、archived。截止时间用北京时间 YYYY-MM-DDTHH:mm。 |
+
+线索保存在 `State.tenders`，旧库缺省为空。按项目和标包去重，关联时核对采购人、编号与标包。与评论线索、自动同步、设备任务和管理 MCP 的获客工具相互独立。查询受限时转到原站核对。
+
 ## 获客项目管理 MCP
 
-项目的 `purpose` 可选 `acquisition`（获客）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
+项目的 `purpose` 可选 `acquisition`（获客）、`tender`（招投标线索）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
 
 [获客 Skill](../apps/web/public/skills/beacon-acquisition/SKILL.md) 使用中台 `POST /mcp` 的 `tools/list` 和 `tools/call`。五个工具仅处理获客项目，均不下发、不排期、不触发设备操作。
 

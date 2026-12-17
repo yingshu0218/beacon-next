@@ -1,0 +1,227 @@
+import { useState } from 'react'
+import { ClipboardPaste, Search } from 'lucide-react'
+import type { Project } from '../../packages/core/model'
+import {
+  followStates, periods, provinces, tenderKey, tenderKinds, tenderSignal, tradeLink,
+  type Notice, type TenderLead, type TenderQuery, type TenderResults,
+} from '../../packages/core/tenders'
+import { api } from './api'
+import { DataTabs } from './contacts'
+import { Empty, External, Field, go, Heading, useApp } from './ui'
+import { loadTenderEntry, TenderEditor, type TenderEntry } from './tender-editor'
+import './tenders.css'
+
+export function ProvinceOptions() {
+  return <><option value="">全国</option>
+    {Object.entries(provinces).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</>
+}
+
+function initialQuery(project: Project): TenderQuery {
+  return {
+    sector: '02', stage: 'all', province: project.tenderProvince || '', industry: project.tenderIndustry || '',
+    keyword: project.keywords[0] || '', period: '03', page: 1,
+  }
+}
+
+export function TenderWorkspace({ project, saved }: { project: Project; saved: boolean }) {
+  const { s } = useApp()
+  const [q, setQuery] = useState(() => initialQuery(project))
+  const [results, setResults] = useState<TenderResults>()
+  const [entry, open] = useState<TenderEntry>()
+  const [loading, setLoading] = useState('')
+  const [error, setError] = useState('')
+  const rows = (s.tenders || []).filter(t => t.projectId === project.id)
+  function change(patch: Partial<TenderQuery>) {
+    setQuery({ ...q, ...patch, page: 1 })
+    setResults(undefined)
+    setError('')
+  }
+  async function search(page: number) {
+    if (loading) return
+    const query = { ...q, page }
+    setLoading('search')
+    setError('')
+    try {
+      const data = await api<TenderResults>('tenders/search', { ...query, projectId: project.id })
+      setResults(data)
+      setQuery(query)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally { setLoading('') }
+  }
+  async function read(notice: Notice) {
+    if (loading) return
+    setLoading(notice.url)
+    open(await loadTenderEntry(project.id, notice))
+    setLoading('')
+  }
+  const paste = <button className="btn" disabled={!!loading} onClick={() => open({})}><ClipboardPaste />粘贴公告</button>
+  return (
+    <section className="stack tenders">
+      {saved ? (
+        <TenderList rows={rows} project={project} />
+      ) : <>
+        <div className="bar">
+          <h3>全国公共资源交易平台</h3>
+          {paste}
+        </div>
+        <form onSubmit={e => { e.preventDefault(); void search(1) }}>
+          <fieldset className="tender-query" disabled={!!loading}>
+            <Field label="业务类型">
+              <select value={q.sector} onChange={e => change({ sector: e.target.value as TenderQuery['sector'] })}>
+                <option value="02">政府采购</option><option value="01">工程建设</option>
+              </select>
+            </Field>
+            <Field label="公告阶段">
+              <select value={q.stage} onChange={e => change({ stage: e.target.value as TenderQuery['stage'] })}>
+                <option value="all">全部阶段</option>
+                <option value="notice">采购 / 招标公告</option>
+                <option value="award">中标 / 成交公示</option>
+              </select>
+            </Field>
+            <Field label="发布时间">
+              <select value={q.period} onChange={e => change({ period: e.target.value as TenderQuery['period'] })}>
+                {Object.entries(periods).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="行业">
+              <input placeholder="如 医疗" maxLength={60} value={q.industry} onChange={e => change({ industry: e.target.value })} />
+            </Field>
+            <Field label="地区">
+              <select value={q.province} onChange={e => change({ province: e.target.value })}><ProvinceOptions /></select>
+            </Field>
+            <Field label="关键词">
+              <input type="search" placeholder="如 设备维保" maxLength={120} value={q.keyword}
+                onChange={e => change({ keyword: e.target.value })} />
+            </Field>
+            <div className="bar">
+              <div className="tools">
+                {project.keywords.slice(0, 5).map((word, i) =>
+                  <button type="button" key={i} className="link" onClick={() => change({ keyword: word })}>{word}</button>)}
+                <button type="button" className="muted" onClick={() => change(initialQuery(project))}>重置</button>
+              </div>
+              <button className="primary" type="submit"><Search />{loading === 'search' ? '正在搜索…' : '搜索公告'}</button>
+            </div>
+          </fieldset>
+        </form>
+        <div className="bar tender-hint">
+          <small>已填关键词时，行业在当页的公告标题和行业标签中匹配。仅填行业时直接用它检索。</small>
+          <External href={tradeLink(q)}>前往原站</External>
+        </div>
+        {error && <p className="banner warn" role="alert">{error}</p>}
+        {results && <>
+          <div className="bar">
+            <h3>本页匹配 {results.rows.length} / {results.scanned} 条</h3>
+            <small>第 {q.page} 页</small>
+          </div>
+          {!results.rows.length && <Empty>{results.scanned ? '本页没有匹配行业的公告，可清空行业或翻页。' :
+            '没有找到相关公告，可放宽地区或发布时间。'}</Empty>}
+          <div>
+            {results.rows.map(notice => {
+              const stored = rows.filter(t => t.url === notice.url)
+              return (
+                <article className="list-line" key={notice.url}>
+                  <div className="grow">
+                    <b>{notice.title}</b>
+                    <small>{[tenderKinds[notice.kind], notice.region, notice.published, stored.length ? '已收录 ' + stored.length + ' 条' : '']
+                      .filter(Boolean).join(' · ')}</small>
+                  </div>
+                  <div className="tools">
+                    <External href={notice.url}>原文</External>
+                    <button className="btn" disabled={!!loading} onClick={() => void read(notice)}>
+                      {loading === notice.url ? '读取中…' : stored.length ? '查看其他标包' : '提取线索'}
+                    </button>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+          <div className="tools tender-pages">
+            <button className="btn" disabled={!!loading || q.page === 1} onClick={() => void search(q.page - 1)}>上一页</button>
+            第 {q.page} 页
+            <button className="btn" disabled={!!loading || !results.hasMore} onClick={() => void search(q.page + 1)}>下一页</button>
+          </div>
+        </>}
+        {!error && !results && !loading && <div className="tender-intro">
+          <div><h3>找直接采购机会</h3><p>看采购范围、预算、资格要求和响应截止时间。</p></div>
+          <div><h3>找中标方合作</h3><p>按标包核实中标单位，再查业务范围和公开合作渠道。</p></div>
+        </div>}
+      </>}
+      {!saved && entry && <TenderEditor project={project} entry={entry} close={() => open(undefined)} />}
+    </section>
+  )
+}
+
+export function TenderData() {
+  const { s, projectId } = useApp()
+  const rows = (s.tenders || []).filter(t => !projectId || t.projectId === projectId)
+  return <>
+    <Heading title="数据中心" sub={rows.length + ' 条招投标线索'}>
+      <button className="btn" onClick={() => go('projects', projectId)}>前往项目</button>
+    </Heading>
+    <DataTabs />
+    <TenderList key={projectId} rows={rows} />
+  </>
+}
+
+function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }) {
+  const { s } = useApp()
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState('')
+  const [status, setStatus] = useState('')
+  const [lead, select] = useState<TenderLead>()
+  const projects = new Map(s.projects.map(p => [p.id, p]))
+  const awards = new Map<string, TenderLead[]>()
+  for (const row of rows) {
+    if (row.kind !== 'award') continue
+    const identity = tenderKey(row)
+    if (!identity) continue
+    const key = row.projectId + identity
+    if (!awards.has(key)) awards.set(key, [])
+    awards.get(key)!.push(row)
+  }
+  const selected = lead && projects.get(lead.projectId)
+  const term = query.trim().toLowerCase()
+  const matches = rows.filter(t => (!kind || t.kind === kind) && (!status || t.status === status) &&
+    (!term || [t.title, t.code, t.region, t.buyer, t.supplier, t.lot, t.scope, t.opportunity, projects.get(t.projectId)?.name]
+      .some(v => v?.toLowerCase().includes(term))))
+  return <div className="stack tenders">
+    <div className="tools">
+      <input className="grow" type="search" aria-label="搜索招投标线索" placeholder="搜项目、编号、地区、采购方或中标方"
+        value={query} onChange={e => setQuery(e.target.value)} />
+      <select aria-label="线索类型" value={kind} onChange={e => setKind(e.target.value)}>
+        <option value="">全部类型</option>
+        {Object.entries(tenderKinds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select>
+      <select aria-label="跟进状态筛选" value={status} onChange={e => setStatus(e.target.value)}>
+        <option value="">全部状态</option>
+        {Object.entries(followStates).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select>
+    </div>
+    {!matches.length && <Empty>{rows.length ? '没有匹配的线索' : '从招投标项目的公告搜索中提取线索，或粘贴公告。'}
+      {project && <button className="link" onClick={() => go('projects', project.id, 'search')}>去搜公告</button>}
+    </Empty>}
+    <div>
+      {matches.map(t => {
+        const p = projects.get(t.projectId)
+        const signal = tenderSignal(t, s.now, awards.get(t.projectId + tenderKey(t)))
+        return <article className="list-line" key={t.id}>
+          <div className="grow">
+            <small className="tender-meta">{[!project && p?.name, t.region, t.published].filter(Boolean).join(' · ')}
+              <span className="tender-status">{tenderKinds[t.kind]} · {followStates[t.status]}</span></small>
+            <h3>{t.title}{t.lot && ' · ' + t.lot}</h3>
+            <p>{[t.buyer && '采购方 ' + t.buyer, t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>
+            <small className={/截止|待核实/.test(signal) ? 'warn' : ''}>{signal}{t.deadline && ' · ' + t.deadline.replace('T', ' ') + ' 截止'}</small>
+            {t.nextStep && <p>下一步　{t.nextStep}</p>}
+          </div>
+          <div className="tools">
+            <External href={t.url}>原文</External>
+            {p?.purpose === 'tender' ? <button className="btn" onClick={() => select(t)}>深挖线索</button> :
+              <small>原项目已改类</small>}
+          </div>
+        </article>
+      })}
+    </div>
+    {lead && selected && <TenderEditor project={selected} entry={{ lead }} close={() => select(undefined)} />}
+  </div>
+}
