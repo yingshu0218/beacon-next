@@ -2,6 +2,7 @@ import { normalizeWorkDir } from '../../packages/core/workspace'
 import { xhsProfileId } from '../../packages/core/acquisition'
 import { XhsStart } from './xhs-start'
 import { ProvinceOptions, TenderWorkspace } from './tenders'
+import { TenderTaskForm, tenderSummary } from './tender-task'
 import { Workflow } from './workflow'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2 } from 'lucide-react'
@@ -99,6 +100,9 @@ export function Projects() {
               {p.purpose === 'acquisition' && (
                 <button className="btn" onClick={() => go('projects', p.id, 'prepare')}>小红书获客配置</button>
               )}
+              {tender && <button className="btn" onClick={() => edit({ type: 'task', projectId: p.id, kind: 'tender_research' })}>
+                <Plus />自动搜索任务
+              </button>}
               <button className="btn" onClick={() => edit({ type: 'project', id: p.id })}>
                 <Pencil />
                 编辑项目
@@ -108,7 +112,7 @@ export function Projects() {
             <Tabs
               items={tender ? {
                 search: '公告搜索', tenders: '线索库 · ' + (counts.get(p.id) || 0), docs: '项目资料',
-                ...(tasks.length ? { overview: '项目任务' } : {}),
+                overview: '项目任务 · ' + tasks.length,
                 ...(p.accounts.length ? { accounts: '平台与账号' } : {}),
                 ...(orders.length ? { orders: '执行历史' } : {}),
               } : { overview: '概览', accounts: '平台与账号', docs: '项目资料', orders: '执行历史' }}
@@ -124,7 +128,7 @@ export function Projects() {
                   <h3>项目任务</h3>
                   <button className="link" onClick={() => edit({ type: 'task', projectId: p.id })}>
                     <Plus />
-                    从模板添加任务
+                    {tender ? '新建自动搜索任务' : '从模板添加任务'}
                   </button>
                 </div>
                 {tasks.map((t) => (
@@ -132,13 +136,21 @@ export function Projects() {
                     <div>
                       <b>{t.name}</b>
                       <small>
-                        {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
+                        {t.kind === 'tender_research' ? tenderSummary(t) : <>
+                          {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
+                        </>}
                       </small>
+                      {t.kind === 'tender_research' && <small>
+                        {s.plans.some(a => a.enabled && a.taskId === t.id) ? <a href="#schedule//plans">查看已启用的计划</a> : '尚未启用计划'}
+                      </small>}
                     </div>
                     <div className="tools">
                       <button className="link" onClick={() => edit({ type: 'task', id: t.id })}>
                         编辑
                       </button>
+                      {t.kind === 'tender_research' && <button className="btn" onClick={() => edit({ type: 'plan', taskId: t.id })}>
+                        新建计划
+                      </button>}
                       <button className="btn" onClick={() => edit({ type: 'order', taskId: t.id })}>
                         新建执行单
                       </button>
@@ -424,7 +436,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                     mapping: '', profile: '', deviceId: '',
                   })}
                 >
-                  {platforms.map((p) => (
+                  {platforms.filter(p => p !== '公开公告').map((p) => (
                     <option key={p}>{p}</option>
                   ))}
                 </select>}
@@ -551,7 +563,7 @@ export function Tasks() {
     (t) => (!projectId || t.projectId === projectId) && (!filter || templates[t.kind].platform === filter),
   )
   const workflow = tasks.find((t) => t.id === route.id)
-  if (route.tab === 'flow' && workflow) return <Workflow key={workflow.id} task={workflow} />
+  if (route.tab === 'flow' && workflow && workflow.kind !== 'tender_research') return <Workflow key={workflow.id} task={workflow} />
   const isCatalog = route.tab === 'catalog'
   return (
     <>
@@ -597,7 +609,7 @@ export function Tasks() {
                         <b>{templates[k].name}</b>
                       </td>
                       <td>{templates[k].steps.join(' → ')}</td>
-                      <td>{isLeads(k) ? '只读采集' : '提交需授权'}</td>
+                      <td>{k === 'tender_research' ? '只读研判' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
                           用此模板创建任务
@@ -616,7 +628,7 @@ export function Tasks() {
                   <th>任务 / 项目</th>
                   <th>平台 / 账号</th>
                   <th>执行方式</th>
-                  <th>每账号目标</th>
+                  <th>执行目标</th>
                   <th>版本</th>
                   <th>操作</th>
                 </tr>
@@ -633,9 +645,9 @@ export function Tasks() {
                       {templates[t.kind].platform}
                       <small>{accountSummary(s.devices, s.projects.find((p) => p.id === t.projectId), t)}</small>
                     </td>
-                    <td>{s.deliveryOnly ? '仅下发到客户端' : executorLabel(t)}</td>
+                    <td>{s.deliveryOnly && t.kind !== 'tender_research' ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
-                      {t.limit} {unit(t.kind)}
+                      {t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}
                     </td>
                     <td>
                       <button className="link" onClick={() => setHistory(t)}>
@@ -647,7 +659,7 @@ export function Tasks() {
                         <button className="link" onClick={() => edit({ type: 'task', id: t.id })}>
                           编辑任务
                         </button>
-                        <a href={'#tasks/' + t.id + '/flow'}>流程编排</a>
+                        {t.kind !== 'tender_research' && <a href={'#tasks/' + t.id + '/flow'}>流程编排</a>}
                         <button className="link" onClick={() => edit({ type: 'plan', taskId: t.id })}>
                           计划
                         </button>
@@ -865,8 +877,11 @@ function JobFields({ params }: { params: Record<string, unknown> }) {
 export function TaskForm({ editor: e, close }: FormProps) {
   const { s, command, edit, notify, projectId: scope } = useApp()
   const [initial] = useState(() => s.tasks.find((t) => t.id === e.id))
-  const [projectId, project] = useState(initial?.projectId || e.projectId || scope || s.projects[0]?.id || '')
-  const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
+  const [projectId, project] = useState(initial?.projectId || e.projectId ||
+    (e.kind === 'tender_research' && s.projects.find(p => p.purpose === 'tender' && (!scope || p.id === scope))?.id) ||
+    scope || s.projects[0]?.id || '')
+  const target = s.projects.find(p => p.id === projectId)
+  const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || (target?.purpose === 'tender' ? 'tender_research' : 'xhs_leads'))
   const canUseReplies = s.projects.some(p => p.id === projectId && p.purpose === 'acquisition')
   const needsTemplate = kind === 'xhs_leads' && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
@@ -963,6 +978,16 @@ export function TaskForm({ editor: e, close }: FormProps) {
       else go('tasks')
     }
   }
+  function selectProject(id: string) {
+    project(id)
+    const next = !initial && !e.kind
+      ? s.projects.find(p => p.id === id)?.purpose === 'tender' ? 'tender_research' : kind === 'tender_research' ? 'xhs_leads' : kind
+      : kind
+    if (next !== kind) { setKind(next); rename(templates[next].name) }
+    choose(defaultIds(id, next))
+  }
+  if (kind === 'tender_research')
+    return <TenderTaskForm project={target} original={initial} pick={selectProject} close={close} />
   return (
     <Sheet title={initial ? '编辑任务与流程' : '新建任务'} close={close}>
       {!s.projects.length ? (
@@ -982,7 +1007,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
               {e.prepare ? (
                 <b>{s.projects.find(p => p.id === projectId)?.name}</b>
               ) : (
-                <ProjectSelect value={projectId} set={(id) => { project(id); choose(defaultIds(id, kind)) }} required />
+                <ProjectSelect value={projectId} set={selectProject} required />
               )}
             </Field>
             <Field label="任务模板">
@@ -999,7 +1024,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 }}
               >
                 {needsTemplate && <option value="" disabled>选择任务模板</option>}
-                {kinds.filter(k => k !== 'xhs_leads' || canUseReplies).map((k) => (
+                {kinds.filter(k => k === 'tender_research' ? target?.purpose === 'tender' : k !== 'xhs_leads' || canUseReplies).map((k) => (
                   <option key={k} value={k}>
                     {templates[k].name}
                   </option>

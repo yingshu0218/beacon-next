@@ -1,7 +1,8 @@
 import { Parser } from 'htmlparser2'
 import { z } from 'zod'
-import { province } from '../../packages/core/tender-save.ts'
-import { noticeKind, tradeParams, tradeSite, type Notice, type TenderQuery, type TenderResults } from '../../packages/core/tenders.ts'
+import { province } from '../core/tender-save.ts'
+import { noticePath } from '../core/tender-task.ts'
+import { noticeKind, tradeParams, tradeSite, type Notice, type TenderQuery, type TenderResults } from '../core/tenders.ts'
 
 const term = z.string().trim().max(120)
 export const searchInput = z.strictObject({
@@ -9,11 +10,6 @@ export const searchInput = z.strictObject({
   province, industry: term.max(60), keyword: term, period: z.enum(['02', '03', '04', '05']), page: z.int().min(1).max(100),
 })
 // 只读取交易平台固定目录里的公告。手填链接、公告内的原文地址均不由中台访问。
-const article = /^\/information\/deal\/html\/[ab]\/\d{6}\/(?:01|02)\d{2}\/\d{8}\/[\w-]{1,100}\.html$/
-function noticePath(url: string) {
-  const path = url.startsWith(tradeSite) ? url.slice(tradeSite.length) : url
-  return article.test(path) ? path : ''
-}
 export const detailInput = z.strictObject({
   projectId: z.string().min(1), url: z.string().max(300).refine(u => !!noticePath(u), '仅支持交易平台的公开公告'),
 })

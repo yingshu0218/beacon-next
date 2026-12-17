@@ -9,6 +9,7 @@ import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
 import { atomic, supportsMacTest, type WindowsBundle } from './updates.ts'
 import { openSettings, testEndpoint } from './settings.ts'
+import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { endpoint } from '../../packages/runtime/hermes.ts'
 import { startLocal } from './local.ts'
 import { configureDesktop, workBuddyPrompt } from './workbuddy.ts'
@@ -177,6 +178,11 @@ export function start(folder: string, version: string, ready: () => void, macTes
           if (!bots.length || bots.length > 20) throw Error('请填写 1 至 20 个 Bot')
           for (const bot of bots) endpoint(model, bot)
           const dshDefault = agent.deliveryOnly ? config.dshDefault : body.dshAuto ? String(body.dshModel || '') : undefined
+          const access = body.tenderProjects?.length
+            ? tenderAccess.parse({ projects: body.tenderProjects, model: body.tenderModel }) : undefined
+          if (access && (!agent.dsh.models.includes(access.model) ||
+            access.projects.some(id => !agent.tenderProjects.some(p => p.id === id))))
+            throw Error('请重新核对招投标项目和本机研判模型')
           if (body.dshAuto && dshDefault !== config.dshDefault && !agent.dsh.models.includes(dshDefault!))
             throw Error('请重新检测并选择本机 DSH 默认模型')
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))
@@ -197,6 +203,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           }
           config.ego = String(body.ego)
           config.dshDefault = dshDefault
+          agent.setTenderAccess(access)
           config.model = model
           config.startup = !!body.startup
           app.setLoginItemSettings({ openAtLogin: config.startup })

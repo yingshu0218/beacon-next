@@ -1,15 +1,8 @@
 import type { Project } from '../../packages/core/model'
-import { safeTenderLink, tenderKinds, type TenderDraft, type TenderQuery } from '../../packages/core/tenders'
+import { safeTenderLink, tenderKinds, type TenderDraft } from '../../packages/core/tenders'
+export { relatedQuery } from '../../packages/core/tenders'
 
 const search = (query: string) => 'https://www.baidu.com/s?wd=' + encodeURIComponent(query)
-
-export function relatedQuery(t: TenderDraft): TenderQuery {
-  const title = t.title.replace(/(?:公开招标|招标|采购|中标|成交|结果|候选人|竞争性磋商|资格预审|（成交）)*(?:公告|公示)$/, '').trim()
-  return {
-    sector: /\/01\d\d\/\d{8}\/|工程建设/.test(t.url + t.title) ? '01' : '02',
-    keyword: (title || t.code || t.title).slice(0, 120), province: '', industry: '', period: '05', stage: 'all', page: 1,
-  }
-}
 
 export function sources(t: TenderDraft) {
   const rows: [string, string][] = []

@@ -12,19 +12,20 @@ export function tenderProject(s: State, id: string) {
 const line = z.string().trim().max(240).default('')
 const note = z.string().trim().max(1600).default('')
 const link = z.string().trim().max(2000).refine(safeTenderLink, '请填写完整的公开网页链接')
-const schema = z.strictObject({
+export const tenderSchema = z.strictObject({
   kind: z.enum(Object.keys(tenderKinds) as [keyof typeof tenderKinds]),
   title: z.string().trim().min(1, '请填写公告标题').max(400),
   url: z.union([z.literal(''), link]).default(''), code: line, lot: line, buyer: line, supplier: line, region: line, amount: line,
   published: z.union([z.literal(''), z.iso.date()]).default(''),
   deadline: z.union([z.literal(''), z.iso.datetime({ local: true, precision: -1 }).refine(v => v.length === 16)]).default(''),
   scope: note, qualification: note, channel: line, opportunity: note, nextStep: note,
+  buyerInfo: note.optional(), supplierInfo: note.optional(), references: z.array(link).max(6).optional(),
   evidence: z.union([z.literal(''), link]).default(''),
   status: z.enum(Object.keys(followStates) as [keyof typeof followStates]).default('new'),
 })
 const command = z.strictObject({
   op: z.literal('tender'), projectId: z.string().min(1), id: z.string().default(''),
-  version: z.int().positive().optional(), tender: schema,
+  version: z.int().positive().optional(), tender: tenderSchema,
 })
 
 export function saveTender(s: State, input: unknown, now: number) {
@@ -41,6 +42,7 @@ export function saveTender(s: State, input: unknown, now: number) {
   // 采购截止时间和正式中标方只适用于各自阶段。
   const draft: TenderDraft = { ...tender, supplier: tender.kind === 'award' ? tender.supplier : '',
     deadline: tender.kind === 'notice' ? tender.deadline : '' }
-  const saved = { ...draft, id: id || crypto.randomUUID(), version: (current?.version ?? 0) + 1, projectId, updated: now }
+  const saved = { ...draft, ...(current?.orderId && { orderId: current.orderId }), id: id || crypto.randomUUID(),
+    version: (current?.version ?? 0) + 1, projectId, found: current?.found ?? current?.updated ?? now, updated: now }
   s.tenders = [saved, ...rows.filter(r => r.id !== id)]
 }

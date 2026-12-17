@@ -49,16 +49,20 @@ export function summarize(s: State) {
   }
   let pending = 0
   let failed = 0
-  for (const lead of s.leads) {
-    if (lead.sync === 'pending') pending++
-    if (lead.sync === 'failed') failed++
+  function countLead(lead: { projectId: string; found?: number; updated?: number }) {
     const row = byId.get(lead.projectId)
     if (row) row.all.leads++
-    const point = bucket(lead.found)
-    if (!point) continue
+    const point = bucket(lead.found ?? lead.updated ?? 0)
+    if (!point) return
     point.leads++
     if (point === current && row) row.today.leads++
   }
+  for (const lead of s.leads) {
+    if (lead.sync === 'pending') pending++
+    if (lead.sync === 'failed') failed++
+    countLead(lead)
+  }
+  for (const lead of s.tenders || []) countLead(lead)
   return {
     current,
     history,

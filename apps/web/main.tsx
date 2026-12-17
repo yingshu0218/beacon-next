@@ -285,7 +285,7 @@ function App() {
                   value={projectId}
                   set={(id) => {
                     scope(id)
-                    const dataTab = route.tab === 'tenders' ? 'tenders' : route.tab?.startsWith('contacts') ? 'contacts' : ''
+                    const dataTab = route.tab?.startsWith('tenders') ? 'tenders' : route.tab?.startsWith('contacts') ? 'contacts' : ''
                     go(route.page, '', route.page === 'data' ? dataTab : '')
                   }}
                 />
@@ -295,7 +295,7 @@ function App() {
             <div className="connection">
               <span className={problem ? 'red' : 'online'} role="status">
                 <i />
-                {problem ? '刷新失败' : s.deliveryOnly ? (s.publicDebug ? '公开测试 · 仅下发' : '中台已连接 · 仅下发') : s.publicDebug ? '公开测试 · 已连接' : '中台已连接'}
+                {problem ? '刷新失败' : s.deliveryOnly ? (s.publicDebug ? '公开测试 · 常规仅下发' : '中台已连接 · 常规仅下发') : s.publicDebug ? '公开测试 · 已连接' : '中台已连接'}
               </span>
               <span className="updated">{time(s.now)} 更新</span>
               <button

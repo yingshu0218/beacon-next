@@ -72,7 +72,7 @@ export const dateLabel = (date: string) => Number(date.slice(5, 7)) + ' 月 ' + 
 export const weekday = (date: string) => '周' + '日一二三四五六'[new Date(date).getUTCDay()]
 export const dateTime = (n: number) => (n ? day(n).slice(5) + ' ' + time(n) : '尚未回报')
 export const unit = (k: Kind) =>
-  ({ xhs_leads: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人' })[k]
+  ({ xhs_leads: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人', tender_research: '份' })[k]
 export const modeNames: Record<Mode, string> = {
   script: '固定脚本',
   hybrid: '脚本与 Hermes 协作',
@@ -81,7 +81,8 @@ export const modeNames: Record<Mode, string> = {
   dsh: 'DeepSeek Harness（DSH）',
   folder: '本地 Agent（文件）',
 }
-export function executorLabel(task: { mode: Mode; dshModel?: string }) {
+export function executorLabel(task: { mode: Mode; dshModel?: string; kind?: Kind }) {
+  if (task.kind === 'tender_research') return 'DSH 自动研判'
   return task.mode === 'dsh' ? 'DSH · ' + (task.dshModel || '手动文件') : modeNames[task.mode]
 }
 export const kinds = Object.keys(templates) as Kind[]

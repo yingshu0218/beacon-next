@@ -13,6 +13,7 @@ import {
 import { hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
+import { tenderSummary } from './tender-task'
 import {
   active,
   dateLabel,
@@ -43,12 +44,14 @@ import {
 const minute = 60000
 const end = (o: Order) => o.start + o.minutes * minute
 function blockName(o: Order) {
+  if (o.task.kind === 'tender_research') return o.project.name + ' · ' + o.task.name
   const { platform } = o.account
   const account = isLocal(o.account) ? o.account.profile : o.account.account
   const short = account.length > 12 ? account.slice(0, 4) + '…' + account.slice(-4) : account
   return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim()
 }
-const pct = (o: Order) => Math.min(100, Math.round((progress(o) / Math.max(o.task.limit, 1)) * 100))
+const pct = (o: Order) => o.task.kind === 'tender_research' && o.status === 'done' ? 100 :
+  Math.min(100, Math.round((progress(o) / Math.max(o.tenderNotices?.length ?? o.task.limit, 1)) * 100))
 const canMove = (o: Order) => ['scheduled', 'queued'].includes(o.status) && !o.attempts.length
 const repeats = { once: '仅一次', daily: '每天', weekdays: '工作日' }
 
@@ -272,7 +275,9 @@ function Timeline({
 
 export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
-  const metrics: [string, number | undefined, string][] = [
+  const metrics: [string, number | undefined, string][] = o.task.kind === 'tender_research' ? [
+    ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
+  ] : [
     [
       o.task.kind === 'xhs_leads' ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
@@ -291,7 +296,7 @@ export function Metrics({ o }: { o: Order }) {
           ) : (
             <div>
               <strong>{n}</strong>
-              {!i && <> / {o.task.limit}</>} <span>{u}</span>
+              {!i && <> / {o.tenderNotices?.length ?? o.task.limit}</>} <span>{u}</span>
             </div>
           )}
         </div>
@@ -330,6 +335,8 @@ export function Today() {
   const leads = s.leads
     .filter((l) => (!projectId || projectId === l.projectId) && day(l.found) === date)
     .sort((a, b) => b.found - a.found)
+  const tenders = (s.tenders || []).filter(t => (!projectId || projectId === t.projectId) && day(t.found ?? t.updated) === date)
+  const tenderTab = 'tenders-' + date
   const waiting = orders.filter((o) => o.status === 'waiting')
   const running = orders.filter((o) => o.status === 'running')
   const current = orders.find((o) => o.id === selected) || running[0] || waiting[0] || orders[0]
@@ -346,7 +353,7 @@ export function Today() {
           </span>
         </h1>
         <div className="summary">
-          {onlineCount} 台在线 <i /> {running.length} 单执行中 <i /> {waiting.length} 单待人工 <i /> 新增 {leads.length}{' '}
+          {onlineCount} 台在线 <i /> {running.length} 单执行中 <i /> {waiting.length} 单待人工 <i /> 新增 {leads.length + tenders.length}{' '}
           条线索
         </div>
         <button className="primary" onClick={toOrder}>
@@ -378,7 +385,7 @@ export function Today() {
                 </span>
               </div>
               <Metrics o={current} />
-              <Steps o={current} />
+              {current.tenderNotices?.length === 0 ? <p>{current.message}</p> : <Steps o={current} />}
             </>
           ) : (
             <Empty
@@ -426,8 +433,8 @@ export function Today() {
           <div className="box lead-panel">
             <div className="panel-title">
               <h2>最新线索</h2>
-              <a href={'#data//' + date}>
-                查看全部 {leads.length} 条<ChevronRight />
+              <a href={'#data//' + (tenders.length && !leads.length ? tenderTab : date)}>
+                查看全部 {leads.length + tenders.length} 条<ChevronRight />
               </a>
             </div>
             {leads.slice(0, 2).map((l) => (
@@ -436,7 +443,10 @@ export function Today() {
                 <time>{time(l.found)}</time>
               </button>
             ))}
-            {!leads.length && <p>当天还没有新增线索</p>}
+            {!!tenders.length && <button className="lead-line" onClick={() => go('data', '', tenderTab)}>
+              <span>招投标 · {tenders[0].title}</span><time>{tenders.length} 条</time>
+            </button>}
+            {!leads.length && !tenders.length && <p>当天还没有新增线索</p>}
           </div>
         </div>
       </div>
@@ -667,6 +677,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const tasks = s.tasks.filter((t) => t.projectId === projectId)
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
+  const tender = task?.kind === 'tender_research'
+  const authorized = s.devices.filter(d => d.tenderAccess?.projects.includes(projectId) &&
+    (d.autoUpdate || d.component === d.version))
   const { options, problem } = allowedAccounts(project, task)
   const [ids, selectAccounts] = useState(() => initialAccounts(project, task, existing?.accountIds || e.accountIds))
   const accounts = options.filter((a) => ids.includes(a.account))
@@ -676,7 +689,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [device, pickDevice] = useState(existing?.deviceId || e.deviceId || '')
   const deviceId = routed ? '' : bound || device
   const deviceIds = new Set(accounts.map((a) => a.deviceId || deviceId))
-  const canOffline = accounts.length > 0 && !deviceIds.has('')
+  const canOffline = !tender && accounts.length > 0 && !deviceIds.has('')
   const [group, pickGroup] = useState(existing?.group || '')
   const [date, setDate] = useState(
     existing ? day(existing.start) : e.date && e.date !== day(s.now) ? e.date : day(s.now + 10 * minute),
@@ -688,7 +701,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   )
   const [asap, immediate] = useState(!plan && (!e.date || e.date === day(s.now)))
   const [minutes, duration] = useState(existing?.minutes || 60)
-  const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || 'once')
+  const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || (tender && plan ? 'daily' : 'once'))
   const [enabled, enable] = useState(existing?.enabled ?? true)
   const [authorization, authorize] = useState('')
   const signature = JSON.stringify([taskId, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
@@ -717,8 +730,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
       (o) => !ended(o) && o.start < start + minutes * minute && end(o) > start &&
         accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, xhsProject)),
     )
-  const readonly = !task || isLeads(task.kind)
-  const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length || (enabled && blocked)
+  const readonly = !task || isLeads(task.kind) || tender
+  const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length ||
+    (enabled && (blocked || (tender && !authorized.some(d => d.id === deviceId))))
   const needsConsent = task?.kind === 'xhs_leads' && (!plan || enabled) && !write
   const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
     accounts.length > 1 ? '下发 ' + accounts.length + ' 张执行单' : '下发执行单'
@@ -726,7 +740,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
-    if (needSetup) return notify(blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
+    if (needSetup) return notify(tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
     if (needsConsent) return notify('请先明确授权本次留言')
     if (task.kind === 'xhs_leads' && !project.xhsReplies?.length) return notify('请先编辑项目，填写小红书评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
@@ -809,6 +823,18 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 </div>
               ) : (
                 <>
+                  {tender ? <>
+                    <div className="banner">{tenderSummary(task)}</div>
+                    <Field label="研判客户端" hint="在 Windows 测试版的「运行设置 → 招投标自动研判」勾选本项目并保存。">
+                      <select value={deviceId} required={enabled} onChange={e => pickDevice(e.target.value)}>
+                        <option value="">{authorized.length ? '选择已授权的电脑' : '尚无已授权的电脑'}</option>
+                        {authorized.map(d => <option key={d.id} value={d.id}>
+                          {d.name} · {d.tenderAccess?.model} · {d.paused ? '已暂停' : online(d, s.now) ? '在线' : '离线'}
+                        </option>)}
+                      </select>
+                    </Field>
+                    <small>中台到点搜索，有新公告才使用本机模型额度。电脑需在执行窗口内在线，未领取的公告可在下一轮再次匹配。</small>
+                  </> : <>
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   <div className="banner">
                     <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
@@ -896,10 +922,11 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       </select>
                     </Field>
                   )}
+                  </>}
                   {!plan && (
                     <label className="check">
                       <input type="checkbox" checked={asap} onChange={(e) => immediate(e.target.checked)} />
-                      {s.deliveryOnly ? '立即下发' : '立即开始'}
+                      {tender ? '立即搜索' : s.deliveryOnly ? '立即下发' : '立即开始'}
                     </label>
                   )}
                   {!asap && (
@@ -941,7 +968,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     </div>
                   )}
                   <details className="advanced">
-                    <summary>资源冲突、前置执行单与离线授权</summary>
+                    <summary>{tender ? '资源冲突与前置执行单' : '资源冲突、前置执行单与离线授权'}</summary>
                     <div className="stack">
                       <Field label="资源冲突">
                         <select name="conflict" defaultValue={existing?.conflict}>
@@ -961,7 +988,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             ))}
                         </select>
                       </Field>
-                      <label className="check">
+                      {!tender && <><label className="check">
                         <input
                           type="checkbox"
                           disabled={!canOffline}
@@ -971,6 +998,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                         {s.deliveryOnly ? '允许指定设备提前接收任务资料' : '允许指定设备在执行窗口内离线运行'}
                       </label>
                       <small>{s.deliveryOnly ? '仅提前保存资料，授权时间不变。需指定设备。' : '离线期间无法保证立即远程叫停。需指定设备。'}</small>
+                      </>}
                     </div>
                   </details>
                   {plan && (
@@ -979,7 +1007,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       启用计划，按排程自动生成执行单。已下发的单据不受影响。
                     </label>
                   )}
-                  {blocked ? (
+                  {tender ? (
+                    <div className="banner info">只读自动研判。采购方、中标方及合作建议会回传项目线索库，不会对外联系。</div>
+                  ) : blocked ? (
                     <div className="banner warn" role="alert">
                       已选账号有绑定失效，无法下发。请核验后重新选择并确认授权。{' '}
                       <button type="button" className="link" onClick={() => edit({ type: 'project', id: projectId, focusAccounts: true })}>

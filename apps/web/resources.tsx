@@ -139,7 +139,7 @@ export function Downloads() {
             <div>
               <h3>选择执行方式</h3>
               <p>固定脚本可跳过这一步。Windows 和 macOS 客户端从组件 1.0.2 起自动检测 WorkBuddy 桌面版。</p>
-              <p><b>DSH</b>　在 Windows 测试版「运行设置」检测本机模型，选择默认模型并允许自动调用。开启后，公开测试站可使用这些模型的额度。新建任务时可单独选模型。</p>
+              <p><b>招投标研判</b>　在 Windows 测试版「运行设置 → 招投标自动研判」勾选项目，选择本机 DSH 模型并保存。公开测试站的访客也能给该项目派单，会使用模型额度。研判无需 Ego 或平台账号。</p>
               <p><b>WorkBuddy 桌面版</b>　在客户端「运行设置」点「接入 WorkBuddy」，再刷新 WorkBuddy 的 MCP 连接器或重启应用。点「复制接单指令」，发给 WorkBuddy 新会话。在「设备」看到「接单中」后，即可派发 WorkBuddy 任务。</p>
               <p><b>Hermes</b>　在 Hermes 选择模型、开启 API Server 并启动网关。在客户端「运行设置」填写本机 API 地址、API_SERVER_KEY 和 Bot 名称。默认 Bot 为 default，多个名称用逗号分开。</p>
               <CopyValue text="http://127.0.0.1:8642" />

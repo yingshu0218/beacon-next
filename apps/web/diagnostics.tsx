@@ -141,7 +141,7 @@ export function Diagnostics({ device: d }: { device: Device }) {
           : wait > 0
             ? '公开测试每分钟限一次，约 ' + wait + ' 秒后可再次检测。'
             : ''
-  const available = platforms.filter((platform) => !matches.some(({ a }) => a.platform === platform))
+  const available = platforms.filter((platform) => platform !== '公开公告' && !matches.some(({ a }) => a.platform === platform))
   const selected = binding?.platform
   const local = d.liepinProfiles?.find(link => link.profile === profile)
   const liepin = selected === '诚猎通'

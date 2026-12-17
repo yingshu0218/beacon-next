@@ -26,6 +26,8 @@ import {
 import { checkXhsSession, runDiagnostic } from './diagnostics.ts'
 import { desktopEnvironment } from './desktop-probe.ts'
 import { dshCatalog, dshCli, dshDecide, type DshCatalog } from './dsh.ts'
+import { researchNotices } from '../../packages/runtime/tender-research.ts'
+import type { Device } from '../../packages/core/model.ts'
 
 export const os = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
 export function origin(address: string) {
@@ -50,6 +52,7 @@ export type Settings = {
   model: ModelSettings
   workbuddy?: boolean
   dshDefault?: string
+  tenderAccess?: Device['tenderAccess']
   workspaceParent?: string
   workspaceDirect?: boolean
   liepin?: LocalLink[]
@@ -164,6 +167,19 @@ export class Agent {
   private get dshEnabled() {
     return !!this.config.dshDefault && this.dsh.models.includes(this.config.dshDefault)
   }
+  tenderProjects: { id: string; name: string }[] = []
+  private get tenderAccess() {
+    const access = this.config.tenderAccess
+    return access?.projects.length && this.dsh.models.includes(access.model) ? access : undefined
+  }
+  setTenderAccess(access: Settings['tenderAccess']) {
+    this.config.tenderAccess = access
+    for (const job of this.state.jobs) {
+      const { order } = job
+      if (order.task.kind === 'tender_research' && (!access?.projects.includes(order.project.id) ||
+        (order.task.dshModel && access.model !== order.task.dshModel))) this.stop(order.id)
+    }
+  }
   busy = false
   private checking?: AbortController
   private inspecting?: AbortController
@@ -203,7 +219,7 @@ export class Agent {
     return this.state.deliveryOnly ?? !!this.bundle
   }
   private isDelivery(job: Job) {
-    return this.deliveryOnly || job.deliveryOnly || job.order.attempts.at(-1)?.deliveryOnly
+    return (this.deliveryOnly && job.order.task.kind !== 'tender_research') || job.deliveryOnly || job.order.attempts.at(-1)?.deliveryOnly
   }
   private deliver(job: Job) {
     try {
@@ -240,7 +256,11 @@ export class Agent {
     if (this.state.jobs.length || this.state.outbox.length) throw Error('请先完成队列回传')
     if (this.config.approved) throw Error('已授权的设备不能直接更换中台')
     const next = origin(url.trim())
-    if (next !== this.config.url) delete this.config.dshDefault
+    if (next !== this.config.url) {
+      delete this.config.dshDefault
+      delete this.config.tenderAccess
+      this.tenderProjects = []
+    }
     this.config.url = next
     this.config.approved = false
     this.config.pair = undefined
@@ -277,6 +297,7 @@ export class Agent {
       stats: { ...job.stats },
       leads: data?.leads || [],
       xhs: data?.xhs,
+      tender: data?.tender,
     })
     if (status !== 'running') job.state = 'terminal'
     if (job.workspace) {
@@ -350,6 +371,14 @@ export class Agent {
     this.save()
     const timer = setTimeout(() => ctrl.abort('expired'), Math.max(0, order.deadline - Date.now()))
     try {
+      const tender = order.task.kind === 'tender_research'
+      if (tender) {
+        const access = this.tenderAccess
+        if (!access?.projects.includes(order.project.id) || order.project.purpose !== 'tender' ||
+          order.write || order.offline || order.task.mode !== 'dsh' || order.component !== this.version)
+          throw Error('请核对本机招投标项目授权、模型和版本')
+        order.task.dshModel = access.model
+      }
       const scripts = checkPack(this.versions, order.component, this.bundle)
       if (order.task.mode === 'workbuddy' && !this.config.workbuddy)
         throw Error('请在本机运行设置中接入 WorkBuddy')
@@ -363,13 +392,23 @@ export class Agent {
       if (order.task.mode === 'dsh' && order.task.dshModel) {
         if (!workspace) throw Error('DSH 执行单缺少运行目录，请重新下发')
         this.push(job, 'running', '正在核对 DSH 模型并创建项目对话 · ' + order.task.dshModel)
-        auto = await dshDecide(order, ctrl.signal, this.cli, () => this.dshEnabled, {
+        const enabled = () => tender ? !!this.tenderAccess?.projects.includes(order.project.id) &&
+          this.tenderAccess.model === order.task.dshModel : this.dshEnabled
+        auto = await dshDecide(order, ctrl.signal, this.cli, enabled, {
           projectDir: dshProjectFolder(this.folder, order, workspace), runDir: workspace.runDir, scripts,
         })
         job.dshTitle = auto.title
         this.log('DSH 已新建对话 · ' + auto.title)
       }
       ctrl.signal.throwIfAborted()
+      if (tender) {
+        if (!auto) throw Error('未配置招投标研判模型')
+        job.stats = await researchNotices(order, auto, ctrl.signal, p => this.push(job, 'running', p.message, p))
+        ctrl.signal.throwIfAborted()
+        job.step = 3
+        this.push(job, 'done', '已研判 ' + (job.stats.read || 0) + ' 份公告，结果已回传')
+        return
+      }
       if (!auto && order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
       const local = !auto && (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
         ? folderDecide(order, ctrl.signal, workspace)
@@ -423,7 +462,7 @@ export class Agent {
       const reason = ctrl.signal.reason
       this.push(
         job,
-        reason === 'pause' ? 'paused' : reason === 'stop' ? 'stopped' : 'waiting',
+        reason === 'pause' ? 'paused' : reason === 'stop' ? 'stopped' : order.task.kind === 'tender_research' ? 'failed' : 'waiting',
         reason === 'pause'
           ? '已暂停'
           : reason === 'stop'
@@ -599,6 +638,8 @@ export class Agent {
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
       if (this.cli) this.env.env['DSH 命令行'] = '已找到'
       this.env.env['DSH 自动调用'] = this.deliveryOnly ? '仅收单，未调用' : this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
+      this.env.env['招投标研判'] = this.tenderAccess ? '已授权 ' + this.tenderAccess.projects.length + ' 个项目' :
+        this.config.tenderAccess ? '模型不可用' : '未开启'
       const receiptProblem = await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))
@@ -619,14 +660,17 @@ export class Agent {
         canDeliver: true,
         folderAgent: true,
         dshAgent: true,
+        canResearch: true,
+        tenderAccess: this.tenderAccess,
         dshModels: !this.deliveryOnly && this.dshEnabled ? this.dsh.models : undefined,
         dshDefault: !this.deliveryOnly && this.dshEnabled ? this.config.dshDefault : undefined,
         canCheckXhs: true,
         canDiagnose: !!this.bundle || existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking && !this.manual.busy,
         diagnosticReceipt: this.state.diagnostic,
-        accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0,
+        accept: !this.inspecting && !this.checking && !this.config.pause && (this.env.profiles.length > 0 || !!this.tenderAccess),
       })
+      this.tenderProjects = result.tenderProjects || []
       if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
         this.state.deliveryOnly = result.deliveryOnly
         this.lastProbe = 0
@@ -661,7 +705,7 @@ export class Agent {
       }
       if (result.order) {
         const o: Order = result.order
-        const deliveryOnly = this.deliveryOnly || !!o.attempts.at(-1)?.deliveryOnly
+        const deliveryOnly = (this.deliveryOnly && o.task.kind !== 'tender_research') || !!o.attempts.at(-1)?.deliveryOnly
         const job: Job = {
           order: o,
           deliveryOnly,
@@ -719,6 +763,8 @@ export class Agent {
       inbox: (this.state.inbox || []).map(item => ({ ...item, available: this.manual.available(item) })),
       dsh: this.dsh,
       dshDefault: this.config.dshDefault,
+      tenderProjects: this.tenderProjects,
+      tenderAccess: this.config.tenderAccess,
       localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>
         ({profile, display:identity.split(':')[1], checkedAt, jobs, status})),
       profileBusy: !!this.inspecting,

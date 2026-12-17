@@ -7,7 +7,7 @@ import {
 } from '../../packages/core/tenders'
 import { api } from './api'
 import { DataTabs } from './contacts'
-import { Empty, External, Field, go, Heading, useApp } from './ui'
+import { day, Empty, External, Field, go, Heading, useApp } from './ui'
 import { loadTenderEntry, TenderEditor, type TenderEntry } from './tender-editor'
 import './tenders.css'
 
@@ -153,13 +153,15 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
 }
 
 export function TenderData() {
-  const { s, projectId } = useApp()
-  const rows = (s.tenders || []).filter(t => !projectId || t.projectId === projectId)
+  const { s, projectId, route } = useApp()
+  const date = route.tab?.match(/^tenders-(\d{4}-\d\d-\d\d)$/)?.[1]
+  const rows = (s.tenders || []).filter(t => (!projectId || t.projectId === projectId) && (!date || day(t.found ?? t.updated) === date))
   return <>
     <Heading title="数据中心" sub={rows.length + ' 条招投标线索'}>
       <button className="btn" onClick={() => go('projects', projectId)}>前往项目</button>
     </Heading>
     <DataTabs />
+    {date && <div className="bar">{date} 新增 <a href="#data//tenders">查看全部招投标线索</a></div>}
     <TenderList key={projectId} rows={rows} />
   </>
 }
@@ -183,7 +185,7 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
   const selected = lead && projects.get(lead.projectId)
   const term = query.trim().toLowerCase()
   const matches = rows.filter(t => (!kind || t.kind === kind) && (!status || t.status === status) &&
-    (!term || [t.title, t.code, t.region, t.buyer, t.supplier, t.lot, t.scope, t.opportunity, projects.get(t.projectId)?.name]
+    (!term || [t.title, t.code, t.region, t.buyer, t.supplier, t.buyerInfo, t.supplierInfo, t.lot, t.scope, t.opportunity, projects.get(t.projectId)?.name]
       .some(v => v?.toLowerCase().includes(term))))
   return <div className="stack tenders">
     <div className="tools">
@@ -207,7 +209,7 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
         const signal = tenderSignal(t, s.now, awards.get(t.projectId + tenderKey(t)))
         return <article className="list-line" key={t.id}>
           <div className="grow">
-            <small className="tender-meta">{[!project && p?.name, t.region, t.published].filter(Boolean).join(' · ')}
+            <small className="tender-meta">{[!project && p?.name, t.region, t.published, t.orderId && 'Agent 回传'].filter(Boolean).join(' · ')}
               <span className="tender-status">{tenderKinds[t.kind]} · {followStates[t.status]}</span></small>
             <h3>{t.title}{t.lot && ' · ' + t.lot}</h3>
             <p>{[t.buyer && '采购方 ' + t.buyer, t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>

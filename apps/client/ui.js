@@ -83,6 +83,35 @@ function profileRows(d) {
 function renderDsh(d, reset = false) {
   const f = get('options').elements
   const { models, preferred, status } = d.dsh
+  const projects = d.tenderProjects || []
+  const list = get('tenderProjects')
+  const projectKey = JSON.stringify(projects)
+  if (reset || list.dataset.key !== projectKey) {
+    const saved = reset ? d.tenderAccess?.projects || [] : [...list.querySelectorAll(':checked')].map(n => n.value)
+    list.dataset.key = projectKey
+    list.replaceChildren(...projects.map(p => {
+      const row = el('label', ' ' + p.name + ' · ' + p.id.slice(0, 8))
+      const input = el('input', '')
+      input.type = 'checkbox'
+      input.name = 'tenderProject'
+      input.value = p.id
+      input.checked = saved.includes(p.id)
+      row.prepend(input)
+      return row
+    }))
+    if (!projects.length) list.append(el('p', '连接中台并创建招投标线索项目后，可在这里勾选项目。'))
+  }
+  const tender = (!reset && f.tenderModel.value) || d.tenderAccess?.model || preferred || models[0] || ''
+  const tenderKey = JSON.stringify([tender, models])
+  if (reset || f.tenderModel.dataset.key !== tenderKey) {
+    f.tenderModel.dataset.key = tenderKey
+    const options = models.map(id => new Option(id, id))
+    if (tender && !models.includes(tender)) options.unshift(new Option(tender + '（不可用）', tender))
+    if (!options.length) options.push(new Option('暂无可选模型', ''))
+    f.tenderModel.replaceChildren(...options)
+    f.tenderModel.value = tender
+  }
+  label('tenderState', status)
   if (reset) f.dshAuto.checked = !!d.dshDefault
   const value = (!reset && f.dshModel.value) || d.dshDefault || preferred || models[0] || ''
   const stale = value && !models.includes(value)
@@ -134,7 +163,7 @@ function render(d) {
   for (const item of d.inbox) if (!latest.has(item.workspace.orderId)) latest.set(item.workspace.orderId, item)
   label(
     'count',
-    d.deliveryOnly ? '已接收 ' + latest.size + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
+    d.deliveryOnly ? '已接收 ' + (latest.size + d.jobs.filter(j => j.status !== 'terminal').length) + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
       d.jobs.filter((j) => j.status === 'started').length +
       ' 单　·　待回传 ' +
       d.pending +
@@ -306,6 +335,7 @@ get('dshRefresh').onclick = async () => {
   await act('refresh')
   get('dshRefresh').disabled = false
 }
+get('tenderRefresh').onclick = () => act('refresh')
 get('chooseWorkspace').onclick = () => chooseWorkspace('selected')
 get('createWorkspace').onclick = () => chooseWorkspace('create')
 async function chooseWorkspace(mode) {
@@ -327,7 +357,8 @@ get('defaultWorkspace').onclick = () => {
 }
 get('options').onsubmit = async (e) => {
   e.preventDefault()
-  if (await act('save', Object.fromEntries(new FormData(e.target)))) get('settings').close()
+  const form = new FormData(e.target)
+  if (await act('save', { ...Object.fromEntries(form), tenderProjects: form.getAll('tenderProject') })) get('settings').close()
 }
 get('logs').onclick = () => get('history').showModal()
 get('buddyToggle').onclick = async () => {

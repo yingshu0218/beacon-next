@@ -125,11 +125,12 @@ export function Orders() {
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
                   <td>
-                    {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
                     {o.message && <small>{o.message}</small>}
                   </td>
                   <td>
-                    {quantity(o) ?? '—'} / {o.task.limit}
+                    {quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}
+                    {o.task.kind === 'tender_research' && <small>新增 {o.stats.leads || 0} 条线索</small>}
                     {o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
                   </td>
                   <td>
@@ -170,6 +171,9 @@ function OrderDetail({ o }: { o: Order }) {
   const counts: Record<string, string> = {
     comments: '读取评论',
     duplicates: '重复',
+    scanned: '已检索公告',
+    matched: '待研判总数',
+    filtered: '研判后不匹配',
     discarded: '无意向',
     leads: '有效线索',
     sent: o.task.kind === 'xhs_leads' ? '成功留言' : '已发送',
@@ -218,7 +222,7 @@ function OrderDetail({ o }: { o: Order }) {
           </>
         )}
         {retry && !uncertain && (
-          <Confirm title={s.deliveryOnly ? '重新下发' : '重试'} disabled={blocked} action={() => change('retry')}>
+          <Confirm title={s.deliveryOnly && o.task.kind !== 'tender_research' ? '重新下发' : '重试'} disabled={blocked} action={() => change('retry')}>
             将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
           </Confirm>
         )}
@@ -244,7 +248,7 @@ function OrderDetail({ o }: { o: Order }) {
             </div>
             {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
               ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : '在客户端收件箱复制领取指令，交给对应项目的 Agent。'}</p>
-              : <><Metrics o={o} /><Steps o={o} /></>}
+              : <><Metrics o={o} />{o.tenderNotices?.length !== 0 && <Steps o={o} />}</>}
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
@@ -257,6 +261,16 @@ function OrderDetail({ o }: { o: Order }) {
               </p>
             )}
           </div>
+          {o.task.kind === 'tender_research' && <section className="box pad stack">
+            <div className="bar"><h2>本次研判</h2><a href={'#projects/' + o.project.id + '/tenders'}>项目线索库</a></div>
+            <small>已去重 {o.stats.duplicates || 0} 条 · 研判后不匹配 {o.stats.filtered || 0} 份</small>
+            {o.tenderNotices?.map(n => <div key={n.url}>
+              <a href={n.url} target="_blank" rel="noopener noreferrer">{n.title}</a>
+              <small>　{o.tenderProcessed?.includes(n.url) ? '已研判' : '待研判'}</small>
+              {(s.tenders || []).filter(t => t.orderId === o.id && t.url === n.url).map(t =>
+                <p key={t.id}>{[t.lot, t.buyer, t.supplier, t.opportunity].filter(Boolean).join(' · ')}</p>)}
+            </div>)}
+          </section>}
           {rounds.length > 0 && <section className="box pad stack">
             <div className="bar"><h2>领取记录</h2><small>累计 {goal.completed} / {goal.target} · 剩余 {goal.remaining}</small></div>
             <div className="rounds">
@@ -320,15 +334,15 @@ function OrderDetail({ o }: { o: Order }) {
             <dl className="kv">
               <dt>执行设备</dt>
               <dd>{d ? <a href={'#devices/' + d.id}>{d.name}</a> : o.deviceId || o.account.deviceId ? '设备已移除' : o.group || '自动分配'}</dd>
-              <dt>账号</dt>
+              {o.task.kind !== 'tender_research' && <><dt>账号</dt>
               <dd>
                 {o.account.platform} · {isLocal(o.account) ? '客户端绑定' : o.account.account}
                 {binding && <BindingStatus binding={binding} />}
               </dd>
               <dt>Profile</dt>
-              <dd>{o.account.profile}</dd>
+              <dd>{o.account.profile}</dd></>}
               <dt>执行方式</dt>
-              <dd>{attempt?.manual ? (attempt.manual.agent || 'DSH') + ' 手动领取' : attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
+              <dd>{o.task.kind === 'tender_research' ? executorLabel(o.task) : attempt?.manual ? (attempt.manual.agent || 'DSH') + ' 手动领取' : attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
               <dt>任务子目录</dt>
@@ -388,7 +402,7 @@ function OrderDetail({ o }: { o: Order }) {
 const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' }
 export function Data() {
   const { route } = useApp()
-  if (route.tab === 'tenders') return <TenderData />
+  if (route.tab?.startsWith('tenders')) return <TenderData />
   return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts /> : <Leads />
 }
 function Leads() {
@@ -410,6 +424,7 @@ function Leads() {
     )
     .sort((a, b) => b.found - a.found)
   const lead = rows.find((l) => l.id === route.id) || rows[0]
+  const tenders = (s.tenders || []).filter(t => (!projectId || projectId === t.projectId) && day(t.found ?? t.updated) === date)
   const count = (v: Lead['sync']) => rows.filter((l) => l.sync === v).length
   return (
     <>
@@ -433,6 +448,7 @@ function Leads() {
         </a>
       </Heading>
       <DataTabs />
+      {!!tenders.length && <a href={'#data//tenders-' + date}>查看当日新增的 {tenders.length} 条招投标线索</a>}
       <div className="stack">
         <div className="tools">
           <input

@@ -42,9 +42,14 @@ export type TenderDraft = Notice & {
   evidence: string
   opportunity: string
   nextStep: string
+  buyerInfo?: string
+  supplierInfo?: string
+  references?: string[]
   status: keyof typeof followStates
 }
-export type TenderLead = TenderDraft & { id: string; projectId: string; version: number; updated: number }
+export type TenderLead = TenderDraft & {
+  id: string; projectId: string; version: number; updated: number; found?: number; orderId?: string
+}
 export const emptyTender: TenderDraft = {
   kind: 'other', title: '', url: '', region: '', published: '', code: '', lot: '', buyer: '', supplier: '',
   amount: '', deadline: '', scope: '', qualification: '', channel: '', evidence: '', opportunity: '', nextStep: '', status: 'new',
@@ -61,6 +66,14 @@ export function tradeParams(q: TenderQuery) {
   return params
 }
 export const tradeLink = (q: TenderQuery) => tradeSite + '/deal/dealList.html?' + tradeParams(q)
+
+export function relatedQuery(t: TenderDraft): TenderQuery {
+  const title = t.title.replace(/(?:公开招标|招标|采购|中标|成交|结果|候选人|竞争性磋商|资格预审|（成交）)*(?:公告|公示)$/, '').trim()
+  return {
+    sector: /\/01\d\d\/\d{8}\/|工程建设/.test(t.url + t.title) ? '01' : '02',
+    keyword: (title || t.code || t.title).slice(0, 120), province: '', industry: '', period: '05', stage: 'all', page: 1,
+  }
+}
 
 export const isOtherNotice = (title: string) =>
   /终止|流标|废标|中止|取消|更正|变更|澄清|合同公告|失败|意向|招标计划|开标记录/.test(title)
@@ -80,7 +93,7 @@ export function safeTenderLink(input: string) {
 }
 
 const normalized = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase()
-function sourceKey(value: string) {
+export function sourceKey(value: string) {
   const u = new URL(value)
   // 同一公告的分享链接和正文链接共用一个来源。保留区分公告的查询参数和前端路由。
   for (const k of [...u.searchParams.keys()]) if (/^utm_|^(from|spm)$/i.test(k)) u.searchParams.delete(k)

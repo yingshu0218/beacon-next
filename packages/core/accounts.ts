@@ -20,6 +20,9 @@ function select(accounts: Account[], ids?: AccountSelection) {
 }
 
 export function taskAccounts(project: Project, task: Scope) {
+  // 公开公告按项目串行，复用执行单的资源标识，不向项目添加平台账号。
+  if (task.kind === 'tender_research')
+    return select([{ platform: '公开公告', account: project.id, profile: '' }], task.accountIds)
   return select(project.accounts.filter((a) => a.platform === templates[task.kind].platform), task.accountIds)
 }
 

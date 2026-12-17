@@ -41,6 +41,7 @@ export function bindingBlocked(devices: Device[], a: Account, fallbackDevice?: s
 }
 
 export function accountLabel(devices: Device[], a: Account) {
+  if (a.platform === '公开公告') return '招投标研判'
   if (!isLocal(a)) return a.account
   const d = devices.find(d => d.id === a.deviceId)
   return (d?.name || '设备已移除') + ' · ' + profileLabel(d, a.profile)

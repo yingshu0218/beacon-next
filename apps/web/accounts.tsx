@@ -170,6 +170,7 @@ export function initialAccounts(project?: Project, task?: Task, selection?: Acco
 }
 
 export function accountSummary(devices: Device[], project: Project | undefined, task: Task, selection = task.accountIds) {
+  if (task.kind === 'tender_research') return '按项目去重 · 无需账号'
   const { options, problem } = allowedAccounts(project, task)
   if (problem) return '账号绑定已变更'
   if (Array.isArray(selection)) {

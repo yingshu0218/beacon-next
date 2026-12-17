@@ -8,6 +8,7 @@ import { parse } from 'yaml'
 import { validDshModel, type Order } from '../../packages/core/model.ts'
 import type { Decide } from '../../packages/runtime/hermes.ts'
 import { decisionAnswer, decisionContext } from './workbuddy.ts'
+import { tenderAnswer, tenderGoal } from '../../packages/runtime/tender-research.ts'
 
 type Cli = { command: string; args: string[]; electron?: boolean }
 type Entry = { id: string; name?: string; disabled?: unknown; config?: Record<string, any> }
@@ -170,7 +171,8 @@ export function dshAnswer(goal: string, stdout: string, expected?: Conversation)
     if (events.some(e => e.type === 'error' || e.type?.startsWith('tool_')) ||
       events.filter(e => e.type === 'final').length !== 1 || last?.type !== 'final' ||
       last.reason?.kind !== 'completed' || typeof last.text !== 'string') throw Error()
-    answer = decisionAnswer(goal, JSON.parse(last.text))
+    const data = JSON.parse(last.text)
+    answer = goal === tenderGoal && !data?.stop ? tenderAnswer.parse(data) : decisionAnswer(goal, data)
   } catch {
     throw Error(invalid)
   }

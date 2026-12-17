@@ -3,6 +3,7 @@ import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
+import { acceptTender, tenderFilters, tenderReceipt } from './tender-task.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt } from './contacts.ts'
 import {
@@ -196,6 +197,12 @@ function snapshot(
   need(!p.deviceId || !account.deviceId || account.deviceId === p.deviceId, '这个账号绑定在另一台电脑')
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
+  const tender = task.kind === 'tender_research'
+  if (tender) {
+    need(project.purpose === 'tender', '请选择招投标线索项目')
+    need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
+    if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
+  }
   need(profileReady(account, device), '请在绑定的客户端重新核验猎聘 Profile')
   if (device) need(!profileTaken(s, account, device.id), '所选设备的 Profile 已绑定其他同平台账号')
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
@@ -209,7 +216,7 @@ function snapshot(
   const version = selected.version
   const supportsDirectory = s.deliveryOnly || selected.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
-  if (!s.deliveryOnly && task.mode === 'dsh') {
+  if (!tender && !s.deliveryOnly && task.mode === 'dsh') {
     need(supportsDirectory && selected.dshAgent, '执行组件不支持 DSH 文件接入，请先更新组件')
     if (task.dshModel) {
       need(selected?.dshAuto, '执行组件不支持 DSH 自动调用，请更新组件或核对锁定版本')
@@ -238,7 +245,7 @@ function snapshot(
       '该组件仍为旧版评论采集，请先更新留言获客组件')
   }
   need(!p.offline || !!device, '离线任务需要指定设备')
-  const documents = latest(s.documents).filter((d) => !d.projectId || d.projectId === project.id)
+  const documents = tender ? [] : latest(s.documents).filter((d) => !d.projectId || d.projectId === project.id)
   let params = task.params
   if (task.kind === 'screen') {
     if (account.companies && Object.keys(account.companies).length) params = { ...params, companies: account.companies }
@@ -249,7 +256,7 @@ function snapshot(
     batchId,
     task: { ...task, accountIds: [account.account], params,
       ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
-    project: { ...project, accounts: [account] },
+    project: { ...project, accounts: tender ? [] : [account] },
     account,
     planId,
     deviceId,
@@ -268,7 +275,7 @@ function snapshot(
     write: p.write,
     offline: p.offline,
     created: now,
-    message: '等待客户端领取',
+    message: tender ? '等待中台搜索公告' : '等待客户端领取',
     documents,
   })
 }
@@ -283,6 +290,10 @@ export function command(s: State, body: unknown, now = Date.now()) {
     case 'project': {
       const project = projectSchema.parse(input.project)
       const existing = s.projects.find(x => x.id === project.id)
+      if (existing?.purpose === 'tender' && project.purpose !== 'tender')
+        need(!s.tasks.some(t => t.projectId === project.id && t.kind === 'tender_research') &&
+          !s.orders.some(o => o.project.id === project.id && o.task.kind === 'tender_research' && active(o)),
+        '项目仍有关联的招投标任务，请保留招投标线索类型')
       const accounts = new Set<string>()
       const profiles = new Set<string>()
       for (const a of project.accounts) {
@@ -337,6 +348,15 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const changed = old && (old.projectId !== project.id || old.kind !== t.kind)
       if (!changed) t.accountIds ??= old?.accountIds
       if (t.accountIds) taskAccounts(project, t)
+      if (t.kind === 'tender_research') {
+        need(project.purpose === 'tender', '自动搜索公告仅适用于招投标线索项目')
+        need(t.limit <= 20, '每轮最多研判 20 份公告')
+        t.params = tenderFilters.parse(t.params)
+        t.mode = 'dsh'
+        t.dshModel = undefined
+        t.accountIds = undefined
+        t.nodes = [{ type: 'run', label: '搜索公告并研判' }]
+      }
       if (t.kind === 'screen' && t.params.companies !== undefined) {
         t.params.companies = companies.parse(t.params.companies)
       }
@@ -410,6 +430,12 @@ export function command(s: State, body: unknown, now = Date.now()) {
       o.start = start
       o.deadline = start + o.minutes * 60_000
       o.status = start > now ? 'scheduled' : 'queued'
+      if (o.task.kind === 'tender_research' && !o.attempts.length) {
+        delete o.tenderNotices
+        o.step = 0
+        o.stats = {}
+        o.message = '等待中台搜索公告'
+      }
       break
     }
     case 'control': {
@@ -447,7 +473,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
         o.control = undefined
         o.status = o.start > now ? 'scheduled' : 'queued'
-        o.message = '等待客户端领取'
+        o.message = o.task.kind === 'tender_research' && !o.tenderNotices ? '等待中台搜索公告' : '等待客户端领取'
       }
       break
     }
@@ -547,13 +573,17 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
   if (!profileReady(o.account, d)) return false
-  if ((d.profiles.length || o.task.kind === 'xhs_leads') && !d.profiles.includes(o.account.profile)) return false
+  const tender = o.task.kind === 'tender_research'
+  if (tender) {
+    if (!o.tenderNotices?.length || !d.tenderAccess?.projects.includes(o.project.id) ||
+      componentFor(s, d)?.version !== d.version || !d.dshAgent) return false
+  } else if ((d.profiles.length || o.task.kind === 'xhs_leads' || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
   if (s.deliveryOnly) {
     if (!d.canDeliver || !d.canWorkspace) return false
-  } else {
+  } else if (!tender) {
     if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
     if (!hasExecutor(d, o.task)) return false
   }
@@ -571,6 +601,7 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     .sort((a, b) => a.start - b.start)) {
     if (o.status !== 'queued' && !(o.status === 'scheduled' && o.offline && o.start <= now + 86400_000)) continue
     if (o.dependsOn && find(s.orders, o.dependsOn).status !== 'done') continue
+    if (o.task.kind === 'tender_research' && !o.tenderNotices?.length) continue
     if (!eligible(o, device, s, now)) {
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now))) {
         o.status = 'skipped'
@@ -580,19 +611,24 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     }
     o.status = 'running'
     o.deviceId = deviceId
-    o.message = s.deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
+    const deliveryOnly = s.deliveryOnly && o.task.kind !== 'tender_research'
+    o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
-      ...(s.deliveryOnly && { deliveryOnly: true }) })
+      ...(deliveryOnly && { deliveryOnly: true }) })
     return forDevice(s, o, device)
   }
 }
 export function forDevice(s: State, o: Order, device: Device) {
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
-  const deliveryOnly = s.deliveryOnly || o.attempts.at(-1)?.deliveryOnly
+  const deliveryOnly = (s.deliveryOnly && o.task.kind !== 'tender_research') || o.attempts.at(-1)?.deliveryOnly
   if (deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
   if (!deliveryOnly && o.task.dshModel && !hasExecutor(device, o.task)) return
   const component = executionComponent(s, o, device, deliveryOnly)
   if (!component) return
+  if (o.task.kind === 'tender_research') {
+    if (deliveryOnly || !o.tenderNotices || device.id !== o.deviceId || !device.tenderAccess?.projects.includes(o.project.id)) return
+    return { ...o, component, tenderNotices: o.tenderNotices.filter(n => !o.tenderProcessed?.includes(n.url)) }
+  }
   if (deliveryOnly && !o.workDir) o = { ...o, workDir: taskDirectory(o.task) }
   if (o.task.kind === 'xhs_leads')
     return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [] }
@@ -616,6 +652,7 @@ export const eventSchema = z.object({
   status: z.enum(['running', 'done', 'paused', 'stopped', 'failed', 'waiting']),
   stats: z.record(z.string().regex(/^[a-zA-Z]\w{0,25}$/), z.int().nonnegative()).default({}),
   leads: z.array(leadSchema).max(100).default([]),
+  tender: tenderReceipt.optional(),
   xhs: z.strictObject({
     contact: contactReceipt.optional(),
     completed: z.string().regex(/^[a-f0-9]{24}$/).optional(),
@@ -747,6 +784,12 @@ function applyReport(s: State, deviceId: string, r: Report, now: number, phase?:
     '批次已结束或回传顺序不正确',
   )
   need(!r.leads.length || o.task.kind === 'dy_leads', '此模板不接受线索')
+  if (r.tender) {
+    need(!a.deliveryOnly && o.task.kind === 'tender_research' && r.status === 'running', '此批次不接受公告')
+    acceptTender(s, o, r.tender, now)
+  }
+  if (o.task.kind === 'tender_research' && r.status === 'done')
+    need(o.tenderNotices?.length && o.tenderProcessed?.length === o.tenderNotices.length, '还有公告未回传')
   if (o.task.kind === 'xhs_leads' && r.stats.sent !== undefined) {
     need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0), '留言计数异常')
   }
@@ -796,7 +839,8 @@ function applyReport(s: State, deviceId: string, r: Report, now: number, phase?:
     s.leads.unshift(lead)
     o.stats.leads = (o.stats.leads || 0) + 1
   }
-  for (const [k, v] of Object.entries(r.stats)) if (!['leads', 'duplicates'].includes(k)) o.stats[k] = v
+  if (o.task.kind !== 'tender_research')
+    for (const [k, v] of Object.entries(r.stats)) if (!['leads', 'duplicates'].includes(k)) o.stats[k] = v
   if (o.task.kind === 'screen') {
     if (r.stats.quotaUnknown === 1) delete o.stats.quota
     else if (r.stats.quota !== undefined) delete o.stats.quotaUnknown

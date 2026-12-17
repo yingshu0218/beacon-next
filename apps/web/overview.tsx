@@ -220,7 +220,8 @@ function ProjectTable({ data }: { data: Summary }) {
                       {orders ? Math.round((done * 100) / orders) + '%' : '—'}
                     </td>
                     <td data-label={all ? '线索总数' : '今日线索'}>
-                      <button onClick={() => inspect(id, 'data', date)} aria-label={name + label + '线索'}>
+                      <button onClick={() => inspect(id, 'data', project.purpose === 'tender' ?
+                        'tenders' + (date ? '-' + date : '') : date)} aria-label={name + label + '线索'}>
                         {count(leads)}
                       </button>
                     </td>

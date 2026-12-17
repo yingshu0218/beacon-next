@@ -378,7 +378,9 @@ test('一单回执持续被拒仍能上传另一单、轮询并保留本单顺�
   assert.equal((await state()).orders.find(o => o.id === a.payload.orderId)?.status, 'waiting')
 })
 
-for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
+// 招投标由中台匹配后自动交给授权客户端，不进入手动收件箱。单独验证见 tender-task.test.ts。
+const manualKinds = (Object.keys(templates) as Kind[]).filter(k => k !== 'tender_research')
+for (const kind of manualKinds) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
   const { agent, deliver, ops, state, disconnect, pair, post, client, app, headers } = await fixture(t)
   const { item, call, ctx } = await deliver(kind)
   const dir = item.workspace.runDir

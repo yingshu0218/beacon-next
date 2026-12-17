@@ -16,7 +16,9 @@ import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
 import { publicContacts } from './contact-view.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
-import { detailInput, readNotice, searchInput, searchTenders } from './tender-search.ts'
+import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
+import { tenderAccess } from '../../packages/core/tender-task.ts'
+import { scanNext } from './tender-scan.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -40,6 +42,8 @@ const environment = z.object({
   windowsTest: z.boolean().optional(),
   dshModels: z.array(z.string().refine(validDshModel)).max(200).optional(),
   dshDefault: z.string().refine(validDshModel).optional(),
+  canResearch: z.boolean().optional(),
+  tenderAccess: tenderAccess.extend({ model: z.string().refine(validDshModel) }).optional(),
   diagnosticReady: z.boolean().optional(),
   diagnosticReceipt: feedback.optional(),
   workbuddy: z.literal('desktop').optional(),
@@ -378,6 +382,7 @@ export function makeServer(opts: Options) {
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
         dshAgent: env.dshAgent,
+        tenderAccess: env.canResearch && env.dshAgent && env.canWorkspace ? env.tenderAccess : undefined,
         dshModels: env.dshAgent && env.dshModels ? [...new Set(env.dshModels)] : undefined,
         dshDefault: env.dshAgent && env.dshDefault && env.dshModels?.includes(env.dshDefault) ? env.dshDefault : undefined,
         canCheckXhs: env.canCheckXhs,
@@ -409,6 +414,14 @@ export function makeServer(opts: Options) {
         env.diagnosticReceipt,
       )
       const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
+      // 授权撤销后，丢失的领取响应不能把任务资料再次交给已经关闭自动研判的电脑。
+      if (recovery?.task.kind === 'tender_research' && !d.tenderAccess?.projects.includes(recovery.project.id)) {
+        const a = recovery.attempts.at(-1)!
+        recovery.status = a.status = 'failed'
+        recovery.message = '研判授权或模型不可用，请在客户端核对后重试'
+        a.end = Date.now()
+        recovery.control = undefined
+      }
       const order = recovery
         ? forDevice(s, recovery, d)
         : (accept && (!s.deliveryOnly || d.canDeliver) && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
@@ -417,6 +430,8 @@ export function makeServer(opts: Options) {
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
+        tenderProjects: env.canResearch ? s.projects.filter(p => p.purpose === 'tender')
+          .map(({ id, name }) => ({ id, name })) : undefined,
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||
@@ -468,7 +483,7 @@ export function makeServer(opts: Options) {
     const d = s.devices.find((x) => x.id === id)!
     return s.tasks.flatMap((t) => {
       const p = s.projects.find((x) => x.id === t.projectId)
-      if (!p || t.kind === 'xhs_leads' || !hasExecutor(d, t)) return []
+      if (!p || t.kind === 'xhs_leads' || t.kind === 'tender_research' || !hasExecutor(d, t)) return []
       try {
         const accountIds = taskAccounts(p, t)
           .filter((a) => a.deviceId === id && d.profiles.includes(a.profile))
@@ -538,14 +553,21 @@ export function makeServer(opts: Options) {
       })
     }
   }
+  let scanning: Promise<void> | undefined
+  const shutdown = new AbortController()
   const timer = setInterval(() => {
     db.tx(() => {})
+    if (!scanning) scanning = scanNext(db, shutdown.signal)
+      .catch(() => console.error('公告检索未完成，请检查数据库状态'))
+      .finally(() => { scanning = undefined })
     void sync()
     for (const [key, expiry] of sessions) if (expiry < Date.now()) sessions.delete(key)
     for (const [k, v] of limits) if (v.at(-1)! < Date.now() - 60000) limits.delete(k)
   }, 5000).unref()
   api.addHook('onClose', async () => {
     clearInterval(timer)
+    shutdown.abort()
+    await scanning
     db.close()
   })
   return api

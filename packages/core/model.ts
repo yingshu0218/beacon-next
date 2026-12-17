@@ -1,7 +1,7 @@
 import type { ProfileLink } from './profile-check.ts'
 import type { Diagnostic } from './diagnostics.ts'
 import type { Contact } from './contacts.ts'
-import type { TenderLead } from './tenders.ts'
+import type { Notice, TenderLead } from './tenders.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
   xhs_leads: {
@@ -38,6 +38,11 @@ export const templates = {
     platform: '诚猎通',
     name: '诚猎通聊天跟进',
     steps: ['检查登录状态', '读取未读会话', '核对会话', '确认回复'],
+  },
+  tender_research: {
+    platform: '公开公告',
+    name: '招投标自动搜索与研判',
+    steps: ['搜索公开公告', '读取匹配公告', '核实采购方与中标方', '回传项目线索'],
   },
 } as const
 export type Kind = keyof typeof templates
@@ -102,6 +107,7 @@ export type Device = {
   windowsTest?: boolean
   dshModels?: string[]
   dshDefault?: string
+  tenderAccess?: { model: string; projects: string[] }
   diagnostics?: Diagnostic[]
   paused: boolean
   group: string
@@ -207,6 +213,8 @@ export type Order = {
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
   processedNotes?: string[]
+  tenderNotices?: Notice[]
+  tenderProcessed?: string[]
 }
 export type Lead = {
   id: string

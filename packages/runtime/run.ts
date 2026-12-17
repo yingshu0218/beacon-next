@@ -11,7 +11,7 @@ import { commentJob } from './xhs.ts'
 import { Ledger } from './ledger.ts'
 
 type Leads = Report['leads']
-export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; stats: Record<string, number>; readKeys?: string[] }
+export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; tender?: Report['tender']; stats: Record<string, number>; readKeys?: string[] }
 export interface RunOptions {
   order: Order
   signal: AbortSignal
@@ -93,6 +93,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const { kind, mode } = o.task,
     p = o.task.params as Result
   const manual = o.attempts?.at(-1)?.manual
+  if (kind === 'tender_research') throw Error('公告仅允许由已授权的客户端研判')
   const round = manual?.base !== undefined
   const limit = round ? orderGoal(o).remaining : o.task.limit
   if (!limit) throw Error('任务已达标')

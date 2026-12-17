@@ -25,7 +25,7 @@ export async function loadTenderEntry(projectId: string, notice: Notice): Promis
 
 function initial(entry: TenderEntry, fields: Partial<TenderDraft>): TenderDraft {
   if (entry.lead) {
-    const { id, projectId, updated, version, ...data } = entry.lead
+    const { id, projectId, updated, version, orderId, found, ...data } = entry.lead
     return data
   }
   return { ...emptyTender, ...fields, ...entry.notice }
@@ -59,7 +59,7 @@ export function TenderEditor({ project, entry, close }: {
     </Field>
   const notes = (name: keyof TenderDraft, label: string, placeholder: string) =>
     <Field label={label}>
-      <textarea name={name} value={t[name]} placeholder={placeholder} maxLength={1600}
+      <textarea name={name} value={t[name] ?? ''} placeholder={placeholder} maxLength={1600}
         onChange={e => change({ [name]: e.target.value })} />
     </Field>
   function extract() {
@@ -184,10 +184,14 @@ export function TenderEditor({ project, entry, close }: {
               <p>{[t.code, t.buyer, t.supplier, t.amount, t.deadline && t.deadline.replace('T', ' ') + ' 截止'].filter(Boolean).join(' · ')}</p>
               {t.scope && <p>{t.scope}</p>}
               {t.qualification && <p>{t.qualification}</p>}
+              {lead?.orderId && <small>由客户端 Agent 回传，请核对原文后跟进。 <a href={'#orders/' + lead.orderId} onClick={close}>查看执行单</a></small>}
+              {t.references?.map((url, i) => <External key={url} href={url}>关联公告 {i + 1}</External>)}
               {related.map(r => <div key={r.id}>
                 同编号与标包 · {tenderKinds[r.kind]}　{r.supplier || r.title} {r.url && <External href={r.url}>原文</External>}
               </div>)}
             </div>
+            {(lead?.orderId || t.buyerInfo) && notes('buyerInfo', '采购方研判', '采购需求、历史记录与待核实事项')}
+            {t.kind === 'award' && (lead?.orderId || t.supplierInfo) && notes('supplierInfo', '中标方研判', '交付范围、历史业绩与合作可能')}
             <p>{t.kind === 'award'
               ? '核实中标方全称、交付范围和商务入口，再判断能提供哪些配套服务。'
               : t.kind === 'notice' ? '核对更正公告、报名期限和资格条件。已截止的项目可继续查中标方。'

@@ -8,7 +8,7 @@ import { emptyState } from '../packages/core/model.ts'
 import { emptyTender, noticeKind, tenderSignal, tradeParams, tradeSite, type TenderQuery } from '../packages/core/tenders.ts'
 import { extractNotice } from '../packages/core/tender-extract.ts'
 import { makeServer } from '../apps/server/api.ts'
-import { readNotice, searchTenders } from '../apps/server/tender-search.ts'
+import { readNotice, searchTenders } from '../packages/runtime/tender-search.ts'
 import { parseResearch, relatedQuery, researchPrompt, sources } from '../apps/web/tender-research.ts'
 
 const query: TenderQuery = { sector: '02', stage: 'award', province: '440000', industry: '校园', keyword: '设备', period: '03', page: 1 }

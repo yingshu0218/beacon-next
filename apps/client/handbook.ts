@@ -26,6 +26,7 @@ const scenarios: Partial<Record<Kind, string>> = {
   dy_leads: 'douyin_leads', dy_mutual: 'douyin_mutual_follow',
 }
 const rules: Record<Kind, string> = {
+  tender_research: '仅核对公开公告与关联资料，按标包回传采购方和中标方研判，不联系、不报名。',
   xhs_leads: '按项目关键词搜索，依据笔记内容选择目标，检查作者和已处理记录。逐条阅读原评论与上下文，排除本人、作者及已回复对象。只选本项目话术编号，逐条核对目标用户、评论和新增回复 ID。遵守每篇及整单上限，未核实的留言禁止重发。',
   xhs_mutual: '搜索用户，只进入获准目标的主页。核对用户 ID 和关注关系，已有关系跳过。按当日额度关注并回读关系，再核对收件人、固定话术与发送回执。只读时仅预览。',
   dy_leads: '只读搜索指定关键词，逐个打开结果并对齐视频来源。读取原评论，排除作者及本人，按项目意向选择序号。保留原文、昵称、来源和评论 ID，按评论去重，不回复。',
