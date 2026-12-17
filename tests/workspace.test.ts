@@ -17,7 +17,7 @@ function fixture(workDir = '团队/线索 整理') {
   const s = emptyState()
   const device: Device = {
     id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
-    version: '1.0.6', component: '1.0.6', capacity: 2, env: {}, group: '', paused: false,
+    version: '1.0.6', component: '1.0.6', env: {}, group: '', paused: false,
     canWorkspace: true, autoUpdate: true, bots: [],
   }
   s.devices.push(device)

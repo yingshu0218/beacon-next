@@ -128,9 +128,7 @@ function render(d) {
     'count',
     d.deliveryOnly ? '已接收 ' + d.inbox.length + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
       d.jobs.filter((j) => j.status === 'started').length +
-      ' / ' +
-      d.capacity +
-      '　·　待回传 ' +
+      ' 单　·　待回传 ' +
       d.pending +
       ' 条',
   )

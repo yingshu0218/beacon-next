@@ -145,7 +145,6 @@ export class Agent {
   state: Queue
   name = hostname()
   env: Probe = { profiles: [], bots: [], env: {} }
-  capacity = 1
   lastSeen = 0
   lastProbe = 0
   message = '等待连接'
@@ -436,7 +435,7 @@ export class Agent {
         if (j.order.offline || now - this.lastSeen < 30000) this.deliver(j)
         continue
       }
-      if (!j.scripts || j.order.start > now || this.active.size >= this.capacity) continue
+      if (!j.scripts || j.order.start > now) continue
       if (!j.order.offline && now - this.lastSeen >= 30000) continue
       void this.execute(j)
     }
@@ -610,7 +609,7 @@ export class Agent {
         canDiagnose: !!this.bundle || existsSync(join(this.versions, this.version, 'manifest.json')),
         diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking && !this.manual.busy,
         diagnosticReceipt: this.state.diagnostic,
-        accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
+        accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0,
       })
       if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
         this.state.deliveryOnly = result.deliveryOnly
@@ -619,7 +618,6 @@ export class Agent {
       }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
-      this.capacity = result.capacity
       this.manual.sync(result.delivered)
       this.name = result.name
       this.paused = result.paused
@@ -717,7 +715,6 @@ export class Agent {
       model: { ...model, key: undefined, keySet: !!model.key },
       env: this.env,
       logs: this.state.logs,
-      capacity: this.capacity,
       paused: this.paused,
       lastSeen: this.lastSeen,
       version: this.version,

@@ -11,7 +11,6 @@ export function fixture() {
     id: 'win',
     name: 'Windows',
     os: 'win32',
-    capacity: 2,
     version: '1',
     lastSeen: now,
     bots: ['default'],

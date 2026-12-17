@@ -43,7 +43,6 @@ function setup() {
     lastSeen: s.now,
     env: {},
     group: '',
-    capacity: 1,
     component: '1.0.4',
     autoUpdate: true,
     paused: false,

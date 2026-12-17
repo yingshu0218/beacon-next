@@ -27,7 +27,7 @@ function fixture(accounts = [binding(8), binding(4)], accountIds?: AccountSelect
   s.components.push({ version: '1', active: true, files: ['xhs-comments.js'], published: now })
   for (const id of ['pc', 'mac']) {
     s.devices.push({
-      id, name: id, os: id, lastSeen: now, capacity: 3, version: '1', component: '1',
+      id, name: id, os: id, lastSeen: now, version: '1', component: '1',
       group: id, env: {}, profiles: ['Profile 8', 'Profile 4', 'Profile 3'], paused: false,
       canDiagnose: true, autoUpdate: true, bots: ['default'],
     })

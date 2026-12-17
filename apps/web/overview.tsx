@@ -266,7 +266,7 @@ function ProjectTable({ data }: { data: Summary }) {
 
 function SystemStatus({ data }: { data: Summary }) {
   const { s, problem } = useApp()
-  const { capacity, occupied, onlineCount, paused, approvals, pending, failed, version } = data
+  const { occupied, onlineCount, paused, approvals, pending, failed, version } = data
   const devices = s.devices.length
   const sync = !s.syncTarget ? '未开启' : failed ? failed + ' 条失败' : pending ? pending + ' 条待同步' : '已同步'
   function item(icon: typeof Monitor, name: string, href: string, tone: string, value: ReactNode, title?: string) {
@@ -298,13 +298,11 @@ function SystemStatus({ data }: { data: Summary }) {
       )}
       {item(
         Layers,
-        '并发占用',
+        '正在执行',
         '#today',
-        !capacity ? '' : occupied >= capacity ? 'notice' : 'ok',
-        <>
-          {occupied} / {capacity} <Meter value={occupied} total={capacity} />
-        </>,
-        '在线设备当前执行中的单数 / 在线设备配置的总并发数',
+        onlineCount ? 'ok' : '',
+        occupied + ' 单',
+        '在线设备当前执行中的单数',
       )}
       {item(Plug, '待接入设备', '#devices', approvals ? 'notice' : 'ok', approvals + ' 台')}
       {item(

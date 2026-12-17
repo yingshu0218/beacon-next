@@ -4,7 +4,7 @@
 
 `GET /api/state` 和设备轮询响应的 `deliveryOnly: true` 表示当前仅向客户端下发任务。支持收件箱的客户端在轮询时上报 `canDeliver: true` 和 `canWorkspace: true`。不要求模型、Hermes 或 WorkBuddy 在线，保留任务原执行方式和账号、设备、时间、权限约束。设备发起的 `POST /api/device/request` 返回 403。
 
-设备的最大并发数仅用于自动执行。仅下发模式中，收件和手动领取由 Agent 安排并行。同平台的同一账号或同机同一 Profile 仍互斥，同一项目的小红书实发单仍串行，以共享已处理笔记记录。
+中台和新版客户端均不限制单台设备同时运行的任务数量。旧版发来的 `capacity` 设置会被忽略。同平台的同一账号或同机同一 Profile 仍互斥，同一项目的小红书实发单仍串行，以共享已处理笔记记录。
 
 本次下发在 `attempts` 中标记 `deliveryOnly`。落盘成功后客户端仅通过普通回执回传 `waiting`、步骤 0 和空统计。资料与手工结果保存在本机 `runs/<尝试 ID>`。恢复自动模式后补发同一批次仍然只允许收单。
 
@@ -25,7 +25,7 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 - {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，小红书留言必须明确传 `write: true`。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
 - {op:'plan',plan:Plan} 保存周期计划或单次计划，启用自动生成当天执行单。编辑影响未下发的后续实例。{op:'move',id,start} 仅改一次，限未被领取的单。
 - {op:'control',id,action:'pause'|'resume'|'stop'|'retry'} 作用于执行单
-- {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,capacity?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等
+- {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等
 - {op:'doc',doc:Doc} 文档保存。{op:'component',version} 选中已签名版本作默认
 - {op:'sync',target:'飞书'|'腾讯文档'|'' ,url:string} 设置业务表单接收地址（HTTPS）。{op:'retrySync',id?} 指定 lead.id 或全部未同步
 - GET /api/export.csv 下载线索。POST /api/key {} 返回 {token}，仅显示一次。公开测试站的密钥用于发布签名组件，与正式站密钥独立。

@@ -35,6 +35,9 @@ export function openStore(folder: string, deliveryOnly = false) {
     : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
   // 由部署配置决定，在首次 tick 生成计划单之前就生效。
   live.state.deliveryOnly = deliveryOnly
+  for (const device of live.state.devices) {
+    if ('capacity' in device) delete device.capacity
+  }
   live.contactMaskKey ??= secret()
   // 仅旧版库缺少 contacts。升级时一次性补录，不再从新报告推断实际发送结果。
   live.state.contacts ??= live.state.orders.flatMap(legacyContacts)

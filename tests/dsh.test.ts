@@ -140,7 +140,7 @@ test('未授权、关闭或默认模型丢失时心跳不发布本机 DSH 模型
   let body: any
   agent.request = async (_path, data) => {
     body = JSON.parse(JSON.stringify(data))
-    return { controls: [], capacity: 1, name: 'demo', paused: false }
+    return { controls: [], name: 'demo', paused: false }
   }
   await agent.cycle()
   assert.equal(agent.view().dsh.models.length, 2)

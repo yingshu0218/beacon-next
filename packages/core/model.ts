@@ -99,7 +99,6 @@ export type Device = {
   dshModels?: string[]
   dshDefault?: string
   diagnostics?: Diagnostic[]
-  capacity: number
   paused: boolean
   group: string
   autoUpdate: boolean
@@ -259,6 +258,15 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
+// 小红书的已处理笔记按项目共享，下一张实发单领取时要拿到上一张的最新记录。
+export function orderConflicts(other: Order, account: Account, deviceId: string, xhsWriteProject?: string) {
+  if (xhsWriteProject && other.write && other.task.kind === 'xhs_leads' && other.project.id === xhsWriteProject)
+    return true
+  return other.account.platform === account.platform &&
+    (other.account.account === account.account ||
+      (!!deviceId && other.deviceId === deviceId && other.account.profile === account.profile))
+}
+
 // 测试版按本机安装包确定默认组件。显式锁定的旧组件及普通客户端仍走原版本策略。
 export function componentFor(s: Pick<State, 'components'>, d?: Device) {
   if (d && !d.autoUpdate && d.component)

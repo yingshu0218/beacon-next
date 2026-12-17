@@ -15,7 +15,7 @@ test('仅下发保留旧单、定时、授权及绑定，旧客户端不领取�
   s.components.push({ version: v, published: 1, windowsTest: true, active: false, files: [],
     taskWorkspace: true, dshAgent: true, dshAuto: true })
   s.devices.push({ id: 'pc', os: 'Windows', version: v, component: v, autoUpdate: true, windowsTest: true,
-    lastSeen: start, capacity: 1, name: '模拟电脑', group: '', paused: false, canWorkspace: true, dshAgent: true,
+    lastSeen: start, name: '模拟电脑', group: '', paused: false, canWorkspace: true, dshAgent: true,
     dshModels: ['test/model'], env: {}, profiles: ['A'], bots: [] })
   const device = s.devices[0]
   command(s, { op: 'project', project: { name: '模拟项目',

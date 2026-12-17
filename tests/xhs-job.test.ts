@@ -38,7 +38,6 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
     os: 'win32',
     group: '',
     paused: false,
-    capacity: 1,
     bots: ['default'],
     env: {},
     profiles: ['p'],

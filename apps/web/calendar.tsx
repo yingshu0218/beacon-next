@@ -10,7 +10,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { hasExecutor, online, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import {
@@ -194,14 +194,7 @@ function Timeline({
                     <small>
                       {d
                         ? online(d, s.now)
-                          ? used +
-                            ' / ' +
-                            d.capacity +
-                            '（占用 ' +
-                            used +
-                            '，空闲 ' +
-                            Math.max(0, d.capacity - used) +
-                            '）'
+                          ? used ? '执行中 ' + used + ' 单' : '空闲'
                           : '离线'
                         : '自动分配'}
                     </small>
@@ -594,11 +587,11 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
   const [date, setDate] = useState(day(start)),
     [clock, setClock] = useState(time(start))
   const at = stamp(date, clock)
+  const xhsProject = o.write && o.task.kind === 'xhs_leads' ? o.project.id : undefined
   const collision = s.orders.filter(
     (x) =>
       x.id !== o.id &&
-      o.deviceId &&
-      x.deviceId === o.deviceId &&
+      orderConflicts(x, o.account, o.deviceId, xhsProject) &&
       !ended(x) &&
       x.start < at + o.minutes * minute &&
       end(x) > at,
@@ -625,7 +618,7 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
           {at < s.now && <p className="red">请选择未来的时间</p>}
           {!!collision.length && (
             <div className="banner warn">
-              与「{collision[0].task.name}」时段重叠。请核对设备并发数。
+              与「{collision[0].task.name}」时段重叠，两单需要串行执行。
               <button
                 type="button"
                 className="link"
@@ -717,10 +710,12 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   }
   const start = asap ? s.now : stamp(date, clock)
   const current = s.devices.find((d) => d.id === deviceId)
+  const xhsProject = task?.kind === 'xhs_leads' ? projectId : undefined
   const conflict = s.orders
     .filter((o) => o.planId !== existing?.id || !existing)
     .filter(
-      (o) => o.deviceId && deviceIds.has(o.deviceId) && !ended(o) && o.start < start + minutes * minute && end(o) > start,
+      (o) => !ended(o) && o.start < start + minutes * minute && end(o) > start &&
+        accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, xhsProject)),
     )
   const readonly = !task || isLeads(task.kind)
   const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length || (enabled && blocked)
@@ -942,7 +937,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   </div>
                   {conflict.length > 0 && (
                     <div className="banner warn">
-                      此时段有 {conflict.length} 张执行单占用所选设备，资源不足时将按冲突策略处理。
+                      此时段有 {conflict.length} 张执行单需要与本单串行执行，时间重叠时将按冲突策略处理。
                     </div>
                   )}
                   <details className="advanced">

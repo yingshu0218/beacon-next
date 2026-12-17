@@ -35,7 +35,7 @@ test('Windows 测试安装包只加载本机固定文件，拒绝篡改和网络
   client.request = async (path, data) => {
     requests.push(path)
     assert.equal((data as { windowsTest: boolean }).windowsTest, true)
-    return { version: '1.0.13', controls: [], capacity: 1 }
+    return { version: '1.0.13', controls: [] }
   }
   await client.cycle()
   assert.equal(await client.ensure(version), dir)
@@ -53,7 +53,7 @@ test('Windows 整包升级不改排期单，到点用新版领取，禁止降级
     s.components.push({ version: v, published: 1, active: false, files: [], windowsTest: true,
       taskWorkspace: true, dshAgent: true, dshAuto: true })
   s.devices.push({ id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
-    version: prev, component: prev, capacity: 1, env: {}, group: '', paused: false, bots: [],
+    version: prev, component: prev, env: {}, group: '', paused: false, bots: [],
     autoUpdate: true, windowsTest: true, canWorkspace: true, dshAgent: true, dshModels: [model] })
   command(s, { op: 'project', project: {
     name: '模拟项目', accounts: [{ profile: 'A', account: 'a', platform: '抖音', deviceId: 'pc' }],

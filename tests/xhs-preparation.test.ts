@@ -14,7 +14,6 @@ function setup() {
     lastSeen: s.now,
     canWorkspace: true,
     profiles: ['A', 'B'],
-    capacity: 1,
     paused: false,
     env: { 'Ego Browser': '已就绪' },
     group: '',

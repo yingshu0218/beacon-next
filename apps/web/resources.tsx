@@ -288,9 +288,9 @@ export function Devices() {
               <dl className="kv">
                 <dt>分组</dt>
                 <dd>{d.group || '未分组'}</dd>
-                <dt>运行并发</dt>
+                <dt>正在执行</dt>
                 <dd>
-                  {work.filter((o) => o.status === 'running').length} / {d.capacity}
+                  {work.filter((o) => o.status === 'running').length} 单
                   {d.paused ? ' · 已暂停接单' : ''}
                 </dd>
                 <dt>组件</dt>
@@ -344,7 +344,6 @@ function DeviceForm({ d, close }: { d: Device; close: () => void }) {
         id: d.id,
         name: fd.get('name'),
         group: fd.get('group'),
-        capacity: Number(fd.get('capacity')),
         autoUpdate: auto,
         component: auto ? undefined : fd.get('component'),
       })
@@ -360,9 +359,6 @@ function DeviceForm({ d, close }: { d: Device; close: () => void }) {
           </Field>
           <Field label="分组">
             <input name="group" defaultValue={d.group} maxLength={60} />
-          </Field>
-          <Field label="最大并发数">
-            <input type="number" name="capacity" defaultValue={d.capacity} min="1" max="12" required />
           </Field>
           <label className="check">
             <input type="checkbox" checked={auto} onChange={(e) => set(e.target.checked)} />

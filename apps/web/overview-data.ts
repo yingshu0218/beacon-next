@@ -23,7 +23,6 @@ export function summarize(s: State) {
 
   const connected = s.devices.filter((d) => online(d, s.now))
   const deviceIds = new Set(connected.map((d) => d.id))
-  const capacity = connected.reduce((sum, d) => sum + d.capacity, 0)
   let occupied = 0
   let waiting = 0
   for (const o of s.orders) {
@@ -69,7 +68,6 @@ export function summarize(s: State) {
     waiting,
     onlineCount: connected.length,
     paused: connected.filter((d) => d.paused).length,
-    capacity,
     occupied,
     approvals: s.pending.filter((p) => p.expires > s.now).length,
     pending,

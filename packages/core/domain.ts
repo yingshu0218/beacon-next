@@ -8,6 +8,7 @@ import {
   templates,
   projectPurposes,
   online,
+  orderConflicts,
   hasExecutor,
   validDshModel,
   componentFor,
@@ -108,7 +109,6 @@ const planSchema = z.object({
 })
 const deviceSchema = z.object({
   name: key.optional(),
-  capacity: z.int().min(1).max(12).optional(),
   group: z.string().max(60).optional(),
   paused: z.boolean().optional(),
   autoUpdate: z.boolean().optional(),
@@ -539,21 +539,9 @@ function eligible(o: Order, d: Device, s: State, now: number) {
     if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
     if (!hasExecutor(d, o.task)) return false
   }
-  const inUse = s.orders.filter((a) => a.status === 'running' && a.start < o.deadline && a.deadline > o.start)
-  // 小红书的已处理笔记按项目共享。串行领取实发单，后一账号才能拿到前一账号的最新记录。
-  if (o.write && o.task.kind === 'xhs_leads' &&
-      inUse.some((a) => a.write && a.task.kind === 'xhs_leads' && a.project.id === o.project.id)) return false
-  if (
-    inUse.some(
-      (a) =>
-        a.account.platform === o.account.platform &&
-        (a.account.account === o.account.account ||
-          (a.deviceId === d.id && a.account.profile === o.account.profile)),
-    )
-  )
-    return false
-  // 设备并发数只限制自动执行。收件及手动领取由 Agent 安排并行，保留上面的账号和项目互斥。
-  return s.deliveryOnly || inUse.filter((a) => a.deviceId === d.id).length < d.capacity
+  const xhsProject = o.write && o.task.kind === 'xhs_leads' ? o.project.id : undefined
+  return !s.orders.some(a => a.status === 'running' && a.start < o.deadline && a.deadline > o.start &&
+    orderConflicts(a, o.account, d.id, xhsProject))
 }
 export function claim(s: State, deviceId: string, now = Date.now()) {
   const device = find(s.devices, deviceId)

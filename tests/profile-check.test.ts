@@ -48,7 +48,7 @@ test('快照和领取均检查本机绑定，Profile 改名不影响，失效或
   const account=applyIdentity(c,'Profile 8',randomUUID(),sample).account!
   s.components.push({version:'1',active:true,published:now,files:[]})
   s.devices.push({id, name:'PC',version:'1',component:'1',os:'Windows',group:'',bots:[],env:{},
-    capacity:1,paused:false,autoUpdate:true,lastSeen:now,profiles:['Profile 8'],liepinProfiles:publishedLinks(c)})
+    paused:false,autoUpdate:true,lastSeen:now,profiles:['Profile 8'],liepinProfiles:publishedLinks(c)})
   const a = {platform:'诚猎通',account,profile:'Profile 8',deviceId:id,companies:{'工程师·重庆':'甲'}}
   const bind = (value:object) => command(s,{op:'project',project:{name:'测试',accounts:[value]}})
   assert.throws(()=>bind({...a,deviceId:''}))

@@ -223,7 +223,6 @@ export function makeServer(opts: Options) {
       id: p.id,
       name: p.name,
       os: p.os,
-      capacity: 1,
       group: '',
       paused: false,
       lastSeen: 0,
@@ -350,7 +349,7 @@ export function makeServer(opts: Options) {
     const id = device(r),
       env = environment.parse(r.body)
     const { accept, known } = z
-      .object({ accept: z.boolean(), known: z.array(clean).max(2000).optional() })
+      .object({ accept: z.boolean(), known: z.array(clean).transform(ids => new Set(ids)).optional() })
       .parse(r.body)
     return db.tx(({ state: s }) => {
       const d = s.devices.find((x) => x.id === id)!
@@ -383,7 +382,7 @@ export function makeServer(opts: Options) {
       const recovery =
         known &&
         s.orders.find(
-          (o) => o.status === 'running' && o.deviceId === id && !o.attempts.at(-1)?.manual && !known.includes(o.attempts.at(-1)!.id),
+          (o) => o.status === 'running' && o.deviceId === id && !o.attempts.at(-1)?.manual && !known.has(o.attempts.at(-1)!.id),
         )
       const diagnostic = diagnosticPoll(
         s,
@@ -411,7 +410,6 @@ export function makeServer(opts: Options) {
         controls,
         now: Date.now(),
         name: d.name,
-        capacity: d.capacity,
         paused: d.paused,
         autoUpdate: d.autoUpdate,
         version: d.windowsTest ? d.version : d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
