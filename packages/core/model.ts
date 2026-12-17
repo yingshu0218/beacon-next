@@ -41,7 +41,7 @@ export const templates = {
   },
   tender_research: {
     platform: '公开公告',
-    name: '招投标自动搜索与研判',
+    name: '招投标线索收集',
     steps: ['搜索公开公告', '读取匹配公告', '核实采购方与中标方', '回传项目线索'],
   },
 } as const
@@ -74,7 +74,6 @@ export type Account = {
 export type AccountSelection = 'all' | string[]
 export const projectPurposes = {
   acquisition: '获客',
-  tender: '招投标线索',
   research: '信息检索',
   talent: '人才沟通',
   other: '其他',
@@ -86,6 +85,7 @@ export type Project = {
   description: string
   audience: string
   keywords: string[]
+  // 旧项目保留搜索默认值，新条件保存在各自任务的 params 中。
   tenderProvince?: string
   tenderIndustry?: string
   xhsReplies?: string[]

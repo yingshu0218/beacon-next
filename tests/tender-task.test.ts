@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os'
 import { claim, command, report, tick } from '../packages/core/domain.ts'
 import { emptyTender, tradeSite, type Notice } from '../packages/core/tenders.ts'
 import { openStore } from '../apps/server/store.ts'
+import { makeServer } from '../apps/server/api.ts'
 import { scanNext } from '../apps/server/tender-scan.ts'
 import { dshAnswer } from '../apps/client/dsh.ts'
 import { researchNotices, tenderGoal } from '../packages/runtime/tender-research.ts'
 import { Agent, defaults } from '../apps/client/agent.ts'
 
-const version = '1.0.24-wintest', deviceId = 'pc', model = 'example/model'
+const version = '1.0.25-wintest', deviceId = 'pc', model = 'example/model'
 const notice: Notice = { kind: 'notice', title: '校园设备采购公告', region: '广东', published: '2026-12-16',
   url: tradeSite + '/information/deal/html/a/440000/0201/20261216/sample.html' }
 const award: Notice = { ...notice, kind: 'award', title: '校园设备中标结果公告', url: notice.url.replace('0201/', '0202/') }
@@ -24,8 +25,8 @@ function setup(t: TestContext) {
   const db = openStore(folder, true)
   t.after(() => { db.close(); rmSync(folder, { recursive: true, force: true }) })
   const { projectId, taskId } = db.tx(({ state: s }) => {
-    command(s, { op: 'project', project: { purpose: 'tender', name: '隔离学校', description: '教室设备',
-      tenderProvince: '440000', tenderIndustry: '校园', keywords: ['设备'] } })
+    command(s, { op: 'project', project: { purpose: 'acquisition', name: '隔离学校', description: '教室设备',
+      audience: '学校', xhsReplies: ['其他业务话术'], xhsKeywords: ['获客拓展词'], keywords: ['教学集成'] } })
     const projectId = s.projects[0].id
     s.devices.push({
       id: deviceId, name: '测试电脑', os: 'Windows', version, lastSeen: Date.now(), paused: false, group: '',
@@ -63,17 +64,112 @@ test('招投标只接受授权项目与指定客户端，普通任务仍走收�
   await scanNext(db, signal, sample([notice]))
   const order = pick()!
   assert.equal(order.account.platform, '公开公告')
+  assert.equal(order.project.id, projectId)
+  assert.equal(order.project.purpose, 'acquisition')
+  assert.equal(order.project.audience, '学校')
+  assert.deepEqual(order.project.keywords, ['设备'])
+  assert.equal(order.project.xhsReplies, undefined)
+  assert.equal(order.project.xhsKeywords, undefined)
+  assert.deepEqual(state().projects[0].keywords, ['教学集成'])
   assert.equal(order.attempts[0].deliveryOnly, undefined)
   assert.equal(state().deliveryOnly, true)
   const ordinary = db.tx(({ state: s }) => {
     const d = s.devices[0]
     d.profiles = ['p']
-    command(s, { op: 'project', project: { name: '普通项目', accounts: [{ profile: 'p', platform: '抖音', account: 'a' }] } })
+    command(s, { op: 'project', project: { ...s.projects[0], accounts: [{ profile: 'p', platform: '抖音', account: 'a' }] } })
     command(s, { op: 'task', task: { name: '评论', projectId: s.projects[0].id, kind: 'dy_leads' } })
     command(s, { ...run, taskId: s.tasks[0].id })
     return claim(s, d.id)
   })
   assert.equal(ordinary?.attempts[0].deliveryOnly, true)
+  assert.equal(ordinary?.project.id, projectId)
+  assert.equal(ordinary?.account.account, 'a')
+  assert.equal(state().projects.length, 1)
+  assert.equal(state().tasks.length, 2)
+})
+
+test('客户项目可同时保留获客任务和多条招投标收集任务，编辑筛选互不影响', t => {
+  const { state, projectId, taskId } = setup(t)
+  const s = state()
+  command(s, { op: 'project', project: { ...s.projects[0], accounts: [
+    { profile: 'profileA', platform: '抖音', account: '客户号' },
+  ] } })
+  command(s, { op: 'task', task: { projectId, name: '抖音获客', kind: 'dy_leads', params: { keyword: '集成' } } })
+  const original = structuredClone({ projects: s.projects, tasks: s.tasks })
+  command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '北京中标方',
+    params: { province: '110000', keywords: ['录播'], stage: 'award' } } })
+  command(s, { op: 'task', task: { ...s.tasks[0], params: { ...s.tasks[0].params, keywords: ['音响'] } } })
+  assert.deepEqual(s.projects, original.projects)
+  assert.deepEqual(s.tasks.slice(1), original.tasks)
+  assert.equal(s.tasks.find(t => t.id === taskId)?.params.province, '440000')
+  assert.deepEqual(s.tasks[0].params.keywords, ['音响'])
+  const [o] = command(s, { op: 'run', taskId: s.tasks[0].id, deviceId })
+  assert.deepEqual(o.project.accounts, [])
+  assert.equal(o.project.id, projectId)
+  assert.equal(o.task.params.stage, 'award')
+  assert.equal(s.plans.length, 0)
+  assert.equal(s.projects[0].accounts.length, 1)
+})
+
+test('所有现有客户分类及未分类均可建收集任务，旧版检索默认值仍保留', t => {
+  const { state } = setup(t)
+  const s = state()
+  for (const purpose of [undefined, 'other', 'research', 'talent', 'acquisition', 'tender']) {
+    command(s, { op: 'project', project: { name: '客户', purpose, tenderProvince: '440000', tenderIndustry: '教育' } })
+    const project = s.projects[0]
+    assert.equal(project.purpose, purpose === 'tender' ? undefined : purpose)
+    assert.equal(project.tenderIndustry, '教育')
+    command(s, { op: 'task', task: { projectId: project.id, name: '收集', kind: 'tender_research',
+      params: { industry: '交通', province: '110000' } } })
+    command(s, { op: 'project', project: { ...project, purpose: 'research' } })
+    assert.equal(s.tasks[0].projectId, project.id)
+    assert.equal(s.tasks[0].params.industry, '交通')
+    assert.equal(s.projects[0].tenderProvince, '440000')
+  }
+  assert.equal(s.orders.length, 0)
+})
+
+test('旧项目重启后保留收集任务。新版仅取得客户名称与编号，授权不扩展到其他客户或旧设备', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'beacon-tender-upgrade-'))
+  const db = openStore(folder, true)
+  const { projectId, taskId } = db.tx(({ state: s }) => {
+    command(s, { op: 'project', project: { name: '旧客户', tenderProvince: '440000' } })
+    const projectId = s.projects[0].id
+    Object.assign(s.projects[0], { purpose: 'tender' })
+    command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '设备采购', params: { keywords: ['设备'] } } })
+    command(s, { op: 'project', project: { name: '另一客户', purpose: 'acquisition', description: '不随授权列表下发' } })
+    return { projectId, taskId: s.tasks[0].id }
+  })
+  db.close()
+  const origin = 'http://localhost'
+  const app = makeServer({ folder, release: folder, origin, publicDebugOrigin: origin, password: '', deliveryOnly: true })
+  t.after(async () => { await app.close(); rmSync(folder, { recursive: true, force: true }) })
+  const headers = { host: 'localhost', origin }
+  const state = async () => (await app.inject({ url: '/api/state', headers })).json()
+  const post = async (path: string, payload: object, token = '') => {
+    const res = await app.inject({ method: 'POST', url: '/api/' + path, headers: { ...headers, authorization: 'Bearer ' + token }, payload })
+    assert.equal(res.statusCode, 200)
+    return res.json()
+  }
+  const initial = await state()
+  assert.equal(initial.projects[1].purpose, undefined)
+  assert.equal(initial.projects[1].tenderProvince, '440000')
+  assert.equal(initial.tasks[0].id, taskId)
+  assert.equal(initial.tasks[0].projectId, projectId)
+  const client = { name: '隔离电脑', os: 'Windows' }
+  const { token } = await post('pair', client)
+  assert.ok((await post('pair/status', {}, token)).approved)
+  const poll = (capability: object) => post('device/poll', {
+    ...client, version, component: version, env: {}, bots: [], profiles: [], canWorkspace: true, dshAgent: true,
+    accept: false, tenderAccess: { model, projects: [projectId] }, ...capability,
+  }, token)
+  assert.equal((await poll({ canResearch: true })).tenderProjects, undefined)
+  assert.equal((await state()).devices[0].tenderAccess, undefined)
+  assert.deepEqual((await poll({ canCollectTenders: true })).tenderProjects, [
+    { id: initial.projects[0].id, name: '另一客户' }, { id: projectId, name: '旧客户' },
+  ])
+  assert.deepEqual((await state()).devices[0].tenderAccess.projects, [projectId])
+  assert.equal((await state()).orders.length, 0)
 })
 
 test('每天只生成一次，窗口内离线可等候，自动过滤公示、历史来源和重复公告，空结果不派单', async t => {
@@ -207,6 +303,7 @@ test('无 Profile 的客户端只在按项目授权后接收研判，不开放�
   }
   await agent.cycle()
   assert.equal(poll.accept, false)
+  assert.equal(poll.canCollectTenders, true)
   assert.equal(poll.tenderAccess, undefined)
   agent.setTenderAccess({ model, projects: [projectId] })
   await agent.cycle()

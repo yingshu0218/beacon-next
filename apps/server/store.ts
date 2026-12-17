@@ -35,6 +35,8 @@ export function openStore(folder: string, deliveryOnly = false) {
     : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
   // 由部署配置决定，在首次 tick 生成计划单之前就生效。
   live.state.deliveryOnly = deliveryOnly
+  // 旧版把任务模板当成项目类型。只去掉已停用的分类，保留客户编号、检索默认值和历史执行单。
+  for (const p of live.state.projects) if (String(p.purpose) === 'tender') delete p.purpose
   for (const device of live.state.devices) {
     if ('capacity' in device) delete device.capacity
   }

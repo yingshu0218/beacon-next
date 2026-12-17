@@ -424,7 +424,7 @@ function Leads() {
     )
     .sort((a, b) => b.found - a.found)
   const lead = rows.find((l) => l.id === route.id) || rows[0]
-  const tenders = (s.tenders || []).filter(t => (!projectId || projectId === t.projectId) && day(t.found ?? t.updated) === date)
+  const tenders = (s.tenders || []).filter(t => (!projectId || projectId === t.projectId) && (!date || day(t.found ?? t.updated) === date))
   const count = (v: Lead['sync']) => rows.filter((l) => l.sync === v).length
   return (
     <>
@@ -448,7 +448,9 @@ function Leads() {
         </a>
       </Heading>
       <DataTabs />
-      {!!tenders.length && <a href={'#data//tenders-' + date}>查看当日新增的 {tenders.length} 条招投标线索</a>}
+      {!order && !!tenders.length && <a href={'#data//tenders' + (date ? '-' + date : '')}>
+        查看{date ? '当日新增的' : ''} {tenders.length} 条招投标线索
+      </a>}
       <div className="stack">
         <div className="tools">
           <input

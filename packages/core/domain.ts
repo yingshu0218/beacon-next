@@ -51,7 +51,8 @@ const companies = z.record(z.string(), key).transform((jobs, ctx) => {
 })
 export const projectSchema = z.object({
   id: str,
-  purpose: z.enum(Object.keys(projectPurposes) as [keyof typeof projectPurposes]).optional(),
+  purpose: z.preprocess(value => value === 'tender' ? undefined : value,
+    z.enum(Object.keys(projectPurposes) as [keyof typeof projectPurposes]).optional()),
   name: key,
   description: text,
   audience: text,
@@ -199,7 +200,6 @@ function snapshot(
   const device = deviceId ? find(s.devices, deviceId) : undefined
   const tender = task.kind === 'tender_research'
   if (tender) {
-    need(project.purpose === 'tender', '请选择招投标线索项目')
     need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
     if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
   }
@@ -256,7 +256,11 @@ function snapshot(
     batchId,
     task: { ...task, accountIds: [account.account], params,
       ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
-    project: { ...project, accounts: tender ? [] : [account] },
+    // 只下发本次研判用到的客户资料，不携带其他平台的账号、话术或拓展词。
+    project: tender ? {
+      id: project.id, name: project.name, purpose: project.purpose, description: project.description, audience: project.audience,
+      keywords: params.keywords as string[], accounts: [],
+    } : { ...project, accounts: [account] },
     account,
     planId,
     deviceId,
@@ -290,10 +294,6 @@ export function command(s: State, body: unknown, now = Date.now()) {
     case 'project': {
       const project = projectSchema.parse(input.project)
       const existing = s.projects.find(x => x.id === project.id)
-      if (existing?.purpose === 'tender' && project.purpose !== 'tender')
-        need(!s.tasks.some(t => t.projectId === project.id && t.kind === 'tender_research') &&
-          !s.orders.some(o => o.project.id === project.id && o.task.kind === 'tender_research' && active(o)),
-        '项目仍有关联的招投标任务，请保留招投标线索类型')
       const accounts = new Set<string>()
       const profiles = new Set<string>()
       for (const a of project.accounts) {
@@ -349,7 +349,6 @@ export function command(s: State, body: unknown, now = Date.now()) {
       if (!changed) t.accountIds ??= old?.accountIds
       if (t.accountIds) taskAccounts(project, t)
       if (t.kind === 'tender_research') {
-        need(project.purpose === 'tender', '自动搜索公告仅适用于招投标线索项目')
         need(t.limit <= 20, '每轮最多研判 20 份公告')
         t.params = tenderFilters.parse(t.params)
         t.mode = 'dsh'

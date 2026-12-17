@@ -42,7 +42,8 @@ const environment = z.object({
   windowsTest: z.boolean().optional(),
   dshModels: z.array(z.string().refine(validDshModel)).max(200).optional(),
   dshDefault: z.string().refine(validDshModel).optional(),
-  canResearch: z.boolean().optional(),
+  // 旧版 canResearch 只能处理原来的专用项目，不把客户项目下发给旧版。
+  canCollectTenders: z.boolean().optional(),
   tenderAccess: tenderAccess.extend({ model: z.string().refine(validDshModel) }).optional(),
   diagnosticReady: z.boolean().optional(),
   diagnosticReceipt: feedback.optional(),
@@ -382,7 +383,7 @@ export function makeServer(opts: Options) {
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
         dshAgent: env.dshAgent,
-        tenderAccess: env.canResearch && env.dshAgent && env.canWorkspace ? env.tenderAccess : undefined,
+        tenderAccess: env.canCollectTenders && env.dshAgent && env.canWorkspace ? env.tenderAccess : undefined,
         dshModels: env.dshAgent && env.dshModels ? [...new Set(env.dshModels)] : undefined,
         dshDefault: env.dshAgent && env.dshDefault && env.dshModels?.includes(env.dshDefault) ? env.dshDefault : undefined,
         canCheckXhs: env.canCheckXhs,
@@ -430,8 +431,7 @@ export function makeServer(opts: Options) {
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
-        tenderProjects: env.canResearch ? s.projects.filter(p => p.purpose === 'tender')
-          .map(({ id, name }) => ({ id, name })) : undefined,
+        tenderProjects: env.canCollectTenders ? s.projects.map(({ id, name }) => ({ id, name })) : undefined,
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||

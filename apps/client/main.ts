@@ -182,7 +182,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
             ? tenderAccess.parse({ projects: body.tenderProjects, model: body.tenderModel }) : undefined
           if (access && (!agent.dsh.models.includes(access.model) ||
             access.projects.some(id => !agent.tenderProjects.some(p => p.id === id))))
-            throw Error('请重新核对招投标项目和本机研判模型')
+            throw Error('请重新核对客户项目和本机研判模型')
           if (body.dshAuto && dshDefault !== config.dshDefault && !agent.dsh.models.includes(dshDefault!))
             throw Error('请重新检测并选择本机 DSH 默认模型')
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))

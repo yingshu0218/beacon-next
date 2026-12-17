@@ -137,11 +137,12 @@ function Meter({ value, total }: { value: number; total: number }) {
 }
 
 function ProjectTable({ data }: { data: Summary }) {
-  const { scope, edit } = useApp()
+  const { s, scope, edit } = useApp()
   const [all, setAll] = useState(false)
   const [query, search] = useState('')
   const period = all ? 'all' : 'today'
   const date = all ? '' : data.current.date
+  const withComments = new Set(s.leads.filter(l => !date || day(l.found) === date).map(l => l.projectId))
   const label = all ? '全部' : '今日'
   const rows = data.rows
     .filter(({ project }) => project.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -220,7 +221,7 @@ function ProjectTable({ data }: { data: Summary }) {
                       {orders ? Math.round((done * 100) / orders) + '%' : '—'}
                     </td>
                     <td data-label={all ? '线索总数' : '今日线索'}>
-                      <button onClick={() => inspect(id, 'data', project.purpose === 'tender' ?
+                      <button onClick={() => inspect(id, 'data', leads && !withComments.has(id) ?
                         'tenders' + (date ? '-' + date : '') : date)} aria-label={name + label + '线索'}>
                         {count(leads)}
                       </button>

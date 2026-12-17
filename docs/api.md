@@ -100,7 +100,9 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 ## 招投标线索
 
-项目 `purpose: "tender"` 可选填 `tenderProvince`（省级六位代码，空串表示全国）和 `tenderIndustry`（一个行业词）。`description` 填我方能力，`audience` 填目标采购单位或合作方，`keywords` 是快捷搜索词。以下操作使用中台 Web 会话并校验项目类型。
+任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户，`task.params` 分别保存 `sector, stage, province, industry, keywords, period, pages`，见 [tenderFilters](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供研判背景，项目关键词只用于预填。旧版 `purpose: "tender"` 读入时按未分类处理，保留项目编号、检索默认值和历史任务。
+
+自动检索使用任务关联的执行计划。客户端心跳声明 `canCollectTenders` 后可取得客户项目的编号和名称，授权后通过 `tenderAccess` 指定项目和模型。中台校验回执与原执行单，按 `orderId` 追溯来源任务。以下手动操作使用中台 Web 会话并校验项目是否存在。
 
 | 请求 | 行为 |
 | --- | --- |
@@ -108,11 +110,11 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 | `POST /api/tenders/detail` | 传 `projectId, url`。仅访问交易平台固定公告路径，返回纯文本 `text` 和截断标记 `truncated`，不保存原文。其他来源由操作者粘贴正文。 |
 | `POST /api/command` | 传 `{op:"tender", projectId, tender}`，对象字段见 [TenderDraft](../packages/core/tenders.ts)。更新还需顶层 `id, version`，版本冲突后重新核对。公告类型 notice、award、candidate、other，跟进状态 new、follow、archived。截止时间用北京时间 YYYY-MM-DDTHH:mm。 |
 
-线索保存在 `State.tenders`，旧库缺省为空。按项目和标包去重，关联时核对采购人、编号与标包。与评论线索、自动同步、设备任务和管理 MCP 的获客工具相互独立。查询受限时转到原站核对。
+线索保存在 `State.tenders`，旧库缺省为空。按项目和标包去重，关联时核对采购人、编号与标包。手动保存不触发派单。查询受限时转到原站核对。
 
 ## 获客项目管理 MCP
 
-项目的 `purpose` 可选 `acquisition`（获客）、`tender`（招投标线索）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
+项目的 `purpose` 可选 `acquisition`（获客）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
 
 [获客 Skill](../apps/web/public/skills/beacon-acquisition/SKILL.md) 使用中台 `POST /mcp` 的 `tools/list` 和 `tools/call`。五个工具仅处理获客项目，均不下发、不排期、不触发设备操作。
 

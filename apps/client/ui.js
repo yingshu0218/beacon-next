@@ -99,7 +99,7 @@ function renderDsh(d, reset = false) {
       row.prepend(input)
       return row
     }))
-    if (!projects.length) list.append(el('p', '连接中台并创建招投标线索项目后，可在这里勾选项目。'))
+    if (!projects.length) list.append(el('p', '连接中台后，可在这里选择已有客户项目。'))
   }
   const tender = (!reset && f.tenderModel.value) || d.tenderAccess?.model || preferred || models[0] || ''
   const tenderKey = JSON.stringify([tender, models])

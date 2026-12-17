@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ClipboardPaste, Search } from 'lucide-react'
+import { ClipboardPaste, Plus, Search } from 'lucide-react'
 import type { Project } from '../../packages/core/model'
 import {
   followStates, periods, provinces, tenderKey, tenderKinds, tenderSignal, tradeLink,
@@ -24,13 +24,14 @@ function initialQuery(project: Project): TenderQuery {
 }
 
 export function TenderWorkspace({ project, saved }: { project: Project; saved: boolean }) {
-  const { s } = useApp()
+  const { s, edit } = useApp()
   const [q, setQuery] = useState(() => initialQuery(project))
   const [results, setResults] = useState<TenderResults>()
   const [entry, open] = useState<TenderEntry>()
   const [loading, setLoading] = useState('')
   const [error, setError] = useState('')
   const rows = (s.tenders || []).filter(t => t.projectId === project.id)
+  const tasks = s.tasks.filter(t => t.projectId === project.id && t.kind === 'tender_research')
   function change(patch: Partial<TenderQuery>) {
     setQuery({ ...q, ...patch, page: 1 })
     setResults(undefined)
@@ -58,13 +59,23 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
   const paste = <button className="btn" disabled={!!loading} onClick={() => open({})}><ClipboardPaste />粘贴公告</button>
   return (
     <section className="stack tenders">
-      {saved ? (
-        <TenderList rows={rows} project={project} />
-      ) : <>
-        <div className="bar">
-          <h3>全国公共资源交易平台</h3>
-          {paste}
+      <div className="bar">
+        <h3>{saved ? '招投标线索 · ' + rows.length : '全国公共资源交易平台'}</h3>
+        <div className="tools">
+          <button className="btn" onClick={() => go('projects', project.id, saved ? 'search' : 'tenders')}>
+            {saved ? '搜索公告' : '返回线索库'}
+          </button>
+          {saved ? <button className="btn" onClick={() => edit({ type: 'task', kind: 'tender_research', projectId: project.id })}>
+            <Plus />新建收集任务
+          </button> : paste}
         </div>
+      </div>
+      {saved ? (
+        <>
+          {!!tasks.length && <small>本项目有 {tasks.length} 个招投标线索收集任务。<a href={'#projects/' + project.id + '/overview'}>管理项目任务</a></small>}
+          <TenderList rows={rows} project={project} />
+        </>
+      ) : <>
         <form onSubmit={e => { e.preventDefault(); void search(1) }}>
           <fieldset className="tender-query" disabled={!!loading}>
             <Field label="业务类型">
@@ -172,7 +183,16 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
   const [lead, select] = useState<TenderLead>()
+  const [taskId, byTask] = useState('')
+  const byOrder = new Map(s.orders.filter(o => o.task.kind === 'tender_research').map(o => [o.id, o.task]))
   const projects = new Map(s.projects.map(p => [p.id, p]))
+  const sources = new Map<string, string>()
+  for (const row of rows) {
+    const task = row.orderId && byOrder.get(row.orderId)
+    if (!task || sources.has(task.id)) continue
+    const customer = projects.get(row.projectId)
+    sources.set(task.id, !project && customer ? customer.name + ' · ' + task.name : task.name)
+  }
   const awards = new Map<string, TenderLead[]>()
   for (const row of rows) {
     if (row.kind !== 'award') continue
@@ -185,12 +205,18 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
   const selected = lead && projects.get(lead.projectId)
   const term = query.trim().toLowerCase()
   const matches = rows.filter(t => (!kind || t.kind === kind) && (!status || t.status === status) &&
+    (!taskId || (taskId === 'manual' ? !t.orderId : t.orderId && byOrder.get(t.orderId)?.id === taskId)) &&
     (!term || [t.title, t.code, t.region, t.buyer, t.supplier, t.buyerInfo, t.supplierInfo, t.lot, t.scope, t.opportunity, projects.get(t.projectId)?.name]
       .some(v => v?.toLowerCase().includes(term))))
   return <div className="stack tenders">
     <div className="tools">
       <input className="grow" type="search" aria-label="搜索招投标线索" placeholder="搜项目、编号、地区、采购方或中标方"
         value={query} onChange={e => setQuery(e.target.value)} />
+      {!!sources.size && <select aria-label="收集任务筛选" value={taskId} onChange={e => byTask(e.target.value)}>
+        <option value="">全部来源</option>
+        {[...sources].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        <option value="manual">手动收录</option>
+      </select>}
       <select aria-label="线索类型" value={kind} onChange={e => setKind(e.target.value)}>
         <option value="">全部类型</option>
         {Object.entries(tenderKinds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
@@ -200,8 +226,7 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
         {Object.entries(followStates).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select>
     </div>
-    {!matches.length && <Empty>{rows.length ? '没有匹配的线索' : '从招投标项目的公告搜索中提取线索，或粘贴公告。'}
-      {project && <button className="link" onClick={() => go('projects', project.id, 'search')}>去搜公告</button>}
+    {!matches.length && <Empty>{rows.length ? '没有匹配的线索' : '收集任务回传的线索会显示在这里。也可以搜索公开公告或粘贴已有公告。'}
     </Empty>}
     <div>
       {matches.map(t => {
@@ -209,7 +234,8 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
         const signal = tenderSignal(t, s.now, awards.get(t.projectId + tenderKey(t)))
         return <article className="list-line" key={t.id}>
           <div className="grow">
-            <small className="tender-meta">{[!project && p?.name, t.region, t.published, t.orderId && 'Agent 回传'].filter(Boolean).join(' · ')}
+            <small className="tender-meta">{[!project && p?.name, t.region, t.published,
+              t.orderId ? byOrder.get(t.orderId)?.name || 'Agent 回传' : '手动收录'].filter(Boolean).join(' · ')}
               <span className="tender-status">{tenderKinds[t.kind]} · {followStates[t.status]}</span></small>
             <h3>{t.title}{t.lot && ' · ' + t.lot}</h3>
             <p>{[t.buyer && '采购方 ' + t.buyer, t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>
@@ -218,8 +244,7 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
           </div>
           <div className="tools">
             <External href={t.url}>原文</External>
-            {p?.purpose === 'tender' ? <button className="btn" onClick={() => select(t)}>深挖线索</button> :
-              <small>原项目已改类</small>}
+            {p ? <button className="btn" onClick={() => select(t)}>深挖线索</button> : <small>原项目已移除</small>}
           </div>
         </article>
       })}

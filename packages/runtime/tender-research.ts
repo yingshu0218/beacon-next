@@ -102,7 +102,7 @@ async function research(order: Order, notice: Notice, decide: Decide, signal: Ab
 export async function researchNotices(order: Order, decide: Decide, signal: AbortSignal,
   progress: (p: Progress) => void, request = fetch) {
   const rows = order.tenderNotices
-  if (order.task.kind !== 'tender_research' || order.project.purpose !== 'tender' || order.write || order.offline ||
+  if (order.task.kind !== 'tender_research' || order.project.id !== order.task.projectId || order.write || order.offline ||
     !rows || rows.length > Math.min(order.task.limit, 20)) throw Error('公告研判超出授权范围')
   const stats = { ...order.stats }
   const fetcher: typeof fetch = (url, init) => request(url, {

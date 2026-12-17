@@ -5,7 +5,7 @@ import type { State } from './model.ts'
 export const province = z.string().refine(p => !p || Object.hasOwn(provinces, p), '请选择有效的省份')
 export function tenderProject(s: State, id: string) {
   const p = s.projects.find(p => p.id === id)
-  if (p?.purpose !== 'tender') throw Error('请先选择招投标线索项目')
+  if (!p) throw Error('请选择已有的客户项目')
   return p
 }
 

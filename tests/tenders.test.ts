@@ -22,7 +22,7 @@ const list = { code: 200, data: { pages: 3, current: 1, records: [
   { title: '校园设备公告', url: 'https://example.org/not-a-result' },
 ] } }
 
-test('招投标项目按省份、阶段、关键词搜索，按行业匹配，验证码和上游错误不能伪装成空列表', async () => {
+test('按省份、阶段、关键词搜索公告，按行业匹配，验证码和上游错误不能伪装成空列表', async () => {
   const result = await searchTenders(query, async (url, opts) => {
     assert.equal(url, tradeSite + '/information/pubTradingInfo/getTradList')
     assert.equal(opts?.redirect, 'error')
@@ -98,9 +98,9 @@ test('分项目、分标包去重并保留阶段，兼容旧库，版本冲突�
     command(s, { op: 'project', project: { name: '示例', purpose } })
     return s.projects[0].id
   }
-  const id = add('tender'), other = add('tender'), research = add('research')
+  const id = add('acquisition'), other = add('research')
   const save = (tender: object, projectId = id, extra: object = {}) => command(s, { op: 'tender', projectId, tender, ...extra })
-  assert.throws(() => save(notice, research), /招投标/)
+  assert.throws(() => save(notice, 'missing'), /客户项目/)
   assert.throws(() => save({ ...award, url: 'javascript:alert(1)' }))
   assert.throws(() => save({ ...award, evidence: 'https://me:pw@example.org' }))
   assert.throws(() => save({ ...award, title: '中标候选人公示' }), /候选/)
@@ -147,7 +147,7 @@ test('中台校验项目和查询范围，原文不会落库，重启保留线�
   const login = async () => { cookie = String((await post('login', { password: options.password })).headers['set-cookie']).split(';')[0] }
   assert.equal((await post('tenders/search', query)).statusCode, 401)
   await login()
-  const project = { name: '测试', purpose: 'tender', tenderProvince: '440000', tenderIndustry: '校园' }
+  const project = { name: '客户项目', purpose: 'acquisition', keywords: ['客户原有词'] }
   const saved = (await post('command', { op: 'project', project })).json()
   const projectId = saved.projects[0].id
   let hits = 0
@@ -164,7 +164,8 @@ test('中台校验项目和查询范围，原文不会落库，重启保留线�
   app = makeServer(options)
   await login()
   const state = (await app.inject({ url: '/api/state', headers: { cookie } })).json()
-  assert.equal(state.projects[0].tenderIndustry, '校园')
+  assert.equal(state.projects[0].purpose, 'acquisition')
+  assert.deepEqual(state.projects[0].keywords, ['客户原有词'])
   assert.equal(state.tenders[0].title, notice.title)
   assert.equal(state.tenders.length, 1)
   assert.equal(state.orders.length, 0)

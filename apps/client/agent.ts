@@ -374,9 +374,9 @@ export class Agent {
       const tender = order.task.kind === 'tender_research'
       if (tender) {
         const access = this.tenderAccess
-        if (!access?.projects.includes(order.project.id) || order.project.purpose !== 'tender' ||
+        if (!access?.projects.includes(order.project.id) || order.project.id !== order.task.projectId ||
           order.write || order.offline || order.task.mode !== 'dsh' || order.component !== this.version)
-          throw Error('请核对本机招投标项目授权、模型和版本')
+          throw Error('请核对本机的客户项目授权、研判模型和版本')
         order.task.dshModel = access.model
       }
       const scripts = checkPack(this.versions, order.component, this.bundle)
@@ -660,7 +660,7 @@ export class Agent {
         canDeliver: true,
         folderAgent: true,
         dshAgent: true,
-        canResearch: true,
+        canCollectTenders: true,
         tenderAccess: this.tenderAccess,
         dshModels: !this.deliveryOnly && this.dshEnabled ? this.dsh.models : undefined,
         dshDefault: !this.deliveryOnly && this.dshEnabled ? this.config.dshDefault : undefined,

@@ -1,8 +1,8 @@
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { templates, type Project, type Task } from '../../packages/core/model'
 import { periods, provinces } from '../../packages/core/tenders'
 import { ProvinceOptions } from './tenders'
-import { Empty, Field, go, ProjectSelect, Sheet, splitList, Submit, useApp } from './ui'
+import { Empty, Field, go, Sheet, splitList, Submit, useApp } from './ui'
 
 export function tenderSummary(t: Task) {
   const p = t.params
@@ -11,14 +11,18 @@ export function tenderSummary(t: Task) {
     p.industry, (p.keywords as string[]).join('、'), '每轮最多 ' + t.limit + ' 份'].filter(Boolean).join(' · ')
 }
 
-export function TenderTaskForm({ project, original, pick, close }: {
-  project?: Project; original?: Task; pick: (id: string) => void; close: () => void
+export function TenderTaskForm({ project, original, selectors, close }: {
+  project?: Project; original?: Task; selectors: ReactNode; close: () => void
 }) {
   const { s, scope, projectId, edit, command, notify } = useApp()
   const p = original?.params || {}
+  const names = new Set(s.tasks.filter(t => t.projectId === project?.id).map(t => t.name))
+  const base = templates.tender_research.name
+  let suggested: string = base
+  for (let n = 2; names.has(suggested); n++) suggested = base + ' ' + n
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!project || project.purpose !== 'tender') return
+    if (!project) return
     const data = new FormData(event.currentTarget)
     const value = (name: string) => String(data.get(name) || '').trim()
     const keywords = [...new Set(splitList(value('keywords')))]
@@ -29,25 +33,24 @@ export function TenderTaskForm({ project, original, pick, close }: {
     const result = await command({ op: 'task', task: {
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
       kind: 'tender_research', mode: 'dsh', limit: Number(value('limit')), params,
-    } }, '自动搜索任务已保存')
+    } }, '已在「' + project.name + '」保存招投标线索收集任务')
     if (!result) return
     if (projectId && projectId !== project.id) scope(project.id)
     close()
-    const saved = result.tasks.find(t => t.projectId === project.id && !s.tasks.some(prev => prev.id === t.id))
+    const saved = result.tasks.find(t => t.kind === 'tender_research' && t.projectId === project.id && !s.tasks.some(prev => prev.id === t.id))
     if (data.get('schedule') && saved) edit({ type: 'plan', taskId: saved.id })
     else go('projects', project.id, 'overview')
   }
-  return <Sheet title={original ? '编辑自动搜索任务' : '新建自动搜索任务'} close={close}>
+  return <Sheet title={original ? '编辑任务' : '新建任务'} close={close}>
     <form onSubmit={save}>
       <div className="pad stack">
-        <Field label="所属项目">
-          <ProjectSelect value={project?.id || ''} set={pick} required />
-        </Field>
-        {project?.purpose !== 'tender' ? <Empty action={<button type="button" className="btn"
-          onClick={() => edit({ type: 'project' })}>新建项目</button>}>请选择招投标线索项目</Empty> :
+        {selectors}
+        {!project ? <Empty action={!s.projects.length && <button type="button" className="btn"
+          onClick={() => edit({ type: 'project' })}>新建项目</button>}>请选择客户项目</Empty> :
           <div className="stack" key={project.id}>
+            <small>根据「{project.name}」的业务简介和目标用户研判，结果保存到该项目的招投标线索。无需绑定平台账号。</small>
             <Field label="任务名称"><input name="name" required maxLength={120}
-              defaultValue={original?.name || templates.tender_research.name} /></Field>
+              defaultValue={original?.name || suggested} /></Field>
             <div className="cols">
               <Field label="业务类型"><select name="sector" defaultValue={String(p.sector || '02')}>
                 <option value="02">政府采购</option><option value="01">工程建设</option>
@@ -61,7 +64,7 @@ export function TenderTaskForm({ project, original, pick, close }: {
               </select></Field>
               <Field label="行业"><input name="industry" maxLength={60} placeholder="如 教育" defaultValue={String(p.industry ?? project.tenderIndustry ?? '')} /></Field>
             </div>
-            <Field label="关键词" hint="用逗号分隔，最多 8 个。逐词搜索，再按行业筛选。未填关键词时用行业搜索。">
+            <Field label="关键词" hint="最多 8 个，用逗号分隔。逐词搜索后按行业筛选。修改只影响本任务。">
               <input name="keywords" defaultValue={((p.keywords as string[]) || project.keywords).join('、')} placeholder="智慧教室、录播" />
             </Field>
             <div className="cols">
@@ -79,7 +82,7 @@ export function TenderTaskForm({ project, original, pick, close }: {
             {!original && <label className="check"><input type="checkbox" name="schedule" defaultChecked />保存后设置执行计划</label>}
           </div>}
       </div>
-      <Submit cancel={close} disabled={project?.purpose !== 'tender'}>保存任务</Submit>
+      <Submit cancel={close} disabled={!project}>保存任务</Submit>
     </form>
   </Sheet>
 }

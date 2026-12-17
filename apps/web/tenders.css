@@ -19,6 +19,7 @@
 .tenders .list-line .grow { flex: 1 1 22rem; overflow-wrap: anywhere }
 .tenders .list-line h3 { margin: .35rem 0 }
 .tenders .tools input.grow { min-width: min(100%, 16rem) }
+.tenders .tools select { max-width: 100% }
 .tender-pages { justify-content: center }
 .tender-intro {
   display: grid;

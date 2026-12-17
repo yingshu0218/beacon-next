@@ -825,7 +825,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 <>
                   {tender ? <>
                     <div className="banner">{tenderSummary(task)}</div>
-                    <Field label="研判客户端" hint="在 Windows 测试版的「运行设置 → 招投标自动研判」勾选本项目并保存。">
+                    <Field label="研判客户端" hint="在 Windows 测试版 1.0.25 或更新版的「运行设置 → 招投标自动研判」勾选本项目并保存。">
                       <select value={deviceId} required={enabled} onChange={e => pickDevice(e.target.value)}>
                         <option value="">{authorized.length ? '选择已授权的电脑' : '尚无已授权的电脑'}</option>
                         {authorized.map(d => <option key={d.id} value={d.id}>
