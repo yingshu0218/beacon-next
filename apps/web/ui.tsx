@@ -12,7 +12,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { manualLabels, templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
+import { goalMetric, manualLabels, nextManualAttempt, templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
 
 export type Page =
   | 'overview'
@@ -95,8 +95,7 @@ export const isLeads = (k: Kind) => k === 'dy_leads'
 export const active = (o: Order) => ['running', 'waiting', 'paused'].includes(o.status)
 export const occupying = (o: Order, now: number) => o.status === 'running' && o.start <= now && now < o.deadline
 export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped'].includes(o.status)
-export const quantity = (o: Order) =>
-  o.task.kind === 'xhs_leads' ? o.stats.sent : !o.write || isLeads(o.task.kind) ? o.stats.read : o.task.kind === 'post' ? o.stats.posted : o.stats.sent
+export const quantity = (o: Order) => o.stats[goalMetric(o)]
 export const progress = (o: Order) => quantity(o) ?? 0
 export const statuses: Record<Status, [string, typeof Check]> = {
   scheduled: ['已安排', CalendarDays],
@@ -110,12 +109,17 @@ export const statuses: Record<Status, [string, typeof Check]> = {
   skipped: ['已跳过', CircleDashed],
 }
 export function StatusTag({ order: o }: { order: Order }) {
+  const { s } = useApp()
   const [name, Icon] = statuses[o.status]
   const delivery = o.attempts.at(-1)?.deliveryOnly
   const manual = o.attempts.at(-1)?.manual
   const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达'
+    : manual && o.status === 'done' && progress(o) >= o.task.limit ? '已达标'
+    : manual && o.stats.uncertain && o.status !== 'running' ? '提交待核对'
+    : delivery && s.now >= o.deadline && ['waiting', 'skipped'].includes(o.status) ? '已过期'
+    : nextManualAttempt(o, s.now) ? progress(o) ? '部分完成 · 待续领' : '待续领'
     : manual && o.status === 'running' ? manualLabels[manual.phase]
-    : delivery && o.status === 'running' ? '下发中' : delivery && o.status === 'waiting' ? '已送达 · 待人工' : name
+    : delivery && o.status === 'running' ? '下发中' : delivery && o.status === 'waiting' ? '已送达 · 待领取' : name
   return (
     <span className={'status ' + (o.control || manual?.phase === 'blocked' ? 'waiting' : o.status)}>
       <span>

@@ -298,17 +298,33 @@ export class Agent {
     }
   }
   async flush() {
-    while (this.state.outbox.length) {
-      const event = this.state.outbox[0]
-      if ('owner' in event) {
-        const { phase } = await this.request('device/manual/report', event)
-        this.manual.reconcile(event, phase)
-      } else await this.request('device/report', event)
-      this.state.outbox.shift()
-      if (event.status !== 'running')
-        this.state.jobs = this.state.jobs.filter((j) => j.order.attempts.at(-1)!.id !== event.attempt)
-      this.save()
+    // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
+    const groups = new Map<string, Queue['outbox']>()
+    for (const event of this.state.outbox) {
+      const events = groups.get(event.attempt) || []
+      events.push(event)
+      groups.set(event.attempt, events)
     }
+    const failures: string[] = []
+    await Promise.all(Array.from(groups.values(), async events => {
+      for (const event of events) {
+        try {
+          if ('owner' in event) {
+            const ack = await this.request('device/manual/report', event)
+            this.manual.reconcile(event, ack.phase, ack.status, ack.nextAttempt)
+          } else await this.request('device/report', event)
+        } catch (error) {
+          failures.push((error as Error).message)
+          break
+        }
+        const index = this.state.outbox.indexOf(event)
+        if (index >= 0) this.state.outbox.splice(index, 1)
+        if (event.status !== 'running')
+          this.state.jobs = this.state.jobs.filter((j) => j.order.attempts.at(-1)!.id !== event.attempt)
+        this.save()
+      }
+    }))
+    return failures[0]
   }
   stop(id?: string, action = 'stop') {
     this.manual.stop(id, action)
@@ -583,7 +599,7 @@ export class Agent {
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
       if (this.cli) this.env.env['DSH 命令行'] = '已找到'
       this.env.env['DSH 自动调用'] = this.deliveryOnly ? '仅收单，未调用' : this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
-      await this.flush()
+      const receiptProblem = await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))
       const sentReceipt = this.profileReceipt
@@ -618,11 +634,12 @@ export class Agent {
       }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
-      this.manual.sync(result.delivered)
+      this.manual.sync(result.delivered, result.continuations)
       this.name = result.name
       this.paused = result.paused
       this.message =
-        this.paused || this.config.pause ? '暂停接单' : result.diagnostic ? '正在进行只读诊断' : '中台已连接'
+        this.paused || this.config.pause ? '暂停接单' : receiptProblem ? '部分回执待传 · ' + receiptProblem :
+          result.diagnostic ? '正在进行只读诊断' : '中台已连接'
       if (
         this.checking &&
         (this.state.diagnostic?.id !== result.diagnostic?.id || this.config.pause || this.paused)

@@ -7,7 +7,7 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
-import { hasExecutor, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
+import { hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
@@ -401,8 +401,21 @@ export function makeServer(opts: Options) {
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
-        delivered: s.orders.filter(o => o.deviceId === id && o.status === 'waiting' && o.attempts.at(-1)?.deliveryOnly &&
-          !o.attempts.at(-1)?.manual).map(o => o.attempts.at(-1)!.id),
+        delivered: s.orders.filter(o => {
+          const a = o.attempts.at(-1)
+          return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||
+            (o.status === 'running' && a.manual?.phase === 'claimed' && !known?.has(a.id)))
+        }).map(o => o.attempts.at(-1)!.id),
+        // 续领编号仅供显示和人工领取，不进入自动派单队列。
+        continuations: s.deliveryOnly ? s.orders.flatMap(o => {
+          if (o.deviceId !== id) return []
+          const next = nextManualAttempt(o, s.now)
+          if (next) return [{ previous: o.attempts.at(-1)!.id, next }]
+          // 续领响应丢失时，原对话仍能用同一编号取回未启动的轮次。
+          const prev = o.attempts.at(-2), current = o.attempts.at(-1)
+          return o.status === 'running' && current?.manual?.phase === 'claimed' &&
+            prev && prev.manual?.nextAttempt === current.id ? [{ previous: prev.id, next: current.id }] : []
+        }) : [],
         deliveryOnly: s.deliveryOnly,
         profilePermit,
         diagnostic,
@@ -425,7 +438,8 @@ export function makeServer(opts: Options) {
     const id = device(r)
     return db.tx(({ state }) => {
       manualReport(state, id, r.body)
-      return { ok: true, phase: state.orders.find(o => o.id === (r.body as { id: string }).id)?.attempts.at(-1)?.manual?.phase }
+      const o = state.orders.find(o => o.id === (r.body as { id: string }).id)!
+      return { ok: true, phase: o.attempts.at(-1)?.manual?.phase, status: o.status, nextAttempt: nextManualAttempt(o, state.now) }
     })
   })
   api.post('/api/device/report', async (r) => {

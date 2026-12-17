@@ -7,23 +7,39 @@ export const name = 'beacon-manual'
 export const inject = ['tools']
 const target = {
   orderId: { type: 'string', description: '收件箱原单号' },
-  attemptId: { type: 'string', description: '本次下发批次' },
+  attemptId: { type: 'string', description: '本轮编号，续领必须使用最新查单结果中的 attemptId' },
 }
 const tools = [
-  ['list', '查询 Beacon 客户端收件箱和项目路径，只列单，不领取。请用户在对应项目新对话中领取指定原单。', {}, []],
-  ['claim', '仅当用户明确要求领取指定单时调用。在对应项目的新对话中领取本机原单并读取返回目录中的手册。不要使用旧版 beacon_claim_next。', target, ['orderId']],
+  ['list', '查询本机待领取、待续领和进行中的任务，包含项目路径、累计进度和剩余量。查单不会领取。', {}, []],
+  ['claim', '仅在用户明确要求时领取指定单的一轮。使用最新 attemptId，在对应项目对话中读取返回目录中的手册。续领可用原对话或新对话。严禁自动续领。', target, ['orderId', 'attemptId']],
   ['status', '查询本次手动执行的进度、最新回读、停止状态和下一步。没有 next 时请等待或处理受阻原因。', target, ['orderId']],
   ['ego', '按手册推进唯一的 next。原样传 next.id 和 next.op，decision 时根据 next.args.goal 判断并提供 answer，其他动作不传 answer。操作后核对 last。禁止重复提交。', {
     ...target, id: { type: 'string' }, op: { type: 'string' }, answer: { type: 'object', additionalProperties: true },
   }, ['orderId', 'id', 'op']],
-  ['report', '关键步骤汇报 running，需人工介入报 blocked，失败或停止报 failed 或 stopped。仅 ready 后报 done。使用最近返回的 reportNo，重传用原序号。保留完整文字，禁止附带凭据和截图。', {
+  ['report', '进度报 running。正常收尾 ready 后报 done。主动结束本轮用 finished，异常中断用 failed。blocked 仅临时等待并保持占用。使用最新 reportNo，重传用原序号。数量按已核验数据累计，禁止附带凭据和截图。轮次结束后等用户指示。', {
     ...target, reportNo: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 32768 },
-    phase: { enum: ['running', 'blocked', 'failed', 'stopped', 'done'], type: 'string' },
+    phase: { enum: ['running', 'blocked', 'failed', 'finished', 'stopped', 'done'], type: 'string' },
+    added: { type: 'integer', minimum: 0, description: '本轮新增的核对值，不能手填增加进度' },
   }, ['orderId', 'reportNo', 'phase', 'message']],
 ]
 export const manualTools = tools.map(([suffix, description, properties, required]) => ({
   name: 'beacon_manual_' + suffix, description,
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
+}))
+const { phase: _phase, ...reportFields } = tools[4][2]
+const rounds = [
+  ['list', tools[0][1], {}, []],
+  ['claim', tools[1][1], target],
+  ['status', tools[2][1], target],
+  ['start', '领取后主动声明开始本轮。仅调用一次，后续按 next 推进。', target],
+  ['ego', tools[3][1], tools[3][2], ['orderId','attemptId','id','op']],
+  ...[['progress','报告本轮进度'], ['finish','正常结束本轮，未达标等待人工续领'], ['interrupt','异常中断本轮，提交已有成果和原因']]
+    .map(([name, label]) => [name, label + '。用当前 reportNo，重复提交沿用原序号。只计入已核验数据，勿附带凭据或截图。',
+      reportFields, ['orderId','attemptId','reportNo','message']]),
+]
+export const taskTools = rounds.map(([suffix, description, properties, required]) => ({
+  name: 'beacon_task_' + suffix, description,
+  inputSchema: { type: 'object', properties, required: required || ['orderId','attemptId'], additionalProperties: false },
 }))
 export function apply(ctx, config = {}) {
   const folder = config.folder || join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Beacon')

@@ -278,8 +278,8 @@ export function Metrics({ o }: { o: Order }) {
       quantity(o),
       unit(o.task.kind),
     ],
-    lead ? ['已读取评论', o.stats.comments, '条'] : ['执行记录', o.attempts.length, '次'],
-    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : ['计划时长', o.minutes, '分钟'],
+    lead ? ['已读取评论', o.stats.comments, '条'] : o.attempts.at(-1)?.manual ? ['领取轮次', o.attempts.filter(a => a.manual).length, '轮'] : ['执行记录', o.attempts.length, '次'],
+    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : o.attempts.at(-1)?.manual ? ['剩余目标', Math.max(0, o.task.limit - progress(o)), unit(o.task.kind)] : ['计划时长', o.minutes, '分钟'],
   ]
   return (
     <div className="metrics">

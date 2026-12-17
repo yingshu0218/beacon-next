@@ -102,6 +102,16 @@ export function prepareWorkspace(
   try {
     const root = ensureRoot(folder, parent, direct)
     const cwd = order.workDir.split('/').reduce(child, root)
+    return prepareRun({ taskId, orderId, cwd }, attemptId)
+  } catch {
+    throw Error('无法准备运行目录，请在客户端检查磁盘、权限、目录联接及同名文件')
+  }
+}
+
+// 续领仍归档在原单的任务目录，用户更改默认目录只影响新单。
+export function prepareRun({ taskId, orderId, cwd }: Omit<Workspace, 'attemptId' | 'runDir'>, attemptId: string): Workspace {
+  try {
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(attemptId) || relative(cwd, realpathSync.native(cwd))) throw Error()
     const runDir = child(child(cwd, 'runs'), attemptId)
     const info = { taskId, orderId, attemptId }
     // 每次尝试独立留档，不写入凭据、业务资料或模型原文。

@@ -158,14 +158,22 @@ export type Plan = {
   write: boolean
 }
 export const manualLabels = {
-  claimed: 'DSH 已领取', running: 'DSH 执行中', blocked: '等待处理', ready: '待提交报告',
-  done: '已完成', failed: '已失败', paused: '已暂停', stopped: '已停止',
+  claimed: '已领取 · 待开始', running: '执行中', blocked: '等待处理', ready: '待提交报告',
+  done: '本轮完成', finished: '主动结束', failed: '异常中断', paused: '已暂停', stopped: '已停止',
 } as const
 export type ManualPhase = keyof typeof manualLabels
+export const agentNames = ['DSH', 'Codex', 'Hermes', 'WorkBuddy', 'Agent'] as const
+export type AgentName = typeof agentNames[number]
+export type ManualRound = {
+  owner: string; claimed: number; updated: number; phase: ManualPhase
+  agent?: AgentName; number?: number; started?: number
+  base?: number; total?: number; nextAttempt?: string
+}
 export type Log = { at: number; step: number; message: string; phase?: ManualPhase }
 export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
-  manual?: { owner: string; claimed: number; updated: number; phase: ManualPhase }
+  manual?: ManualRound
+  readKeys?: string[]
 }
 export type Order = {
   workDir?: string
@@ -210,6 +218,21 @@ export type Lead = {
   found: number
   sync: 'pending' | 'synced' | 'failed'
   context?: string
+}
+// 与执行中心的业务进度一致。累计值只取核验回执，不相加各轮的累计快照。
+export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
+  if (!o.write || o.task.kind === 'dy_leads') return 'read'
+  return o.task.kind === 'post' ? 'posted' : 'sent'
+}
+export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
+  const metric = goalMetric(o), target = o.task.limit, completed = o.stats[metric] ?? 0
+  return { metric, target, completed, remaining: Math.max(0, target - completed) }
+}
+export type OrderGoal = ReturnType<typeof orderGoal>
+export function nextManualAttempt(o: Order, now: number) {
+  if (o.status !== 'waiting' || o.control || o.stats.uncertain || now >= o.deadline ||
+    now < o.start || !orderGoal(o).remaining) return
+  return o.attempts.at(-1)?.manual?.nextAttempt
 }
 export type Doc = { id: string; projectId: string; title: string; body: string; version: number; updated: number }
 export type Pending = { id: string; code: string; name: string; os: string; expires: number }

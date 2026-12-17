@@ -973,7 +973,8 @@ export async function previewMutual(page, cfg, ctx) {
     pageEvidence={...view,search:control?.kind??control?.stage};
   };
   const stop = code => ({ok:false, code, stage, timing,...stats,...(pageEvidence?{page:pageEvidence}:{})});
-  const done = reason => ({ok:true, reason, ...stats, timing});
+  const readKeys=[], previousReads=new Set(cfg.previewSeen || []);
+  const done = reason => ({ok:true, reason, ...stats, timing, ...(ctx.readKey && {readKeys})});
   const risk = value => ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
     network:'NETWORK_ERROR'})[value] || 'SITE_CHANGED';
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' });
@@ -1241,7 +1242,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (!frame.ok) { stage=frame.stage||'list'; return stop('SITE_CHANGED'); }
       for (const id of frame.skipped) skipped.add(id);
       stats.skipped = skipped.size;
-      const next = frame.candidates.find(row => !seen.has(row.id));
+      const next = frame.candidates.find(row => !seen.has(row.id) && (!ctx.readKey || !previousReads.has(ctx.readKey(row.id))));
       if (!next) {
         if (frame.end) return done('end');
         if (previousY === frame.y) { stage='list_scroll'; return stop('SITE_CHANGED'); }
@@ -1261,6 +1262,7 @@ export async function previewMutual(page, cfg, ctx) {
       const state = await home.evaluate(readMutualHome,live?choice:next.id);
       if (!state.ok) return stop('SITE_CHANGED');
       stats.visited++;
+      if (ctx.readKey) readKeys.push(ctx.readKey(next.id));
       if (state.relation === 'unfollowed' && (!live || state.loc)) stats.eligible++;
       else if (state.relation === 'followed') stats.followed++;
       else stats.unknown++;

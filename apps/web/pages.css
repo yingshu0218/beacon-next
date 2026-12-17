@@ -113,6 +113,25 @@ tr.chosen td:first-child {
 .detail-grid .steps > div {
   font-size: 0.92rem;
 }
+.rounds button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1.35fr 1fr auto;
+  gap: .6rem;
+  text-align: left;
+  padding: .85rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+.rounds button:hover { background: var(--soft) }
+.rounds button[aria-pressed="true"] { background: #f0f1ff; border-color: #b2b5ff }
+.rounds small { display: block; margin-top: .2rem }
+.rounds span:last-child { display: flex; align-items: center; gap: .3rem }
+.round-summary { overflow-wrap: anywhere; white-space: pre-wrap }
+@media (max-width: 560px) {
+  .rounds button { grid-template-columns: 1fr auto }
+  .rounds span:last-child { grid-column: 1 / -1; justify-content: space-between }
+}
 .kv,
 .log {
   display: grid;

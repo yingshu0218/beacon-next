@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { manualLabels, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -39,7 +39,8 @@ export function Orders() {
       (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
-      (!state || state === o.status || (state === 'other' && orderGroup(o.status) === 'other')) &&
+      (!state || state === o.status || (state === 'other' && orderGroup(o.status) === 'other') ||
+        (state === 'resume' && nextManualAttempt(o, s.now))) &&
       [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
   const order = s.orders.find((o) => o.id === route.id)
@@ -77,6 +78,7 @@ export function Orders() {
           </select>
           <select aria-label="执行状态" value={state} onChange={(e) => setState(e.target.value)}>
             <option value="">全部状态</option>
+            <option value="resume">待续领</option>
             {Object.entries(statuses).map(([id, [name]]) => (
               <option key={id} value={id}>
                 {name}
@@ -127,6 +129,7 @@ export function Orders() {
                   </td>
                   <td>
                     {quantity(o) ?? '—'} / {o.task.limit}
+                    {o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
                   </td>
                   <td>
                     <StatusTag order={o} />
@@ -155,8 +158,13 @@ function OrderDetail({ o }: { o: Order }) {
   const attempt = o.attempts.find((a) => a.id === selected) || o.attempts.at(-1)
   const d = s.devices.find((x) => x.id === (o.deviceId || o.account.deviceId))
   const uncertain = o.write && o.stats.uncertain === 1
-  const canStop = ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
-  const retry = ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
+  const latest = o.attempts.at(-1)
+  const goal = orderGoal(o)
+  const resume = nextManualAttempt(o, s.now)
+  const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
+  const canStop = waiting || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
+  const retry = !resume && (!latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
+  const rounds = o.attempts.filter(a => a.manual?.number)
   const change = (action: string) => command({ op: 'control', id: o.id, action }, '已提交操作，请核对最新状态')
   const counts: Record<string, string> = {
     comments: '读取评论',
@@ -234,18 +242,34 @@ function OrderDetail({ o }: { o: Order }) {
               </span>
             </div>
             {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
-              ? <p>在客户端查看执行手册，用 DSH 项目新对话领取原单。对比测试结果单独保存在本机。</p>
+              ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : '在客户端收件箱复制领取指令，交给对应项目的 Agent。'}</p>
               : <><Metrics o={o} /><Steps o={o} /></>}
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
-            {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' : o.message || '等待回报'}
+            {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
+              resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
+              o.status === 'waiting' && o.deadline <= s.now ? <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
+              o.message || '等待回报'}
             {d && !online(d, s.now) && (
               <p>
                 设备离线，最后于 {dateTime(d.lastSeen)} 回报。{o.control ? '设备可能仍在执行，请在本机确认。' : ''}
               </p>
             )}
           </div>
-          {o.task.kind === 'xhs_leads' && <OrderContacts order={o} />}
+          {rounds.length > 0 && <section className="box pad stack">
+            <div className="bar"><h2>领取记录</h2><small>累计 {goal.completed} / {goal.target} · 剩余 {goal.remaining}</small></div>
+            <div className="rounds">
+              {rounds.map(a => {
+                const m = a.manual!
+                return <button type="button" key={a.id} aria-pressed={attempt?.id === a.id}
+                  onClick={() => pick(a.id)}>
+                  <span><b>第 {m.number} 轮 · {m.agent}</b><small>{dateTime(m.started || m.claimed)}{a.end && ' – ' + time(a.end)}</small></span>
+                  <span>新增 {(m.total ?? 0) - (m.base ?? 0)}<small>累计 {m.total} / {goal.target}</small></span>
+                  <span>{manualLabels[m.phase]}<ChevronRight /></span>
+                </button>
+              })}
+            </div>
+          </section>}
           <section className="box pad stack">
             <div className="bar">
               <h2>执行记录</h2>
@@ -253,7 +277,7 @@ function OrderDetail({ o }: { o: Order }) {
                 <select value={attempt.id} onChange={(e) => pick(e.target.value)} aria-label="切换执行记录">
                   {o.attempts.map((a, i) => (
                     <option key={a.id} value={a.id}>
-                      第 {i + 1} 次 · {dateTime(a.start)}
+                      {a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次'} · {dateTime(a.manual?.claimed || a.start)}
                     </option>
                   ))}
                 </select>
@@ -262,25 +286,32 @@ function OrderDetail({ o }: { o: Order }) {
             {attempt ? (
               <>
                 <p>
-                  {s.devices.find((d) => d.id === attempt.deviceId)?.name} · {statuses[attempt.status][0]} ·{' '}
-                  {time(attempt.start)} {attempt.end ? '– ' + time(attempt.end) : ''}
+                  {s.devices.find((d) => d.id === attempt.deviceId)?.name} · {attempt.manual ? manualLabels[attempt.manual.phase] : statuses[attempt.status][0]} ·{' '}
+                  {time(attempt.manual?.claimed || attempt.start)} {attempt.end ? '– ' + time(attempt.end) : ''}
                 </p>
-                {attempt.logs.map((l, i) => (
-                  <div className="log" key={i}>
-                    <time>{time(l.at)}</time>
-                    <div>
-                      <b>{l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
-                        : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
-                      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
-                    </div>
+                {attempt.manual && attempt.end && <p className="round-summary">{attempt.logs.at(-1)?.message}</p>}
+                <details key={attempt.id} open={attempt.logs.length <= 10 || !attempt.end}>
+                  <summary>步骤与回执（{attempt.logs.length}）</summary>
+                  <div className="stack">
+                    {attempt.logs.map((l, i) => (
+                      <div className="log" key={i}>
+                        <time>{time(l.at)}</time>
+                        <div>
+                          <b>{l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
+                            : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
+                          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
+                        </div>
+                      </div>
+                    ))}
+                    {!attempt.logs.length && <p>等待设备回传步骤记录</p>}
                   </div>
-                ))}
-                {!attempt.logs.length && <p>等待设备回传步骤记录</p>}
+                </details>
               </>
             ) : (
               <p>尚未开始执行</p>
             )}
           </section>
+          {o.task.kind === 'xhs_leads' && <OrderContacts order={o} />}
         </div>
         <aside className="stack">
           <div className="box pad stack">
@@ -296,7 +327,7 @@ function OrderDetail({ o }: { o: Order }) {
               <dt>Profile</dt>
               <dd>{o.account.profile}</dd>
               <dt>执行方式</dt>
-              <dd>{attempt?.manual ? 'DSH 手动领取' : attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
+              <dd>{attempt?.manual ? (attempt.manual.agent || 'DSH') + ' 手动领取' : attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
               <dt>任务子目录</dt>

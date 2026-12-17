@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { templates, type Order } from '../../packages/core/model.ts'
+import { orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { atomic } from './updates.ts'
 import { checkedText, writeHandbook } from './handbook.ts'
@@ -21,21 +21,30 @@ export type Delivery = {
   projectDir?: string
   guides?: Record<string, string>
   manual?: ManualRecord
+  goal?: OrderGoal
+  round?: number
+  nextAttempt?: string
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
 export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
+  const goal = orderGoal(o)
+  const round = o.attempts.at(-1)?.manual?.number ?? 1 + o.attempts.filter(a => a.manual).length
   const data = {
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     template, task, project, account, documents: o.documents || [],
-    processedNotes: o.processedNotes, previousStats: o.stats,
+    processedNotes: o.processedNotes, previousStats: o.stats, goal, round,
+    history: o.attempts.filter(a => a.manual && a.end).map(a => ({
+      attemptId: a.id, round: a.manual!.number, agent: a.manual!.agent, phase: a.manual!.phase,
+      started: a.manual!.started, ended: a.end, completed: a.manual!.total, message: a.logs.at(-1)?.message,
+    })),
   }
   atomic(join(workspace.runDir, 'task.json'), data)
   return {
     workspace, projectDir, guides: writeHandbook(workspace.runDir, o, version),
-    name: task.name, project: project.name, platform: account.platform, profile: account.profile,
+    name: task.name, project: project.name, platform: account.platform, profile: account.profile, round, goal,
     start, deadline, write, received: Date.now(),
     digest: createHash('sha256').update(JSON.stringify(data)).digest('hex'),
   }
@@ -49,13 +58,25 @@ export function manualFiles(item: Delivery) {
   return { directory: dir, files: ['task.json', ...Object.keys(item.guides)] }
 }
 
-export function manualPrompt(item: Delivery) {
+export function manualPrompt(item: Delivery, bridge?: { path: string; folder: string }) {
   manualFiles(item)
+  const attemptId = item.nextAttempt || item.workspace.attemptId
+  const target = { orderId: item.workspace.orderId, attemptId }
+  const prefix = [
+    '在项目工作空间 ' + item.projectDir + ' 中，只领取指定的这一轮。每次调用使用 ' + JSON.stringify(target) + '。',
+    '核对领取返回的 goal 和本轮目录，阅读 task.json、执行手册.md、ego-operation-guide.md 和平台操作规范.md。',
+    '按原单授权和剩余数量执行，禁止自行更换账号、绕过客户端操作或自动续领。本轮结束后向我汇报。',
+  ]
+  if (bridge) return [...prefix,
+    '从该项目目录运行 node "' + bridge.path + '" "' + bridge.folder + '" Agent ' + randomUUID() +
+      '，将 Agent 替换为当前工具名 Codex、Hermes 或 WorkBuddy，其他工具保留 Agent。每次调用沿用同一命令。',
+    '每次通过标准输入传一行 UTF-8 JSON，例如 ' + JSON.stringify({ name: 'beacon_task_claim', arguments: target }) +
+      '。可用 {"method":"tools/list","id":1} 查看参数。禁止读取连接凭据。',
+    '领取后用 beacon_task_start 声明开始，beacon_task_status 查进度。按 next 调用 beacon_task_ego，decision 时提供 answer。用 beacon_task_progress 汇报，结束用 beacon_task_finish，异常用 beacon_task_interrupt，传回 reportNo 和 message。若已返回 stopped 则无需再次结算。',
+  ].join('\n')
   return [
-    '在项目工作空间 ' + item.projectDir + ' 的独立新对话中执行。',
-    '用 beacon_manual_claim 领取原单 ' + item.workspace.orderId + '，本次批次 ' + item.workspace.attemptId + '。禁止使用 beacon_claim_next。',
-    '阅读 task.json、执行手册.md、ego-operation-guide.md 和平台操作规范.md。按原单授权直接执行，只用 beacon_manual_ego 逐步操作。',
-    '每个关键步骤用 beacon_manual_report 汇报，受阻立即说明原因，核验完成后提交完整文字成果。不要上传截图或凭据。',
+    ...prefix, '使用 beacon_manual_claim 领取，beacon_manual_ego 的 start 声明开始，随后按 next 逐步推进。',
+    '用 beacon_manual_report 汇报进度。ready 后报 done，主动结束本轮报 finished，异常中断报 failed。若已返回 stopped 则无需再次结算。',
   ].join('\n')
 }
 

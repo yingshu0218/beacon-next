@@ -44,7 +44,12 @@ if (cfg.mutualPreview === true) {
     const space = entry ? await taskSpace(entry.id) : await taskSpace(cfg.spaceName,{profileId:cfg.profileId});
     try {
       const page = space.page('p1');
-      return { ...await previewMutual(page,cfg,{task:space,human,stopped}), spaceId:space.spaceId };
+      const ctx={task:space,human,stopped};
+      if (OP==='preview' && cfg.previewScope && Array.isArray(cfg.previewSeen)) {
+        const {createHash}=await import('node:crypto');
+        ctx.readKey=id=>createHash('sha256').update(cfg.previewScope+'|'+id).digest('hex');
+      }
+      return { ...await previewMutual(page,cfg,ctx), spaceId:space.spaceId };
     } catch {
       return {ok:false,code:'EXECUTOR_ERROR',stage:'space',spaceId:space.spaceId};
     }

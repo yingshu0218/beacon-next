@@ -127,11 +127,17 @@ export function start(folder: string, version: string, ready: () => void, macTes
           return selectedParent
         }
         if (action === 'manual-setup') manualLinked = configureManual(__dirname, folder)
-        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'manual-guide'].includes(action)) {
+        if (action === 'manual-end') agent.manual.endRound(String(body))
+        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide'].includes(action)) {
           const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
           if (!item) throw Error('未找到本次收单记录')
           if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
-          else if (action === 'manual-prompt') clipboard.writeText(manualPrompt(item))
+          else if (action === 'manual-prompt' || action === 'agent-prompt') {
+            if (!agent.manual.available(item) || Date.now() >= item.deadline || Date.now() < item.start)
+              throw Error('本轮暂不可领取，请刷新收件箱')
+            clipboard.writeText(manualPrompt(item, action === 'agent-prompt'
+              ? { path: join(__dirname, 'beacon-task-mcp.cjs'), folder } : undefined))
+          }
           else if (action === 'manual-guide') {
             const { directory } = manualFiles(item)
             return Object.entries(item.guides!).map(([file, digest]) => checkedText(directory, file, digest)).join('\n\n')

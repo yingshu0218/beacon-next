@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
 import type { Workspace } from '../core/workspace.ts'
-import type { Order, NodeSpec } from '../core/model.ts'
+import { orderGoal, type Order, type NodeSpec } from '../core/model.ts'
 import type { Report } from '../core/domain.ts'
 import { screenCriteria } from '../core/accounts.ts'
 import { dateKey } from '../core/domain.ts'
@@ -11,7 +11,7 @@ import { commentJob } from './xhs.ts'
 import { Ledger } from './ledger.ts'
 
 type Leads = Report['leads']
-export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; stats: Record<string, number> }
+export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; stats: Record<string, number>; readKeys?: string[] }
 export interface RunOptions {
   order: Order
   signal: AbortSignal
@@ -90,14 +90,18 @@ export async function screenComments(rows: Result[], o: Order, decide?: Decide) 
 }
 export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const { order: o, signal, folder } = opts
-  const { kind, limit, mode } = o.task,
+  const { kind, mode } = o.task,
     p = o.task.params as Result
+  const manual = o.attempts?.at(-1)?.manual
+  const round = manual?.base !== undefined
+  const limit = round ? orderGoal(o).remaining : o.task.limit
+  if (!limit) throw Error('任务已达标')
   const screening = kind === 'screen' ? screenCriteria(p) : undefined
   if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
   if ((mode === 'folder' || mode === 'dsh') && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
   if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
   const model = opts.beforeAction ? opts.decide : mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
-  const executor = opts.beforeAction || mode === 'dsh' ? 'DSH' : mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
+  const executor = manual?.agent || (opts.beforeAction || mode === 'dsh' ? 'DSH' : mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes')
   const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace, opts.liepinIdentity))
   const stats: Record<string, number> = {
     read: 0,
@@ -115,8 +119,30 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     if (Date.now() < o.start || Date.now() >= o.deadline) throw Error('不在执行窗口')
     if (!o.offline && opts.connected && !opts.connected()) throw Error('中台已断开，等待重新授权')
   }
+  // 内部预算按轮计算。回传使用整单累计快照，配额和剩余岗位等瞬时值不能相加。
+  const cumulative = () => {
+    if (comments) return { ...comments.stats }
+    const out = { ...stats }
+    if (round) for (const key of ['read', 'comments', 'discarded', 'sent', 'posted', 'followed', 'selected'])
+      out[key] += o.stats[key] || 0
+    return out
+  }
+  const readKeys = new Set(round ? o.attempts.flatMap(t => t.readKeys || []) : [])
+  const pendingKeys: string[] = []
+  const fingerprint = (value: string) => digest(o.id + '|' + value)
+  function unreadKey(value: string) {
+    return !round || !readKeys.has(fingerprint(value))
+  }
+  function recordRead(value: string) {
+    if (round) {
+      const key = fingerprint(value)
+      readKeys.add(key)
+      pendingKeys.push(key)
+    }
+    stats.read++
+  }
   const emit = async (step: number, message: string, leads?: Leads) =>
-    opts.progress({ step, message, leads, stats: { ...(comments?.stats ?? stats) } })
+    opts.progress({ step, message, leads, stats: cumulative(), ...(pendingKeys.length && { readKeys: pendingKeys.splice(0) }) })
   let opened = false
   async function act(op: string, args: Result = {}, authorized = false) {
     if (!authorized && op !== 'reply_comment' && opts.beforeAction) await opts.beforeAction(op, args)
@@ -164,16 +190,18 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     const found = await act('search', { keyword })
     const notes: Result[] = found.notes
     if (!notes?.length) throw Error('没有可核对的内容，请确认搜索结果和登录状态')
-    for (const n of notes.slice(0, budget - stats.read)) {
-      await emit(2, '读取第 ' + (stats.read + 1) + ' 条内容的评论')
+    for (const n of notes) {
+      if (stats.read >= budget) break
       if (!n.href) continue
       const origin = new URL(n.url || n.href, 'https://www.douyin.com')
       origin.search = ''
       origin.hash = ''
+      if (!unreadKey(origin.href)) continue
+      await emit(2, '读取第 ' + (stats.read + 1) + ' 条内容的评论')
       const result = await act('read_comments', { href: n.href, max: 100 })
       const comments: Result[] = result.comments
       if (!Array.isArray(comments)) throw Error('未能识别评论区域')
-      stats.read++
+      recordRead(origin.href)
       stats.comments += comments.length
       await emit(3, '初筛第 ' + stats.read + ' 条内容的评论')
       const retained = await screenComments(comments, o, model)
@@ -196,26 +224,36 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     const xhs = kind === 'xhs_mutual'
     const args = { keyword: wanted(keyword, '检索关键词'), tab: 'user' }
     if (!o.write && xhs) {
-      const preview = await act('preview', { ...args, limit: Math.min(budget, 3) })
+      const preview = await act('preview', { ...args, limit: Math.min(budget - stats.read, 3),
+        ...(round && { previewScope: o.id, previewSeen: [...readKeys] }) })
+      if (round) {
+        if (!Array.isArray(preview.readKeys) || preview.readKeys.length !== preview.visited ||
+          preview.readKeys.some((key: string) => readKeys.has(key))) throw Error('访问记录未核实，请先核对本轮回执')
+        for (const key of preview.readKeys) { readKeys.add(key); pendingKeys.push(key) }
+      }
       stats.read += preview.visited || 0
+      await emit(3, '已核实预演访问 ' + stats.read + ' 人')
       return
     }
     const targets = list(p.targets).length ? list(p.targets) : [wanted(p.target, '获准联系的用户 ID')]
     const message = o.write ? wanted(p.message, '私信话术') : ''
-    const cap = (op: string) => Math.max(0, Math.min(500, Math.floor(Number(p[op + 'Limit'] ?? budget))))
+    const cap = (op: string) => Math.max(0, Math.min(500, Math.floor(Number(p[op + 'Limit'] ?? (round ? o.task.limit : budget)))))
     const available = () =>
       ledger.today(xhs ? 'follow_home' : 'follow') < cap('follow') && ledger.today('message') < cap('message')
     if (o.write && !available()) throw Error('已达到当日关注或私信上限')
     if (xhs) await act('search_batch', args)
-    for (const target of targets.slice(0, budget - stats.read)) {
+    for (const target of targets) {
+      if (stats.read >= budget) break
+      if (!unreadKey(target)) continue
       if (target === o.account.account || (o.write && !available())) break
       await emit(1, '核对第 ' + (stats.read + 1) + ' 位用户')
       const cfg = { ...args, target }
       if (xhs && !(await act('scan', args)).candidates?.includes(target)) continue
       const home = await act(xhs ? 'open_home' : 'profile', cfg)
-      stats.read++
+      recordRead(target)
       const choice = { ...cfg, label: home.label }
       if (!o.write || home.relation !== 'unfollowed') {
+        await emit(1, '已读取 ' + stats.read + ' 位用户')
         if (xhs) await act('leave_home', choice)
         continue
       }
@@ -225,10 +263,13 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
         choice,
         (r) => r.after === 'followed' && r.target === target,
       )
-      if (f.already) continue
+      if (f.already) {
+        await emit(2, '已处理该关注，跳过重复操作')
+        continue
+      }
       stats.followed++
       await emit(2, '已核实新增关注 ' + stats.followed + ' 人')
-      if (!available()) break
+      if (ledger.today('message') >= cap('message')) break
       const m = await write(
         'message',
         target,
@@ -243,6 +284,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     const job = structuredClone(p.job)
     if (!job || typeof job !== 'object' || !/^[a-zA-Z0-9_-]{1,80}$/.test(job.id))
       throw Error('岗位必须有稳定的英文或数字 ID')
+    if (!unreadKey(job.id)) return
     for (const k of [
       'company',
       'title',
@@ -276,7 +318,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
       )
       if (!r.already) stats.posted++
     }
-    stats.read++
+    recordRead(job.id)
     await emit(3, o.write ? '平台已确认提交' : '表单预演结束，未发布')
   }
   async function screen() {
@@ -293,9 +335,15 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     if (Number.isSafeInteger(scan.discoveredJobs) && scan.discoveredJobs >= 0) stats.discoveredJobs = scan.discoveredJobs
     if (Number.isSafeInteger(scan.mappedJobs) && scan.mappedJobs >= 0) stats.mappedJobs = scan.mappedJobs
     if (Array.isArray(scan.remaining_jobs)) stats.remainingJobs = scan.remaining_jobs.length
-    const cards: Result[] = scan.cards
+    const cards: Result[] = []
     stats.quota = scan.quota
-    stats.read += cards.length
+    for (const card of scan.cards) {
+      if (stats.read >= budget) break
+      const key = card.resId || JSON.stringify(card)
+      if (!unreadKey(key)) continue
+      cards.push(card)
+      recordRead(key)
+    }
     await emit(1, '已读取 ' + cards.length + ' 份简历，剩余额度 ' + scan.quota)
     const selected = model
       ? pick(
@@ -342,11 +390,12 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   }
   async function chat() {
     const { unread } = await act('list', { unread: true })
-    for (const row of unread.slice(0, budget - stats.read)) {
+    for (const row of unread) {
+      if (stats.read >= budget) break
       const { imid, name, jobTitle } = row
-      if (!imid || !name || !jobTitle) continue
+      if (!imid || !name || !jobTitle || !unreadKey(imid)) continue
       const { conversation: c } = await act('open', { imid, name, jobTitle })
-      stats.read++
+      recordRead(imid)
       await emit(1, '已读取 ' + stats.read + ' 条未读会话')
       if (!o.write || c.handled || c.threadState === 'awaitingThem' || c.name !== name) continue
       const reply = wanted(p.reply, '已批准的跟进话术')
@@ -405,7 +454,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   }
   try {
     await steps(o.task.nodes)
-    return comments?.stats ?? stats
+    return cumulative()
   } finally {
     if (opened) await tool('end').catch(() => {})
   }

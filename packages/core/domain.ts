@@ -5,6 +5,9 @@ import { xhsProfileId } from './acquisition.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt } from './contacts.ts'
 import {
+  agentNames,
+  orderGoal,
+  nextManualAttempt,
   templates,
   projectPurposes,
   online,
@@ -407,7 +410,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const o = find(s.orders, ref),
         action = z.enum(['pause', 'resume', 'stop', 'retry']).parse(input.action)
       if (action === 'stop' || action === 'pause') {
-        need(active(o), '该任务已结束')
+        need(active(o) || (o.status === 'waiting' && o.attempts.at(-1)?.deliveryOnly), '该任务已结束')
         if (o.status === 'running') {
           o.control = action
           o.message = '已请求' + (action === 'pause' ? '暂停' : '停止') + '，等待客户端确认'
@@ -423,6 +426,15 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '当前状态不能执行这个操作',
         )
         if (o.write && o.attempts.length) need(o.stats.uncertain !== 1, '上次提交结果不明，请人工核对后另发新单')
+        if (o.attempts.at(-1)?.manual?.base !== undefined) {
+          need(orderGoal(o).remaining, '已达标，不能重新下发')
+          need(!nextManualAttempt(o, now), '请直接在客户端人工续领原单')
+          if (action === 'resume' && o.deadline > now && o.attempts.at(-1)?.manual?.nextAttempt) {
+            o.status = 'waiting'
+            o.message = '已恢复，待人工续领'
+            break
+          }
+        }
         if (action === 'retry' || o.deadline <= now) {
           o.start = now
           o.deadline = now + o.minutes * 60_000
@@ -613,21 +625,36 @@ function manualTarget(s: State, deviceId: string, data: unknown) {
   return { o, a: a!, owner, d: find(s.devices, deviceId) }
 }
 
-/** 设备已经确认收件。锁定原批次，不走下单、重试或重新调度。 */
+/** 第一次复用收件批次。只有显式领取上轮结算后的新编号才创建下一轮。 */
 export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
-  const { o, a, owner, d } = manualTarget(s, deviceId, data)
+  const { id, attempt, owner, agent } = manualBinding.extend({ agent: z.enum(agentNames).optional() }).parse(data)
+  const o = find(s.orders, id), d = find(s.devices, deviceId)
+  let a = need(o.attempts.at(-1), '尚未收单')
+  const continuing = !!agent && attempt === nextManualAttempt(o, now)
+  need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
+    (a.id === attempt || continuing), '非本机最新收单批次')
   need(s.deliveryOnly && !o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
-  if (a.manual) {
-    need(a.manual.owner === owner && a.status === 'running', '该单已有执行对话或已结束')
+  if (a.manual && !continuing) {
+    need(a.manual.owner === owner && a.status === 'running' && o.status === 'running', '该单已有执行对话或已结束')
   } else {
-    need(o.status === 'waiting' && a.status === 'waiting' && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
-    need(!s.orders.some(row => row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
+    need(o.status === 'waiting' && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
+    const goal = orderGoal(o)
+    need(goal.remaining, '任务已达标')
+    need(!s.orders.some(row => row !== o && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
       '每单请使用独立的项目新对话')
-    need(eligible(o, d, s, now) && (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
-    a.manual = { owner, phase: 'claimed', claimed: now, updated: now }
+    need(eligible(o, d, s, now) && d.profiles.includes(o.account.profile) &&
+      (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
+    if (continuing) {
+      a = { id: attempt, start: now, logs: [], status: 'running', deviceId, deliveryOnly: true }
+      o.attempts.push(a)
+    }
+    const number = 1 + o.attempts.filter(t => t.manual).length
+    a.manual = { owner, phase: 'claimed', claimed: now, updated: now,
+      ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }
     delete a.end
+    o.step = 0
     o.status = a.status = 'running'
-    o.message = 'DSH 已手动领取'
+    o.message = (agent || 'DSH') + ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining
     a.logs.push({ at: now, step: 0, message: o.message, phase: 'claimed' })
   }
   return need(forDevice(s, o, d), '请检查客户端版本')
@@ -642,8 +669,9 @@ export function manualPermit(s: State, deviceId: string, data: unknown, now = Da
 
 export const manualEvent = eventSchema.extend({
   owner: manualBinding.shape.owner,
+  readKeys: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100).optional(),
   message: z.string().min(1).max(32768).refine(v => !/data:image\//i.test(v), '请只汇报文字'),
-  phase: z.enum(['running', 'blocked', 'ready', 'done', 'failed', 'stopped', 'paused']),
+  phase: z.enum(['running', 'blocked', 'ready', 'done', 'finished', 'failed', 'stopped', 'paused']),
 })
 export type ManualEvent = z.infer<typeof manualEvent>
 export function manualReport(s: State, deviceId: string, data: unknown, now = Date.now()) {
@@ -652,15 +680,48 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
   const m = need(a.manual, '尚未领取')
   need(m.owner === r.owner, '对话不匹配')
   if (r.seq <= a.logs.length) return
-  need(r.status === (['ready', 'blocked'].includes(r.phase) ? 'running' : r.phase), '执行状态不一致')
+  need(r.status === (['ready', 'blocked'].includes(r.phase) ? 'running' : r.phase === 'finished' ? 'done' : r.phase), '执行状态不一致')
   need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
   need(o.write || !(r.stats.sent || r.stats.posted || r.stats.followed), '本单只读')
-  if (r.status === 'done') need(m.phase === 'ready' && !r.stats.uncertain && !o.stats.uncertain, '流程未完成或提交结果不明')
+  if (r.status === 'done') need((r.phase === 'finished' ? m.started : m.phase === 'ready') &&
+    !r.stats.uncertain && !o.stats.uncertain, '流程未完成或提交结果不明')
+  const goal = orderGoal(o)
+  if (m.base !== undefined) {
+    const count = r.stats[goal.metric] ?? goal.completed
+    need(count >= goal.completed && count <= goal.target, '累计进度回退或超过目标')
+    if (count !== goal.completed) {
+      need(r.phase === 'running' && m.started, '只能在执行中提交新增成果')
+      if (o.task.kind === 'xhs_leads') need(r.xhs?.contact, '缺少已核实的留言明细')
+    }
+    if (goal.metric === 'read' || r.readKeys?.length) {
+      const keys = r.readKeys ?? []
+      const previous = new Set(o.attempts.flatMap(t => t.readKeys || []))
+      need((goal.metric !== 'read' || keys.length === count - goal.completed) && new Set(keys).size === keys.length &&
+        keys.every(key => !previous.has(key)), '读取回执缺失或重复')
+      if (keys.length) (a.readKeys ??= []).push(...keys)
+    }
+    if (r.status !== 'running' || r.phase === 'ready') {
+      need(!o.stats.uncertain || r.stats.uncertain === 1, '请先核对未决提交')
+    }
+    if (!m.started && r.phase === 'running') m.started = now
+  }
   // 停止指令和断网期间的回执可能交错。保留实际成果，停止优先于完成。
   if (o.control && r.status !== 'running') r.phase = r.status = o.control === 'pause' ? 'paused' : 'stopped'
   applyReport(s, deviceId, r, now, r.phase)
   m.phase = r.phase
   m.updated = now
+  if (m.base !== undefined) {
+    const { completed, remaining } = orderGoal(o)
+    m.total = completed
+    if (r.status === 'done' || r.status === 'failed') {
+      if (o.stats.uncertain) o.status = 'waiting'
+      else if (!remaining) o.status = 'done'
+      else {
+        o.status = 'waiting'
+        if (now < o.deadline) m.nextAttempt = id()
+      }
+    }
+  }
 }
 export function report(s: State, deviceId: string, data: unknown, now = Date.now()) {
   applyReport(s, deviceId, eventSchema.parse(data), now)

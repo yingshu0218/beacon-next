@@ -9,10 +9,12 @@ import { join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { parse } from 'yaml'
 import { Agent, defaults } from '../apps/client/agent.ts'
+import { manualPrompt } from '../apps/client/delivery.ts'
 import { apply } from '../apps/client/dsh-manual.mjs'
 import { configureManual } from '../apps/client/dsh-setup.ts'
 import { startLocal } from '../apps/client/local.ts'
 import { makeServer } from '../apps/server/api.ts'
+import { manualClaim } from '../packages/core/domain.ts'
 import { templates, type Kind, type State } from '../packages/core/model.ts'
 import type { Result } from '../packages/runtime/ego.ts'
 
@@ -88,8 +90,8 @@ async function fixture(t: TestContext) {
   await agent.cycle()
   const projectId = (await cmd({ op: 'project', project: { name: '隔离项目', keywords: ['音乐'], xhsReplies: ['测试回复'],
     accounts: ['小红书', '抖音', '诚猎通'].map(platform => ({ platform, account, profile: 'p', deviceId: pair.id })) } })).projects[0].id
-  async function deliver(kind: Kind, write = kind !== 'dy_leads') {
-    const taskId = (await cmd({ op: 'task', task: { projectId, kind, limit: 1, name: templates[kind].name,
+  async function deliver(kind: Kind, write = kind !== 'dy_leads', limit = 1, project = projectId) {
+    const taskId = (await cmd({ op: 'task', task: { projectId: project, kind, limit, name: templates[kind].name,
       mode: kind === 'xhs_leads' ? 'hybrid' : 'script', params: kind === 'xhs_leads' ? {} : params } })).tasks[0].id
     const order = (await cmd({ op: 'run', taskId, write })).orders[0]
     await agent.cycle()
@@ -105,6 +107,276 @@ async function fixture(t: TestContext) {
   }
   return { agent, cmd, post, state, deliver, pair, ops, client, folder, dir, app, headers, disconnect(value: boolean) { offline = value } }
 }
+
+type TaskCall = (name: string, data?: object) => Promise<any>
+function taskCall(agent: Agent, ctx: object, payload: object): TaskCall {
+  return (name, data) => agent.manual.call('beacon_task_' + name, { ...payload, ...data }, ctx)
+}
+async function drive(call: TaskCall, until = Infinity) {
+  let result = await call('start')
+  for (let n = 0; result.next && n < 120 && result.added < until; n++) {
+    const { id, op, args } = result.next
+    const comments = args?.input?.comments
+    const decision = op === 'decision' && (comments?.[0]?.canReply !== undefined
+      ? { decisions: comments.filter((c: Result) => c.canReply).map((c: Result) => ({ index: c.index, template: 1, expand: false })) }
+      : answer(args))
+    result = await call('ego', { id, op, ...(decision && { answer: decision }) })
+  }
+  return result
+}
+function simulatedReplies(agent: Agent, failure: 'before' | 'unknown' | 'none', written: string[]) {
+  agent.manual.makeTool = async order => async (op, args = {}): Promise<Result> => {
+    const key = order.project.id
+    if (op === 'check') return { self_user_id: order.account.account }
+    if (op === 'list_notes') return { notes: [{ note_id }], end: true }
+    if (op === 'open_note') return { note_id, author_id: 'author' }
+    if (op === 'read_comments') return { note_id, comments: Array.from({ length: 55 }, (_, i) =>
+      ({ comment_id: 'c' + i, user_id: 'u' + i, nickname: '用户', text: '测试' })) }
+    if (op === 'reply_comment') {
+      if (order.account.account === account && order.attempts.length === 1) {
+        if (failure === 'before' && args.comment_id === 'c35') return { beforeSubmit: true, posted: false, code: 'simulated' }
+        if (failure === 'unknown') throw Error('提交回执丢失')
+      }
+      written.push(key + args.comment_id)
+      return { note_id, posted: true, target: { comment_id: args.comment_id, user_id: args.expectedUserId },
+        reply_text: args.text, our_comment_id: 'r' + args.comment_id }
+    }
+    return { ok: true }
+  }
+}
+
+test('同机跨项目并行，35 条后异常只结算本轮，另一项目达标，换 Agent 仅续领剩余 15 条', async t => {
+  const { cmd, deliver, state, agent, pair, client } = await fixture(t)
+  agent.env.profiles.push('p2')
+  await agent.cycle()
+  const project = (await cmd({ op: 'project', project: { name: '第二项目', keywords: ['示例'], xhsReplies: ['模拟'],
+    accounts: [{ account: 'f'.repeat(24), profile: 'p2', deviceId: pair.id, platform: '小红书' }] } })).projects[0]
+  const a = await deliver('xhs_leads', true, 50), b = await deliver('xhs_leads', true, 50, project.id)
+  const written: string[] = []
+  simulatedReplies(agent, 'before', written)
+  const first = taskCall(agent, a.ctx, a.payload), other = taskCall(agent, b.ctx, b.payload)
+  const [claimA, claimB] = await Promise.all([first('claim'), other('claim')])
+  assert.equal(claimA.goal.remaining, 50)
+  assert.notEqual(claimA.directory, claimB.directory)
+  const [broken, ready] = await Promise.all([drive(first), drive(other)])
+  assert.equal(broken.phase, 'failed')
+  assert.equal(broken.added, 35)
+  assert.equal(broken.requiresReview, false)
+  assert.equal(ready.phase, 'ready')
+  const final = { reportNo: ready.reportNo, message: '乙完成', added: 50 }
+  await other('finish', final)
+  await other('finish', final)
+  for (let i = 0; i < 3; i++) await agent.cycle()
+  const snapshot = await state()
+  const before = snapshot.orders.find(o => o.id === a.payload.orderId)!
+  assert.equal(before.status, 'waiting')
+  assert.equal(before.attempts.length, 1)
+  assert.equal(before.stats.sent, 35)
+  assert.equal(snapshot.orders.find(o => o.id === b.payload.orderId)?.status, 'done')
+  assert.equal(snapshot.contacts.length, 85)
+  assert.equal(snapshot.orders.length, 2)
+  assert.match(manualPrompt(a.item), /禁止.*自动续领/)
+  await assert.rejects(first('claim'), /已领取或结束/)
+  const reboot = client()
+  simulatedReplies(reboot, 'none', written)
+  const ctx = { ...a.ctx, agent: 'Codex', session: 'new-session' }
+  const list = await taskCall(reboot, ctx, {})('list')
+  assert.equal(list.tasks.length, 1)
+  const { goal, orderId, attemptId, round } = list.tasks[0]
+  assert.equal(goal.remaining, 15)
+  assert.equal(round, 2)
+  assert.notEqual(attemptId, a.payload.attemptId)
+  const second = taskCall(reboot, ctx, { orderId, attemptId })
+  const next = await second('claim')
+  assert.equal(next.goal.completed, 35)
+  assert.notEqual(next.directory, claimA.directory)
+  assert.equal(JSON.parse(readFileSync(join(next.directory, 'task.json'), 'utf8')).history[0].completed, 35)
+  await assert.rejects(taskCall(reboot, a.ctx, { orderId, attemptId })('claim'))
+  const result = await drive(second)
+  assert.equal(result.goal.remaining, 0)
+  assert.equal(result.added, 15)
+  await assert.rejects(second('finish', { ...final, added: 50 }), /核验/)
+  await second('finish', { ...final, message: '甲完成', added: 15 })
+  await reboot.cycle()
+  const after = await state(), o = after.orders.find(o => o.id === orderId)!
+  assert.equal(o.status, 'done')
+  assert.equal(o.deadline, before.deadline)
+  assert.deepEqual(o.attempts.map(a => [a.manual?.agent, a.manual?.base, a.manual?.total]),
+    [['DSH', 0, 35], ['Codex', 35, 50]])
+  assert.equal(after.orders.length, 2)
+  assert.equal(after.contacts.length, 100)
+  assert.equal(new Set(written).size, written.length)
+  assert.equal(written.length, 100)
+  assert.equal((await second('list')).tasks.length, 0)
+})
+
+test('空结果、主动结束、同对话复领、暂停与停止不重新派单', async t => {
+  const { agent, deliver, cmd, state } = await fixture(t)
+  const { payload, ctx } = await deliver('xhs_leads', true, 2)
+  agent.manual.makeTool = async () => async op => op === 'check' ? { self_user_id: account } : { empty: true }
+  const call = taskCall(agent, ctx, payload)
+  await call('claim')
+  await assert.rejects(call('finish', { message: '尚未开始', reportNo: 1 }), /开始/)
+  const empty = await drive(call)
+  assert.equal(empty.phase, 'ready')
+  await agent.manual.call('beacon_manual_report', { ...payload, message: '本轮空', phase: 'done', reportNo: 1 }, ctx)
+  assert.equal((await state()).orders[0].status, 'waiting')
+  const control = (action: string) => cmd({ op: 'control', id: payload.orderId, action })
+  const offer = (await call('list')).tasks[0]
+  assert.equal(offer.goal.remaining, 2)
+  await control('pause')
+  assert.equal((await call('list')).tasks.length, 0)
+  await control('resume')
+  const next = (await call('list')).tasks[0]
+  assert.equal(offer.attemptId, next.attemptId)
+  const run = taskCall(agent, ctx, { orderId: next.orderId, attemptId: next.attemptId })
+  simulatedReplies(agent, 'none', [])
+  await run('claim')
+  const partial = await drive(run, 1)
+  assert.equal(partial.added, 1)
+  await run('progress', { reportNo: 1, message: '已核实', added: 1 })
+  await run('finish', { reportNo: 2, message: '先到这里', added: 1 })
+  assert.equal((await call('list')).tasks[0].goal.remaining, 1)
+  await control('stop')
+  assert.equal((await call('list')).tasks.length, 0)
+  const o = (await state()).orders[0]
+  assert.equal(o.status, 'stopped')
+  assert.equal(o.attempts.length, 2)
+})
+
+test('提交结果不明禁止续领及重试', async t => {
+  const { agent, deliver, cmd, state } = await fixture(t)
+  const { payload, ctx } = await deliver('xhs_leads', true, 3)
+  simulatedReplies(agent, 'unknown', [])
+  const call = taskCall(agent, ctx, payload)
+  await call('claim')
+  const pending = await drive(call)
+  assert.equal(pending.requiresReview, true)
+  assert.equal((await call('list')).tasks.length, 0)
+  const order = (await state()).orders[0]
+  assert.equal(order.stats.uncertain, 1)
+  assert.equal(order.attempts[0].manual?.nextAttempt, undefined)
+  await assert.rejects(cmd({ op: 'control', id: order.id, action: 'retry' }), /结果不明/)
+})
+
+test('通用 Agent 连接器只提供手动工具，显式开始、主动中断、领取回包丢失后原编号重取', async t => {
+  const { agent, deliver, state, folder } = await fixture(t)
+  const { payload, ctx, item } = await deliver('screen', false, 2)
+  const local = startLocal(agent, folder, 0)
+  t.after(() => { local.close() })
+  await once(local, 'listening')
+  const path = resolve('apps/client/beacon-task-mcp.cjs')
+  const prompt = manualPrompt(item, { path, folder })
+  assert.ok(prompt.includes(path) && !prompt.includes('manual-mcp.json'))
+  async function invoke(command: object) {
+    const child = spawn(process.execPath, [path, folder, 'Hermes', 'simulated'], {
+      cwd: ctx.cwd, windowsHide: true, timeout: 12000,
+    })
+    let out = ''
+    child.stdout.on('data', bytes => { out += bytes })
+    child.stdin.end(JSON.stringify(command) + '\n')
+    const [code] = await once(child, 'close')
+    assert.equal(code, 0)
+    return JSON.parse(out)
+  }
+  const schema = await invoke({ method: 'tools/list', id: 1 })
+  assert.equal(schema.result.tools.length, 8)
+  assert.ok(schema.result.tools.every((t: Result) => t.name.startsWith('beacon_task_')))
+  const call = (action: string, data = {}) => invoke({ name: 'beacon_task_' + action, arguments: { ...payload, ...data } })
+  assert.equal((await call('claim')).phase, 'claimed')
+  assert.match((await call('progress', { reportNo: 1, message: '越过开始' })).error, /开始/)
+  assert.equal((await call('start')).phase, 'running')
+  await call('progress', { reportNo: 1, message: '模拟' })
+  assert.equal((await call('interrupt', { reportNo: 2, message: '主动中断' })).orderStatus, 'waiting')
+  const next = (await call('list')).tasks[0]
+  assert.equal(next.round, 2)
+  const request = agent.request
+  agent.request = async (path, body) => {
+    const response = await request(path, body)
+    if (path === 'device/manual/claim') throw Error('回包丢失')
+    return response
+  }
+  assert.match((await call('claim', { attemptId: next.attemptId })).error, /回包丢失/)
+  agent.request = request
+  assert.equal((await call('list')).tasks[0].attemptId, next.attemptId)
+  const claimed = await call('claim', { attemptId: next.attemptId })
+  assert.equal(claimed.round, 2)
+  assert.equal(claimed.phase, 'claimed')
+  assert.equal((await state()).orders[0].attempts.length, 2)
+  agent.manual.endRound(next.attemptId)
+  await agent.cycle()
+  assert.equal((await state()).orders[0].status, 'waiting')
+})
+
+test('跨轮只读按对象去重，执行预算和计数延续，过期续领及历史轮次无权动作', async t => {
+  const { agent, deliver, state, pair, post } = await fixture(t)
+  const { payload, ctx } = await deliver('dy_leads', false, 2)
+  const reads: string[] = []
+  agent.manual.makeTool = async () => async (op, args = {}) => {
+    if (op === 'check') return { identity: account }
+    if (op === 'search') return { notes: [1, 2].map(i => ({ href: 'https://www.douyin.com/video/' + i })) }
+    if (op === 'read_comments') {
+      reads.push(String(args.href))
+      return { comments: [] }
+    }
+    return {}
+  }
+  const first = taskCall(agent, ctx, payload)
+  await first('claim')
+  const firstResult = await drive(first)
+  assert.equal(firstResult.stats.read, 1)
+  await first('finish', { reportNo: 1, message: '本轮完成' })
+  const next = (await first('list')).tasks[0]
+  const snapshot = await state(), order = snapshot.orders[0]
+  assert.throws(() => manualClaim(snapshot, pair.id, {
+    id: order.id, attempt: next.attemptId, owner: 'a'.repeat(64), agent: 'Codex',
+  }, order.deadline), /窗口|最新收单批次/)
+  assert.equal(order.attempts.length, 1)
+  const second = taskCall(agent, ctx, { ...payload, attemptId: next.attemptId })
+  await second('claim')
+  await assert.rejects(first('start'))
+  const old = (await state()).orders[0].attempts[0]
+  assert.notEqual((await post('device/manual/status', { id: payload.orderId, attempt: old.id,
+    owner: old.manual?.owner }, pair.token)).statusCode, 200)
+  const start = await second('start')
+  assert.equal(start.next.args.input.maximum, 1)
+  let current = start
+  while (current.next) {
+    const { id, op, args } = current.next
+    current = await second('ego', { id, op, ...(op === 'decision' && { answer: answer(args) }) })
+  }
+  assert.equal(current.phase, 'ready')
+  assert.equal(current.added, 1)
+  await second('finish', { message: '完成', reportNo: 1 })
+  const done = (await state()).orders[0]
+  assert.equal(done.stats.read, 2)
+  assert.equal(done.status, 'done', agent.message)
+  assert.deepEqual(reads, ['https://www.douyin.com/video/1', 'https://www.douyin.com/video/2'])
+})
+
+test('一单回执持续被拒仍能上传另一单、轮询并保留本单顺序', async t => {
+  const { agent, deliver, state } = await fixture(t)
+  const a = await deliver('screen', false), b = await deliver('dy_leads', false)
+  await a.call('claim')
+  await b.call('claim')
+  const request = agent.request, seen: string[] = []
+  agent.request = async (path, payload) => {
+    seen.push(path)
+    if (path === 'device/manual/report' && (payload as Result).id === a.payload.orderId) throw Error('拒收')
+    return request(path, payload)
+  }
+  await a.call('ego', { id: 'start', op: 'start' })
+  await a.call('report', { reportNo: 1, phase: 'failed', message: '中断' })
+  await b.call('report', { reportNo: 1, phase: 'failed', message: '退出' })
+  await agent.cycle()
+  assert.ok(seen.includes('device/poll'))
+  assert.deepEqual(agent.state.outbox.map(e => e.seq), [3,4])
+  assert.equal((await state()).orders.find(o => o.id === b.payload.orderId)?.status, 'waiting')
+  agent.request = request
+  await agent.cycle()
+  assert.equal(agent.state.outbox.length, 0)
+  assert.equal((await state()).orders.find(o => o.id === a.payload.orderId)?.status, 'waiting')
+})
 
 for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
   const { agent, deliver, ops, state, disconnect, pair, post, client, app, headers } = await fixture(t)
@@ -139,10 +411,10 @@ for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐
   assert.equal(reply.phase, 'ready', reply.message)
   const message = '原文甲\n' + '完整文字'.repeat(255)
   const final = { phase: 'done', reportNo: 2, message }
+  disconnect(true)
   await call('report', final)
   await call('report', final)
   assert.ok(readFileSync(join(dir, 'result.md'), 'utf8').includes(message))
-  disconnect(true)
   await agent.cycle()
   assert.ok(agent.state.outbox.length)
   const event = agent.state.outbox.at(-1)!
@@ -217,7 +489,10 @@ test('手册篡改、同账号争用、对话复用与重启中断', async t => 
   await a.call('ego', { id: 'start', op: 'start' })
   const reboot = client()
   await reboot.cycle()
-  assert.equal((await state()).orders.find(o => o.id === a.payload.orderId)?.status, 'failed')
+  const recovered = (await state()).orders.find(o => o.id === a.payload.orderId)!
+  assert.equal(recovered.status, 'waiting')
+  assert.equal(recovered.attempts[0].status, 'failed')
+  assert.ok(recovered.attempts[0].manual?.nextAttempt)
   await assert.rejects(b.call('claim', {}, a.ctx), /独立/)
   assert.equal(agent.state.jobs.length, 0)
 })

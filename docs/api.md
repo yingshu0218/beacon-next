@@ -10,7 +10,11 @@
 
 Windows 1.0.20-wintest 起，DSH 项目对话可手动领取。设备用配对凭据调用 `POST /api/device/manual/claim`，提交原单 id、最新批次 attempt 和对话摘要 owner。仅在原窗口内、收单已确认且资源可用时锁定原批次。相同对话重复领取返回当前单，其他对话不能接管。每次动作前用同样的绑定调用 `POST /api/device/manual/status` 检查 control。
 
-`POST /api/device/manual/report` 沿用原批次的日志序号，增加 owner 和 phase。claimed 由领取生成，running、blocked、ready 保持占用，ready 后才能 done。failed、paused、stopped 结束本次执行。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，禁止附带凭据或截图。公开测试站隐藏小红书手动留言的自由文本，其他任务报告仍可能公开。
+`POST /api/device/manual/report` 沿用当前批次的日志序号，增加 owner 和 phase。claimed 由领取生成，首次 running 表示明确开始。running、blocked、ready 保持占用，ready 后才能 done。finished 表示主动提前结束，failed 表示异常中断，paused 和 stopped 用于整单控制。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，禁止附带凭据或截图。公开测试站隐藏小红书手动留言的自由文本，其他任务报告仍可能公开。
+
+Windows `1.0.23-wintest` 起，claim 增加 agent，值为 DSH、Codex、Hermes、WorkBuddy 或 Agent。首轮复用送达批次。每轮在 manual 中保存 number、base、total 和开始时间 started。回传按 attempt 和 seq 去重，统计为整单累计快照。读操作用 readKeys 标记本单已读对象。单轮结束后，响应包含整单 status，达标为 done，未达标为 waiting。仅在窗口内且无未决提交时返回 nextAttempt。设备轮询中的 continuations 返回 previous 和 next 的对应关系。下一轮必须显式领取 next 才会创建，原对话或新的项目对话均可领取。重复领取相同轮次只允许本轮持有人。旧客户端省略 agent 时仍按原协议处理。
+
+通用连接器 `beacon-task-mcp.cjs` 支持 MCP stdio 或单行 JSON。使用收件箱生成的命令，在项目目录调用。先用 `beacon_task_list` 查单，随后用 orderId 和 attemptId 调用 `beacon_task_claim`、`beacon_task_start`、`beacon_task_status`、`beacon_task_ego`。用 `beacon_task_progress`、`beacon_task_finish` 或 `beacon_task_interrupt` 提交 reportNo 和 message。可选 added 用于核对本轮新增，不能修改已核验数量。收到 stopped 后结束本轮，禁止自动续领。
 
 从 `packages/core/model.ts` 导入类型、templates 和 emptyState。网页使用同源 JSON，每 5 秒读取 GET /api/state。GET /api/downloads 公开返回 Asset[]，url 为相对站点根目录的路径。错误返回 HTTP 4xx {error:string}。
 

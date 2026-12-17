@@ -7,17 +7,23 @@ const el = (tag, text, cls = '') => {
   return item
 }
 let current, copiedAttempt, profileKey, profileAction
-const phases = { claimed:'DSH 已领取', running:'DSH 执行中', blocked:'等待处理', ready:'待提交报告',
-  done:'已完成', failed:'已失败', paused:'已暂停', stopped:'已停止' }
+const phases = { claimed:'已领取 · 待开始', running:'执行中', blocked:'等待处理', ready:'待提交报告',
+  done:'本轮完成', finished:'主动结束', failed:'异常中断', paused:'已暂停', stopped:'已停止' }
 let progressId
 get('manualSetup').onclick = async () => {
   if (await act('manual-setup')) label('manualHint', '已接入，重新打开 DSH 后生效')
 }
 function progressText(item) {
   const m = item.manual
-  return [item.name, '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
+  return [item.name, goalText(item), '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
     ...(m ? [phases[m.phase] + ' · 第 ' + (m.step + 1) + ' 步 · ' + new Date(m.updated).toLocaleString('zh-CN'),
       m.message, Object.entries(m.stats).map(([k, v]) => k + ' ' + v).join('　')] : ['已送达，等待项目对话领取'])].join('\n\n')
+}
+function goalText(item) {
+  const { goal, manual: m } = item
+  if (!goal) return ''
+  return '第 ' + item.round + ' 轮' + (m ? ' · ' + (m.agent || 'DSH') + ' · 本轮新增 ' + (goal.completed - m.base) : '') +
+    ' · 累计 ' + goal.completed + '/' + goal.target + ' · 剩余 ' + goal.remaining
 }
 get('manageProfiles').onclick = () => get('profilesDialog').showModal()
 async function manageProfile(action, id) {
@@ -124,9 +130,11 @@ function render(d) {
   get('codeArea').hidden = !d.code
   label('code', d.code || '')
   label('pause', d.pause ? '恢复接单' : '暂停接单')
+  const latest = new Map()
+  for (const item of d.inbox) if (!latest.has(item.workspace.orderId)) latest.set(item.workspace.orderId, item)
   label(
     'count',
-    d.deliveryOnly ? '已接收 ' + d.inbox.length + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
+    d.deliveryOnly ? '已接收 ' + latest.size + ' 单　·　待回传 ' + d.pending + ' 条' : '运行 ' +
       d.jobs.filter((j) => j.status === 'started').length +
       ' 单　·　待回传 ' +
       d.pending +
@@ -153,7 +161,7 @@ function render(d) {
     }
     return div
   })
-  for (const item of d.inbox) {
+  for (const item of latest.values()) {
     const div = el('div', '', 'item')
     const id = item.workspace.attemptId
     const when = t => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -161,10 +169,14 @@ function render(d) {
       el('p', (item.write ? '按原单授权提交' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
     const m = item.manual
     const expired = Date.now() >= item.deadline
-    const state = m ? phases[m.phase] : expired ? '已过期' : !item.guides ? '对比资料' :
+    const active = m && ['claimed','running','blocked','ready'].includes(m.phase)
+    const state = m?.stats.uncertain && !active ? '提交待核对' : m?.orderStatus === 'done' ? '已达标' :
+      item.nextAttempt && !expired && item.available ? phases[m.phase] + ' · 待续领' :
+      m ? phases[m.phase] + (expired && item.goal?.remaining && m.orderStatus === 'waiting' ? ' · 已过期' : '') : expired ? '已过期' : !item.guides ? '对比资料' :
       item.available === false ? '等待中台确认或批次已变更' : Date.now() < item.start ? '等待开始' : '已送达 · 待领取'
     div.append(el('p', state + ' · ' + item.workspace.orderId,
       'manual-state' + (m && ['blocked','failed'].includes(m.phase) ? ' attention' : '')))
+    if (item.goal) div.append(el('p', goalText(item)))
     if (m) div.append(el('p', m.message.slice(0, 140)))
     if (progressId === id && get('manualDialog').open) label('manualText', progressText(item))
     const buttons = el('div', '', 'bar')
@@ -188,8 +200,8 @@ function render(d) {
         label('manualText', progressText(item))
         get('manualDialog').showModal()
       }
-      if (!m && !expired && item.available !== false) {
-        const manual = el('button', copiedAttempt === 'dsh-' + id ? '已复制' : '复制 DSH 领取指令', 'primary')
+      if (!expired && Date.now() >= item.start && item.available) {
+        const manual = el('button', copiedAttempt === 'dsh-' + id ? '已复制' : '复制 DSH ' + (m ? '续领' : '领取') + '指令', 'primary')
         manual.onclick = async () => {
           if (await act('manual-prompt', id)) {
             copiedAttempt = 'dsh-' + id
@@ -197,7 +209,21 @@ function render(d) {
             setTimeout(() => { if (copiedAttempt === 'dsh-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
           }
         }
-        buttons.append(manual)
+        const generic = el('button', copiedAttempt === 'agent-' + id ? '已复制' : '复制通用 Agent ' + (m ? '续领' : '领取') + '指令')
+        generic.onclick = async () => {
+          if (await act('agent-prompt', id)) {
+            copiedAttempt = 'agent-' + id
+            render(current)
+            setTimeout(() => { if (copiedAttempt === 'agent-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
+          }
+        }
+        buttons.append(manual, generic)
+      } else if (active) {
+        const end = el('button', '结束本轮')
+        end.onclick = () => {
+          if (confirm('结束本轮并保留已核验进度？未达标时需要手动续领。')) act('manual-end', id)
+        }
+        buttons.append(end)
       }
       buttons.append(guide, progress)
     }
