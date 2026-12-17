@@ -125,4 +125,5 @@ npm start
 - [首版验收与使用边界](docs/09-开发路线与验收标准.md)
 - [Web 接口](docs/api.md) · [客户端与管理工具](docs/发布与更新.md)
 - [Ego 操作规范](docs/operations/ego-operation-guide.md) · [执行说明](docs/operations/ego-executor-instructions.md)
+- [小红书私信巡检与回复动作规范](docs/operations/xiaohongshu-dm.md)（草案，仅处理已有来信，尚无可派单模板）
 - [界面规范](DESIGN.md) · [逐页设计样例](STITCH-PROMPTS.md)
