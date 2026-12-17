@@ -314,7 +314,7 @@ export function Steps({ o }: { o: Order }) {
       {labels.map((name, i) => {
         const done = o.status === 'done' || i < current
         return (
-          <div key={name} className={done ? 'complete' : i === current && active(o) && !o.attempts.at(-1)?.deliveryOnly ? 'current ' + o.status : ''}>
+          <div key={name} className={done ? 'complete' : i === current && active(o) && (!o.attempts.at(-1)?.deliveryOnly || o.attempts.at(-1)?.manual) ? 'current ' + o.status : ''}>
             <span>{done && <Check />}</span>
             {name}
           </div>

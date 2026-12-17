@@ -216,6 +216,12 @@ select {
 #jobs .bar button {
   font-size: 13px;
 }
+#deliveryHelp { margin: 8px 0; font-size: 13px; color: #556477 }
+#manualDialog { width: min(720px, 88vw) }
+#manualText { max-height: 65vh; overflow-wrap: anywhere; line-height: 1.65; font-family: inherit }
+#jobs .item p { overflow-wrap: anywhere }
+#jobs .manual-state { font-weight: 600; color: #176c61 }
+#jobs .manual-state.attention { color: #974b09 }
 #env .item {
   display: flex;
   justify-content: space-between;

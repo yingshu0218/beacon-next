@@ -4,6 +4,8 @@ import { join, relative } from 'node:path'
 import { templates, type Order } from '../../packages/core/model.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { atomic } from './updates.ts'
+import { checkedText, writeHandbook } from './handbook.ts'
+import type { ManualRecord } from './manual.ts'
 
 export type Delivery = {
   workspace: Workspace
@@ -16,23 +18,45 @@ export type Delivery = {
   received: number
   write: boolean
   digest: string
+  projectDir?: string
+  guides?: Record<string, string>
+  manual?: ManualRecord
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
-export function saveDelivery(o: Order, workspace: Workspace): Delivery {
+export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
   const data = {
-    orderId: o.id, attemptId: workspace.attemptId, start, deadline, write,
+    orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     template, task, project, account, documents: o.documents || [],
     processedNotes: o.processedNotes, previousStats: o.stats,
   }
   atomic(join(workspace.runDir, 'task.json'), data)
   return {
-    workspace, name: task.name, project: project.name, platform: account.platform, profile: account.profile,
+    workspace, projectDir, guides: writeHandbook(workspace.runDir, o, version),
+    name: task.name, project: project.name, platform: account.platform, profile: account.profile,
     start, deadline, write, received: Date.now(),
     digest: createHash('sha256').update(JSON.stringify(data)).digest('hex'),
   }
+}
+
+export function manualFiles(item: Delivery) {
+  const dir = deliveryDirectory(item)
+  if (!item.guides || !item.projectDir) throw Error('旧收件记录缺少执行手册，请保留原单并核对版本')
+  checkedText(dir, 'task.json', item.digest)
+  for (const [name, digest] of Object.entries(item.guides)) checkedText(dir, name, digest)
+  return { directory: dir, files: ['task.json', ...Object.keys(item.guides)] }
+}
+
+export function manualPrompt(item: Delivery) {
+  manualFiles(item)
+  return [
+    '在项目工作空间 ' + item.projectDir + ' 的独立新对话中执行。',
+    '用 beacon_manual_claim 领取原单 ' + item.workspace.orderId + '，本次批次 ' + item.workspace.attemptId + '。禁止使用 beacon_claim_next。',
+    '阅读 task.json、执行手册.md、ego-operation-guide.md 和平台操作规范.md。按原单授权直接执行，只用 beacon_manual_ego 逐步操作。',
+    '每个关键步骤用 beacon_manual_report 汇报，受阻立即说明原因，核验完成后提交完整文字成果。不要上传截图或凭据。',
+  ].join('\n')
 }
 
 export function deliveryDirectory({ workspace: w }: Delivery) {

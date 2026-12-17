@@ -35,6 +35,7 @@ export function commentJob(
   decide: Decide | undefined,
   report: (p: Progress) => Promise<void>,
   check: () => void,
+  beforeAction?: (op: string, args: Result) => Promise<void>,
 ) {
   const stats = { sent: o.stats?.sent || 0, uncertain: o.stats?.uncertain || 0 }
   const emit = (step: number, message: string, xhs?: Progress['xhs']) =>
@@ -126,12 +127,7 @@ export function commentJob(
             const text = pool[plan.template - 1]
             if (o.write) {
               check()
-              stats.uncertain = 1
-              await emit(3, '已选话术 ' + plan.template + '，核对回复对象和发送回执')
-              check()
-              state.pending = true
-              save()
-              const res = await act('reply_comment', {
+              const args = {
                 expectedNoteId: id,
                 expectedUserId: row.user_id,
                 expectedText: row.text,
@@ -141,7 +137,15 @@ export function commentJob(
                 comment_id: row.comment_id,
                 template: plan.template,
                 text,
-              })
+              }
+              if (beforeAction) await beforeAction('reply_comment', args)
+              check()
+              stats.uncertain = 1
+              await emit(3, '已选话术 ' + plan.template + '，核对回复对象和发送回执')
+              check()
+              state.pending = true
+              save()
+              const res = await act('reply_comment', args)
               if (res.beforeSubmit === true && !res.posted) {
                 state.pending = false
                 save()

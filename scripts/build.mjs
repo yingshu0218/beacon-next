@@ -24,7 +24,10 @@ const pack = (entry, out, define = {}) =>
   })
 await Promise.all([
   pack('apps/server/main.ts', 'dist/server.cjs'),
-  pack('apps/client/main.ts', 'dist/component/client.cjs'),
+  pack('apps/client/main.ts', 'dist/component/client.cjs', {
+    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md']
+      .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
+  }),
   pack('apps/client/boot.ts', 'dist/app/main.cjs'),
   pack('packages/runtime/run.ts', 'dist/component/runner.cjs'),
 ])

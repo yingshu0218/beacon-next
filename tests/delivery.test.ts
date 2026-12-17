@@ -123,7 +123,9 @@ test('中台至收件箱覆盖六种任务模式，断网重启只补回执，�
     assert.notEqual(prompts[0], prompts[1])
     for (const prompt of prompts) assert.match(prompt, /result-[a-f0-9-]+\.md/)
     assert.equal(readFileSync(file, 'utf8'), bytes)
-    assert.deepEqual(readdirSync(item.workspace.runDir).sort(), ['progress.json', 'run.json', 'task.json'])
+    assert.deepEqual(readdirSync(item.workspace.runDir).sort(), [
+      'ego-operation-guide.md', 'progress.json', 'run.json', 'task.json', '平台操作规范.md', '执行手册.md',
+    ].sort())
     if (mode === 'script') {
       disconnect = true
       await cycle()

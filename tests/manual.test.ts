@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { execFileSync, spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { parse } from 'yaml'
+import { Agent, defaults } from '../apps/client/agent.ts'
+import { apply } from '../apps/client/dsh-manual.mjs'
+import { configureManual } from '../apps/client/dsh-setup.ts'
+import { startLocal } from '../apps/client/local.ts'
+import { makeServer } from '../apps/server/api.ts'
+import { templates, type Kind, type State } from '../packages/core/model.ts'
+import type { Result } from '../packages/runtime/ego.ts'
+
+const version = '1.0.20-wintest', origin = 'https://manual.test'
+const account = 'd'.repeat(24), note_id = 'b'.repeat(24)
+const job = { id: 'J1', company: '测试企业', title: '测试工程师', province: '广东', city: '广州', cityLabel: '广州市',
+  salaryMin: 8, salaryMax: 12, salaryMonths: 12, yearsMin: 1, yearsMax: 3, edu: '本科', desc: '模拟职位' }
+const params: Record<string, unknown> = { criteria: '研发', companies: { 岗位: '测试企业' }, reply: '跟进话术',
+  job, message: '测试', target: 'visitor', followLimit: 3, messageLimit: 3 }
+function answer({ input }: Result) {
+  if (input.choices) return { count: 1 }
+  if (input.cards && input.job) return { indexes: [0] }
+  if (input.cards) return { notes: [0], keywords: [] }
+  if (input.comments && input.comments[0]?.index === 0) return { decisions: [{ index: 0, template: 1, expand: false }] }
+  if (input.comments) return { indexes: [0] }
+  return input.job ? { ready: true } : { send: true }
+}
+async function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-manual-')), folder = join(dir, 'local')
+  for (const name of ['components', 'windows-test']) mkdirSync(join(dir, name))
+  writeFileSync(join(dir, 'windows-test', version + '.json'), JSON.stringify({
+    version, published: 1, files: ['runner.cjs'], taskWorkspace: true, dshAgent: true, dshAuto: true, folderAgent: true,
+  }))
+  const app = makeServer({ folder: dir, release: dir, origin, publicDebugOrigin: origin, password: '', deliveryOnly: true })
+  t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }) })
+  const headers = { host: 'manual.test', origin, 'x-forwarded-proto': 'https' }
+  const post = (path: string, payload: object, token = '') => app.inject({ method: 'POST', url: '/api/' + path,
+    headers: { ...headers, authorization: 'Bearer ' + token }, payload })
+  const state = async () => (await app.inject({ url: '/api/state', headers })).json<State>()
+  const pair = (await post('pair', { os: 'Windows', name: '模拟电脑' })).json()
+  await post('pair/status', {}, pair.token)
+  const cmd = async (payload: object) => {
+    const res = await post('command', payload)
+    assert.equal(res.statusCode, 200, res.body.slice(0, 160))
+    return res.json<State>()
+  }
+  const ops: string[] = []
+  let offline = false
+  function client() {
+    const agent = new Agent(folder, { ...defaults, pair, approved: true }, version, () => {}, () => {}, { version, verify: () => dir })
+    agent.env = { profiles: ['p'], bots: [], env: {} }
+    agent.lastProbe = Date.now()
+    agent.state.deliveryOnly = true
+    agent.execute = async () => assert.fail('禁止自动调用')
+    agent.request = async (path, payload) => {
+      if (offline) throw Error('离线')
+      const data = path === 'device/poll' ? { ...payload as object, os: 'Windows', canDiagnose: false } : payload as object
+      const res = await post(path, data, pair.token)
+      if (res.statusCode !== 200) throw Error(res.body.slice(0, 160))
+      return res.json()
+    }
+    agent.manual.makeTool = async order => async (op, args): Promise<Result> => {
+      ops.push(op)
+      switch (op) {
+        case 'check': return { identity: account, self_user_id: account }
+        case 'search': return { notes: [{ href: 'https://www.douyin.com/video/1234' }] }
+        case 'list_notes': return { notes: [{ note_id, title: '模拟' }], end: true }
+        case 'open_note': return { note_id, author_id: 'author' }
+        case 'read_comments': return { note_id, comments: [{ text: '想报名', nickname: '甲', user_id: 'visitor', comment_id: 'abc' }] }
+        case 'reply_comment': return { note_id, posted: true, target: { comment_id: 'abc', user_id: 'visitor' },
+          reply_text: args?.text, our_comment_id: 'mock' }
+        case 'scan': return { candidates: ['visitor'], job: '岗位', quota: 2, cards: [{ name: '甲', expect: '研发', resId: '1' }] }
+        case 'greetById': return { greeted: true, quotaAfter: 1 }
+        case 'publish': return { code: order.write ? 'SUBMITTED' : 'DRY_RUN_OK' }
+        case 'list': return { unread: [{ imid: '1', name: '甲', jobTitle: '岗位' }] }
+        case 'open': return { conversation: { name: '甲' } }
+        default: return { ok: true, relation: 'unfollowed', target: 'visitor', after: 'followed', sent: true }
+      }
+    }
+    return agent
+  }
+  const agent = client()
+  await agent.cycle()
+  const projectId = (await cmd({ op: 'project', project: { name: '隔离项目', keywords: ['音乐'], xhsReplies: ['测试回复'],
+    accounts: ['小红书', '抖音', '诚猎通'].map(platform => ({ platform, account, profile: 'p', deviceId: pair.id })) } })).projects[0].id
+  async function deliver(kind: Kind, write = kind !== 'dy_leads') {
+    const taskId = (await cmd({ op: 'task', task: { projectId, kind, limit: 1, name: templates[kind].name,
+      mode: kind === 'xhs_leads' ? 'hybrid' : 'script', params: kind === 'xhs_leads' ? {} : params } })).tasks[0].id
+    const order = (await cmd({ op: 'run', taskId, write })).orders[0]
+    await agent.cycle()
+    await agent.cycle()
+    const item = agent.state.inbox?.[0]
+    assert.ok(item, agent.message + ' ' + agent.state.logs.join(' / '))
+    assert.equal(item.workspace.orderId, order.id, agent.message)
+    const ctx = { session: 's-' + order.id, cwd: item.projectDir! }
+    const payload = { orderId: order.id, attemptId: item.workspace.attemptId }
+    const call = async (suffix: string, data = {}, source = ctx): Promise<any> =>
+      agent.manual.call('beacon_manual_' + suffix, { ...payload, ...data }, source)
+    return { item, ctx, payload, call, taskId }
+  }
+  return { agent, cmd, post, state, deliver, pair, ops, client, folder, dir, disconnect(value: boolean) { offline = value } }
+}
+
+for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
+  const { agent, deliver, ops, state, disconnect, pair, post, client } = await fixture(t)
+  const { item, call, ctx } = await deliver(kind)
+  const dir = item.workspace.runDir
+  assert.match(readFileSync(join(dir, '执行手册.md'), 'utf8'), new RegExp(templates[kind].name))
+  assert.ok(readFileSync(join(dir, '平台操作规范.md'), 'utf8').length > 80)
+  assert.equal((await call('list')).tasks.length, 1)
+  assert.deepEqual(ops, [])
+  await assert.rejects(call('claim', {}, { ...ctx, cwd: dir }), /项目新对话/)
+  let reply = await call('claim')
+  assert.equal(reply.phase, 'claimed')
+  assert.deepEqual(ops, [])
+  await assert.rejects(call('claim', {}, { ...ctx, session: 'other' }), /已领取/)
+  await assert.rejects(call('report', { phase: 'done', reportNo: 1, message: '提前完成' }), /须先/)
+  const data = { id: item.workspace.orderId, attempt: item.workspace.attemptId, seq: 3, step: 0, message: '绕过', status: 'done' }
+  assert.notEqual((await post('device/report', data, pair.token)).statusCode, 200)
+  assert.notEqual((await post('device/manual/report', { ...data, phase: 'done', owner: '0'.repeat(64) }, pair.token)).statusCode, 200)
+  for (let n = 0; reply.next && n < 30; n++) {
+    const { id, op, args } = reply.next
+    const action = { id, op, ...(op === 'decision' && { answer: answer(args) }) }
+    reply = await call('ego', action)
+    if (!n) {
+      await assert.rejects(call('ego', action))
+      await assert.rejects(call('report', { reportNo: 1, phase: 'running', message: pair.token }), /凭据/)
+      await call('report', { reportNo: 1, phase: 'blocked', message: '等待处理' })
+      await agent.cycle()
+      assert.equal((await state()).orders[0].attempts[0].manual?.phase, 'blocked', agent.message)
+      assert.equal(agent.state.jobs.length, 0)
+    }
+  }
+  assert.equal(reply.phase, 'ready', reply.message)
+  const message = '原文甲\n' + '完整文字'.repeat(255)
+  const final = { phase: 'done', reportNo: 2, message }
+  await call('report', final)
+  await call('report', final)
+  assert.ok(readFileSync(join(dir, 'result.md'), 'utf8').includes(message))
+  disconnect(true)
+  await agent.cycle()
+  assert.ok(agent.state.outbox.length)
+  const event = agent.state.outbox.at(-1)!
+  disconnect(false)
+  const reboot = client()
+  await reboot.cycle()
+  assert.equal(reboot.state.outbox.length, 0, reboot.message)
+  await reboot.request('device/manual/report', event)
+  const s = await state(), o = s.orders[0]
+  assert.equal(s.orders.length, 1)
+  assert.equal(o.status, 'done')
+  assert.equal(o.message, message)
+  assert.equal(o.attempts.length, 1)
+  assert.equal(o.attempts[0].logs.filter(l => l.phase === 'done').length, 1)
+  if (kind === 'dy_leads') assert.equal(s.leads.length, 1)
+  else if (kind === 'post') assert.equal(o.stats.posted, 1)
+  else assert.equal(o.stats.sent, 1, ops.join(','))
+})
+
+test('DSH 插件仅能在所属对话操作，中台停止阻止后续动作，旧单不重复创建', async t => {
+  const { agent, deliver, cmd, folder, ops, state } = await fixture(t)
+  const { item, payload, ctx } = await deliver('screen', false)
+  const server = startLocal(agent, folder, 0)
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const tools = new Map<string, any>()
+  apply({ tools: { register: tool => tools.set(tool.name, tool) } }, { folder })
+  assert.equal(tools.size, 5)
+  const invoke = async (suffix: string, args = {}, session = ctx.session) =>
+    JSON.parse(await tools.get('beacon_manual_' + suffix).execute({ ...payload, ...args },
+      { agent: { session: { id: session, header: { cwd: ctx.cwd } } } }))
+  assert.equal((await invoke('list')).tasks.length, 1)
+  assert.equal((await invoke('claim')).phase, 'claimed')
+  await assert.rejects(invoke('status', {}, 'foreign'), /领取本单/)
+  await cmd({ op: 'control', id: item.workspace.orderId, action: 'stop' })
+  assert.equal((await invoke('ego', { op: 'start', id: 'start' })).phase, 'stopped')
+  await agent.cycle()
+  assert.deepEqual(ops, [])
+  assert.equal((await state()).orders[0].status, 'stopped')
+})
+
+test('手册篡改、同账号争用、对话复用与重启中断', async t => {
+  const { agent, deliver, client, state } = await fixture(t)
+  const a = await deliver('screen'), b = await deliver('chat')
+  const path = join(b.item.workspace.runDir, '执行手册.md'), bytes = readFileSync(path)
+  writeFileSync(path, '改写')
+  await assert.rejects(b.call('claim'), /变化/)
+  writeFileSync(path, bytes)
+  await a.call('claim')
+  await assert.rejects(b.call('claim'), /资源/)
+  await a.call('ego', { id: 'start', op: 'start' })
+  const reboot = client()
+  await reboot.cycle()
+  assert.equal((await state()).orders.find(o => o.id === a.payload.orderId)?.status, 'failed')
+  await assert.rejects(b.call('claim', {}, a.ctx), /独立/)
+  assert.equal(agent.state.jobs.length, 0)
+})
+
+test('DSH 桌面接入保留已有插件，重复安装幂等', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'manual-config-'))
+  try {
+    const path = join(dir, 'cordis.patch.yml')
+    writeFileSync(join(dir, 'package.json'), '{}')
+    writeFileSync(path, '# 保留\n- id: custom\n  disabled: true\n')
+    for (let i = 0; i < 2; i++) configureManual(resolve('apps/client'), dir, dir)
+    const raw = readFileSync(path, 'utf8')
+    assert.ok(raw.startsWith('# 保留'))
+    assert.equal(parse(raw).length, 2)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('真实 DSH 在隔离项目内调用五个本机工具，全部使用模拟服务', {
+  skip: process.env.BEACON_DSH_E2E !== '1', timeout: 90000,
+}, async t => {
+  const { agent, deliver, folder, dir, ops } = await fixture(t)
+  const { item, payload, ctx } = await deliver('screen', false)
+  const local = startLocal(agent, folder, 0)
+  await once(local, 'listening')
+  const requests: Result[] = []
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    const n = body.tools?.length ? requests.push(body) : 0
+    const action = ['list', 'claim', 'status', 'ego', 'report'][n - 1]
+    const args = n === 1 ? {} : n === 4 ? { ...payload, op: 'start', id: 'start' } :
+      n === 5 ? { ...payload, phase: 'blocked', message: '隔离测试等待处理', reportNo: 1 } : payload
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const delta = action ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + n, type: 'function',
+      function: { name: 'beacon_manual_' + action, arguments: JSON.stringify(args) } }] }
+      : { role: 'assistant', content: 'ok' }
+    for (const end of [false, true]) res.write('data: ' + JSON.stringify({
+      id: 'chatcmpl-test-' + n, object: 'chat.completion.chunk', created: 123456, model: 'flash',
+      choices: [{ index: 0, delta: end ? {} : delta, finish_reason: end ? action ? 'tool_calls' : 'stop' : null }],
+    }) + '\n\n')
+    res.end('data: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  t.after(() => { model.close(); local.close() })
+  const home = join(dir, 'isolated'), profile = join(home, 'profiles', 'headless')
+  execFileSync('dsh', ['--profile', 'headless', '--dump-config'], {
+    env: { ...process.env, DSH_HOME: home }, cwd: dir, windowsHide: true, stdio: 'ignore',
+  })
+  const provider = { api: 'openai-completions', apiKeyEnv: 'BEACON_MOCK_DSH_KEY',
+    baseURL: 'http://127.0.0.1:' + (model.address() as AddressInfo).port + '/v1',
+    models: [{ id: 'flash', name: 'Mock', contextWindow: 128000, maxTokens: 4000, input: ['text'] }] }
+  writeFileSync(join(profile, 'cordis.patch.yml'), [
+    { id: 'agent-default-model', config: { provider: 'beacon-mock', model: 'flash' } },
+    { id: 'llm-pi-ai', config: { providers: { 'beacon-mock': provider } } },
+  ].map(x => '- ' + JSON.stringify(x)).join('\n'))
+  configureManual(resolve('apps/client'), folder, profile)
+  const child = spawn('dsh', ['--profile', 'headless', '--json', '-'], {
+    cwd: ctx.cwd, windowsHide: true, timeout: 70000,
+    env: { ...process.env, DSH_HOME: home, BEACON_MOCK_DSH_KEY: 'isolated' },
+  })
+  let output = ''
+  child.stdout.on('data', data => { output += data })
+  child.stderr.on('data', data => { output += data })
+  child.stdin.end('查单并领取本项目指定的模拟任务，查询状态、启动模拟步骤并报告等待处理。')
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0, output.slice(-1400))
+  assert.ok(requests.length, output.slice(-1400))
+  assert.equal(requests[0].tools.filter((x: Result) => x.function.name.startsWith('beacon_manual_')).length, 5)
+  assert.equal(item.manual?.phase, 'blocked', output.slice(-1800))
+  assert.equal(item.manual?.message, '隔离测试等待处理')
+  assert.equal(requests.length, 6)
+  assert.doesNotMatch(output, /"status":"error"/)
+  assert.deepEqual(ops, [])
+})

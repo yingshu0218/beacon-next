@@ -43,7 +43,10 @@
         <div class="columns">
           <article>
             <h2 id="jobTitle">执行任务</h2>
-            <p id="deliveryHelp" hidden>仅收单，不自动执行。每次复制指令可交给一个 Agent，结果分开保存。</p>
+            <div id="deliveryHelp" hidden>
+              <p>收单后，在 DSH 对应项目的新对话领取。对比测试单独保存。</p>
+              <button id="manualSetup">接入 DSH</button> <span id="manualHint"></span>
+            </div>
             <div id="jobs"></div>
           </article>
           <article>
@@ -128,6 +131,10 @@
           <button type="button" data-close>取消</button><button class="primary">保存设置</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="manualDialog">
+      <h2><span id="manualTitle"></span><button data-close>关闭</button></h2>
+      <pre id="manualText"></pre>
     </dialog>
     <dialog id="history">
       <h2>本机日志<button data-close>关闭</button></h2>

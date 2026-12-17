@@ -9,7 +9,8 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { templates, type Order } from '../../packages/core/model.ts'
-import type { Report } from '../../packages/core/domain.ts'
+import type { ManualEvent, Report } from '../../packages/core/domain.ts'
+import { ManualDesk } from './manual.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
@@ -73,7 +74,7 @@ type Queue = {
   diagnostic?: DiagnosticReceipt
   checking?: boolean
   jobs: Job[]
-  outbox: Report[]
+  outbox: (Report | ManualEvent)[]
   logs: string[]
 }
 type Probe = {
@@ -150,6 +151,10 @@ export class Agent {
   paused = false
   localMcp = false
   readonly buddy = new WorkBuddy()
+  readonly manual = new ManualDesk(this)
+  get manualUnavailable() {
+    return !!(this.config.pause || this.paused || this.checking || this.inspecting || !this.config.approved)
+  }
   dsh: DshCatalog = { models: [], status: '正在检测' }
   private cli?: ReturnType<typeof dshCli>
   private detectDsh = (root?: string) => {
@@ -179,6 +184,7 @@ export class Agent {
     this.queueFile = join(folder, 'queue.json')
     this.versions = join(folder, 'versions')
     this.state = read<Queue>(this.queueFile, { jobs: [], outbox: [], logs: [] })
+    this.manual.recover()
     if (this.state.checking && this.state.diagnostic) {
       this.state.diagnostic.error = 'interrupted'
       this.state.checking = false
@@ -202,7 +208,8 @@ export class Agent {
   private deliver(job: Job) {
     try {
       job.workspace = prepareWorkspace(this.folder, this.config.workspaceParent, job.order, this.config.workspaceDirect)
-      const item = saveDelivery(job.order, job.workspace)
+      const project = dshProjectFolder(this.folder, job.order, job.workspace)
+      const item = saveDelivery(job.order, job.workspace, project, this.version)
       const inbox = this.state.inbox ??= []
       if (!inbox.some(entry => entry.workspace.attemptId === item.workspace.attemptId)) inbox.unshift(item)
     } catch {
@@ -285,7 +292,10 @@ export class Agent {
   async flush() {
     while (this.state.outbox.length) {
       const event = this.state.outbox[0]
-      await this.request('device/report', event)
+      if ('owner' in event) {
+        const { phase } = await this.request('device/manual/report', event)
+        this.manual.reconcile(event, phase)
+      } else await this.request('device/report', event)
       this.state.outbox.shift()
       if (event.status !== 'running')
         this.state.jobs = this.state.jobs.filter((j) => j.order.attempts.at(-1)!.id !== event.attempt)
@@ -293,6 +303,7 @@ export class Agent {
     }
   }
   stop(id?: string, action = 'stop') {
+    this.manual.stop(id, action)
     if (!id) {
       this.checking?.abort()
       this.inspecting?.abort()
@@ -402,6 +413,7 @@ export class Agent {
     }
   }
   dispatch() {
+    this.manual.expire()
     const now = Date.now()
     for (const j of this.state.jobs) {
       if (j.state !== 'queued') continue
@@ -479,7 +491,7 @@ export class Agent {
     }
   }
   forgetProfile(profile: string) {
-    if (this.inspecting || this.checking || this.state.jobs.length) throw Error('设备忙，请在空闲时解除绑定')
+    if (this.inspecting || this.checking || this.state.jobs.length || this.manual.busy) throw Error('设备忙，请在空闲时解除绑定')
     const link = links(this.config).find(row => row.profile === profile)
     if (!link) throw Error('此 Profile 尚未绑定')
     this.config.liepin = this.config.liepin!.filter(row => row !== link)
@@ -487,7 +499,7 @@ export class Agent {
     this.profileStatus = '已解除本机绑定，原执行单不能继续使用该绑定'
   }
   async inspect(profile: string, permit?: Permit) {
-    if (this.checking || this.inspecting || this.state.jobs.length || !this.config.approved ||
+    if (this.checking || this.inspecting || this.state.jobs.length || this.manual.busy || !this.config.approved ||
         !this.config.pair || this.config.pause || this.paused || (!permit && this.busy))
       throw Error('请在本机空闲且已连接时核验')
     const request = permit ? checkPermit(permit, origin(this.config.url)) : undefined
@@ -564,6 +576,7 @@ export class Agent {
       this.env.env['DSH 自动调用'] = this.deliveryOnly ? '仅收单，未调用' : this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
       await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
+      known.push(...this.manual.active.map(item => item.workspace.attemptId))
       const sentReceipt = this.profileReceipt
       const result = await this.request('device/poll', {
         name: hostname(),
@@ -585,7 +598,7 @@ export class Agent {
         dshDefault: !this.deliveryOnly && this.dshEnabled ? this.config.dshDefault : undefined,
         canCheckXhs: true,
         canDiagnose: !!this.bundle || existsSync(join(this.versions, this.version, 'manifest.json')),
-        diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking,
+        diagnosticReady: !this.inspecting && !this.config.pause && !known.length && !this.checking && !this.manual.busy,
         diagnosticReceipt: this.state.diagnostic,
         accept: !this.inspecting && !this.checking && !this.config.pause && this.env.profiles.length > 0 && known.length < 100,
       })
@@ -597,6 +610,7 @@ export class Agent {
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
       this.capacity = result.capacity
+      this.manual.sync(result.delivered)
       this.name = result.name
       this.paused = result.paused
       this.message =
@@ -649,7 +663,7 @@ export class Agent {
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
         if (job.state === 'queued' && !this.isDelivery(job) && !job.scripts) job.scripts = await this.ensure(job.order.component)
-      if (!this.bundle && !this.inspecting && !this.checking && !this.state.jobs.length && result.version && result.version !== this.version) {
+      if (!this.bundle && !this.inspecting && !this.checking && !this.manual.busy && !this.state.jobs.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
       }
@@ -677,7 +691,7 @@ export class Agent {
       workbuddy: !!this.config.workbuddy,
       windowsTest: !!this.bundle,
       deliveryOnly: this.deliveryOnly,
-      inbox: this.state.inbox || [],
+      inbox: (this.state.inbox || []).map(item => ({ ...item, available: this.manual.available(item) })),
       dsh: this.dsh,
       dshDefault: this.config.dshDefault,
       localLinks: links(this.config).map(({profile, identity, checkedAt, jobs, status}) =>

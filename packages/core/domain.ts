@@ -614,15 +614,76 @@ export const eventSchema = z.object({
   }).optional(),
 })
 export type Report = z.infer<typeof eventSchema>
+const manualBinding = z.object({ id: ident, attempt: ident, owner: z.string().regex(/^[a-f0-9]{64}$/) })
+function manualTarget(s: State, deviceId: string, data: unknown) {
+  const { id, attempt, owner } = manualBinding.parse(data)
+  const o = find(s.orders, id), a = o.attempts.at(-1)
+  need(a?.deliveryOnly && a.id === attempt && o.deviceId === deviceId && a.deviceId === deviceId, '非本机最新收单批次')
+  return { o, a: a!, owner, d: find(s.devices, deviceId) }
+}
+
+/** 设备已经确认收件。锁定原批次，不走下单、重试或重新调度。 */
+export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
+  const { o, a, owner, d } = manualTarget(s, deviceId, data)
+  need(s.deliveryOnly && !o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
+  if (a.manual) {
+    need(a.manual.owner === owner && a.status === 'running', '该单已有执行对话或已结束')
+  } else {
+    need(o.status === 'waiting' && a.status === 'waiting' && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
+    need(!s.orders.some(row => row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
+      '每单请使用独立的项目新对话')
+    need(eligible(o, d, s, now) && (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
+    a.manual = { owner, phase: 'claimed', claimed: now, updated: now }
+    delete a.end
+    o.status = a.status = 'running'
+    o.message = 'DSH 已手动领取'
+    a.logs.push({ at: now, step: 0, message: o.message, phase: 'claimed' })
+  }
+  return need(forDevice(s, o, d), '请检查客户端版本')
+}
+
+export function manualPermit(s: State, deviceId: string, data: unknown, now = Date.now()) {
+  const { o, a, owner, d } = manualTarget(s, deviceId, data)
+  need(a.manual?.owner === owner && a.status === 'running' && o.status === 'running', '对话与本单不匹配或任务已结束')
+  return { control: o.control || (now >= o.deadline ? 'stop' :
+    d.paused || !profileReady(o.account, d) || !d.profiles.includes(o.account.profile) ? 'pause' : undefined) }
+}
+
+export const manualEvent = eventSchema.extend({
+  owner: manualBinding.shape.owner,
+  message: z.string().min(1).max(32768).refine(v => !/data:image\//i.test(v), '请只汇报文字'),
+  phase: z.enum(['running', 'blocked', 'ready', 'done', 'failed', 'stopped', 'paused']),
+})
+export type ManualEvent = z.infer<typeof manualEvent>
+export function manualReport(s: State, deviceId: string, data: unknown, now = Date.now()) {
+  const r = manualEvent.parse(data)
+  const { o, a } = manualTarget(s, deviceId, r)
+  const m = need(a.manual, '尚未领取')
+  need(m.owner === r.owner, '对话不匹配')
+  if (r.seq <= a.logs.length) return
+  need(r.status === (['ready', 'blocked'].includes(r.phase) ? 'running' : r.phase), '执行状态不一致')
+  need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
+  need(o.write || !(r.stats.sent || r.stats.posted || r.stats.followed), '本单只读')
+  if (r.status === 'done') need(m.phase === 'ready' && !r.stats.uncertain && !o.stats.uncertain, '流程未完成或提交结果不明')
+  // 停止指令和断网期间的回执可能交错。保留实际成果，停止优先于完成。
+  if (o.control && r.status !== 'running') r.phase = r.status = o.control === 'pause' ? 'paused' : 'stopped'
+  applyReport(s, deviceId, r, now, r.phase)
+  m.phase = r.phase
+  m.updated = now
+}
 export function report(s: State, deviceId: string, data: unknown, now = Date.now()) {
-  const r = eventSchema.parse(data),
-    o = find(s.orders, r.id),
+  applyReport(s, deviceId, eventSchema.parse(data), now)
+}
+function applyReport(s: State, deviceId: string, r: Report, now: number, phase?: ManualEvent['phase']) {
+  const o = find(s.orders, r.id),
     a = find(o.attempts, r.attempt)
   need(a.deviceId === deviceId, '无权回传')
   if (r.seq <= a.logs.length) return
-  if (a.deliveryOnly)
+  if (a.deliveryOnly && !phase) {
+    need(!a.manual, '手动领取后请使用专用回传接口')
     need(['waiting', 'failed', 'paused', 'stopped'].includes(r.status) && !r.leads.length && !r.xhs &&
       !Object.keys(r.stats).length && r.step === 0, '仅下发的任务只能确认收单，不能回传执行结果')
+  }
   need(
     a === o.attempts.at(-1) && a.status === 'running' && r.seq === a.logs.length + 1,
     '批次已结束或回传顺序不正确',
@@ -673,7 +734,7 @@ export function report(s: State, deviceId: string, data: unknown, now = Date.now
     if (r.stats.quotaUnknown === 1) delete o.stats.quota
     else if (r.stats.quota !== undefined) delete o.stats.quotaUnknown
   }
-  a.logs.push({ at: now, step: r.step, message: r.message })
+  a.logs.push({ at: now, step: r.step, message: r.message, ...(phase && { phase }) })
   o.step = r.step
   o.message = r.message
   if (r.status !== 'running') {

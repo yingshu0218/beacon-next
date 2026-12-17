@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { templates, online, type Order, type Lead } from '../../packages/core/model'
+import { manualLabels, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -121,7 +121,7 @@ export function Orders() {
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
                   <td>
-                    {o.attempts.at(-1)?.deliveryOnly ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
                     {o.message && <small>{o.message}</small>}
                   </td>
                   <td>
@@ -232,8 +232,8 @@ function OrderDetail({ o }: { o: Order }) {
                 {dateTime(o.start)} – {time(o.deadline)} · 北京时间
               </span>
             </div>
-            {o.attempts.at(-1)?.deliveryOnly
-              ? <p>客户端只保存资料。在任务收件箱中为每个 Agent 分别复制一次指令，结果留在本机任务目录。</p>
+            {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
+              ? <p>在客户端查看执行手册，用 DSH 项目新对话领取原单。对比测试结果单独保存在本机。</p>
               : <><Metrics o={o} /><Steps o={o} /></>}
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
@@ -267,8 +267,9 @@ function OrderDetail({ o }: { o: Order }) {
                   <div className="log" key={i}>
                     <time>{time(l.at)}</time>
                     <div>
-                      <b>{attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
-                      <p>{l.message}</p>
+                      <b>{l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
+                        : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
+                      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
                     </div>
                   </div>
                 ))}
@@ -293,7 +294,7 @@ function OrderDetail({ o }: { o: Order }) {
               <dt>Profile</dt>
               <dd>{o.account.profile}</dd>
               <dt>执行方式</dt>
-              <dd>{attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
+              <dd>{attempt?.manual ? 'DSH 手动领取' : attempt?.deliveryOnly || (!attempt && s.deliveryOnly) ? '仅下发到客户端' : executorLabel(o.task)}</dd>
               <dt>任务版本</dt>
               <dd>v{o.task.version}</dd>
               <dt>任务子目录</dt>

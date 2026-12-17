@@ -1,7 +1,9 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { folderPrompt } from './folder-agent.ts'
-import { deliveryDirectory, deliveryPrompt } from './delivery.ts'
+import { deliveryDirectory, deliveryPrompt, manualFiles, manualPrompt } from './delivery.ts'
+import { configureManual } from './dsh-setup.ts'
+import { checkedText } from './handbook.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
@@ -82,6 +84,11 @@ export function start(folder: string, version: string, ready: () => void, macTes
         }
       })
       let selectedParent: string | undefined
+      let manualLinked = false
+      if (process.platform === 'win32') {
+        try { manualLinked = configureManual(__dirname, folder, undefined, true) }
+        catch { agent.log('DSH 手动接入未更新，已保留现有配置') }
+      }
       ipcMain.handle('beacon', async (e: any, action: string, body: any) => {
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
         if (action === 'connect') await agent.connect(macTest || bundle ? testEndpoint(String(body)) : String(body))
@@ -119,10 +126,16 @@ export function start(folder: string, version: string, ready: () => void, macTes
           selectedParent = realpathSync.native(result.filePaths[0])
           return selectedParent
         }
-        if (action === 'delivery-prompt' || action === 'delivery-dir') {
+        if (action === 'manual-setup') manualLinked = configureManual(__dirname, folder)
+        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'manual-guide'].includes(action)) {
           const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
           if (!item) throw Error('未找到本次收单记录')
           if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
+          else if (action === 'manual-prompt') clipboard.writeText(manualPrompt(item))
+          else if (action === 'manual-guide') {
+            const { directory } = manualFiles(item)
+            return Object.entries(item.guides!).map(([file, digest]) => checkedText(directory, file, digest)).join('\n\n')
+          }
           else if (await shell.openPath(deliveryDirectory(item))) throw Error('无法打开本次任务目录')
         }
         if (agent.deliveryOnly && ['buddy-prompt', 'buddy-enable', 'folder-prompt'].includes(action))
@@ -163,7 +176,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           if (body.ego && !/[/\\]ego-browser(?:\.exe)?$/i.test(body.ego))
             throw Error('请指定 ego-browser 可执行文件')
           if (['default', 'selected', 'create'].includes(body.directoryMode)) {
-            if (agent.state.jobs.length) throw Error('队列清空后才能更改运行根目录')
+            if (agent.state.jobs.length || agent.manual.busy) throw Error('队列清空后才能更改运行根目录')
             if (body.directoryMode === 'default') {
               ensureRoot(folder)
               delete config.workspaceParent
@@ -184,7 +197,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           persist()
           agent.lastProbe = 0
         }
-        return { ...agent.view(), shell: appVersion, macTest }
+        return { ...agent.view(), shell: appVersion, macTest, manualLinked }
       })
       await win.loadFile(join(__dirname, 'index.html'))
       show()

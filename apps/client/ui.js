@@ -7,6 +7,18 @@ const el = (tag, text, cls = '') => {
   return item
 }
 let current, copiedAttempt, profileKey, profileAction
+const phases = { claimed:'DSH 已领取', running:'DSH 执行中', blocked:'等待处理', ready:'待提交报告',
+  done:'已完成', failed:'已失败', paused:'已暂停', stopped:'已停止' }
+let progressId
+get('manualSetup').onclick = async () => {
+  if (await act('manual-setup')) label('manualHint', '已接入，重新打开 DSH 后生效')
+}
+function progressText(item) {
+  const m = item.manual
+  return [item.name, '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
+    ...(m ? [phases[m.phase] + ' · 第 ' + (m.step + 1) + ' 步 · ' + new Date(m.updated).toLocaleString('zh-CN'),
+      m.message, Object.entries(m.stats).map(([k, v]) => k + ' ' + v).join('　')] : ['已送达，等待项目对话领取'])].join('\n\n')
+}
 get('manageProfiles').onclick = () => get('profilesDialog').showModal()
 async function manageProfile(action, id) {
   if (profileAction || current.profileBusy) return
@@ -90,6 +102,8 @@ function render(d) {
   label('queueTitle', d.deliveryOnly ? '任务收件箱' : '本机队列')
   label('jobTitle', d.deliveryOnly ? '中台下发的任务' : '执行任务')
   get('deliveryHelp').hidden = get('deliverySettings').hidden = !d.deliveryOnly
+  get('manualSetup').hidden = !d.windowsTest || d.manualLinked
+  if (d.manualLinked && !get('manualHint').textContent) label('manualHint', 'DSH 已配置 · 在 DSH 中说“查看 Beacon 待领取任务”')
   get('dshSettings').hidden = get('buddySettings').hidden = d.deliveryOnly
   label('version', (d.windowsTest ? 'Windows 测试版 · ' : '') + 'v' + d.version)
   get('macTest').hidden = !d.macTest
@@ -146,11 +160,50 @@ function render(d) {
     const id = item.workspace.attemptId
     const when = t => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
     div.append(el('b', item.name), el('p', item.project + ' · ' + item.platform + ' · ' + item.profile),
-      el('p', (item.write ? '有提交权限，测试默认预演' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
+      el('p', (item.write ? '按原单授权提交' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
+    const m = item.manual
+    const expired = Date.now() >= item.deadline
+    const state = m ? phases[m.phase] : expired ? '已过期' : !item.guides ? '对比资料' :
+      item.available === false ? '等待中台确认或批次已变更' : Date.now() < item.start ? '等待开始' : '已送达 · 待领取'
+    div.append(el('p', state + ' · ' + item.workspace.orderId,
+      'manual-state' + (m && ['blocked','failed'].includes(m.phase) ? ' attention' : '')))
+    if (m) div.append(el('p', m.message.slice(0, 140)))
+    if (progressId === id && get('manualDialog').open) label('manualText', progressText(item))
     const buttons = el('div', '', 'bar')
     const open = el('button', '打开任务目录')
     open.onclick = () => act('delivery-dir', id)
-    const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'primary')
+    if (item.guides) {
+      const guide = el('button', '查看执行手册')
+      guide.onclick = async () => {
+        try {
+          const text = await window.beacon('manual-guide', id)
+          progressId = undefined
+          label('manualTitle', '执行手册')
+          label('manualText', text)
+          get('manualDialog').showModal()
+        } catch (err) { label('error', err.message) }
+      }
+      const progress = el('button', '查看执行进度')
+      progress.onclick = () => {
+        progressId = id
+        label('manualTitle', '执行进度')
+        label('manualText', progressText(item))
+        get('manualDialog').showModal()
+      }
+      if (!m && !expired && item.available !== false) {
+        const manual = el('button', copiedAttempt === 'dsh-' + id ? '已复制' : '复制 DSH 领取指令', 'primary')
+        manual.onclick = async () => {
+          if (await act('manual-prompt', id)) {
+            copiedAttempt = 'dsh-' + id
+            render(current)
+            setTimeout(() => { if (copiedAttempt === 'dsh-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
+          }
+        }
+        buttons.append(manual)
+      }
+      buttons.append(guide, progress)
+    }
+    const copy = el('button', copiedAttempt === id ? '已复制' : '复制对比指令')
     copy.onclick = async () => {
       if (await act('delivery-prompt', id)) {
         copiedAttempt = id

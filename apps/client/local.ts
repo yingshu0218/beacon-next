@@ -3,6 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { atomic, read } from './updates.ts'
 import type { Agent } from './agent.ts'
+import { manualTools } from './dsh-manual.mjs'
 import { mcpAccountIds } from '../../packages/core/accounts.ts'
 
 function tool(name: string, description: string, properties: Record<string, object> = {}, required = Object.keys(properties)) {
@@ -62,13 +63,15 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
   const path = join(folder, 'local-mcp.json')
   const cfg = read(path, { token: randomBytes(32).toString('hex'), url: 'http://127.0.0.1:' + port + '/mcp' })
   const desktopKey = createHmac('sha256', cfg.token).update('beacon-workbuddy-v1').digest('hex')
+  const manualKey = createHmac('sha256', cfg.token).update('beacon-manual-v1').digest('hex')
   const server = createServer(async (req, res) => {
     const desktop = req.headers.authorization === 'Bearer ' + desktopKey
+    const manual = req.headers.authorization === 'Bearer ' + manualKey
     if (
       req.url !== '/mcp' ||
       req.method !== 'POST' ||
       req.headers.origin ||
-      (!desktop && req.headers.authorization !== 'Bearer ' + cfg.token)
+      (!manual && !desktop && req.headers.authorization !== 'Bearer ' + cfg.token)
     ) {
       res.writeHead(403).end()
       return
@@ -77,7 +80,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
       let data = ''
       for await (const chunk of req) {
         data += chunk
-        if (data.length > 16000) throw Error()
+        if (data.length > (manual ? 262144 : 16000)) throw Error()
       }
       const { id, method, params } = JSON.parse(data)
       if (method.startsWith('notifications/')) {
@@ -92,7 +95,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
           capabilities: { tools: {} },
         }
       else if (method === 'tools/list') {
-        const available = desktop ? (agent.config.workbuddy ? desktopTools : []) : tools
+        const available = manual ? manualTools : desktop ? (agent.config.workbuddy ? desktopTools : []) : tools
         result = { tools: agent.deliveryOnly
           ? available.filter(t => !['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(t.name))
           : available }
@@ -100,7 +103,15 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
       else if (method === 'tools/call') {
         let data
         let isError = false
-        if (agent.deliveryOnly && ['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(params.name)) {
+        if (manual) {
+          try {
+            if (!/^beacon_manual_(list|claim|status|ego|report)$/.test(params.name)) throw Error('此连接仅允许 DSH 手动执行工具')
+            data = await agent.manual.call(params.name, params.arguments, params.context)
+          } catch (e) {
+            isError = true
+            data = { error: (e as Error).message }
+          }
+        } else if (agent.deliveryOnly && ['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(params.name)) {
           isError = true
           data = { error: '当前仅接收中台下发的任务，不开放 Agent 接单' }
         } else if (desktop) {
@@ -154,6 +165,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
     const address = server.address()
     if (!address || typeof address === 'string') return
     atomic(path, { ...cfg, url: 'http://127.0.0.1:' + address.port + '/mcp' })
+    atomic(join(folder, 'manual-mcp.json'), { token: manualKey, url: 'http://127.0.0.1:' + address.port + '/mcp' })
     agent.localMcp = true
   })
   server.on('close', () => {

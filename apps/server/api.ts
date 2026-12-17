@@ -5,7 +5,7 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
-import { accountSelection, claim, command, forDevice, report } from '../../packages/core/domain.ts'
+import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { hasExecutor, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
@@ -380,7 +380,7 @@ export function makeServer(opts: Options) {
       const recovery =
         known &&
         s.orders.find(
-          (o) => o.status === 'running' && o.deviceId === id && !known.includes(o.attempts.at(-1)!.id),
+          (o) => o.status === 'running' && o.deviceId === id && !o.attempts.at(-1)?.manual && !known.includes(o.attempts.at(-1)!.id),
         )
       const diagnostic = diagnosticPoll(
         s,
@@ -399,6 +399,8 @@ export function makeServer(opts: Options) {
         .map((o) => ({ id: o.id, action: o.control }))
       return {
         order,
+        delivered: s.orders.filter(o => o.deviceId === id && o.status === 'waiting' && o.attempts.at(-1)?.deliveryOnly &&
+          !o.attempts.at(-1)?.manual).map(o => o.attempts.at(-1)!.id),
         deliveryOnly: s.deliveryOnly,
         profilePermit,
         diagnostic,
@@ -411,6 +413,18 @@ export function makeServer(opts: Options) {
         autoUpdate: d.autoUpdate,
         version: d.windowsTest ? d.version : d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
       }
+    })
+  })
+  api.post('/api/device/manual/claim', async r => {
+    const id = device(r)
+    return db.tx(({ state }) => manualClaim(state, id, r.body))
+  })
+  api.post('/api/device/manual/status', async r => manualPermit(db.data.state, device(r), r.body))
+  api.post('/api/device/manual/report', async r => {
+    const id = device(r)
+    return db.tx(({ state }) => {
+      manualReport(state, id, r.body)
+      return { ok: true, phase: state.orders.find(o => o.id === (r.body as { id: string }).id)?.attempts.at(-1)?.manual?.phase }
     })
   })
   api.post('/api/device/report', async (r) => {

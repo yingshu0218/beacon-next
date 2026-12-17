@@ -12,7 +12,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
+import { manualLabels, templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
 
 export type Page =
   | 'overview'
@@ -112,10 +112,12 @@ export const statuses: Record<Status, [string, typeof Check]> = {
 export function StatusTag({ order: o }: { order: Order }) {
   const [name, Icon] = statuses[o.status]
   const delivery = o.attempts.at(-1)?.deliveryOnly
+  const manual = o.attempts.at(-1)?.manual
   const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达'
+    : manual && o.status === 'running' ? manualLabels[manual.phase]
     : delivery && o.status === 'running' ? '下发中' : delivery && o.status === 'waiting' ? '已送达 · 待人工' : name
   return (
-    <span className={'status ' + (o.control ? 'waiting' : o.status)}>
+    <span className={'status ' + (o.control || manual?.phase === 'blocked' ? 'waiting' : o.status)}>
       <span>
         <Icon size={13} fill={Icon === Play || Icon === Pause ? 'currentColor' : 'none'} />
       </span>

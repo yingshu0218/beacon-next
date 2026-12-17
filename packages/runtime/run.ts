@@ -25,6 +25,8 @@ export interface RunOptions {
   tool?: Tool
   decide?: Decide
   connected?: () => boolean
+  // 手动模式在写入意图落盘之前等待 DSH 确认这一个动作。
+  beforeAction?: (op: string, args: Result) => Promise<void>
 }
 const wanted = (value: unknown, label: string) => {
   if (typeof value !== 'string' || !value.trim()) throw Error('请填写' + label)
@@ -94,8 +96,8 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   if (mode === 'workbuddy' && !opts.decide) throw Error('本机 WorkBuddy 未就绪')
   if ((mode === 'folder' || mode === 'dsh') && (!opts.workspace || !opts.decide)) throw Error('本地 Agent 运行目录未就绪')
   if (o.workDir && !opts.workspace) throw Error('缺少任务运行目录')
-  const model = mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
-  const executor = mode === 'dsh' ? 'DSH' : mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
+  const model = opts.beforeAction ? opts.decide : mode === 'script' ? undefined : opts.decide || hermes(o, opts.model, signal, opts.workspace)
+  const executor = opts.beforeAction || mode === 'dsh' ? 'DSH' : mode === 'workbuddy' ? 'WorkBuddy' : mode === 'folder' ? '本地 Agent' : 'Hermes'
   const tool = opts.tool || (await createTool(o, folder, opts.scripts, signal, opts.ego, opts.workspace, opts.liepinIdentity))
   const stats: Record<string, number> = {
     read: 0,
@@ -116,7 +118,8 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const emit = async (step: number, message: string, leads?: Leads) =>
     opts.progress({ step, message, leads, stats: { ...(comments?.stats ?? stats) } })
   let opened = false
-  async function act(op: string, args: Result = {}) {
+  async function act(op: string, args: Result = {}, authorized = false) {
+    if (!authorized && op !== 'reply_comment' && opts.beforeAction) await opts.beforeAction(op, args)
     check()
     opened = kind !== 'post'
     return tool(op, args)
@@ -124,16 +127,18 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
   async function write(op: string, key: string, args: Result, confirm: (r: Result) => boolean) {
     check()
     if (!o.write || kind === 'dy_leads') throw Error('本单未授权写入')
+    if (opts.beforeAction) await opts.beforeAction(op, args)
+    check()
     stats.uncertain = 1
     await emit(2, '正在核对本次操作，等待平台回执')
-    const value = await ledger.once(op, key, () => act(op, args), confirm)
+    const value = await ledger.once(op, key, () => act(op, args, true), confirm)
     stats.uncertain = 0
     return value
   }
-  const comments = kind === 'xhs_leads' ? commentJob(o, folder, act, model, opts.progress, check) : undefined
+  const comments = kind === 'xhs_leads' ? commentJob(o, folder, act, model, opts.progress, check, opts.beforeAction) : undefined
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
-  if (!comments && model && (mode === 'hermes' || mode === 'workbuddy' || mode === 'folder' || mode === 'dsh')) {
+  if (!comments && model && (opts.beforeAction || mode === 'hermes' || mode === 'workbuddy' || mode === 'folder' || mode === 'dsh')) {
     const choices = Array.from(new Set([keyword, ...o.project.keywords].filter(Boolean)))
     const plan = await model(
       '在授权范围内决定本轮执行量和检索词，返回 {"count":1,"keyword":"候选词"}。无需检索时省略 keyword。',

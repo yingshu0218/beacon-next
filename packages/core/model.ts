@@ -157,8 +157,16 @@ export type Plan = {
   offline: boolean
   write: boolean
 }
-export type Log = { at: number; step: number; message: string }
-export type Attempt = { id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean }
+export const manualLabels = {
+  claimed: 'DSH 已领取', running: 'DSH 执行中', blocked: '等待处理', ready: '待提交报告',
+  done: '已完成', failed: '已失败', paused: '已暂停', stopped: '已停止',
+} as const
+export type ManualPhase = keyof typeof manualLabels
+export type Log = { at: number; step: number; message: string; phase?: ManualPhase }
+export type Attempt = {
+  id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
+  manual?: { owner: string; claimed: number; updated: number; phase: ManualPhase }
+}
 export type Order = {
   workDir?: string
   id: string
