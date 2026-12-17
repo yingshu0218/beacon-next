@@ -103,11 +103,11 @@ async function fixture(t: TestContext) {
       agent.manual.call('beacon_manual_' + suffix, { ...payload, ...data }, source)
     return { item, ctx, payload, call, taskId }
   }
-  return { agent, cmd, post, state, deliver, pair, ops, client, folder, dir, disconnect(value: boolean) { offline = value } }
+  return { agent, cmd, post, state, deliver, pair, ops, client, folder, dir, app, headers, disconnect(value: boolean) { offline = value } }
 }
 
 for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
-  const { agent, deliver, ops, state, disconnect, pair, post, client } = await fixture(t)
+  const { agent, deliver, ops, state, disconnect, pair, post, client, app, headers } = await fixture(t)
   const { item, call, ctx } = await deliver(kind)
   const dir = item.workspace.runDir
   assert.match(readFileSync(join(dir, '执行手册.md'), 'utf8'), new RegExp(templates[kind].name))
@@ -154,7 +154,28 @@ for (const kind of Object.keys(templates) as Kind[]) test('手动领原单、逐
   const s = await state(), o = s.orders[0]
   assert.equal(s.orders.length, 1)
   assert.equal(o.status, 'done')
-  assert.equal(o.message, message)
+  if (kind === 'xhs_leads') {
+    const local = JSON.parse(readFileSync(join(dir, 'contacts.json'), 'utf8'))
+    assert.equal(local.length, 1)
+    assert.equal(local[0].userId, 'visitor')
+    assert.equal(local[0].commentText, '想报名')
+    assert.equal(local[0].replyId, 'mock')
+    assert.equal(local[0].replyText, '测试回复')
+    assert.equal(s.leads.length, 0)
+    assert.equal(s.contacts.length, 1)
+    assert.equal(s.contacts[0].id, local[0].id)
+    assert.equal(s.contacts[0].masked, true)
+    assert.equal(s.contacts[0].source, 'receipt')
+    assert.doesNotMatch(JSON.stringify(s), /原文甲|想报名|visitor|完整文字/)
+    for (const name of ['beacon_status', 'beacon_order']) {
+      const response = await app.inject({ method: 'POST', url: '/mcp', headers, payload: {
+        id: 1, method: 'tools/call', params: { name, arguments: { id: o.id } },
+      } })
+      assert.doesNotMatch(response.body, /原文甲|想报名|visitor|完整文字/)
+      const data = JSON.parse(response.json().result.content[0].text)
+      if (name === 'beacon_order') assert.deepEqual(data.contacts, s.contacts)
+    }
+  } else assert.equal(o.message, message)
   assert.equal(o.attempts.length, 1)
   assert.equal(o.attempts[0].logs.filter(l => l.phase === 'done').length, 1)
   if (kind === 'dy_leads') assert.equal(s.leads.length, 1)

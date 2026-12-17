@@ -147,7 +147,8 @@ test('同篇同用户只回复一次、同名不同人及跨篇同用户允许�
   )
   assert.ok(replies.every((a) => a.text === '话术二，原样发送'))
   assert.equal(actions.filter((a) => a.op === 'close_note').length, 2)
-  assert.doesNotMatch(JSON.stringify(events), /询价原文|同名|话术二/)
+  assert.doesNotMatch(JSON.stringify(events.map(e => e.message)), /询价原文|同名|话术二/)
+  assert.ok(events.every(e => !e.leads && !JSON.stringify(e.xhs || {}).includes('话术二')))
   const send = (data: object, seq: number, status = 'running') =>
     report(s, 'pc', {
       id: o.id,
@@ -159,6 +160,15 @@ test('同篇同用户只回复一次、同名不同人及跨篇同用户允许�
       ...data,
     })
   events.forEach((event, i) => send(event, i + 1))
+  const confirmation = events.findIndex(e => !!e.xhs?.contact)
+  send(events[confirmation], confirmation + 1)
+  assert.equal(s.contacts.length, 3)
+  assert.deepEqual(s.contacts.map(c => [c.ordinal, c.commentId, c.userId, c.parentCommentId]), [
+    [3, 'c3', 'one', undefined], [2, 'sub', 'two', 'c1'], [1, 'c1', 'one', undefined],
+  ])
+  assert.ok(s.contacts.every(c => c.orderId === o.id && c.attemptId === o.attempts[0].id &&
+    c.source === 'receipt' && c.commentText === '询价原文' && c.replyText === '话术二，原样发送' &&
+    c.keyword === '音乐' && c.replyId === 'posted-' + c.commentId && c.nickname === '同名'))
   assert.throws(
     () =>
       send(
@@ -172,6 +182,28 @@ test('同篇同用户只回复一次、同名不同人及跨篇同用户允许�
   assert.equal(s.orders[0].stats.sent, 3)
   assert.deepEqual(s.projects[0].xhsKeywords, ['声乐'])
   assert.deepEqual(dispatch().processedNotes, ids.slice(0, 2))
+})
+
+test('仅新增成功回执能写入联系记录，保留失败前的明细，旧版累计统计仍可回传', async () => {
+  const { s, o, execute, events } = fixture()
+  await execute()
+  const e = events.find(r => r.xhs?.contact)!
+  const c = e.xhs!.contact!
+  const push = (data: object, seq = 1) => report(s, 'pc', {
+    ...e, id: o.id, attempt: o.attempts[0].id, seq, status: 'running', ...data,
+  })
+  for (const invalid of [
+    { stats: { sent: 1, uncertain: 1 } }, { stats: { sent: 0, uncertain: 0 } },
+    { xhs: { contact: { ...c, template: 99 } } }, { xhs: { contact: { ...c, userId: selfId } } },
+    { xhs: { contact: { ...c, replyText: '任意话术' } } }, { step: 2 }, { status: 'failed' },
+  ]) assert.throws(() => push(invalid))
+  assert.equal(s.contacts.length, 0)
+  push({})
+  assert.throws(() => push({ stats: { sent: 2, uncertain: 0 } }, 2), /重复/)
+  push({ xhs: undefined, stats: { sent: 2, uncertain: 0 }, status: 'waiting' }, 2)
+  assert.equal(s.contacts.length, 1)
+  assert.equal(s.orders[0].stats.sent, 2)
+  assert.equal(s.orders[0].status, 'waiting')
 })
 
 test('默认每篇 50，确认后换篇，达到总目标立即收尾', async () => {

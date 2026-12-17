@@ -3,6 +3,7 @@ import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { xhsProfileId } from './acquisition.ts'
 import { z } from 'zod'
+import { contactFor, contactReceipt } from './contacts.ts'
 import {
   templates,
   projectPurposes,
@@ -609,6 +610,7 @@ export const eventSchema = z.object({
   stats: z.record(z.string().regex(/^[a-zA-Z]\w{0,25}$/), z.int().nonnegative()).default({}),
   leads: z.array(leadSchema).max(100).default([]),
   xhs: z.strictObject({
+    contact: contactReceipt.optional(),
     completed: z.string().regex(/^[a-f0-9]{24}$/).optional(),
     keywords: z.array(key).max(5).optional(),
   }).optional(),
@@ -694,7 +696,16 @@ function applyReport(s: State, deviceId: string, r: Report, now: number, phase?:
   }
   if (r.xhs) {
     need(o.task.kind === 'xhs_leads' && o.write, '只有实发留言单可更新处理记录')
-    const { completed, keywords } = r.xhs
+    const { completed, keywords, contact } = r.xhs
+    if (contact) {
+      need(r.status === 'running' && (!phase || phase === 'running') && r.step === 4 &&
+        r.stats.sent === (o.stats.sent || 0) + 1 && r.stats.uncertain === 0 &&
+        !completed && !keywords, '联系记录必须对应本次新增的一条已核实留言')
+      need(!s.contacts.some(c => c.projectId === o.project.id &&
+        (c.replyId === contact.replyId || (c.orderId === o.id && (c.commentId === contact.commentId ||
+          (c.noteId === contact.noteId && c.userId === contact.userId))))), '联系记录重复')
+      s.contacts.unshift(contactFor(o, a.id, r.stats.sent, contact, now))
+    }
     if (completed) {
       const history = ((s.xhsHistory ??= {})[o.project.id] ??= [])
       if (!history.includes(completed)) history.push(completed)

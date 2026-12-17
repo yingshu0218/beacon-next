@@ -162,6 +162,7 @@ export function commentJob(
                 res.target?.comment_id !== row.comment_id ||
                 res.target?.user_id !== row.user_id ||
                 !safeId(res.our_comment_id) ||
+                res.our_comment_id === row.comment_id ||
                 replies.has(res.our_comment_id) ||
                 clean(res.reply_text) !== clean(text)
               )
@@ -172,7 +173,17 @@ export function commentJob(
               save()
               stats.uncertain = 0
               stats.sent++
-              await emit(4, '已确认留言 ' + stats.sent + ' / ' + limit + ' 条')
+              const postedAt = Date.parse(res.posted_at)
+              const now = Date.now()
+              await emit(4, '已确认留言 ' + stats.sent + ' / ' + limit + ' 条', {
+                contact: {
+                  noteId: id, noteTitle: clean(res.note_title || opened.title).slice(0, 500), keyword: keyword.slice(0, 120),
+                  userId: row.user_id, nickname: String(row.nickname).slice(0, 200), commentId: row.comment_id,
+                  ...(safeId(row.parent_comment_id) && { parentCommentId: row.parent_comment_id }),
+                  commentText: String(row.text).slice(0, 4000), template: plan.template,
+                  replyId: res.our_comment_id, confirmedAt: Math.abs(postedAt - now) <= 300_000 ? postedAt : now,
+                },
+              })
             } else {
               previewed++
               await emit(3, '预演选用话术 ' + plan.template + '，未输入或发送')

@@ -285,7 +285,7 @@ function App() {
                   value={projectId}
                   set={(id) => {
                     scope(id)
-                    go(route.page)
+                    go(route.page, '', route.page === 'data' && route.tab?.startsWith('contacts') ? 'contacts' : '')
                   }}
                 />
                 <ChevronDown />

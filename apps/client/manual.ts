@@ -147,7 +147,10 @@ export class ManualDesk {
           if (op !== 'end') session.last = { op, result }
           return result
         },
-        progress: async p => { this.emit(item, 'running', p.message, p) },
+        progress: async p => {
+          this.emit(item, 'running', p.message, p)
+          this.agent.recordContact(order, item.workspace, p)
+        },
       })
       signal.throwIfAborted()
       this.emit(item, 'ready', '操作已核验，等待 DSH 提交最终文字报告', {

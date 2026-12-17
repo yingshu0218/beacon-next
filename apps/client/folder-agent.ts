@@ -4,7 +4,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Order } from '../../packages/core/model.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import type { Decide } from '../../packages/runtime/hermes.ts'
-import { atomic } from './updates.ts'
+import { atomic, read } from './updates.ts'
+import type { Contact } from '../../packages/core/contacts.ts'
 import { decisionAnswer, decisionContext } from './workbuddy.ts'
 
 export function folderPrompt(workspace: Workspace, deadline: number) {
@@ -24,6 +25,17 @@ function verifyRun(workspace: Workspace) {
   const { cwd, runDir, attemptId } = workspace
   if (runDir !== join(cwd, 'runs', attemptId) || relative(runDir, realpathSync.native(runDir)))
     throw Error('本次执行目录已改变')
+}
+
+export function saveContact(workspace: Workspace, contact: Contact) {
+  verifyRun(workspace)
+  const file = join(workspace.runDir, 'contacts.json')
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.size > 32 * 1024 * 1024)) throw Error('联系记录文件异常')
+  const rows = read<Contact[]>(file, [])
+  if (rows.some(row => row.attemptId !== workspace.attemptId || row.orderId !== workspace.orderId))
+    throw Error('联系记录属于其他批次')
+  if (!rows.some(row => row.id === contact.id)) atomic(file, [...rows, contact])
 }
 
 export function writeProgress(workspace: Workspace, order: Order, status: string, step: number,

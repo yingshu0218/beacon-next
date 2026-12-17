@@ -8,7 +8,7 @@
 
 Windows 1.0.20-wintest 起，DSH 项目对话可手动领取。设备用配对凭据调用 `POST /api/device/manual/claim`，提交原单 id、最新批次 attempt 和对话摘要 owner。仅在原窗口内、收单已确认且资源可用时锁定原批次。相同对话重复领取返回当前单，其他对话不能接管。每次动作前用同样的绑定调用 `POST /api/device/manual/status` 检查 control。
 
-`POST /api/device/manual/report` 沿用原批次的日志序号，增加 owner 和 phase。claimed 由领取生成，running、blocked、ready 保持占用，ready 后才能 done。failed、paused、stopped 结束本次执行。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，公开测试站可见，禁止附带凭据或截图。
+`POST /api/device/manual/report` 沿用原批次的日志序号，增加 owner 和 phase。claimed 由领取生成，running、blocked、ready 保持占用，ready 后才能 done。failed、paused、stopped 结束本次执行。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，禁止附带凭据或截图。公开测试站隐藏小红书手动留言的自由文本，其他任务报告仍可能公开。
 
 从 `packages/core/model.ts` 导入类型、templates 和 emptyState。网页使用同源 JSON，每 5 秒读取 GET /api/state。GET /api/downloads 公开返回 Asset[]，url 为相对站点根目录的路径。错误返回 HTTP 4xx {error:string}。
 
@@ -113,3 +113,18 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 原任务类型 `xhs_leads` 继续使用。项目的 `xhsReplies` 为预设回复数组，每项一行。项目搜索词由 `keywords` 与 `xhsKeywords`（拓展词）组成。客户端只使用下发时的项目话术快照。任务的 `limit` 表示每账号成功留言目标，默认 100，`params.perNoteLimit` 默认为 50，`params.expandKeywords` 默认为 true，`params.keyword` 可指定首个搜索词。支持 hybrid、hermes、workbuddy 和 folder。旧固定脚本任务需要先改选判断引擎。
 
 下发需要包含 `xhs-comments.js` 的新版组件。下发或启用计划均须在中台明确授权。管理 MCP 和设备请求入口不支持下发留言任务。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。
+
+### 已确认的联系记录
+
+从 Windows `1.0.21-wintest` 起，客户端回读确认新增回复后，在同一条第 4 步 `running` 事件中提交 `xhs.contact`。要求 `stats.sent` 增加 1 且 `stats.uncertain` 为 0。DSH 只需按原有本机工具流程操作。重放同一序号不会重复计数。失败或中止仍保留此前确认的记录，结果不明的留言不计入。旧版的纯统计事件继续兼容。
+
+| 数据 | 字段 |
+| --- | --- |
+| 来源笔记 | `noteId`、`noteTitle`、`keyword` |
+| 联系对象 | `userId`、`nickname`、`commentId`、可选的 `parentCommentId`、`commentText` |
+| 回复核验 | `template`（从 1 开始）、`replyId`、`confirmedAt`（毫秒） |
+| 自动补齐 | `id`、`ordinal`、`projectId`、`taskId`、`orderId`、`attemptId`、`platform`、`account`、`replyText`（执行单话术快照）、`receivedAt`（接收端时间，毫秒）、`source` |
+
+`GET /api/state` 返回 `contacts`，MCP `beacon_order` 返回该单的 `order`、`contacts` 和 `leads`。联系记录不进入有效线索、线索导出或线索推送。以 `order.status` 和 `order.stats` 判断任务状态及达标情况。新版逐条回执标为 `receipt`。旧库升级时，仅对数量、顺序、话术和确认时间均能对应的单批次完整 DSH 终稿补录一次，标为 `report`。其他历史单可能缺少明细。
+
+公开测试站返回 `masked: true`，按项目生成稳定的匿名用户、笔记和评论编号，隐藏昵称、笔记标题与原评论。公开接口不返回已处理笔记原始列表。完整记录保存在服务端，执行电脑在本次任务目录写入 `contacts.json`，仅限可信环境使用。

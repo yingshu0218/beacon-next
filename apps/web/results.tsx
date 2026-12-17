@@ -22,6 +22,7 @@ import { Metrics, Steps } from './calendar'
 import { BindingStatus, verificationPath } from './accounts'
 import { accountLabel, isLocal, orderBinding, originalSelection } from './bindings'
 import { orderGroup } from './overview-data'
+import { Contacts, DataTabs, OrderContacts } from './contacts'
 
 export function Orders() {
   const { s, projectId, route, edit } = useApp()
@@ -244,6 +245,7 @@ function OrderDetail({ o }: { o: Order }) {
               </p>
             )}
           </div>
+          {o.task.kind === 'xhs_leads' && <OrderContacts order={o} />}
           <section className="box pad stack">
             <div className="bar">
               <h2>执行记录</h2>
@@ -353,6 +355,10 @@ function OrderDetail({ o }: { o: Order }) {
 }
 const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' }
 export function Data() {
+  const { route } = useApp()
+  return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts /> : <Leads />
+}
+function Leads() {
   const { s, route, projectId, busy, command } = useApp()
   const [date, setDate] = useState(route.tab?.match(/^\d{4}-\d\d-\d\d$/)?.[0] || '')
   const [order, byOrder] = useState(route.tab?.startsWith('order-') ? route.tab.slice(6) : '')
@@ -393,6 +399,7 @@ export function Data() {
           导出全部线索
         </a>
       </Heading>
+      <DataTabs />
       <div className="stack">
         <div className="tools">
           <input

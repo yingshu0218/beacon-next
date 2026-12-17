@@ -5,12 +5,14 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { emptyState, type State } from '../../packages/core/model.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
+import { legacyContacts } from '../../packages/core/contacts.ts'
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('hex')
 export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
 
 export type Store = {
   state: State
+  contactMaskKey?: string
   credentials: Record<string, string>
   management?: string
   debugManagement?: string
@@ -33,6 +35,9 @@ export function openStore(folder: string, deliveryOnly = false) {
     : { state: emptyState(), credentials: {}, pairs: {}, seen: {}, versions: {} }
   // 由部署配置决定，在首次 tick 生成计划单之前就生效。
   live.state.deliveryOnly = deliveryOnly
+  live.contactMaskKey ??= secret()
+  // 仅旧版库缺少 contacts。升级时一次性补录，不再从新报告推断实际发送结果。
+  live.state.contacts ??= live.state.orders.flatMap(legacyContacts)
   // 旧版启用中的计划只授权了当时唯一的账号。必须在项目首次增加绑定前固定它。
   for (const plan of live.state.plans) {
     if (!plan.enabled || plan.accountIds) continue

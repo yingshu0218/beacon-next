@@ -12,7 +12,7 @@ const tools = [
     properties: { taskId: string, deviceId: string, accountIds: mcpAccountIds, start: { type: 'integer' } },
     required: ['taskId'],
   },
-  { name: 'beacon_order', description: '查询单次执行进度与成果', properties: { id: string }, required: ['id'] },
+  { name: 'beacon_order', description: '查询执行单进度、统计、线索和已确认的联系记录', properties: { id: string }, required: ['id'] },
   { name: 'beacon_stop', description: '请求停止指定执行单', properties: { id: string }, required: ['id'] },
   {
     name: 'beacon_knowledge',
@@ -95,6 +95,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
         return output({
           order: s.orders.find((o) => o.id === a.id),
           leads: s.leads.filter((l) => l.orderId === a.id),
+          contacts: s.contacts.filter((c) => c.orderId === a.id),
         })
       case 'beacon_stop':
         exec({ op: 'control', action: 'stop', id: a.id })

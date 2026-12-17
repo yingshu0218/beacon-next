@@ -1,7 +1,8 @@
 import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/core/profile-check.ts'
 import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
 import { dshProjectFolder, prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
-import { folderDecide, writeProgress } from './folder-agent.ts'
+import { folderDecide, saveContact, writeProgress } from './folder-agent.ts'
+import { contactFor } from '../../packages/core/contacts.ts'
 import { saveDelivery, type Delivery } from './delivery.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
@@ -289,6 +290,14 @@ export class Agent {
     }
     this.log(o.task.name + ' · ' + message)
   }
+  recordContact(order: Order, workspace: Workspace | undefined, p: Progress) {
+    if (!workspace || !p.xhs?.contact) return
+    try {
+      saveContact(workspace, contactFor(order, workspace.attemptId, p.stats.sent, p.xhs.contact, Date.now()))
+    } catch {
+      this.log('无法保存本机联系记录，已保留中台回执')
+    }
+  }
   async flush() {
     while (this.state.outbox.length) {
       const event = this.state.outbox[0]
@@ -374,6 +383,7 @@ export class Agent {
         connected: () => Date.now() - this.lastSeen < 30000,
         progress: async (p) => {
           this.push(job, 'running', p.message, p)
+          this.recordContact(order, workspace, p)
         },
       }
       const stats = await lib.run(options)

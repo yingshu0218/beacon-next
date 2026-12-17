@@ -14,6 +14,7 @@ import { appVersion } from '../client/version.ts'
 import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
+import { publicContacts } from './contact-view.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -59,8 +60,10 @@ export function makeServer(opts: Options) {
   const webAccess = (r: FastifyRequest) => {
     if (!publicDebug(r) && (sessions.get(cookie(r)) || 0) <= Date.now()) fail('中台需要管理会话', 401)
   }
+  const visible = (r: FastifyRequest, state: State) =>
+    publicDebug(r) ? publicContacts(state, db.data.contactMaskKey!) : state
   const webState = (r: FastifyRequest, state: State) => ({
-    ...state,
+    ...visible(r, state),
     now: Date.now(),
     publicDebug: publicDebug(r),
   })
@@ -296,7 +299,7 @@ export function makeServer(opts: Options) {
   api.post('/mcp', async (r, rep) => {
     if (!publicDebug(r) && (!db.data.management || !same(db.data.management, hash(bearer(r)))))
       fail('管理密钥无效', 401)
-    const output = rpc(r.body, db.data.state, (b) => mutate(b, r.headers['idempotency-key']?.toString()))
+    const output = rpc(r.body, visible(r, db.data.state), (b) => visible(r, mutate(b, r.headers['idempotency-key']?.toString())))
     if (!output) return rep.code(202).send()
     return output
   })

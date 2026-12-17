@@ -172,6 +172,36 @@ tr.chosen td:first-child {
   position: sticky;
   top: calc(var(--bar) + 1rem);
 }
+.contact-line {
+  display: grid;
+  grid-template-columns: 5.3rem 1fr 1.2fr;
+  gap: 0.8rem;
+  border-top: 1px solid var(--rule);
+  padding-top: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.contact-line time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.contact-line small {
+  display: block;
+  margin-top: 0.2rem;
+}
+.tools input.contact-search {
+  width: min(24rem, 100%);
+}
+.contact-detail .kv {
+  grid-template-columns: 6.2rem minmax(0, 1fr);
+}
+@media (max-width: 620px) {
+  .contact-line {
+    grid-template-columns: 5.3rem 1fr;
+  }
+  .contact-line > div:last-child {
+    grid-column: 2;
+  }
+}
 .advanced {
   padding: 0.9rem 1rem;
   background: var(--soft);
