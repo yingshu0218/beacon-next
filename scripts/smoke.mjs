@@ -36,6 +36,20 @@ for (const a of assets) {
   console.log(a.name, a.size, 'OK')
 }
 if (publicDebug) {
+  for (const [path, mime, expected] of [
+    ['/douyin-comments.md', 'text/markdown', '抖音评论区留言获客操作规范'],
+    ['/skills/beacon-acquisition/SKILL.md', 'text/markdown', '获客类项目'],
+    ['/beacon-agent.txt', 'text/plain', '操作规范验收'],
+  ]) {
+    const doc = await request(path)
+    assert.equal(doc.status, 200, path)
+    const type = doc.headers.get('content-type') || ''
+    assert.equal(type.split(';')[0].trim(), mime, path)
+    assert.match(type, /;\s*charset=utf-8\b/i, path)
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await doc.arrayBuffer())
+    assert.ok(text.includes(expected), path)
+    console.log(path, type, 'OK')
+  }
   const state = await initial.json()
   assert.equal(state.publicDebug, true)
   assert.ok(state.components.some((c) => c.active && c.files.includes('runner.cjs')))
