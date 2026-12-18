@@ -306,6 +306,39 @@ test('原评论消失仅跳过本条，编辑器异常可安全重试，均不�
   )
 })
 
+test('小红书输入未稳定且已确认取消时跳过一条，继续下一条并只记录已核实回复', async () => {
+  const { o, execute, events, tool } = fixture(true, 4)
+  o.stats = { sent: 3, uncertain: 0 }
+  const tried: unknown[] = []
+  const stats = await execute(async (op, p) => {
+    if (op === 'reply_comment') {
+      tried.push(p?.comment_id)
+      if (p?.comment_id === 'c1') return { beforeSubmit: true, skipTarget: true, canceled: true,
+        code: 'valueNotStuck', reason: 'empty' }
+    }
+    return tool(op, p)
+  })
+  assert.deepEqual(tried, ['c1', 'c2'])
+  assert.deepEqual(stats, { sent: 4, uncertain: 0 })
+  assert.ok(events.some(e => e.message.includes('valueNotStuck') && e.stats.uncertain === 0))
+  assert.equal(events.filter(e => e.xhs?.contact).length, 1)
+})
+
+test('取消未核实不继续，提交回执矛盾不解锁重发', async () => {
+  for (const code of ['valueNotStuck', 'submitUnconfirmed']) {
+    const { execute, tool, events } = fixture(true, 1)
+    let tried = 0
+    await assert.rejects(execute(async (op, args) => {
+      if (op !== 'reply_comment') return tool(op, args)
+      tried++
+      return { beforeSubmit: true, code, skipTarget: true, canceled: false }
+    }), /未提交留言|未核实/)
+    assert.equal(tried, 1)
+    assert.equal(events.at(-1)?.stats.uncertain, code === 'valueNotStuck' ? 0 : 1)
+    if (code === 'submitUnconfirmed') await assert.rejects(execute(), /上次留言/)
+  }
+})
+
 test('综合连续三屏无新笔记才切换排序，切词后先恢复综合', async () => {
   const { execute, tool, o } = fixture(true, 1)
   o.project.keywords.push('声乐')

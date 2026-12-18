@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { waitReplyEditor } from '../components/ego/xhs-actions.js';
+
+test('只读当前回复框，等正文连续匹配两次，拒绝焦点丢失、草稿与换人', async () => {
+  const expected = { label: '回复对象', quoted: '问课', text: '预设' };
+  const values = ['', '预设', '预', '预设', '预设'];
+  const field = { innerText: '', contains: () => false };
+  const bar = { querySelector: (sel: string) => sel === '#content-textarea' ? field :
+    { innerText: sel.endsWith('.reply') ? expected.label : expected.quoted } };
+  const document = { activeElement: field as unknown, querySelectorAll: () => [bar] };
+  const page = { evaluate(fn: Function, arg: unknown) {
+    field.innerText = values.shift() ?? '已有草稿';
+    return runInNewContext('(' + fn + ')(arg)', { document, arg });
+  } };
+  assert.equal(await waitReplyEditor(page, expected), 'match');
+  assert.equal(values.length, 0);
+  assert.equal(await waitReplyEditor(page, { ...expected, text: '' }), 'draft');
+  assert.equal(await waitReplyEditor(page, { ...expected, label: '别人' }), 'changed');
+  document.activeElement = null;
+  assert.equal(await waitReplyEditor(page, expected), 'focusLost');
+});
 
 /* 小红书站点动作目录与实现。
  * 盯住四件事：

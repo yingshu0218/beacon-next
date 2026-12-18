@@ -159,15 +159,19 @@ export function commentJob(
               state.pending = true
               save()
               const res = await act('reply_comment', args)
-              if (res.beforeSubmit === true && !res.posted) {
+              if (res.beforeSubmit === true && !res.posted && !res.needs_check && res.code !== 'submitUnconfirmed') {
                 state.pending = false
                 save()
                 stats.uncertain = 0
-                await emit(3, res.skipTarget ? '原评论已变化，跳过本条' : '发送前检查未通过，未提交',
+                const input = !dy && res.code === 'valueNotStuck'
+                const skip = res.skipTarget === true && (!input || res.canceled === true)
+                const reason = input && res.reason ? ' / ' + res.reason : ''
+                await emit(3, skip ? (input ? '输入未稳定，已取消并跳过本条（valueNotStuck' + reason + '）'
+                  : '原评论已变化，跳过本条') : '发送前检查未通过，未提交',
                   dy ? { cancelled: id } : undefined)
-                if (res.skipTarget) continue
+                if (skip) continue
                 throw Error(
-                  '未提交留言，请检查页面状态（' + String(res.code || '未知错误').slice(0, 60) + '）',
+                  '未提交留言，请检查页面状态（' + String(res.code || '未知错误').slice(0, 60) + reason + '）',
                 )
               }
               if (

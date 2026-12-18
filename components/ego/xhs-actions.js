@@ -534,6 +534,52 @@ async function cancelReply(page, ctx) {
   return !(await visible(page, REPLY_BAR));
 }
 
+// 只读当前回复条。不可用全页第一个同名输入框，也不能清空来源不明的草稿。
+function replyEditorState({ label, quoted, text }) {
+  const bars = document.querySelectorAll('.engage-bar.active');
+  const root = bars[0];
+  const field = root?.querySelector('#content-textarea');
+  if (bars.length !== 1 || !field ||
+      root.querySelector('.reply-content .reply')?.innerText !== label ||
+      root.querySelector('.reply-content .content')?.innerText !== quoted) return 'changed';
+  if (document.activeElement !== field && !field.contains(document.activeElement)) return 'focusLost';
+  const value = field.innerText;
+  if (text === '') return value === '' || value === '\n' ? 'match' : 'draft';
+  return value === text ? 'match' : !value || value === '\n' ? 'empty' : 'mismatch';
+}
+
+// 等待渲染，不重输。连续两次严格匹配后才允许进入下一步。
+export async function waitReplyEditor(page, expected) {
+  let last = 'empty';
+  for (let i = 0; i < 12; i++) {
+    const state = await page.evaluate(replyEditorState, expected);
+    if (state === 'changed' || state === 'draft') return state;
+    if (state === 'match' && last === 'match') return 'match';
+    last = state;
+    if (i < 11) await sleep(150);
+  }
+  return last === 'match' ? 'unstable' : last;
+}
+
+async function inputFailure(page, ctx, params, bar, reason) {
+  const failure = () => fail('reply_comment', 'valueNotStuck', { reason });
+  if (reason === 'changed' || reason === 'draft' || ctx.mayHaveSubmitted) return failure();
+  // 只有在同一账号、同一笔记上，且本次编辑器已确认退出时才允许下一条。
+  const samePage = async () => {
+    if (Date.now() >= params.deadline || await ctx.stopped() || (await probe(page)).risk) return false;
+    return await page.evaluate(({ note, self }) => {
+      const own = document.querySelector('.side-bar a[href^="/user/profile/"], .sidebar a[href^="/user/profile/"], nav a[href^="/user/profile/"], a.user.side-bar-component');
+      return location.origin === 'https://www.xiaohongshu.com' && location.pathname.split('/')[2] === note &&
+        own?.pathname.split('/')[3] === self;
+    }, { note: params.expectedNoteId, self: params.selfUserId });
+  };
+  if (!await samePage() || await page.evaluate(replyEditorState, { ...bar, text: params.text }) === 'changed' ||
+      !await visible(page, REPLY_BAR) || !await cancelReply(page, ctx) || !await samePage()) return failure();
+  const closed = await page.evaluate(() => !document.querySelector('.engage-bar.active') &&
+    ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el => el.innerText.trim()));
+  return { ...failure(), canceled: closed };
+}
+
 // 整个函数传给浏览器。只取选中的评论及当前账号的回复，原文与核对用的规范化文本分开。
 export function readReplySnapshot({ commentId, selfUserId }) {
   const node = document.getElementById('comment-' + commentId);
@@ -630,22 +676,20 @@ async function reply_comment(page, params, ctx) {
     });
   }
 
-  const editor = await humanClickLocator(page, { kind: 'css', value: REPLY_TEXT }, profileOf(ctx, 'act'));
+  const editor = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} ${REPLY_TEXT}` }, profileOf(ctx, 'act'));
   if (!editor.ok) {
     await cancelReply(page, ctx);
     return fail('reply_comment', 'editorMissing', { detail: editor.code });
   }
   await sleep(rint(300, 600));
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-  await page.keyboard.press('Backspace');
+  const empty = await waitReplyEditor(page, { ...bar, text: '' });
+  if (empty !== 'match') return inputFailure(page, ctx, params, bar, empty);
+  if (/[\r\n]/.test(text)) return fail('reply_comment', 'badParams');
   if (text.length > 120) await page.keyboard.insertText(text);
   else await page.keyboard.type(text, { delay: rint(50, 110) });
 
-  const typed = await page.evaluate((selector) => document.querySelector(selector)?.innerText ?? '', REPLY_TEXT);
-  if (typed !== text) {
-    await cancelReply(page, ctx);
-    return fail('reply_comment', 'valueNotStuck', { wrote: text, readback: typed });
-  }
+  const typed = await waitReplyEditor(page, { ...bar, text });
+  if (typed !== 'match') return inputFailure(page, ctx, params, bar, typed);
 
   if (params.armed !== true) {
     const canceled = await cancelReply(page, ctx);

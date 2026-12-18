@@ -37,6 +37,7 @@ export function newReply(before: ReplySnapshot, after: ReplySnapshot | null, tex
 export function buildReplyLocators(commentId: string): XhsReplyLocators;
 
 export function replyTargetMatches(label: string, quoted: string, nickname: string, text: string): boolean;
+export function waitReplyEditor(page: unknown, expected: {label: string; quoted: string; text: string}): Promise<string>;
 
 export function classifyRisk(input?: Record<string, unknown>): string | null;
 

@@ -264,10 +264,11 @@ if (typeof action !== 'function') {
   }
 }
 
-// 只有确定尚未点击提交时，才可解除待核对标记。进入编辑框后出现异常应停止本单。
+// 进入编辑器后，必须核实已取消且仍在原账号和笔记上，才可跳过单条。
 if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
   out.beforeSubmit = true;
-  out.skipTarget = !ctx.openingEditor && ['notFound', 'targetMismatch'].includes(out.code);
+  out.skipTarget = (!ctx.openingEditor && ['notFound', 'targetMismatch'].includes(out.code)) ||
+    (out.code === 'valueNotStuck' && out.canceled === true && !out.posted && !out.risk);
 }
 
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计

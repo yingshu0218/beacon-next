@@ -206,8 +206,13 @@ export async function createTool(
       if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
-    if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted)
-      return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code }
+    if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted &&
+        !result.needs_check && result.code !== 'submitUnconfirmed') {
+      const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable'].includes(result.reason)
+        ? result.reason : undefined
+      return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code,
+        ...(result.code === 'valueNotStuck' && { canceled: result.canceled === true, reason }) }
+    }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
       const code = String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100)
       if (kind === 'screen') {
