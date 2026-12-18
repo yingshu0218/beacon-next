@@ -215,6 +215,10 @@ export async function createTool(
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (kind === 'dy_comment') {
+      if (op === 'check' && result.ok && result.profileProof) {
+        session.profileProof = result.profileProof
+        delete result.profileProof
+      }
       if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }

@@ -1,5 +1,6 @@
 // 仅用于 dy_comment。页面函数只读取 DOM，所有输入和点按均在 Ego 侧执行。
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { humanClick, humanMove } from './human.js'
 
 const base = 'https://www.douyin.com'
@@ -32,13 +33,37 @@ export function readDouyin({ cfg, view, control, point }) {
   if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(document.body.innerText) ||
       all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
     return { code: 'loginOrVerification' }
-  const mine = all(document, 'header a[href*="/user/"],nav a[href*="/user/"],[data-e2e="user-info"] a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
-    .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card') && uid(a) !== 'self')
-  const self = uniqueId(mine)
+  // 作品页的 user-info 是作者。只用导航区识别登录者，/user/self 必须另行核对两个主页。
+  const mine = all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
+    .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
+  const direct = mine.filter(a => uid(a) && uid(a) !== 'self')
+  const pictures = mine.filter(a => uid(a) === 'self' && a.closest('header'))
+    .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
+    .map(img => new URL(img.src).pathname)
+  const avatar = one([...new Set(pictures)])
+  if (view === 'boundProfile' || view === 'ownProfile') {
+    const id = view === 'boundProfile' ? cfg.accountId : 'self'
+    const info = one(all(document, '[data-e2e="user-detail"] [data-e2e="user-info"]').filter(visible))
+    const handle = /^抖音号[：:]\s*([\w.-]+)(?=\s|$)/m.exec(text(info))?.[1]
+    const tabs = all(document, '[data-e2e="user-detail"] [role="tab"]').filter(visible).map(text)
+    if (location.pathname !== '/user/' + id || direct.length || !avatar || !handle ||
+        !tabs.includes('观看历史') || !tabs.includes('稍后再看'))
+      return { code: 'accountMismatch' }
+    return { avatar, handle }
+  }
+  if (view === 'account' && !direct.length && avatar) return { needsProfile: true }
+  const self = direct.length ? uniqueId(direct) :
+    avatar && avatar === cfg.checkedAvatar ? cfg.accountId : null
   if (!self || self !== cfg.accountId) return { code: 'accountMismatch' }
   if (view === 'account') return { self_user_id: self }
+  if (view === 'searchForm') {
+    const input = one(all(document, 'header input[data-e2e="searchbar-input"]').filter(visible))
+    const submit = one(all(document, 'header button[data-e2e="searchbar-button"]').filter(visible))
+    if (!input || !submit || (control === 'submitSearch' && input.value !== cfg.keyword)) return { code: 'searchChanged' }
+    return { focused: document.activeElement === input, point: locate(control === 'submitSearch' ? submit : input) }
+  }
   if (view === 'search') {
-    const term = /^\/search\/([^/]+)\/?$/.exec(location.pathname)
+    const term = /^\/(?:jingxuan\/)?search\/([^/]+)\/?$/.exec(location.pathname)
     if (!term || decodeURIComponent(term[1]) !== cfg.keyword || new URL(location.href).searchParams.has('modal_id'))
       return { code: 'searchChanged' }
     const cards = new Map()
@@ -47,8 +72,9 @@ export function readDouyin({ cfg, view, control, point }) {
       const card = el.closest('.search-result-card,[data-modal-id]') || el
       const links = card.matches('a') ? [card] : all(card, 'a[href]')
       const paths = links.filter(a => a.origin === location.origin).map(a => /^\/(video|note)\/(\d{1,22})\/?$/.exec(a.pathname)).filter(Boolean)
-      const id = card.getAttribute('data-modal-id') || one([...new Set(paths.map(m => m[2]))])
-      if (!id || !/^\d{1,22}$/.test(id) || paths.some(m => m[2] !== id)) continue
+      const waterfall = card.matches('.search-result-card') && /^waterfall_item_(\d{1,22})$/.exec(card.parentElement?.id)?.[1]
+      const id = one([...new Set([card.getAttribute('data-modal-id'), waterfall, ...paths.map(m => m[2])].filter(Boolean))])
+      if (!id || !/^\d{1,22}$/.test(id)) continue
       cards.set(id, { note_id: id, path: '/' + (paths[0]?.[1] || 'note') + '/' + id, title: text(card).slice(0, 200) })
     }
     const notes = [...cards.values()].slice(0, 50)
@@ -62,12 +88,14 @@ export function readDouyin({ cfg, view, control, point }) {
   const works = all(document, '[data-e2e="feed-active-video"],[data-e2e="aweme-detail"],[data-e2e="video-detail"]').filter(visible)
   const active = works.map(el => el.dataset.awemeId || el.dataset.videoId || el.dataset.modalId).filter(Boolean)
   if (!id || pathId !== id || (modalId && modalId !== id) || active.some(v => v !== id)) return { code: 'wrongWork' }
-  const author = uniqueId(all(document, '[data-e2e="video-author"] a[href],a[data-e2e="video-author"],[data-e2e="author-info"] a[href],a[data-e2e="video-author-name"],[data-e2e="detail-video-info"] a[href*="/user/"],[data-e2e="feed-active-video"] a[href*="/user/"]')
-    .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"]')))
+  const authorLinks = all(document, '[data-e2e="video-author"] a[href],a[data-e2e="video-author"],[data-e2e="author-info"] a[href],a[data-e2e="video-author-name"],[data-e2e="detail-video-info"] a[href*="/user/"],[data-e2e="feed-active-video"] a[href*="/user/"],[data-e2e="video-detail"] [data-e2e="related-video"] > [data-e2e="user-info"] a[href*="/user/"]')
+    .filter(a => !a.closest('[data-e2e="comment-item"]') && (visible(a) || a.getBoundingClientRect().width && cfg.expectedAuthor))
+  const author = uniqueId(authorLinks)
   if (!author || (cfg.expectedAuthor && cfg.expectedAuthor !== author)) return { code: 'authorUnknown' }
   const title = text(document.querySelector('[data-e2e="video-desc"],[data-e2e="detail-video-desc"]')) || document.title
   const item = '[data-e2e="comment-item"],.comment-item'
-  const panels = all(document, '[data-e2e="comment-list"],[data-e2e="comment-container"],.comment-list').filter(visible)
+  const lists = all(document, '[data-e2e="comment-list"],[data-e2e="comment-container"],.comment-list')
+  const panels = lists.filter(visible)
   const panel = one(panels.filter(el => !panels.some(other => el !== other && el.contains(other))))
   if (panels.length && !panel) return { code: 'ambiguousComments' }
   const root = panel || document
@@ -76,24 +104,38 @@ export function readDouyin({ cfg, view, control, point }) {
   const nodes = all(root, item).filter(visible)
   const empty = !!panel && /暂无评论|还没有评论|暂无更多评论/.test(text(panel))
   const common = { note_id: id, author_id: author, title: title.slice(0, 500), self_user_id: self }
-  if (view === 'detail') return {
-    ...common, ready: !!nodes.length || empty,
-    point: locate(one(all(document, '[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"]').filter(visible))),
+  if (view === 'detail') {
+    const below = one(lists.filter(el => el.getBoundingClientRect().top >= innerHeight && el.getBoundingClientRect().width))
+    const r = below?.getBoundingClientRect()
+    return {
+      ...common, ready: !!nodes.length || empty,
+      point: locate(one(all(document, '[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"]').filter(visible))),
+      below: r && { x: r.left + r.width / 2, y: innerHeight - 44 },
+    }
   }
   if (view === 'close') return common
   if (!nodes.length && !empty) return { code: 'commentUnavailable' }
-  const cid = el => el?.dataset.commentId || el?.dataset.cid || /^comment-([\w-]+)$/.exec(el?.id)?.[1]
+  const cid = el => {
+    if (!el) return
+    const tooltip = all(el, '[data-e2e="video-comment-more"] [id^="tooltip_"]').filter(e => e.closest(item) === el)
+    const ids = [el.dataset.commentId, el.dataset.cid, /^comment-([\w-]+)$/.exec(el.id)?.[1],
+      ...tooltip.map(e => /^tooltip_(\d{18,20})$/.exec(e.id)?.[1])].filter(Boolean)
+    return one([...new Set(ids)])
+  }
   const owned = (el, css) => all(el, css).filter(e => e.closest(item) === el && visible(e))
   function button(el, role) {
     const matches = owned(el, 'button,[role="button"],span,div,[data-e2e="comment-reply"]')
       .filter(e => role === 'reply' ? text(e) === '回复' : /^(展开|查看)(更多|\s*\d+\s*条)回复/.test(text(e)))
     return one(matches.filter(e => !matches.some(child => child !== e && e.contains(child))))
   }
+  let bodies = 0
   const rows = nodes.map(el => {
     const links = owned(el, 'a[href*="/user/"]').filter(a => !a.closest('[data-e2e="reply-to"]'))
     const user_id = uniqueId(links)
-    const body = owned(el, '[data-e2e="comment-content"],[data-e2e="comment-level-1"],[data-e2e="comment-level-2"]')
+    // video-comment-more 是“…”菜单，其 ID 对应评论，正文是用户名行相邻的内容行。
+    const body = owned(el, '[data-e2e="comment-content"],[data-e2e="comment-level-1"],[data-e2e="comment-level-2"],.comment-item-info-wrap:has([data-e2e="video-comment-more"] [id^="tooltip_"]) + div:has(> span)')
     const content = one(body.filter(e => !body.some(child => child !== e && e.contains(child))))
+    if (content) bodies++
     const thread = el.dataset.parentCommentId || cid(el.parentElement?.closest(item))
     const parent = el.dataset.replyToCommentId || thread
     const is_sub = !!parent || !!el.querySelector('[data-e2e="comment-level-2"]') && !owned(el, '[data-e2e="comment-level-1"]').length
@@ -104,14 +146,20 @@ export function readDouyin({ cfg, view, control, point }) {
       unconfirmed: /发送中|发布中|审核中|仅自己可见|发送失败|发布失败|重新发送/.test(text(el)),
     }
   })
-  if (rows.length && !rows.some(r => r.comment_id && r.user_id && r.text)) return { code: 'commentIdUnavailable' }
+  if (rows.length && (!bodies || !rows.some(r => r.comment_id && r.user_id))) return { code: 'commentIdUnavailable' }
   const ids = rows.map(r => r.comment_id).filter(Boolean)
   if (ids.length !== new Set(ids).size) return { code: 'ambiguousComment' }
   for (const row of rows) row.has_our_reply = rows.some(r => r.user_id === self && r.parent_comment_id === row.comment_id)
   const i = rows.findIndex(r => r.comment_id === cfg.comment_id)
   const target = rows[i], el = nodes[i]
   const result = { ...common, comments: rows, end: empty || !!panel && /暂时没有更多|没有更多评论/.test(text(panel)) }
-  if (control === 'scroll') return { ...result, point: locate(panel || nodes.at(-1)) }
+  if (control === 'scroll') {
+    const region = panel || nodes.at(-1)
+    const r = region?.getBoundingClientRect()
+    const center = r && { x: (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2,
+      y: (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2 }
+    return { ...result, point: locate(region) || (!point && center && region.contains(document.elementFromPoint(center.x, center.y)) ? center : null) }
+  }
   if (control === 'expand') return { ...result, point: el && locate(button(el, 'expand')) }
   if (view !== 'reply') return result
 
@@ -155,7 +203,7 @@ export async function douyinComments(space, cfg) {
     const { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, expectedUserId,
       expectedText, nickname, expectedParent, text } = cfg
     const state = await page.evaluate(readDouyin, {
-      cfg: { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id,
+      cfg: { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
     })
     if (state.code) throw Error(state.code)
@@ -164,8 +212,24 @@ export async function douyinComments(space, cfg) {
   async function open(page, path) {
     limits()
     await page.goto(base + path, { timeout: 45000, waitUntil: 'load' })
-    await page.waitForFunction(() => !!document.querySelector('header a[href*="/user/"],nav a[href*="/user/"],[data-e2e="user-info"] a[href],a[data-e2e="user-avatar"],[data-e2e="login-mask"]'),
-      undefined, { timeout: 8000 }).catch(() => {})
+    await page.waitForFunction(() => !!document.querySelector('header a[href*="/user/"]:not([href*="/user/self"]),header a[href*="/user/self"] img,nav a[href*="/user/"]:not([href*="/user/self"]),a[data-e2e="user-avatar"],[data-e2e="login-mask"]'),
+      undefined, { timeout: 10000 }).catch(() => {})
+  }
+  async function readProfile(page, bound) {
+    await open(page, '/user/' + (bound ? cfg.accountId : 'self'))
+    await page.waitForFunction(() => document.querySelector('[data-e2e="user-info"]')?.innerText.includes('抖音号') &&
+      document.querySelector('[data-e2e="user-detail"]')?.innerText.includes('稍后再看') && document.querySelector('header a[href*="/user/self"] img')?.naturalWidth,
+    undefined, { timeout: 8000 }).catch(() => {})
+    const { handle, avatar } = await read(page, bound ? 'boundProfile' : 'ownProfile')
+    return { avatar, digest: createHash('sha256').update(handle).digest('hex') }
+  }
+  async function verifyProfile(bound) {
+    const page = await space.newPage()
+    const proof = bound || await readProfile(page, true)
+    const self = await readProfile(page, false)
+    need(self.digest === proof.digest && self.avatar === proof.avatar, 'accountMismatch')
+    await page.close()
+    return proof
   }
   let pressed = false
   async function click(page, view, control, before) {
@@ -183,11 +247,16 @@ export async function douyinComments(space, cfg) {
     need(result.ok, 'clickFailed')
     await sleep(500)
   }
+  async function wheelTarget(page, target) {
+    need(target && (await humanMove(page, target)).ok, 'scrollTargetUnknown')
+    // Ego 滚轮使用 mouse.move 记录的页内位置。仅移动 CDP 光标不会更新该位置。
+    await page.mouse.move(target.x, target.y)
+  }
   async function scroll(page, view) {
     const start = await read(page, view, 'scroll')
     if (start.end) return { ok: true, end: true }
     const target = view === 'search' ? await page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 })) : start.point
-    need(target && (await humanMove(page, target)).ok, 'scrollTargetUnknown')
+    await wheelTarget(page, target)
     const check = await read(page, view, 'scroll', target)
     if (view !== 'search') need(check.point, 'scrollTargetChanged')
     await page.mouse.wheel(0, 460, { label: view === 'search' ? '浏览下一屏搜索结果' : '阅读下一屏评论' })
@@ -198,11 +267,31 @@ export async function douyinComments(space, cfg) {
   }
   if (cfg.op === 'check') {
     await open(home, '/')
+    await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
+      document.querySelector('header a[href*="/user/self"] img')?.naturalWidth, undefined, { timeout: 5000 }).catch(() => {})
     const state = await read(home, 'account')
+    if (state.needsProfile) {
+      need(/^[\w-]{1,120}$/.test(cfg.accountId) && cfg.accountId !== 'self', 'accountMismatch')
+      cfg.profileProof = await verifyProfile()
+      // 原窗口也必须与两次主页核对一致。
+      await read(home, 'searchForm')
+      return { self_user_id: cfg.accountId, ok: true, identity: cfg.accountId,
+        profileProof: cfg.profileProof, spaceId: space.spaceId }
+    }
     return { ...state, ok: true, identity: state.self_user_id, spaceId: space.spaceId }
   }
   if (cfg.op === 'search') {
-    await open(home, '/search/' + encodeURIComponent(cfg.keyword))
+    if (cfg.profileProof) {
+      await click(home, 'searchForm', 'searchInput')
+      need((await read(home, 'searchForm')).focused, 'searchFocusUnknown')
+      await home.keyboard.press('ControlOrMeta+a')
+      need((await read(home, 'searchForm')).focused, 'searchFocusUnknown')
+      await home.keyboard.insertText(cfg.keyword)
+      await click(home, 'searchForm', 'submitSearch')
+      await home.waitForFunction(term => decodeURIComponent(location.pathname).endsWith('/search/' + term) &&
+        (document.querySelector('.search-result-card,[data-modal-id]') || /暂无相关|未找到相关|没有搜索结果/.test(document.body.innerText)),
+      cfg.keyword, { timeout: 12000 }).catch(() => {})
+    } else await open(home, '/search/' + encodeURIComponent(cfg.keyword))
     const state = await read(home, 'search')
     need(state.notes.length || state.empty, 'searchUnavailable')
     return { ok: true, empty: state.empty }
@@ -213,11 +302,19 @@ export async function douyinComments(space, cfg) {
     const card = need((await read(home, 'search')).notes.find(c => c.note_id === cfg.note_id), 'cardChanged')
     const page = await space.newPage()
     await open(page, card.path)
+    await page.waitForFunction(() => !!document.querySelector('[data-e2e="comment-list"],[data-e2e="comment-item"],[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"],.comment-item'),
+      undefined, { timeout: 9000 }).catch(() => {})
     const detail = await read(page, 'detail')
-    if (!detail.ready) {
+    if (!detail.ready && !detail.point && detail.below) {
+      await wheelTarget(page, detail.below)
+      need((await read(page, 'detail')).author_id === detail.author_id, 'authorUnknown')
+      await page.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
+      await sleep(1000)
+    } else if (!detail.ready) {
       await click(page, 'detail', 'comments')
       await sleep(1000)
     }
+    cfg.expectedAuthor = detail.author_id
     const state = await read(page, 'detail')
     need(state.ready && state.author_id === detail.author_id, 'commentUnavailable')
     return { ...state, ok: true, detailLabel: page.label }
@@ -243,6 +340,7 @@ export async function douyinComments(space, cfg) {
     cfg.expectedAuthor && cfg.text && cfg.template > 0 && cfg.maxReplies > 0 && cfg.perNoteLimit > 0, 'notAuthorized')
   let editing = false
   try {
+    if (cfg.profileProof) await verifyProfile(cfg.profileProof)
     const before = await read(page, 'reply', 'reply')
     const known = new Set(before.existing)
     await click(page, 'reply', 'reply')

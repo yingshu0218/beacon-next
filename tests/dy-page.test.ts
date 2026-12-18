@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+
+const { readDouyin, douyinComments } = await import(new URL('../components/ego/dy-comments.js', import.meta.url).href)
+const origin = 'https://www.douyin.com'
+const accountId = 'MS4wLj_test'
+const keyword = '集美 办公室'
+const bounds = () => ({ width: 30, height: 30, top: 2, bottom: 32, left: 5, right: 35 })
+
+function fixture() {
+  const img = { src: 'https://img.example/test-id?signature=test', complete: true, naturalWidth: 32, getBoundingClientRect: bounds }
+  const anchor = { origin, pathname: '/user/self', getBoundingClientRect: bounds,
+    closest: (s: string) => s === 'header', querySelectorAll: () => [img] }
+  const location = new URL(origin + '/')
+  const info = { innerText: '账号\n抖音号：demo_1', getBoundingClientRect: bounds }
+  const tabs = ['观看历史', '稍后再看']
+  const card = {
+    innerText: '办公场地', getBoundingClientRect: bounds, parentElement: { id: 'waterfall_item_7100000000000000001' },
+    closest: () => card, getAttribute: () => '', matches: (s: string) => s === '.search-result-card',
+    querySelectorAll: () => [] as URL[],
+  }
+  const document = {
+    body: { innerText: '' },
+    querySelectorAll(s: string) {
+      if (s.startsWith('header a')) return [anchor]
+      if (s.startsWith('.search-result-card,')) return [card]
+      if (s.endsWith('[role="tab"]')) return tabs.map(innerText => ({ innerText, getBoundingClientRect: bounds }))
+      if (s.endsWith('[data-e2e="user-info"]')) return [info]
+      return []
+    },
+  }
+  const evaluate = (fn: Function, args: unknown) => runInNewContext('(' + fn + ')(args)', {
+    args, document, URL, location, innerHeight: 900, innerWidth: 1500, getComputedStyle: () => ({ visibility: 'visible' }),
+  })
+  const read = (view: string, cfg = {}) => evaluate(readDouyin, { view, cfg: { accountId, keyword, ...cfg } })
+  return { location, info, img, anchor, card, tabs, document, evaluate, read }
+}
+
+test('抖音 /user/self 不作为账号。绑定主页必须有本人标签，两个主页抖音号不同时禁止继续', async () => {
+  const f = fixture()
+  assert.equal(f.read('account').needsProfile, true)
+  assert.equal(f.read('search').code, 'accountMismatch')
+  f.location.pathname = '/user/' + accountId
+  assert.equal(f.read('boundProfile').handle, 'demo_1')
+  f.tabs.pop()
+  assert.equal(f.read('boundProfile').code, 'accountMismatch')
+  f.tabs.push('稍后再看')
+  const page = {
+    evaluate: f.evaluate, waitForFunction: async () => {},
+    goto: async (url: string) => {
+      f.location.href = url
+      if (f.location.pathname === '/user/self') f.info.innerText = '抖音号：different'
+    },
+  }
+  await assert.rejects(douyinComments({ page: () => page, newPage: async () => page },
+    { op: 'check', accountId, deadline: Date.now() + 9000, stopFile: '' }), /accountMismatch/)
+})
+
+test('抖音站内搜索只认原词和唯一作品 ID，账号或验证状态变化即停', () => {
+  const f = fixture()
+  f.location.pathname = '/jingxuan/search/' + keyword
+  const search = () => f.read('search', { checkedAvatar: '/test-id' })
+  assert.equal(search().notes[0].note_id, '7100000000000000001')
+  f.card.querySelectorAll = () => [new URL(origin + '/video/7100000000000000002')]
+  assert.equal(search().notes.length, 0)
+  f.location.pathname += '其他'
+  assert.equal(search().code, 'searchChanged')
+  f.img.src = 'https://img.example/another'
+  assert.equal(search().code, 'accountMismatch')
+  f.anchor.pathname = '/user/different'
+  assert.equal(search().code, 'accountMismatch')
+  f.document.body.innerText = '请完成验证'
+  assert.equal(search().code, 'loginOrVerification')
+})
