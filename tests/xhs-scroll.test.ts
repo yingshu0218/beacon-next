@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { ACTIONS } from '../components/ego/xhs-actions.js'
+
+const note = 'a'.repeat(24)
+const browse = { minDuration: 1, maxDuration: 2, steps: [3, 3], overshoot: 0, microPause: 0, settle: [0, 0] }
+
+function fixture(op = 'scroll_comments') {
+  const comments = op === 'scroll_comments'
+  const location = new URL('https://www.xiaohongshu.com/search_result' + (comments ? '/' + note : '?keyword=test'))
+  const state = { covered: false, blocked: false, onHover() {} }
+  const scroller = {
+    scrollTop: 0, clientHeight: 600, scrollHeight: 1600,
+    getBoundingClientRect: () => ({ left: 900, top: 40, width: 400, height: 600 }),
+    contains: (hit: unknown): boolean => hit === root,
+  }
+  const root = { parentElement: scroller }
+  const document = {
+    body: {},
+    querySelector: (sel: string) =>
+      sel === (comments ? '#noteContainer .comments-container' : 'section.note-item') ? root : null,
+    querySelectorAll: () => [],
+    elementFromPoint: (x: number, y: number) => !state.covered && x === 1100 && y === 400 ? root : null,
+  }
+  const getComputedStyle = (el: unknown) => ({ overflowY: el === scroller ? 'auto' : 'visible' })
+  // 每个 EGO 动作独立启动。CDP 的移动不会更新 page.mouse 用于滚轮的坐标。
+  let mouse = [0, 0]
+  const wheels: number[][] = []
+  const cdp: number[][] = []
+  const page = {
+    evaluate: (fn: Function, arg: unknown) =>
+      runInNewContext('(' + fn + ')(arg)', { URL, document, location, getComputedStyle, arg }),
+    cdp: (_: string, p: { x: number; y: number }) => { cdp.push([p.x, p.y]) },
+    mouse: {
+      move(x: number, y: number) {
+        mouse = [x, y]
+        state.onHover()
+      },
+      wheel(_: number, dy: number) {
+        wheels.push(mouse)
+        if (!state.blocked && document.elementFromPoint(mouse[0], mouse[1]))
+          scroller.scrollTop = Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + dy)
+      },
+    },
+  }
+  const run = () => ACTIONS[op](page, { op, expectedNoteId: note, keyword: 'test' }, { human: { profiles: { browse } } })
+  return { scroller, location, state, cdp, wheels, run }
+}
+
+for (const op of ['scroll_comments', 'scroll_results']) {
+  test(op + ' moves the EGO wheel to the CDP endpoint in a fresh action', async () => {
+    const f = fixture(op)
+    assert.deepEqual(await f.run(), { ok: true, end: false })
+    assert.ok(f.cdp.length)
+    assert.deepEqual(f.wheels, [[1100, 400]])
+    assert.equal(f.scroller.scrollTop, 384)
+  })
+}
+
+test('a stationary wheel only means end at the bottom and is never retried', async () => {
+  const blocked = fixture(), bottom = fixture()
+  blocked.state.blocked = true
+  bottom.scroller.scrollTop = 1000
+  assert.deepEqual(await Promise.all([blocked.run(), bottom.run()]), [
+    { ok: false, code: 'scrollBlocked' }, { ok: true, end: true },
+  ])
+  assert.equal(blocked.wheels.length, 1)
+  assert.equal(bottom.wheels.length, 1)
+})
+
+test('a hover overlay or a change of note stops the wheel before dispatch', async () => {
+  const covered = fixture(), changed = fixture()
+  covered.state.onHover = () => { covered.state.covered = true }
+  changed.state.onHover = () => { changed.location.pathname = '/explore/' + 'b'.repeat(24) }
+  assert.deepEqual(await covered.run(), { ok: false, code: 'scrollRegionChanged' })
+  assert.deepEqual(await changed.run(), { ok: false, code: 'noteChanged' })
+  assert.deepEqual(covered.wheels, [])
+  assert.deepEqual(changed.wheels, [])
+})

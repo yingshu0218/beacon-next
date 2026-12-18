@@ -199,7 +199,9 @@ async function sort_notes(page, cfg, ctx) {
   return { ok: true };
 }
 
-function scrollRegion(comments) {
+function scrollRegion({ comments, expectedNoteId }) {
+  if (comments && expectedNoteId && location.pathname.split('/')[2] !== expectedNoteId)
+    return { code: 'noteChanged' };
   const root = comments
     ? document.querySelector('#noteContainer .comments-container')
     : document.querySelector('section.note-item');
@@ -234,15 +236,26 @@ async function move(page, cfg, ctx) {
     const state = await page.evaluate(readResults, { keyword: cfg.keyword, checkOnly: true });
     if (!state.ok) return state;
   }
-  const before = await page.evaluate(scrollRegion, comments);
+  const target = { comments, expectedNoteId: cfg.expectedNoteId };
+  const before = await page.evaluate(scrollRegion, target);
   if (!before) return fail('scrollRegionMissing');
+  if (before.code) return fail(before.code);
   if (before.end) return { ok: true, end: true };
-  await humanMove(page, { x: before.x, y: before.y }, ctx.human.profiles.browse);
-  await page.mouse.wheel(0, before.distance);
+  const { x, y } = before;
+  const moved = await humanMove(page, { x, y }, ctx.human.profiles.browse);
+  if (!moved.ok) return fail('scrollMoveFailed');
+  // humanMove 用 CDP 移动时，EGO 本轮的 page.mouse 仍可能停在 (0, 0)。
+  // 用滚轮所属的鼠标接口同步终点，悬停后再确认落点没有被遮挡。
+  if (moved.mode === 'cdp') await page.mouse.move(x, y, { steps: 1 });
+  const current = await page.evaluate(scrollRegion, target);
+  if (current?.code) return fail(current.code);
+  if (!current || current.x !== x || current.y !== y) return fail('scrollRegionChanged');
+  await page.mouse.wheel(0, current.distance, { label: comments ? '阅读下一屏评论' : '浏览下一屏笔记' });
   await delay(1100);
-  const after = await page.evaluate(scrollRegion, comments);
+  const after = await page.evaluate(scrollRegion, target);
   if (!after) return fail('scrollRegionMissing');
-  const stopped = before.top === after.top && before.height === after.height;
+  if (after.code) return fail(after.code);
+  const stopped = current.top === after.top && current.height === after.height;
   if (stopped && !after.bottom) return fail('scrollBlocked');
   return { ok: true, end: stopped };
 }
