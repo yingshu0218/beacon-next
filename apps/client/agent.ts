@@ -9,7 +9,7 @@ import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { isCommentTask, templates, type Order } from '../../packages/core/model.ts'
+import { externalTender, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
@@ -176,7 +176,7 @@ export class Agent {
     this.config.tenderAccess = access
     for (const job of this.state.jobs) {
       const { order } = job
-      if (order.task.kind === 'tender_research' && (!access?.projects.includes(order.project.id) ||
+      if (order.task.kind === 'tender_research' && !externalTender(order.task) && (!access?.projects.includes(order.project.id) ||
         (order.task.dshModel && access.model !== order.task.dshModel))) this.stop(order.id)
     }
   }
@@ -219,7 +219,8 @@ export class Agent {
     return this.state.deliveryOnly ?? !!this.bundle
   }
   private isDelivery(job: Job) {
-    return (this.deliveryOnly && job.order.task.kind !== 'tender_research') || job.deliveryOnly || job.order.attempts.at(-1)?.deliveryOnly
+    return externalTender(job.order.task) || (this.deliveryOnly && job.order.task.kind !== 'tender_research') ||
+      job.deliveryOnly || job.order.attempts.at(-1)?.deliveryOnly
   }
   private deliver(job: Job) {
     try {
@@ -232,7 +233,7 @@ export class Agent {
       this.push(job, 'failed', '任务资料保存失败，请检查客户端运行目录和磁盘权限')
       return
     }
-    this.push(job, 'waiting', '已送达客户端，待手动交给 Agent。未自动执行。')
+    this.push(job, 'waiting', externalTender(job.order.task) ? '已送达客户端，等待外部 Agent 领取' : '已送达客户端，待手动交给 Agent。未自动执行。')
   }
   log(text: string) {
     this.state.logs.unshift(new Date().toLocaleString('zh-CN') + '  ' + text)
@@ -334,7 +335,7 @@ export class Agent {
         try {
           if ('owner' in event) {
             const ack = await this.request('device/manual/report', event)
-            this.manual.reconcile(event, ack.phase, ack.status, ack.nextAttempt)
+            this.manual.reconcile(event, ack.phase, ack.status, ack.nextAttempt, ack.tenderStats)
           } else await this.request('device/report', event)
         } catch (error) {
           failures.push((error as Error).message)
@@ -663,6 +664,8 @@ export class Agent {
         folderAgent: true,
         dshAgent: true,
         canCollectTenders: true,
+        canReportTenders: true,
+        acceptTenders: this.deliveryOnly && !this.inspecting && !this.checking && !this.config.pause,
         tenderAccess: this.tenderAccess,
         dshModels: !this.deliveryOnly && this.dshEnabled ? this.dsh.models : undefined,
         dshDefault: !this.deliveryOnly && this.dshEnabled ? this.config.dshDefault : undefined,
@@ -707,7 +710,7 @@ export class Agent {
       }
       if (result.order) {
         const o: Order = result.order
-        const deliveryOnly = (this.deliveryOnly && o.task.kind !== 'tender_research') || !!o.attempts.at(-1)?.deliveryOnly
+        const deliveryOnly = externalTender(o.task) || (this.deliveryOnly && o.task.kind !== 'tender_research') || !!o.attempts.at(-1)?.deliveryOnly
         const job: Job = {
           order: o,
           deliveryOnly,

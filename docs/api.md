@@ -102,7 +102,38 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户，`task.params` 分别保存 `sector, stage, province, industry, keywords, period, pages`，见 [tenderFilters](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供研判背景，项目关键词只用于预填。旧版 `purpose: "tender"` 读入时按未分类处理，保留项目编号、检索默认值和历史任务。
 
-自动检索使用任务关联的执行计划。客户端心跳声明 `canCollectTenders` 后可取得客户项目的编号和名称，授权后通过 `tenderAccess` 指定项目和模型。中台校验回执与原执行单，按 `orderId` 追溯来源任务。以下手动操作使用中台 Web 会话并校验项目是否存在。
+新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，自行搜索和深挖。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
+
+| 工具 | 操作 |
+| --- | --- |
+| `beacon_task_list` | 在外部 Agent 中定期调用。选择授权窗口内的待领取任务，后续调用都传同一组 `orderId, attemptId`。 |
+| `beacon_task_claim` | 领取并取得 `collection`。按客户背景、地区、阶段、行业和关键词查找公开资料，仅作只读调查。 |
+| `beacon_task_start` | 声明开始一次。自行执行检索，无需调用 Ego。 |
+| `beacon_task_status` | 定期核对停止指令、截止时间、进度和下一个 `reportNo`。收到 `stopped` 后停止操作。 |
+| `beacon_task_progress` | 提交 `reportNo, message`。可分批提交 `tenders`，每批最多 20 条。受阻时单独传 `blocked: true`，恢复后再报告进展。 |
+| `beacon_task_finish` | 提交 `reportNo, message, tenders`。只传最后一批，没有新增传 `[]`。成功后整单结束，未达到数量上限也可完成。 |
+| `beacon_task_interrupt` | 异常中断时提交 `reportNo, message` 和原因。保留此前回传的有效线索。 |
+
+使用上次响应的 `reportNo`，重传同一份报告须沿用原序号。客户端暂存待传报告，`pending` 归零并且 `orderStatus` 为 `done` 表示中台已确认完成。中台按执行单确定归属，按公告、标包和项目去重，返回 `stats.read`（不同来源数）、`stats.leads`（新增线索）、`stats.duplicates`（重复数）。不接受手填计数或更改项目。
+
+每个标包一条，必填 `kind`（采购公告用 `notice`，中标结果用 `award`）、`title`、`url`。可传 `code, lot, buyer, supplier, buyerInfo, supplierInfo, region, amount, published, deadline, scope, qualification, opportunity, nextStep, channel, evidence, references`。只使用可公开核实的资料，不上传凭据、截图或私人联系方式。以下为完成报告示例。
+
+```json
+{
+  "name": "beacon_task_finish",
+  "arguments": {
+    "orderId": "原单编号", "attemptId": "本次批次编号", "reportNo": 2,
+    "message": "已核对公告原文和供应商名称",
+    "tenders": [{
+      "kind": "award", "title": "示例设备中标公告", "url": "https://example.org/award",
+      "buyer": "示例学校", "supplier": "示例设备公司", "lot": "第一包",
+      "opportunity": "可进一步核实本地运维需求"
+    }]
+  }
+}
+```
+
+以下手动操作使用中台 Web 会话并校验项目是否存在。
 
 | 请求 | 行为 |
 | --- | --- |

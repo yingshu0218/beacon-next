@@ -10,7 +10,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { isCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { externalTender, isCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import { tenderSummary } from './tender-task'
@@ -275,7 +275,9 @@ function Timeline({
 
 export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
-  const metrics: [string, number | undefined, string][] = o.task.kind === 'tender_research' ? [
+  const metrics: [string, number | undefined, string][] = externalTender(o.task) ? [
+    ['回传公告', o.stats.read || 0, '份'], ['重复线索', o.stats.duplicates || 0, '条'], ['新增线索', o.stats.leads || 0, '条'],
+  ] : o.task.kind === 'tender_research' ? [
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
     [
@@ -678,7 +680,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
   const tender = task?.kind === 'tender_research'
-  const authorized = s.devices.filter(d => d.tenderAccess?.projects.includes(projectId) &&
+  const external = externalTender(task)
+  const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
     (d.autoUpdate || d.component === d.version))
   const { options, problem } = allowedAccounts(project, task)
   const [ids, selectAccounts] = useState(() => initialAccounts(project, task, existing?.accountIds || e.accountIds))
@@ -741,7 +744,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
-    if (needSetup) return notify(tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
+    if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
     if (needsConsent) return notify('请先明确授权本次留言')
     if (isCommentTask(task.kind) && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
@@ -826,15 +829,19 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                 <>
                   {tender ? <>
                     <div className="banner">{tenderSummary(task)}</div>
-                    <Field label="研判客户端" hint="在 Windows 测试版 1.0.25 或更新版的「运行设置 → 招投标自动研判」勾选本项目并保存。">
+                    <Field label={external ? '收件客户端' : '研判客户端'} hint={external ?
+                      '请选择外部 Agent 所在的电脑。需要 Windows 测试版 1.0.31 或更新版，首次收单后在收件箱复制本任务 MCP 配置。' :
+                      '旧版任务请在客户端运行设置中勾选本项目并保存研判模型。'}>
                       <select value={deviceId} required={enabled} onChange={e => pickDevice(e.target.value)}>
-                        <option value="">{authorized.length ? '选择已授权的电脑' : '尚无已授权的电脑'}</option>
+                        <option value="">{external ? (authorized.length ? '选择收件电脑' : '暂无支持外部回传的电脑') :
+                          authorized.length ? '选择已授权的电脑' : '尚无已授权的电脑'}</option>
                         {authorized.map(d => <option key={d.id} value={d.id}>
-                          {d.name} · {d.tenderAccess?.model} · {d.paused ? '已暂停' : online(d, s.now) ? '在线' : '离线'}
+                          {d.name} · {external ? d.version : d.tenderAccess?.model} · {d.paused ? '已暂停' : online(d, s.now) ? '在线' : '离线'}
                         </option>)}
                       </select>
                     </Field>
-                    <small>中台到点搜索，有新公告才使用本机模型额度。电脑需在执行窗口内在线，未领取的公告可在下一轮再次匹配。</small>
+                    <small>{external ? '到点后 Beacon 下发任务。请让外部 Agent 在执行窗口内查单、领取并采集。Beacon 不会启动 Agent。' :
+                      '中台到点搜索，有新公告才使用本机模型额度。电脑需在执行窗口内在线，未领取的公告可在下一轮再次匹配。'}</small>
                   </> : <>
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   <div className="banner">
@@ -931,7 +938,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   {!plan && (
                     <label className="check">
                       <input type="checkbox" checked={asap} onChange={(e) => immediate(e.target.checked)} />
-                      {tender ? '立即搜索' : s.deliveryOnly ? '立即下发' : '立即开始'}
+                      {tender && !external ? '立即搜索' : s.deliveryOnly ? '立即下发' : '立即开始'}
                     </label>
                   )}
                   {!asap && (
@@ -1012,7 +1019,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       启用计划，按排程自动生成执行单。已下发的单据不受影响。
                     </label>
                   )}
-                  {tender ? (
+                  {external ? (
+                    <div className="banner info">只读采集。外部 Agent 上报的进度显示在执行中心，线索自动保存到本客户项目。请勿提交非公开资料。</div>
+                  ) : tender ? (
                     <div className="banner info">只读自动研判。采购方、中标方及合作建议会回传项目线索库，不会对外联系。</div>
                   ) : blocked ? (
                     <div className="banner warn" role="alert">

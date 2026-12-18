@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
+import { externalTender, orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
+import { periods, provinces } from '../../packages/core/tenders.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { atomic } from './updates.ts'
 import { checkedText, writeHandbook } from './handbook.ts'
@@ -24,17 +25,27 @@ export type Delivery = {
   goal?: OrderGoal
   round?: number
   nextAttempt?: string
+  collection?: { taskId: string; projectId: string; stage: string; sources: string[] }
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
 export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
+  const collection = externalTender(task) ? { taskId: task.id, projectId: project.id,
+    stage: String(task.params.stage), sources: o.tenderProcessed || [] } : undefined
   const goal = orderGoal(o)
   const round = o.attempts.at(-1)?.manual?.number ?? 1 + o.attempts.filter(a => a.manual).length
   const data = {
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     template, task, project, account, documents: o.documents || [],
+    ...(collection && { collection: {
+      customer: project.name, description: project.description, audience: project.audience,
+      sector: task.params.sector === '01' ? '工程建设' : '政府采购', stage: collection.stage,
+      province: provinces[String(task.params.province)] || '全国', industry: task.params.industry,
+      keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods], pages: task.params.pages,
+      limit: task.limit, previousSources: collection.sources,
+    } }),
     processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({
       attemptId: a.id, round: a.manual!.number, agent: a.manual!.agent, phase: a.manual!.phase,
@@ -43,7 +54,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   }
   atomic(join(workspace.runDir, 'task.json'), data)
   return {
-    workspace, projectDir, guides: writeHandbook(workspace.runDir, o, version),
+    workspace, projectDir, guides: writeHandbook(workspace.runDir, o, version), collection,
     name: task.name, project: project.name, platform: account.platform, profile: account.profile, round, goal,
     start, deadline, write, received: Date.now(),
     digest: createHash('sha256').update(JSON.stringify(data)).digest('hex'),
@@ -53,15 +64,35 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
 export function manualFiles(item: Delivery) {
   const dir = deliveryDirectory(item)
   if (!item.guides || !item.projectDir) throw Error('旧收件记录缺少执行手册，请保留原单并核对版本')
-  checkedText(dir, 'task.json', item.digest)
+  const taskFile = checkedText(dir, 'task.json', item.digest)
   for (const [name, digest] of Object.entries(item.guides)) checkedText(dir, name, digest)
-  return { directory: dir, files: ['task.json', ...Object.keys(item.guides)] }
+  return { directory: dir, files: ['task.json', ...Object.keys(item.guides)],
+    ...(item.collection && { collection: JSON.parse(taskFile).collection }) }
+}
+
+// 一次配置只列出相同客户、相同任务的收集单。连接密钥仍由本机桥接程序读取。
+export function tenderConnector(item: Delivery, path: string, folder: string) {
+  if (!item.collection) throw Error('请选择外部 Agent 招投标收集任务')
+  const { taskId, projectId } = item.collection
+  return JSON.stringify({ mcpServers: { ['beacon-tender-' + taskId.slice(0, 8)]: {
+    command: 'node', args: [path, folder, 'Agent', randomUUID(), '--tender-task', projectId, taskId],
+  } } }, null, 2)
 }
 
 export function manualPrompt(item: Delivery, bridge?: { path: string; folder: string }) {
   manualFiles(item)
   const attemptId = item.nextAttempt || item.workspace.attemptId
   const target = { orderId: item.workspace.orderId, attemptId }
+  if (item.collection) {
+    if (!bridge) throw Error('请使用通用 Agent 接入招投标任务')
+    return [
+      '在项目目录 ' + item.projectDir + ' 下从标准输入逐条发送 JSON 到以下同一命令，保留本轮会话编号。',
+      'node "' + bridge.path + '" "' + bridge.folder + '" Agent ' + randomUUID(),
+      JSON.stringify({ name: 'beacon_task_claim', arguments: target }),
+      '按返回的 collection 和执行手册.md 自行检索公开公告并核实采购方、中标方。始终只读，不对外联系。',
+      '沿用上述 orderId、attemptId，调用 beacon_task_start 开始，用 beacon_task_status 检查停止指令，beacon_task_progress 上报状态，beacon_task_finish 提交 tenders 数组，无匹配传 []。中断用 beacon_task_interrupt。每份报告附最新 reportNo 和 message。',
+    ].join('\n')
+  }
   const prefix = [
     '在项目工作空间 ' + item.projectDir + ' 中，只领取指定的这一轮。每次调用使用 ' + JSON.stringify(target) + '。',
     '核对领取返回的 goal 和本轮目录，阅读 task.json、执行手册.md、ego-operation-guide.md 和平台操作规范.md。',

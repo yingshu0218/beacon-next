@@ -27,15 +27,27 @@ export const manualTools = tools.map(([suffix, description, properties, required
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
 }))
 const { phase: _phase, ...reportFields } = tools[4][2]
+const tenders = {
+  type: 'array', maxItems: 20,
+  description: '仅限外部招投标收集。每标包一条，原文链接必填。只报本批新增，无匹配传 []。禁止凭据、私人联系方式和候选公示。',
+  items: { type: 'object', additionalProperties: false, required: ['kind', 'title', 'url'], properties: {
+    kind: { type: 'string', enum: ['notice', 'award'] },
+    ...Object.fromEntries(['title','url','code','lot','buyer','supplier','region','amount','published','deadline','scope',
+      'qualification','buyerInfo','supplierInfo','channel','opportunity','nextStep','evidence'].map(key => [key, { type: 'string' }])),
+    references: { type: 'array', maxItems: 6, items: { type: 'string' } },
+  } },
+}
 const rounds = [
   ['list', tools[0][1], {}, []],
-  ['claim', tools[1][1], target],
+  ['claim', '在授权范围内领取指定单。招投标收集读取返回的 collection，自行搜索和深挖公开资料，全程只读。其他任务使用项目目录内的执行手册。', target],
   ['status', tools[2][1], target],
-  ['start', '领取后主动声明开始本轮。仅调用一次，后续按 next 推进。', target],
+  ['start', '领取后声明开始，仅调用一次。招投标由当前 Agent 自主采集，定期查 status，遇到 stopped 立即停止。其他任务按 next 推进。', target],
   ['ego', tools[3][1], tools[3][2], ['orderId','attemptId','id','op']],
-  ...[['progress','报告本轮进度'], ['finish','正常结束本轮，未达标等待人工续领'], ['interrupt','异常中断本轮，提交已有成果和原因']]
+  ...[['progress','报告本轮进度'], ['finish','正常结束。外部招投标须提交 tenders 数组，没有新增传 []，数量上限无需凑满。其他任务未达标时等待人工续领'], ['interrupt','异常中断本轮并说明原因']]
     .map(([name, label]) => [name, label + '。用当前 reportNo，重复提交沿用原序号。只计入已核验数据，勿附带凭据或截图。',
-      reportFields, ['orderId','attemptId','reportNo','message']]),
+      { ...reportFields, ...(name !== 'interrupt' && { tenders }),
+        ...(name === 'progress' && { blocked: { type: 'boolean', description: '仅限外部招投标，临时受阻时传 true，保留占用' } }) },
+      ['orderId','attemptId','reportNo','message']]),
 ]
 export const taskTools = rounds.map(([suffix, description, properties, required]) => ({
   name: 'beacon_task_' + suffix, description,

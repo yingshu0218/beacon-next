@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { claim, command, report, tick } from '../packages/core/domain.ts'
+import { claim, command, manualClaim, manualReport, report, tick } from '../packages/core/domain.ts'
 import { emptyTender, tradeSite, type Notice } from '../packages/core/tenders.ts'
 import { openStore } from '../apps/server/store.ts'
 import { makeServer } from '../apps/server/api.ts'
@@ -35,7 +35,7 @@ function setup(t: TestContext) {
     })
     s.components.push({ version, files: [], active: false, windowsTest: true, published: Date.now(), dshAgent: true,
       taskWorkspace: true, dshAuto: true })
-    command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '测试公告', limit: 3,
+    command(s, { op: 'task', task: { projectId, kind: 'tender_research', mode: 'dsh', name: '测试公告', limit: 3,
       params: { keywords: ['设备'], province: '440000', industry: '校园' } } })
     return { projectId, taskId: s.tasks[0].id }
   })
@@ -96,7 +96,7 @@ test('客户项目可同时保留获客任务和多条招投标收集任务，�
   ] } })
   command(s, { op: 'task', task: { projectId, name: '抖音获客', kind: 'dy_leads', params: { keyword: '集成' } } })
   const original = structuredClone({ projects: s.projects, tasks: s.tasks })
-  command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '北京中标方',
+  command(s, { op: 'task', task: { projectId, kind: 'tender_research', mode: 'dsh', name: '北京中标方',
     params: { province: '110000', keywords: ['录播'], stage: 'award' } } })
   command(s, { op: 'task', task: { ...s.tasks[0], params: { ...s.tasks[0].params, keywords: ['音响'] } } })
   assert.deepEqual(s.projects, original.projects)
@@ -170,6 +170,53 @@ test('旧项目重启后保留收集任务。新版仅取得客户名称与编�
   ])
   assert.deepEqual((await state()).devices[0].tenderAccess.projects, [projectId])
   assert.equal((await state()).orders.length, 0)
+})
+
+test('新收集任务排期仅下发条件。中台不搜公告，不调用模型，拒收伪造进度和越权线索', async t => {
+  const { db, projectId, state, pick, send } = setup(t)
+  const now = Date.now()
+  db.tx(({ state: s }) => {
+    const d = s.devices[0]
+    delete d.tenderAccess
+    delete d.dshAgent
+    command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '外部 Agent',
+      params: { stage: 'award', keywords: ['设备'] } } })
+    const taskId = s.tasks[0].id
+    assert.equal(s.tasks[0].mode, 'external')
+    assert.throws(() => command(s, { op: 'run', taskId, deviceId }), /外部 Agent/)
+    d.canReportTenders = true
+    assert.throws(() => command(s, { op: 'run', taskId, deviceId, write: true }), /只读/)
+    command(s, { op: 'plan', plan: { start: now, taskId, deviceId, repeat: 'daily' } }, now)
+    tick(s, now)
+    tick(s, now)
+  })
+  let searches = 0
+  await scanNext(db, signal, async () => { searches++; return sample([award])() })
+  assert.equal(searches, 0)
+  assert.equal(state().orders.length, 1)
+  const o = pick()!
+  assert.equal(o.tenderNotices, undefined)
+  assert.equal(o.task.dshModel, undefined)
+  assert.equal(o.attempts[0].deliveryOnly, true)
+  const ref = { id: o.id, attempt: o.attempts[0].id }
+  send({ ...ref, seq: 1, status: 'waiting', message: '已收件', step: 0 })
+  const owner = 'b'.repeat(64)
+  db.tx(({ state: s }) => manualClaim(s, deviceId, { ...ref, owner, agent: 'Agent' }))
+  const base = { ...ref, owner, seq: 3, status: 'running', phase: 'running', step: 0, message: '开始' }
+  const submit = (data: object) => db.tx(({ state: s }) => manualReport(s, deviceId, data))
+  assert.throws(() => submit({ ...base, tenders: [award] }), /先声明/)
+  submit(base)
+  const finish = { ...base, seq: 4, status: 'done', phase: 'done', step: 3, message: '结束', tenders: [award] }
+  assert.throws(() => submit({ ...finish, owner: 'd'.repeat(64) }), /对话/)
+  assert.throws(() => submit({ ...finish, stats: { leads: 50 } }), /明细/)
+  assert.throws(() => submit({ ...finish, tenders: [notice] }), /阶段/)
+  assert.throws(() => submit({ ...finish, tenders: [{ ...award, projectId: '其他客户' }] }))
+  assert.equal(state().tenders?.length, 0)
+  submit(finish)
+  submit(finish)
+  assert.equal(state().orders[0].status, 'done')
+  assert.equal(state().tenders?.length, 1)
+  assert.equal(state().tenders![0].orderId, o.id)
 })
 
 test('每天只生成一次，窗口内离线可等候，自动过滤公示、历史来源和重复公告，空结果不派单', async t => {

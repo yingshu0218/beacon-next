@@ -6,7 +6,7 @@ import { Empty, Field, go, Sheet, splitList, Submit, useApp } from './ui'
 
 export function tenderSummary(t: Task) {
   const p = t.params
-  return [p.sector === '01' ? '工程建设' : '政府采购', provinces[String(p.province)] || '全国',
+  return [t.mode === 'external' ? '外部 Agent' : 'DSH 自动研判', p.sector === '01' ? '工程建设' : '政府采购', provinces[String(p.province)] || '全国',
     p.stage === 'award' ? '中标结果' : p.stage === 'notice' ? '采购公告' : '采购与中标',
     p.industry, (p.keywords as string[]).join('、'), '每轮最多 ' + t.limit + ' 份'].filter(Boolean).join(' · ')
 }
@@ -16,6 +16,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
 }) {
   const { s, scope, projectId, edit, command, notify } = useApp()
   const p = original?.params || {}
+  const external = !original || original.mode === 'external'
   const names = new Set(s.tasks.filter(t => t.projectId === project?.id).map(t => t.name))
   const base = templates.tender_research.name
   let suggested: string = base
@@ -32,7 +33,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
       stage: value('stage'), period: value('period'), keywords, pages: Number(value('pages')) }
     const result = await command({ op: 'task', task: {
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
-      kind: 'tender_research', mode: 'dsh', limit: Number(value('limit')), params,
+      kind: 'tender_research', mode: external ? 'external' : 'dsh', limit: Number(value('limit')), params,
     } }, '已在「' + project.name + '」保存招投标线索收集任务')
     if (!result) return
     if (projectId && projectId !== project.id) scope(project.id)
@@ -48,7 +49,9 @@ export function TenderTaskForm({ project, original, selectors, close }: {
         {!project ? <Empty action={!s.projects.length && <button type="button" className="btn"
           onClick={() => edit({ type: 'project' })}>新建项目</button>}>请选择客户项目</Empty> :
           <div className="stack" key={project.id}>
-            <small>根据「{project.name}」的业务简介和目标用户研判，结果保存到该项目的招投标线索。无需绑定平台账号。</small>
+            {external ? <div className="banner info"><b>外部 Agent 采集</b>
+              <div>Agent 根据「{project.name}」的业务背景和下方条件自行搜索公告，核实采购方和中标方。Beacon 负责排期、展示进度和接收线索。</div>
+            </div> : <small>旧版 DSH 自动研判任务。若要改由其他 Agent 采集，请新建任务。</small>}
             <Field label="任务名称"><input name="name" required maxLength={120}
               defaultValue={original?.name || suggested} /></Field>
             <div className="cols">
@@ -75,10 +78,11 @@ export function TenderTaskForm({ project, original, selectors, close }: {
                 {[1, 2, 3].map(n => <option value={n} key={n}>{n} 页</option>)}
               </select></Field>
             </div>
-            <Field label="每轮最多研判公告数" hint="1 至 20 份，优先最新公告。同一份公告可能包含多个标包。">
+            <Field label={external ? '每次最多回传公告数' : '每轮最多研判公告数'} hint="1 至 20 份。同一份公告可含多个标包，没有匹配也可完成。">
               <input name="limit" type="number" required min={1} max={20} defaultValue={original?.limit || 5} />
             </Field>
-            <div className="banner info">中台定期查询全国公共资源交易平台。发现新匹配后，指定电脑上的 DSH 核实采购方、正式中标方和合作机会，自动回传项目线索库。</div>
+            {external ? <small>收件电脑无需绑定平台账号或配置 DSH。首次收单后，在客户端复制本任务 MCP 配置，供外部 Agent 定期查单。</small> :
+              <div className="banner info">中台定期查询全国公共资源交易平台，指定电脑上的 DSH 自动研判。</div>}
             {!original && <label className="check"><input type="checkbox" name="schedule" defaultChecked />保存后设置执行计划</label>}
           </div>}
       </div>

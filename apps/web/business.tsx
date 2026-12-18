@@ -617,7 +617,7 @@ export function Tasks() {
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
                       <td>{templates[k].steps.join(' → ')}</td>
-                      <td>{k === 'tender_research' ? '只读研判' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
+                      <td>{k === 'tender_research' ? '外部 Agent 只读采集' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
                           用此模板创建任务
@@ -1066,7 +1066,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   setMode(next)
                   if (next === 'dsh' && !dshModel && dsh.preferred) selectDsh(dsh.preferred)
                 }}>
-                  {Object.entries(modeNames).filter(([k]) => !comment || k !== 'script').map(([k, name]) => (
+                  {Object.entries(modeNames).filter(([k]) => k !== 'external' && (!comment || k !== 'script')).map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
                     </option>

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { externalTender, isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -125,13 +125,13 @@ export function Orders() {
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
                   <td>
-                    {o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {externalTender(o.task) ? '外部 Agent 采集' : o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
                     {o.message && <small>{o.message}</small>}
                   </td>
                   <td>
                     {quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}
                     {o.task.kind === 'tender_research' && <small>新增 {o.stats.leads || 0} 条线索</small>}
-                    {o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
+                    {!externalTender(o.task) && o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
                   </td>
                   <td>
                     <StatusTag order={o} />
@@ -161,11 +161,12 @@ function OrderDetail({ o }: { o: Order }) {
   const d = s.devices.find((x) => x.id === (o.deviceId || o.account.deviceId))
   const uncertain = o.write && o.stats.uncertain === 1
   const latest = o.attempts.at(-1)
+  const external = externalTender(o.task)
   const goal = orderGoal(o)
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
-  const retry = !resume && (!latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
+  const retry = !resume && (external || !latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
   const rounds = o.attempts.filter(a => a.manual?.number)
   const change = (action: string) => command({ op: 'control', id: o.id, action }, '已提交操作，请核对最新状态')
   const counts: Record<string, string> = {
@@ -247,7 +248,9 @@ function OrderDetail({ o }: { o: Order }) {
               </span>
             </div>
             {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
-              ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : '在客户端收件箱复制领取指令，交给对应项目的 Agent。'}</p>
+              ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : external ?
+                '首次接入时，在客户端收件箱复制本任务 MCP 配置。外部 Agent 通过 beacon_task_list 查单后领取。' :
+                '在客户端收件箱复制领取指令，交给对应项目的 Agent。'}</p>
               : <><Metrics o={o} />{o.tenderNotices?.length !== 0 && <Steps o={o} />}</>}
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
@@ -261,7 +264,17 @@ function OrderDetail({ o }: { o: Order }) {
               </p>
             )}
           </div>
-          {o.task.kind === 'tender_research' && <section className="box pad stack">
+          {external && <section className="box pad stack">
+            <div className="bar"><h2>Agent 回传线索</h2><a href={'#projects/' + o.project.id + '/tenders'}>项目线索库</a></div>
+            <small>已收录 {o.stats.leads || 0} 条 · 重复 {o.stats.duplicates || 0} 条</small>
+            {o.status === 'done' && !o.stats.leads && <p>本次采集已完成，没有新增线索。</p>}
+            {(s.tenders || []).filter(t => t.orderId === o.id).map(t => <div key={t.id}>
+              {t.url ? <a href={t.url} target="_blank" rel="noopener noreferrer">{t.title}</a> : <b>{t.title}</b>}
+              <p>{[t.lot, t.buyer && '采购方 ' + t.buyer, t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>
+              {t.opportunity && <small>{t.opportunity}</small>}
+            </div>)}
+          </section>}
+          {o.task.kind === 'tender_research' && !external && <section className="box pad stack">
             <div className="bar"><h2>本次研判</h2><a href={'#projects/' + o.project.id + '/tenders'}>项目线索库</a></div>
             <small>已去重 {o.stats.duplicates || 0} 条 · 研判后不匹配 {o.stats.filtered || 0} 份</small>
             {o.tenderNotices?.map(n => <div key={n.url}>
@@ -272,7 +285,8 @@ function OrderDetail({ o }: { o: Order }) {
             </div>)}
           </section>}
           {rounds.length > 0 && <section className="box pad stack">
-            <div className="bar"><h2>领取记录</h2><small>累计 {goal.completed} / {goal.target} · 剩余 {goal.remaining}</small></div>
+            <div className="bar"><h2>领取记录</h2><small>{external ? '回传 ' + goal.completed + ' 份公告' :
+              <>累计 {goal.completed} / {goal.target} · 剩余 {goal.remaining}</>}</small></div>
             <div className="rounds">
               {rounds.map(a => {
                 const m = a.manual!

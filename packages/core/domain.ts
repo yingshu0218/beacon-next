@@ -4,11 +4,12 @@ import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { dyProfileId, xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
-import { acceptTender, tenderFilters, tenderReceipt } from './tender-task.ts'
+import { acceptAgentTenders, acceptTender, agentTenders, tenderFilters, tenderReceipt } from './tender-task.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import {
   agentNames,
+  externalTender,
   isCommentTask,
   dyPerWorkDefault,
   orderGoal,
@@ -88,7 +89,7 @@ const taskSchema = z.object({
   accountIds: accountSelection.optional(),
   kind: z.enum(Object.keys(templates) as [keyof typeof templates]),
   name: key,
-  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).default('hybrid'),
+  mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh', 'external']).default('hybrid'),
   bot: ident.default('default'),
   dshModel: z.string().refine(validDshModel, '请选择有效的 DSH 服务商和模型').optional(),
   limit: z.int().min(1).max(500).optional(),
@@ -206,7 +207,9 @@ function snapshot(
   const tender = task.kind === 'tender_research'
   if (tender) {
     need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
-    if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
+    if (externalTender(task)) {
+      need(s.deliveryOnly && device && hasExecutor(device, task), '请选择支持外部 Agent 回传的收件客户端')
+    } else if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
   }
   need(profileReady(account, device), '请在绑定的客户端重新核验猎聘 Profile')
   if (device) need(!profileTaken(s, account, device.id), '所选设备的 Profile 已绑定其他同平台账号')
@@ -298,7 +301,7 @@ function snapshot(
     write: p.write,
     offline: p.offline,
     created: now,
-    message: tender ? '等待中台搜索公告' : '等待客户端领取',
+    message: externalTender(task) ? '等待下发给外部 Agent' : tender ? '等待中台搜索公告' : '等待客户端领取',
     documents,
   })
 }
@@ -364,16 +367,17 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const t = taskSchema.parse(input.task)
       const project = find(s.projects, t.projectId)
       const old = s.tasks.find((task) => task.id === t.id)
-      const changed = old && (old.projectId !== project.id || old.kind !== t.kind)
+      need(t.mode !== 'external' || t.kind === 'tender_research', '外部线索回传仅适用于招投标线索收集')
+      if (t.kind === 'tender_research') t.mode = t.mode === 'dsh' ? 'dsh' : 'external'
+      const changed = old && (old.projectId !== project.id || old.kind !== t.kind || externalTender(old) !== externalTender(t))
       if (!changed) t.accountIds ??= old?.accountIds
       if (t.accountIds) taskAccounts(project, t)
       if (t.kind === 'tender_research') {
         need(t.limit <= 20, '每轮最多研判 20 份公告')
         t.params = tenderFilters.parse(t.params)
-        t.mode = 'dsh'
         t.dshModel = undefined
         t.accountIds = undefined
-        t.nodes = [{ type: 'run', label: '搜索公告并研判' }]
+        t.nodes = [{ type: 'run', label: externalTender(t) ? '外部 Agent 收集并回传线索' : '搜索公告并研判' }]
       }
       if (t.kind === 'screen' && t.params.companies !== undefined) {
         t.params.companies = companies.parse(t.params.companies)
@@ -453,7 +457,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       o.start = start
       o.deadline = start + o.minutes * 60_000
       o.status = start > now ? 'scheduled' : 'queued'
-      if (o.task.kind === 'tender_research' && !o.attempts.length) {
+      if (o.task.kind === 'tender_research' && !externalTender(o.task) && !o.attempts.length) {
         delete o.tenderNotices
         o.step = 0
         o.stats = {}
@@ -481,7 +485,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '当前状态不能执行这个操作',
         )
         if (o.write && o.attempts.length) need(o.stats.uncertain !== 1, '上次提交结果不明，请人工核对后另发新单')
-        if (o.attempts.at(-1)?.manual?.base !== undefined) {
+        if (o.attempts.at(-1)?.manual?.base !== undefined && !externalTender(o.task)) {
           need(orderGoal(o).remaining, '已达标，不能重新下发')
           need(!nextManualAttempt(o, now), '请直接在客户端人工续领原单')
           if (action === 'resume' && o.deadline > now && o.attempts.at(-1)?.manual?.nextAttempt) {
@@ -496,7 +500,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
         o.control = undefined
         o.status = o.start > now ? 'scheduled' : 'queued'
-        o.message = o.task.kind === 'tender_research' && !o.tenderNotices ? '等待中台搜索公告' : '等待客户端领取'
+        o.message = externalTender(o.task) ? '等待下发给外部 Agent' :
+          o.task.kind === 'tender_research' && !o.tenderNotices ? '等待中台搜索公告' : '等待客户端领取'
       }
       break
     }
@@ -598,7 +603,9 @@ function eligible(o: Order, d: Device, s: State, now: number) {
     return false
   if (!profileReady(o.account, d)) return false
   const tender = o.task.kind === 'tender_research'
-  if (tender) {
+  if (externalTender(o.task)) {
+    if (!s.deliveryOnly || !hasExecutor(d, o.task) || o.deviceId !== d.id || o.write || o.offline) return false
+  } else if (tender) {
     if (!o.tenderNotices?.length || !d.tenderAccess?.projects.includes(o.project.id) ||
       componentFor(s, d)?.version !== d.version || !d.dshAgent) return false
   } else if ((d.profiles.length || isCommentTask(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
@@ -615,7 +622,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   return !s.orders.some(a => a.status === 'running' && a.start < o.deadline && a.deadline > o.start &&
     orderConflicts(a, o.account, d.id, commentProject))
 }
-export function claim(s: State, deviceId: string, now = Date.now()) {
+export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal = false) {
   const device = find(s.devices, deviceId)
   if (s.deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
   tick(s, now)
@@ -625,7 +632,8 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     .sort((a, b) => a.start - b.start)) {
     if (o.status !== 'queued' && !(o.status === 'scheduled' && o.offline && o.start <= now + 86400_000)) continue
     if (o.dependsOn && find(s.orders, o.dependsOn).status !== 'done') continue
-    if (o.task.kind === 'tender_research' && !o.tenderNotices?.length) continue
+    if (onlyExternal && !externalTender(o.task)) continue
+    if (o.task.kind === 'tender_research' && !externalTender(o.task) && !o.tenderNotices?.length) continue
     if (!eligible(o, device, s, now)) {
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now))) {
         o.status = 'skipped'
@@ -635,7 +643,7 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
     }
     o.status = 'running'
     o.deviceId = deviceId
-    const deliveryOnly = s.deliveryOnly && o.task.kind !== 'tender_research'
+    const deliveryOnly = s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
       ...(deliveryOnly && { deliveryOnly: true }) })
@@ -644,12 +652,14 @@ export function claim(s: State, deviceId: string, now = Date.now()) {
 }
 export function forDevice(s: State, o: Order, device: Device) {
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
-  const deliveryOnly = (s.deliveryOnly && o.task.kind !== 'tender_research') || o.attempts.at(-1)?.deliveryOnly
+  const deliveryOnly = (s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))) || o.attempts.at(-1)?.deliveryOnly
   if (deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
   if (!deliveryOnly && o.task.dshModel && !hasExecutor(device, o.task)) return
   const component = executionComponent(s, o, device, deliveryOnly)
   if (!component) return
-  if (o.task.kind === 'tender_research') {
+  if (externalTender(o.task)) {
+    if (!deliveryOnly || !hasExecutor(device, o.task) || device.id !== o.deviceId || o.write || o.offline) return
+  } else if (o.task.kind === 'tender_research') {
     if (deliveryOnly || !o.tenderNotices || device.id !== o.deviceId || !device.tenderAccess?.projects.includes(o.project.id)) return
     return { ...o, component, tenderNotices: o.tenderNotices.filter(n => !o.tenderProcessed?.includes(n.url)) }
   }
@@ -725,10 +735,10 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   } else {
     need(o.status === 'waiting' && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
     const goal = orderGoal(o)
-    need(goal.remaining, '任务已达标')
+    need(externalTender(o.task) || goal.remaining, '任务已达标')
     need(!s.orders.some(row => row !== o && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
       '每单请使用独立的项目新对话')
-    need(eligible(o, d, s, now) && d.profiles.includes(o.account.profile) &&
+    need(eligible(o, d, s, now) && (externalTender(o.task) || d.profiles.includes(o.account.profile)) &&
       (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
     if (continuing) {
       a = { id: attempt, start: now, logs: [], status: 'running', deviceId, deliveryOnly: true }
@@ -740,7 +750,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     delete a.end
     o.step = 0
     o.status = a.status = 'running'
-    o.message = (agent || 'DSH') + ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining
+    o.message = (agent || 'DSH') + (externalTender(o.task) ? ' 已领取，等待开始采集' : ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining)
     a.logs.push({ at: now, step: 0, message: o.message, phase: 'claimed' })
   }
   return need(forDevice(s, o, d), '请检查客户端版本')
@@ -750,11 +760,12 @@ export function manualPermit(s: State, deviceId: string, data: unknown, now = Da
   const { o, a, owner, d } = manualTarget(s, deviceId, data)
   need(a.manual?.owner === owner && a.status === 'running' && o.status === 'running', '对话与本单不匹配或任务已结束')
   return { control: o.control || (now >= o.deadline ? 'stop' :
-    d.paused || !profileReady(o.account, d) || !d.profiles.includes(o.account.profile) ? 'pause' : undefined) }
+    d.paused || !profileReady(o.account, d) || (!externalTender(o.task) && !d.profiles.includes(o.account.profile)) ? 'pause' : undefined) }
 }
 
 export const manualEvent = eventSchema.extend({
   owner: manualBinding.shape.owner,
+  tenders: agentTenders.optional(),
   readKeys: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100).optional(),
   message: z.string().min(1).max(32768).refine(v => !/data:image\//i.test(v), '请只汇报文字'),
   phase: z.enum(['running', 'blocked', 'ready', 'done', 'finished', 'failed', 'stopped', 'paused']),
@@ -769,6 +780,24 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
   need(r.status === (['ready', 'blocked'].includes(r.phase) ? 'running' : r.phase === 'finished' ? 'done' : r.phase), '执行状态不一致')
   need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
   need(o.write || !(r.stats.sent || r.stats.posted || r.stats.followed), '本单只读')
+  // 外部收集的上限不是达标配额。只有从原设备、原会话按序回传的明细才能计入。
+  if (externalTender(o.task)) {
+    need(!o.write && o.project.id === o.task.projectId && !r.tender && !r.readKeys && !r.leads.length &&
+      !r.xhs && !r.dy && !Object.keys(r.stats).length, '请仅回传本单公告明细，数量由中台统计')
+    need(r.phase !== 'ready' && r.phase !== 'finished', '外部收集请直接回报完成或中断')
+    need(m.started || (r.phase === 'running' && !r.tenders) ||
+      ['failed', 'stopped', 'paused'].includes(r.phase), '请先声明开始采集')
+    if (r.tenders) need(m.started && (r.phase === 'running' || r.phase === 'done'), '当前阶段不接受公告')
+    if (r.phase === 'done') need(r.tenders, '完成时请提交公告明细，无新增请传空数组')
+    if (o.control && r.status !== 'running') r.phase = r.status = o.control === 'pause' ? 'paused' : 'stopped'
+    applyReport(s, deviceId, r, now, r.phase)
+    if (!m.started && r.phase === 'running') m.started = now
+    m.phase = r.phase
+    m.updated = now
+    m.total = o.stats.read || 0
+    return
+  }
+  need(!r.tenders, '此任务不接受招投标线索')
   if (r.status === 'done') need((r.phase === 'finished' ? m.started : m.phase === 'ready') &&
     !r.stats.uncertain && !o.stats.uncertain, '流程未完成或提交结果不明')
   const goal = orderGoal(o)
@@ -812,7 +841,7 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
 export function report(s: State, deviceId: string, data: unknown, now = Date.now()) {
   applyReport(s, deviceId, eventSchema.parse(data), now)
 }
-function applyReport(s: State, deviceId: string, r: Report, now: number, phase?: ManualEvent['phase']) {
+function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, 'tenders'>, now: number, phase?: ManualEvent['phase']) {
   const o = find(s.orders, r.id),
     a = find(o.attempts, r.attempt)
   need(a.deviceId === deviceId, '无权回传')
@@ -827,11 +856,12 @@ function applyReport(s: State, deviceId: string, r: Report, now: number, phase?:
     '批次已结束或回传顺序不正确',
   )
   need(!r.leads.length || o.task.kind === 'dy_leads', '此模板不接受线索')
+  if (r.tenders) acceptAgentTenders(s, o, r.tenders, now)
   if (r.tender) {
     need(!a.deliveryOnly && o.task.kind === 'tender_research' && r.status === 'running', '此批次不接受公告')
     acceptTender(s, o, r.tender, now)
   }
-  if (o.task.kind === 'tender_research' && r.status === 'done')
+  if (o.task.kind === 'tender_research' && !externalTender(o.task) && r.status === 'done')
     need(o.tenderNotices?.length && o.tenderProcessed?.length === o.tenderNotices.length, '还有公告未回传')
   if (isCommentTask(o.task.kind) && r.stats.sent !== undefined) {
     need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0), '留言计数异常')

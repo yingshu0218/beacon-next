@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { folderPrompt } from './folder-agent.ts'
-import { deliveryDirectory, deliveryPrompt, manualFiles, manualPrompt } from './delivery.ts'
+import { deliveryDirectory, deliveryPrompt, manualFiles, manualPrompt, tenderConnector } from './delivery.ts'
 import { configureManual } from './dsh-setup.ts'
 import { checkedText } from './handbook.ts'
 import { join } from 'node:path'
@@ -129,10 +129,11 @@ export function start(folder: string, version: string, ready: () => void, macTes
         }
         if (action === 'manual-setup') manualLinked = configureManual(__dirname, folder)
         if (action === 'manual-end') agent.manual.endRound(String(body))
-        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide'].includes(action)) {
+        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide', 'tender-connector'].includes(action)) {
           const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
           if (!item) throw Error('未找到本次收单记录')
-          if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
+          if (action === 'tender-connector') clipboard.writeText(tenderConnector(item, join(__dirname, 'beacon-task-mcp.cjs'), folder))
+          else if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
           else if (action === 'manual-prompt' || action === 'agent-prompt') {
             if (!agent.manual.available(item) || Date.now() >= item.deadline || Date.now() < item.start)
               throw Error('本轮暂不可领取，请刷新收件箱')

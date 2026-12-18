@@ -7,7 +7,7 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
-import { isCommentTask, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
+import { externalTender, isCommentTask, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
@@ -44,6 +44,8 @@ const environment = z.object({
   dshDefault: z.string().refine(validDshModel).optional(),
   // 旧版 canResearch 只能处理原来的专用项目，不把客户项目下发给旧版。
   canCollectTenders: z.boolean().optional(),
+  canReportTenders: z.boolean().optional(),
+  acceptTenders: z.boolean().optional(),
   tenderAccess: tenderAccess.extend({ model: z.string().refine(validDshModel) }).optional(),
   diagnosticReady: z.boolean().optional(),
   diagnosticReceipt: feedback.optional(),
@@ -379,6 +381,7 @@ export function makeServer(opts: Options) {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
         canDeliver: env.canDeliver === true,
+        canReportTenders: !!(env.canReportTenders && env.canDeliver && env.canWorkspace),
         folderAgent: env.folderAgent,
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
@@ -416,16 +419,18 @@ export function makeServer(opts: Options) {
       )
       const profilePermit = checks.poll(d, !!env.diagnosticReady && !env.profileBusy && !diagnostic && !recovery, env.profileReceipt)
       // 授权撤销后，丢失的领取响应不能把任务资料再次交给已经关闭自动研判的电脑。
-      if (recovery?.task.kind === 'tender_research' && !d.tenderAccess?.projects.includes(recovery.project.id)) {
+      if (recovery?.task.kind === 'tender_research' && !externalTender(recovery.task) && !d.tenderAccess?.projects.includes(recovery.project.id)) {
         const a = recovery.attempts.at(-1)!
         recovery.status = a.status = 'failed'
         recovery.message = '研判授权或模型不可用，请在客户端核对后重试'
         a.end = Date.now()
         recovery.control = undefined
       }
+      const receive = accept || (s.deliveryOnly && env.acceptTenders && d.canReportTenders)
       const order = recovery
         ? forDevice(s, recovery, d)
-        : (accept && (!s.deliveryOnly || d.canDeliver) && !diagnostic && !profilePermit && !env.profileBusy ? claim(s, id) : undefined)
+        : (receive && (!s.deliveryOnly || d.canDeliver) && !diagnostic && !profilePermit && !env.profileBusy
+          ? claim(s, id, Date.now(), !accept) : undefined)
       const controls = s.orders
         .filter((o) => o.deviceId === id && o.control)
         .map((o) => ({ id: o.id, action: o.control }))
@@ -470,7 +475,8 @@ export function makeServer(opts: Options) {
     return db.tx(({ state }) => {
       manualReport(state, id, r.body)
       const o = state.orders.find(o => o.id === (r.body as { id: string }).id)!
-      return { ok: true, phase: o.attempts.at(-1)?.manual?.phase, status: o.status, nextAttempt: nextManualAttempt(o, state.now) }
+      return { ok: true, phase: o.attempts.at(-1)?.manual?.phase, status: o.status, nextAttempt: nextManualAttempt(o, state.now),
+        tenderStats: externalTender(o.task) ? o.stats : undefined }
     })
   })
   api.post('/api/device/report', async (r) => {

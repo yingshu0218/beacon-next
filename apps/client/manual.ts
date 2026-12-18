@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { z } from 'zod'
 import { manualEvent, type ManualEvent } from '../../packages/core/domain.ts'
+import { agentTenders, reportedSources, type AgentTenders } from '../../packages/core/tender-task.ts'
 import { agentNames, manualLabels, orderGoal, templates, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
 import { createTool, digest, type Result } from '../../packages/runtime/ego.ts'
 import { run, type Progress } from '../../packages/runtime/run.ts'
@@ -23,10 +24,12 @@ export function ongoing(item: Delivery): item is Bound {
   return !!item.manual && ['claimed', 'running', 'blocked', 'ready'].includes(item.manual.phase)
 }
 const target = z.object({ orderId: z.string().min(1), attemptId: z.string().min(1).optional() })
-const context = z.object({ session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH') })
+const context = z.object({ session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH'),
+  tenderTask: z.strictObject({ projectId: z.string().min(1), taskId: z.string().min(1) }).optional() })
 const submit = target.extend({
   reportNo: z.int().positive(), phase: z.enum(['running', 'blocked', 'failed', 'finished', 'stopped', 'done']),
   message: manualEvent.shape.message, added: z.int().nonnegative().optional(),
+  tenders: agentTenders.optional(), blocked: z.boolean().optional(),
 }).strict()
 const move = target.extend({ id: z.string(), op: z.string(), answer: z.record(z.string(), z.unknown()).optional() })
 const binding = (item: Delivery, owner: string) => ({ id: item.workspace.orderId, attempt: item.workspace.attemptId, owner })
@@ -111,25 +114,32 @@ export class ManualDesk {
       ].join('\n\n'))
     } catch { this.agent.log('任务进度文件无法更新，回执已保存在本机队列') }
   }
-  reconcile(event: ManualEvent, phase: ManualPhase, status?: Status, nextAttempt?: string) {
+  reconcile(event: ManualEvent, phase: ManualPhase, status?: Status, nextAttempt?: string, stats?: Record<string, number>) {
     const item = this.agent.state.inbox?.find(x => x.workspace.attemptId === event.attempt)
     if (item?.manual && item.manual.seq === event.seq && phase) {
       item.manual.phase = phase
       item.manual.orderStatus = status
+      if (item.collection && stats) {
+        item.manual.stats = stats
+        if (item.goal) {
+          const completed = stats.read || 0
+          item.goal = { ...item.goal, completed, remaining: Math.max(0, item.goal.target - completed) }
+        }
+      }
       item.nextAttempt = nextAttempt
       this.publish(item as Bound)
     }
   }
-  private emit(item: Bound, phase: ManualEvent['phase'], message: string, p?: Progress) {
+  private emit(item: Bound, phase: ManualEvent['phase'], message: string, p?: Progress, tenders?: AgentTenders) {
     if (!ongoing(item)) return
     const m = item.manual
     const event = manualEvent.parse({
       ...binding(item, m.owner), phase, seq: m.seq + 1, message, step: p?.step ?? m.step,
-      stats: p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs, dy: p?.dy,
+      stats: item.collection ? {} : p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs, dy: p?.dy, tenders,
       status: phase === 'blocked' || phase === 'ready' ? 'running' : phase === 'finished' ? 'done' : phase,
       readKeys: p?.readKeys,
     })
-    Object.assign(m, { phase, message, step: event.step, seq: event.seq, stats: event.stats, updated: Date.now() })
+    Object.assign(m, { phase, message, step: event.step, seq: event.seq, stats: item.collection ? m.stats : event.stats, updated: Date.now() })
     if (item.goal) {
       const completed = event.stats[item.goal.metric] ?? item.goal.completed
       item.goal = { ...item.goal, completed, remaining: Math.max(0, item.goal.target - completed) }
@@ -213,7 +223,7 @@ export class ManualDesk {
         agent, base: item.goal.completed, reportNo: 0, seq: a.logs.length, step: order.step, stats: { ...order.stats } }
       this.agent.save()
       this.publish(item as Bound)
-      if (!this.sessions.has(attemptId) && item.manual.phase === 'claimed') {
+      if (!item.collection && !this.sessions.has(attemptId) && item.manual.phase === 'claimed') {
         try {
           const scripts = await this.agent.ensure(order.component)
           localIdentity(this.agent.config, order.account)
@@ -228,6 +238,16 @@ export class ManualDesk {
   private async advance(item: Bound, input: unknown) {
     const request = move.parse(input)
     const m = item.manual
+    if (item.collection) {
+      if (request.id !== 'start' || request.op !== 'start' || request.answer || m.phase !== 'claimed')
+        throw Error('外部收集仅需声明一次开始，后续用进度与完成工具回传')
+      const { control } = await this.agent.request('device/manual/status', binding(item, m.owner))
+      if (control || Date.now() >= item.deadline) { this.stop(item.workspace.orderId, control); return }
+      if (this.agent.manualUnavailable || item.manual.phase !== 'claimed') throw Error('当前无法开始收集')
+      manualFiles(item)
+      this.emit(item, 'running', (m.agent || 'Agent') + ' 开始搜索公开公告')
+      return
+    }
     const session = this.sessions.get(item.workspace.attemptId)
     if (!session || session.ctrl.signal.aborted || !ongoing(item)) throw Error('当前无法继续，请核对回执后汇报失败或停止')
     if (this.agent.manualUnavailable) throw Error('设备暂停或正在核验')
@@ -250,6 +270,29 @@ export class ManualDesk {
     const key = digest(JSON.stringify(r))
     if (r.reportNo === m.reportNo && m.lastReport === key) return
     if (!ongoing(item) || r.reportNo !== m.reportNo + 1) throw Error('报告序号不正确或已结束，请查询状态')
+    const { config } = this.agent
+    const keys = ['local-mcp.json', 'manual-mcp.json'].map(file => read(join(this.agent.folder, file), { token: '' }).token)
+    const text = r.message + (r.tenders ? JSON.stringify(r.tenders) : '')
+    if ([...keys, config.pair?.token, config.model.key].some(k => k && text.includes(k)) ||
+        /(?:authorization\s*:\s*bearer|(?:api[_-]?key|password|access_token|cookie)\s*[:=]|data:image\/)/i.test(text))
+      throw Error('请移除连接凭据或图片后汇报')
+    if (item.collection) {
+      const phase = r.phase === 'finished' ? 'done' : r.phase === 'running' && r.blocked ? 'blocked' : r.phase
+      if (Date.now() >= item.deadline) throw Error('执行窗口已结束')
+      if (m.phase === 'claimed' && !['failed', 'stopped'].includes(phase)) throw Error('请先声明开始采集')
+      if (r.added !== undefined) throw Error('请提交公告明细，数量由中台统计')
+      if (phase === 'done' && !r.tenders) throw Error('请在 tenders 中交回线索，无新增传空数组')
+      if (r.tenders && !['running', 'done'].includes(phase)) throw Error('当前状态不能回传公告')
+      const scope = item.collection
+      const sources = reportedSources(scope.sources, r.tenders || [], scope.stage, item.goal!.target)
+      const step = phase === 'done' ? 3 : r.tenders?.length ? 2 : Math.max(1, m.step)
+      scope.sources = sources
+      m.reportNo = r.reportNo
+      m.lastReport = key
+      this.emit(item, phase, r.message, { step, message: r.message, stats: {} }, r.tenders)
+      return
+    }
+    if (r.tenders || r.blocked !== undefined) throw Error('此任务不接受外部公告报告')
     if (r.phase === 'done' && (m.phase !== 'ready' || m.stats.uncertain)) throw Error('须先完成流程并核对全部回执')
     const runner = this.sessions.get(item.workspace.attemptId)
     if (r.added !== undefined && r.added !== (item.goal?.completed ?? 0) - (m.base ?? 0))
@@ -260,19 +303,18 @@ export class ManualDesk {
       throw Error('动作尚未返回，请先查询状态或在中台停止')
     if (['running', 'blocked'].includes(r.phase) && (m.phase === 'ready' ||
       !runner?.started || runner.ctrl.signal.aborted)) throw Error('请先声明开始，当前阶段不能修改执行进度')
-    const { config } = this.agent
-    const keys = ['local-mcp.json', 'manual-mcp.json'].map(file => read(join(this.agent.folder, file), { token: '' }).token)
-    if ([...keys, config.pair?.token, config.model.key].some(key => key && r.message.includes(key)) ||
-        /(?:authorization\s*:\s*bearer|(?:api[_-]?key|password|access_token|cookie)\s*[:=])/i.test(r.message))
-      throw Error('请移除连接凭据后汇报')
     m.reportNo = r.reportNo
     m.lastReport = key
     this.emit(item, r.phase === 'finished' && m.phase === 'ready' ? 'done' : r.phase, r.message)
   }
   async call(name: string, data: unknown, source: unknown) {
-    const { session, cwd, agent } = context.parse(source)
-    const owner = digest(agent === 'DSH' ? session : agent + ':' + session)
-    if (name.startsWith('beacon_task_')) {
+    const { session, cwd, agent, tenderTask } = context.parse(source)
+    const allowed = (item: Delivery) => !tenderTask || (item.collection?.taskId === tenderTask.taskId &&
+      item.collection.projectId === tenderTask.projectId)
+    const generic = name.startsWith('beacon_task_')
+    const start = name === 'beacon_task_start'
+    if (tenderTask && (!generic || name === 'beacon_task_ego')) throw Error('此连接仅用于招投标线索回传')
+    if (generic) {
       const action = name.slice('beacon_task_'.length)
       if (action !== 'list') target.required().parse(data)
       if (action === 'start') {
@@ -287,25 +329,31 @@ export class ManualDesk {
       await this.agent.cycle()
       if (this.agent.state.outbox.some(event => !('owner' in event) && event.status === 'waiting')) await this.agent.cycle()
       return { connection: this.agent.message, tasks: (this.agent.state.inbox || [])
-        .filter(item => ongoing(item) || (item.guides && item.deadline > Date.now() && this.available(item)))
+        .filter(item => allowed(item) && (!item.collection || generic) &&
+          (ongoing(item) || (item.guides && item.deadline > Date.now() && this.available(item))))
         .map(item => ({ orderId: item.workspace.orderId, attemptId: item.nextAttempt || item.workspace.attemptId, name: item.name,
+          ...(item.collection && { kind: 'tender_research', taskId: item.collection.taskId, projectId: item.collection.projectId }),
           goal: item.goal, round: (item.round || 1) + (item.nextAttempt ? 1 : 0),
           previous: item.nextAttempt ? item.manual?.message : undefined,
           project: item.project, projectDir: item.projectDir, write: item.write, start: item.start, deadline: item.deadline,
           status: item.nextAttempt ? '待续领' : item.manual ? manualLabels[item.manual.phase] : item.start > Date.now() ? '未到时间' : '待领取' })) }
     }
     const { orderId, attemptId } = target.parse(data)
+    const owner = digest(tenderTask ? JSON.stringify([agent, session, tenderTask.projectId, tenderTask.taskId, orderId])
+      : agent === 'DSH' ? session : agent + ':' + session)
     let row = this.agent.state.inbox?.find(x => x.workspace.orderId === orderId && (!attemptId ||
       x.workspace.attemptId === attemptId || (name === 'beacon_manual_claim' && x.nextAttempt === attemptId)))
-    if (!row?.projectDir) throw Error('本机没有该单或本单缺少手册')
-    if (relative(row.projectDir, realpathSync.native(cwd))) throw Error('请在该项目新对话中领取，项目目录 ' + row.projectDir)
+    if (!row?.projectDir || !allowed(row)) throw Error('本机没有该单或超出指定任务范围')
+    if (row.collection && !generic) throw Error('请用通用 Agent 接入工具领取本单')
+    if (row.collection && name === 'beacon_manual_ego' && !start) throw Error('外部收集无需调用 Ego')
+    if (!tenderTask && relative(row.projectDir, realpathSync.native(cwd))) throw Error('请在该项目新对话中领取，项目目录 ' + row.projectDir)
     if (!attemptId && ((row.round || 1) > 1 || row.nextAttempt)) throw Error('请先查单并指定最新轮次 attemptId')
     if (name === 'beacon_manual_claim') row = await this.claim(row, owner, agent, attemptId || row.workspace.attemptId)
     if (row.manual?.owner !== owner) throw Error('请在领取本单的项目对话中操作')
     const item = row as Bound
     if (name === 'beacon_manual_report') {
       this.report(item, data)
-      if (!ongoing(item)) await this.agent.cycle()
+      if (!ongoing(item) || item.collection) await this.agent.cycle()
     }
     else if (name === 'beacon_manual_ego') await this.advance(item, data)
     else if (name === 'beacon_manual_status' && ongoing(item)) {
@@ -314,7 +362,7 @@ export class ManualDesk {
         if (control) this.stop(orderId, control)
       } catch { /* 离线可读本机进度，动作仍逐次向中台核验。 */ }
     } else if (!['beacon_manual_claim', 'beacon_manual_status'].includes(name)) throw Error('未知工具')
-    if (name === 'beacon_manual_ego' && !ongoing(item)) await this.agent.cycle()
+    if (name === 'beacon_manual_ego' && (!ongoing(item) || item.collection)) await this.agent.cycle()
     const m = item.manual, runner = this.sessions.get(item.workspace.attemptId)
     return { orderId, attemptId: item.workspace.attemptId, project: item.project, write: item.write, deadline: item.deadline,
       ...(name === 'beacon_manual_claim' && manualFiles(item)), phase: m.phase, message: m.message, stats: m.stats,

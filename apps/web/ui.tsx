@@ -80,9 +80,10 @@ export const modeNames: Record<Mode, string> = {
   workbuddy: 'WorkBuddy 桌面版',
   dsh: 'DeepSeek Harness（DSH）',
   folder: '本地 Agent（文件）',
+  external: '外部 Agent 采集',
 }
 export function executorLabel(task: { mode: Mode; dshModel?: string; kind?: Kind }) {
-  if (task.kind === 'tender_research') return 'DSH 自动研判'
+  if (task.kind === 'tender_research') return task.mode === 'external' ? modeNames.external : 'DSH 自动研判'
   return task.mode === 'dsh' ? 'DSH · ' + (task.dshModel || '手动文件') : modeNames[task.mode]
 }
 export const kinds = Object.keys(templates) as Kind[]
@@ -115,7 +116,7 @@ export function StatusTag({ order: o }: { order: Order }) {
   const delivery = o.attempts.at(-1)?.deliveryOnly
   const manual = o.attempts.at(-1)?.manual
   const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达'
-    : manual && o.status === 'done' && progress(o) >= o.task.limit ? '已达标'
+    : manual && o.status === 'done' && o.task.mode !== 'external' && progress(o) >= o.task.limit ? '已达标'
     : manual && o.stats.uncertain && o.status !== 'running' ? '提交待核对'
     : delivery && s.now >= o.deadline && ['waiting', 'skipped'].includes(o.status) ? '已过期'
     : nextManualAttempt(o, s.now) ? progress(o) ? '部分完成 · 待续领' : '待续领'

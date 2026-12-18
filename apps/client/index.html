@@ -82,13 +82,13 @@
         <h1>运行设置</h1>
         <p>中台负责分配任务。猎聘账号在本机「管理猎聘账号与 Profile」中核验。</p>
         <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
-        <p id="deliverySettings" hidden>常规任务仅接收资料。招投标任务可按项目单独授权自动研判。</p>
+        <p id="deliverySettings" hidden>招投标线索由外部 Agent 采集。在收件箱复制本任务 MCP 配置即可接入，无需启用 DSH。</p>
         <section class="buddy" id="tenderSettings">
           <div class="bar">
-            <b>招投标自动研判</b>
+            <b>旧版招投标任务 · DSH 自动研判</b>
             <button type="button" id="tenderRefresh" class="text">重新检测模型</button>
           </div>
-          <p>仅授权所选客户项目的「招投标线索收集」任务调用 DSH。其他任务保持原执行方式。取消勾选并保存即可关闭。测试站访客也能派单，会消耗模型额度。</p>
+          <p>仅用于旧版 DSH 自动任务。外部 Agent 任务不使用此授权。取消勾选并保存即可关闭。测试站访客也能派单，会消耗模型额度。</p>
           <div id="tenderProjects"></div>
           <label>研判模型<select name="tenderModel"></select></label>
           <p id="tenderState" role="status"></p>

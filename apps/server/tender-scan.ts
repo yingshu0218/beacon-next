@@ -1,12 +1,12 @@
 import { setTimeout as wait } from 'node:timers/promises'
-import type { Order, State } from '../../packages/core/model.ts'
+import { externalTender, type Order, type State } from '../../packages/core/model.ts'
 import { tenderFilters } from '../../packages/core/tender-task.ts'
 import { sourceKey, type Notice } from '../../packages/core/tenders.ts'
 import { searchTenders } from '../../packages/runtime/tender-search.ts'
 import type { Workspace } from './store.ts'
 
 function pending(s: State, o: Order) {
-  return o.task.kind === 'tender_research' && o.status === 'queued' && !o.tenderNotices &&
+  return o.task.kind === 'tender_research' && !externalTender(o.task) && o.status === 'queued' && !o.tenderNotices &&
     (!o.dependsOn || s.orders.some(a => a.id === o.dependsOn && a.status === 'done'))
 }
 

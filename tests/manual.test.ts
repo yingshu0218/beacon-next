@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { parse } from 'yaml'
 import { Agent, defaults } from '../apps/client/agent.ts'
-import { manualPrompt } from '../apps/client/delivery.ts'
+import { manualPrompt, tenderConnector } from '../apps/client/delivery.ts'
 import { apply } from '../apps/client/dsh-manual.mjs'
 import { configureManual } from '../apps/client/dsh-setup.ts'
 import { startLocal } from '../apps/client/local.ts'
@@ -441,7 +441,117 @@ test('一单回执持续被拒仍能上传另一单、轮询并保留本单顺�
   assert.equal((await state()).orders.find(o => o.id === a.payload.orderId)?.status, 'waiting')
 })
 
-// 招投标由中台匹配后自动交给授权客户端，不进入手动收件箱。单独验证见 tender-task.test.ts。
+// 外部招投标走独立的结构化回传，不进入 Ego 操作流程。
+test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任务，回传多标包、进度和空结果', async t => {
+  const { agent, cmd, state, pair, folder, ops } = await fixture(t)
+  agent.env.profiles = []
+  await agent.cycle()
+  const projectId = (await state()).projects[0].id
+  const make = async (name: string) => (await cmd({ op: 'task', task: {
+    projectId, name, kind: 'tender_research', limit: 3, params: { keywords: ['设备'], province: '440000' },
+  } })).tasks[0]
+  const task = await make('公告采集')
+  assert.equal(task.mode, 'external')
+  const dispatch = async (taskId: string) => {
+    const order = (await cmd({ op: 'run', taskId, deviceId: pair.id })).orders[0]
+    await agent.cycle()
+    await agent.cycle()
+    assert.equal((await state()).orders[0].status, 'waiting')
+    const item = agent.state.inbox![0]
+    assert.equal(item.workspace.orderId, order.id)
+    return { orderId: order.id, attemptId: item.workspace.attemptId }
+  }
+  const payload = await dispatch(task.id)
+  const item = agent.state.inbox![0]
+  assert.ok(item.collection)
+  assert.ok(!item.guides?.['ego-operation-guide.md'])
+  assert.deepEqual((await state()).orders[0].project.accounts, [])
+  const local = startLocal(agent, folder, 0)
+  t.after(() => { local.close() })
+  await once(local, 'listening')
+  const config = tenderConnector(item, resolve('apps/client/beacon-task-mcp.cjs'), folder)
+  assert(!config.includes(pair.token))
+  const [server] = Object.values(JSON.parse(config).mcpServers) as { args: string[] }[]
+  async function invoke(command: object) {
+    const child = spawn(process.execPath, server.args, { cwd: folder, windowsHide: true, timeout: 12000 })
+    let out = ''
+    child.stdout.setEncoding('utf8').on('data', text => { out += text })
+    child.stdin.end(JSON.stringify(command) + '\n')
+    const [code] = await once(child, 'close')
+    assert.equal(code, 0)
+    return JSON.parse(out)
+  }
+  const call = (action: string, args: object = {}) =>
+    invoke({ name: 'beacon_task_' + action, arguments: action === 'list' ? {} : { ...payload, ...args } })
+  const schema = (await invoke({ method: 'tools/list', id: 1 })).result.tools
+  assert.ok(schema.find((v: Result) => v.name === 'beacon_task_finish').inputSchema.properties.tenders)
+  assert.ok(!schema.some((v: Result) => v.name === 'beacon_task_ego'))
+  const other = await dispatch((await make('另一区域')).id)
+  assert.deepEqual((await call('list')).tasks.map((v: Result) => v.orderId), [payload.orderId])
+  assert.match((await call('claim', other)).error, /范围/)
+  const claim = await call('claim')
+  assert.equal(claim.collection.province, '广东')
+  assert.deepEqual(claim.collection.keywords, ['设备'])
+  assert.equal((await call('start')).phase, 'running')
+  assert.equal((await call('progress', { reportNo: 1, message: '暂时受阻', blocked: true })).phase, 'blocked')
+  const award = { kind: 'award', title: '设备中标结果公告', url: 'https://example.org/award', buyer: '学校', supplier: '设备公司' }
+  const data = { reportNo: 2, message: '标包核对完毕', tenders: [{ ...award, lot: 'A' }, { ...award, lot: 'B' }] }
+  assert.equal((await call('progress', data)).stats.leads, 2)
+  assert.equal((await call('progress', data)).stats.leads, 2)
+  const done = { reportNo: 3, message: '已完成', tenders: [
+    { ...award, lot: 'A', url: award.url + '?utm_source=share' },
+    { kind: 'notice', title: '设备采购公告', url: 'https://example.org/notice', buyer: '学院', buyerInfo: '核实需求' },
+  ] }
+  const result = await call('finish', done)
+  assert.equal(result.orderStatus, 'done')
+  assert.deepEqual(result.stats, { read: 2, leads: 3, duplicates: 1 })
+  assert.equal((await call('finish', done)).orderStatus, 'done')
+  const s = await state()
+  assert.equal(s.tenders?.length, 3)
+  assert.ok(s.tenders?.every(v => v.projectId === projectId && v.orderId === payload.orderId))
+  const next = await dispatch(task.id)
+  assert.equal((await call('claim', next)).phase, 'claimed')
+  await call('start', next)
+  assert.equal((await call('finish', { ...next, reportNo: 1, message: '本次没有匹配', tenders: [] })).orderStatus, 'done')
+  assert.equal((await state()).tenders?.length, 3)
+  assert.deepEqual(ops, [])
+})
+
+test('外部线索按原单、持有人与公告阶段校验，断线补报不重入，不允许伪造条数', async t => {
+  const { agent, state, cmd, pair, disconnect, ops } = await fixture(t)
+  const projectId = (await state()).projects[0].id
+  const task = (await cmd({ op: 'task', task: { projectId, kind: 'tender_research', mode: 'external', name: '只收中标',
+    params: { stage: 'award', industry: '教育' }, limit: 1 } })).tasks[0]
+  await cmd({ op: 'run', taskId: task.id, deviceId: pair.id })
+  await agent.cycle()
+  await agent.cycle()
+  const item = agent.state.inbox![0]
+  const ctx = { cwd: item.projectDir!, agent: 'Codex', session: 'test-claim' }
+  const binding = { orderId: item.workspace.orderId, attemptId: item.workspace.attemptId }
+  const call = taskCall(agent, ctx, binding)
+  await call('claim')
+  await assert.rejects(taskCall(agent, { ...ctx, session: 'other' }, binding)('start'), /对话/)
+  const report = { reportNo: 1, message: '回传' }
+  await assert.rejects(call('finish', { ...report, tenders: [] }), /开始/)
+  await call('start')
+  const row = { title: '设备中标公告', kind: 'award', url: 'https://example.org/award' }
+  for (const invalid of [
+    { added: 1, tenders: [row] }, {}, { tenders: [{ ...row, kind: 'notice' }] },
+    { tenders: [{ ...row, title: '中标候选人公示' }] }, { tenders: [{ ...row, projectId: 'elsewhere' }] },
+    { tenders: [{ ...row, supplierInfo: pair.token }] }, { tenders: [{ ...row, url: 'javascript:void(0)' }] },
+    { tenders: [row, { ...row, url: 'https://example.org/second' }] },
+  ]) await assert.rejects(call('finish', { ...report, ...invalid }))
+  assert.equal((await call('status')).reportNo, 1)
+  disconnect(true)
+  assert.equal((await call('finish', { ...report, tenders: [row] })).pending, 1)
+  assert.equal((await state()).tenders?.length, 0)
+  disconnect(false)
+  await agent.cycle()
+  assert.equal((await state()).tenders?.length, 1)
+  assert.equal((await state()).orders[0].status, 'done')
+  assert.deepEqual(ops, [])
+})
+
 const manualKinds = (Object.keys(templates) as Kind[]).filter(k => k !== 'tender_research')
 for (const kind of manualKinds) test('手动领原单、逐步操作、核实并回传 · ' + kind, async t => {
   const { agent, deliver, ops, state, disconnect, pair, post, client, app, headers } = await fixture(t)

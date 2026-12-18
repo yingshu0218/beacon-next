@@ -22,6 +22,8 @@ function progressText(item) {
 function goalText(item) {
   const { goal, manual: m } = item
   if (!goal) return ''
+  if (item.collection) return (m ? m.agent + ' · ' : '') + '回传 ' + goal.completed + ' 份公告 · 最多 ' + goal.target +
+    ' 份 · 新增 ' + (m?.stats.leads || 0) + ' 条线索'
   return '第 ' + item.round + ' 轮' + (m ? ' · ' + (m.agent || 'DSH') + ' · 本轮新增 ' + (goal.completed - m.base) : '') +
     ' · 累计 ' + goal.completed + '/' + goal.target + ' · 剩余 ' + goal.remaining
 }
@@ -194,12 +196,12 @@ function render(d) {
     const div = el('div', '', 'item')
     const id = item.workspace.attemptId
     const when = t => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-    div.append(el('b', item.name), el('p', item.project + ' · ' + item.platform + ' · ' + item.profile),
+    div.append(el('b', item.name), el('p', item.project + ' · ' + (item.collection ? '外部 Agent 采集' : item.platform + ' · ' + item.profile)),
       el('p', (item.write ? '按原单授权提交' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
     const m = item.manual
     const expired = Date.now() >= item.deadline
     const active = m && ['claimed','running','blocked','ready'].includes(m.phase)
-    const state = m?.stats.uncertain && !active ? '提交待核对' : m?.orderStatus === 'done' ? '已达标' :
+    const state = m?.stats.uncertain && !active ? '提交待核对' : m?.orderStatus === 'done' ? (item.collection ? '已完成' : '已达标') :
       item.nextAttempt && !expired && item.available ? phases[m.phase] + ' · 待续领' :
       m ? phases[m.phase] + (expired && item.goal?.remaining && m.orderStatus === 'waiting' ? ' · 已过期' : '') : expired ? '已过期' : !item.guides ? '对比资料' :
       item.available === false ? '等待中台确认或批次已变更' : Date.now() < item.start ? '等待开始' : '已送达 · 待领取'
@@ -212,6 +214,13 @@ function render(d) {
     const open = el('button', '打开任务目录')
     open.onclick = () => act('delivery-dir', id)
     if (item.guides) {
+      if (item.collection) {
+        const connect = el('button', '复制本任务 MCP 配置', 'primary')
+        connect.onclick = async () => {
+          if (await act('tender-connector', id)) label('manualHint', '配置已复制。接入后由外部 Agent 定期查单并回传。')
+        }
+        buttons.append(connect)
+      }
       const guide = el('button', '查看执行手册')
       guide.onclick = async () => {
         try {
@@ -246,7 +255,8 @@ function render(d) {
             setTimeout(() => { if (copiedAttempt === 'agent-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
           }
         }
-        buttons.append(manual, generic)
+        if (!item.collection) buttons.append(manual)
+        buttons.append(generic)
       } else if (active) {
         const end = el('button', '结束本轮')
         end.onclick = () => {
@@ -266,7 +276,8 @@ function render(d) {
         }, 1800)
       }
     }
-    buttons.append(copy, open)
+    if (!item.collection) buttons.append(copy)
+    buttons.append(open)
     div.append(buttons)
     jobs.push(div)
   }

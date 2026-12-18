@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Order, State } from './model.ts'
 import { province, saveTender, tenderSchema } from './tender-save.ts'
-import { duplicateTender, tradeSite } from './tenders.ts'
+import { duplicateTender, isOtherNotice, noticeKind, sourceKey, tradeSite, type TenderDraft } from './tenders.ts'
 
 export const tenderFilters = z.strictObject({
   sector: z.enum(['01', '02']).default('02'),
@@ -31,6 +31,42 @@ export const tenderReceipt = z.strictObject({
   })).max(20),
 })
 
+// 外部 Agent 自行找公告。项目、执行单、版本和跟进状态由中台决定。
+export const agentTenders = z.array(tenderSchema.omit({ status: true }).extend({
+  kind: z.enum(['notice', 'award']),
+  url: tenderSchema.shape.url.unwrap().refine(Boolean, '缺少公告原文链接'),
+}).refine(row => !isOtherNotice(row.title) && ['other', row.kind].includes(noticeKind(row.title)),
+  '请核对公告类型，排除候选人公示、更正和终止公告')).max(20)
+export type AgentTenders = z.infer<typeof agentTenders>
+
+export function reportedSources(previous: string[], rows: AgentTenders, stage: unknown, limit: number) {
+  const keys = new Set(previous)
+  for (const row of rows) {
+    if (stage !== 'all' && stage !== row.kind) throw Error('公告阶段与本单不符')
+    keys.add(sourceKey(row.url))
+  }
+  if (keys.size > limit) throw Error('回传的公告数量超过本次收集上限')
+  return [...keys]
+}
+
+function insertLead(s: State, o: Order, row: TenderDraft, now: number) {
+  if (s.tenders?.some(t => t.projectId === o.project.id && duplicateTender(t, row))) {
+    o.stats.duplicates = (o.stats.duplicates || 0) + 1
+    return
+  }
+  saveTender(s, { op: 'tender', projectId: o.project.id, tender: row }, now)
+  s.tenders![0].orderId = o.id
+  o.stats.leads = (o.stats.leads || 0) + 1
+}
+
+export function acceptAgentTenders(s: State, o: Order, rows: AgentTenders, now: number) {
+  const sources = reportedSources(o.tenderProcessed || [], rows, o.task.params.stage, o.task.limit)
+  for (const row of rows) insertLead(s, o, { ...row, status: 'new' }, now)
+  o.tenderProcessed = sources
+  o.stats.read = sources.length
+  o.stats.leads ??= 0
+}
+
 // 每条公告的全部标包一次提交。以中台冻结的公告和项目为准，已人工处理的记录不覆盖。
 export function acceptTender(s: State, o: Order, packet: z.infer<typeof tenderReceipt>, now: number) {
   const notice = o.tenderNotices?.find(n => n.url === packet.url)
@@ -38,13 +74,7 @@ export function acceptTender(s: State, o: Order, packet: z.infer<typeof tenderRe
   for (const row of packet.leads) {
     if (row.url !== notice.url || row.kind !== notice.kind || row.title !== notice.title ||
       row.published !== notice.published || row.region !== notice.region) throw Error('公告与任务不匹配')
-    if (s.tenders?.some(t => t.projectId === o.project.id && duplicateTender(t, row))) {
-      o.stats.duplicates = (o.stats.duplicates || 0) + 1
-      continue
-    }
-    saveTender(s, { op: 'tender', projectId: o.project.id, tender: row }, now)
-    s.tenders![0].orderId = o.id
-    o.stats.leads = (o.stats.leads || 0) + 1
+    insertLead(s, o, row, now)
   }
   if (!packet.leads.length) o.stats.filtered = (o.stats.filtered || 0) + 1
   o.tenderProcessed = [...(o.tenderProcessed || []), packet.url]

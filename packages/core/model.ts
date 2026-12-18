@@ -56,7 +56,9 @@ export const replyPool = (project: Project, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
 export const dyPerWorkDefault = 5
 export type Platform = (typeof templates)[Kind]['platform']
-export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh'
+export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh' | 'external'
+export const externalTender = (task?: Pick<Task, 'kind' | 'mode'>) =>
+  task?.kind === 'tender_research' && task.mode === 'external'
 // 只传递模型标识。路由、凭据和命令行参数都由本机决定。
 export const dshModelPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\/[a-zA-Z0-9][a-zA-Z0-9._:-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._:-]*)*$/
 export function validDshModel(value: string) {
@@ -118,6 +120,7 @@ export type Device = {
   dshModels?: string[]
   dshDefault?: string
   tenderAccess?: { model: string; projects: string[] }
+  canReportTenders?: boolean
   diagnostics?: Diagnostic[]
   paused: boolean
   group: string
@@ -338,6 +341,7 @@ export function dshOptions(state: Pick<State, 'devices' | 'components'>, account
 }
 export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir' | 'dshModel'>) {
   if (task.workDir && !device.canWorkspace) return false
+  if (task.mode === 'external') return !!(device.canDeliver && device.canWorkspace && device.canReportTenders)
   if (task.mode === 'dsh') return !!device.dshAgent && !!device.canWorkspace &&
     (task.dshModel ? !!device.dshModels?.includes(task.dshModel) : device.env.DSH === '已运行')
   if (task.mode === 'folder') return !!device.canWorkspace && !!device.folderAgent
