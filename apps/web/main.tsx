@@ -42,6 +42,7 @@ import './calendar.css'
 import './pages.css'
 import './overview.css'
 import './accounts.css'
+import './operation-guide.css'
 
 const pages = {
   overview: ['运行', '总览', LayoutDashboard, Overview],
@@ -99,6 +100,8 @@ function App() {
     lock = useRef(false)
   const lastRun = useRef<{ body: string; key: string } | null>(null)
   const [group, title, , View] = pages[route.page]
+  const guide = (route.page === 'tasks' && route.id === 'dy_comment' && route.tab === 'guide') ||
+    (route.page === 'projects' && route.tab === 'guide-dy')
   function notify(text: string) {
     window.clearTimeout(timer.current)
     flash(text)
@@ -146,8 +149,8 @@ function App() {
     return () => window.removeEventListener('hashchange', routeChanged)
   }, [])
   useEffect(() => {
-    document.title = title + ' · Beacon'
-  }, [title])
+    document.title = (guide ? '抖音评论区留言获客操作规范' : title) + ' · Beacon'
+  }, [guide, title])
   useEffect(() => {
     function sync() {
       if (!document.hidden) void refresh(true)
@@ -278,7 +281,7 @@ function App() {
               <i>/</i>
               {title}
             </div>
-            {route.page !== 'overview' && (
+            {guide ? <span className="guide-crumb">操作规范</span> : route.page !== 'overview' && (
               <div className="scope">
                 <Folder />
                 <ProjectSelect

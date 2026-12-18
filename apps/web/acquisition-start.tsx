@@ -3,6 +3,7 @@ import { Check, ChevronLeft } from 'lucide-react'
 import { online, profileLabel, dyPerWorkDefault } from '../../packages/core/model'
 import { acquisitionSetup } from '../../packages/core/acquisition'
 import { AcquisitionGuide } from './acquisition-guide'
+import { GuideLinks } from './operation-guide'
 import { Field, go, Heading, executorLabel, useApp } from './ui'
 import './xhs-start.css'
 
@@ -228,7 +229,7 @@ export function AcquisitionStart() {
               )}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
               {dy ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
-                <a href="/douyin-comments.md" download>下载操作规范</a></p>
+                <GuideLinks projectId={project?.id || 'new'} /></p>
                 : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>

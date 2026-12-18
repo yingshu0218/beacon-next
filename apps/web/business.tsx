@@ -1,6 +1,8 @@
 import { normalizeWorkDir } from '../../packages/core/workspace'
 import { dyProfileId, xhsProfileId } from '../../packages/core/acquisition'
 import { AcquisitionStart } from './acquisition-start'
+import { GuideLinks, OperationGuide, type GuideAction } from './operation-guide'
+import dyGuide from '../../docs/operations/douyin-comments.md?raw'
 import { TenderWorkspace } from './tenders'
 import { TenderTaskForm, tenderSummary } from './tender-task'
 import { Workflow } from './workflow'
@@ -47,6 +49,9 @@ import {
   StatusTag,
 } from './ui'
 
+declare const BEACON_DY_ACTIONS: GuideAction[]
+const guide = { source: dyGuide, actions: BEACON_DY_ACTIONS }
+
 export function Projects() {
   const { s, projectId, edit, route, scope } = useApp()
   const [query, setQuery] = useState('')
@@ -57,6 +62,7 @@ export function Projects() {
   const tab = route.tab || 'overview'
   const counts = new Map<string, number>()
   for (const row of s.tenders || []) counts.set(row.projectId, (counts.get(row.projectId) || 0) + 1)
+  if (tab === 'guide-dy') return <OperationGuide {...guide} projectId={route.id} />
   if (tab === 'prepare' || tab === 'prepare-dy') return <AcquisitionStart key={route.id + '/' + tab} />
   return (
     <>
@@ -563,6 +569,7 @@ export function Tasks() {
     (t) => (!projectId || t.projectId === projectId) && (!filter || templates[t.kind].platform === filter),
   )
   const workflow = tasks.find((t) => t.id === route.id)
+  if (route.tab === 'guide' && route.id === 'dy_comment') return <OperationGuide {...guide} />
   if (route.tab === 'flow' && workflow && workflow.kind !== 'tender_research') return <Workflow key={workflow.id} task={workflow} />
   const isCatalog = route.tab === 'catalog'
   return (
@@ -607,7 +614,7 @@ export function Tasks() {
                       <td>{templates[k].platform}</td>
                       <td>
                         <b>{templates[k].name}</b>
-                        {k === 'dy_comment' && <small><a href="/douyin-comments.md" download>下载操作规范</a></small>}
+                        {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
                       <td>{templates[k].steps.join(' → ')}</td>
                       <td>{k === 'tender_research' ? '只读研判' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
@@ -1111,7 +1118,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                     : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>}
                   {dy ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
                     : '仅回复已有评论，每篇对同一用户最多回复一次。'}按确认发送数计量。
-                  {dy && <a href="/douyin-comments.md" download>下载操作规范</a>}
+                  {dy && <GuideLinks editing />}
                 </div>
               </>
             )}

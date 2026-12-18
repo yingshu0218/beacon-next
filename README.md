@@ -43,7 +43,7 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 2. 从[任务模板](https://test.fpigeon.fun/#tasks//catalog)选择「抖音评论区留言获客」。默认每个账号目标 10 条，每个作品上限 5 条。指定搜索词时只查该词，留空使用项目关键词。保存任务不派单。
 3. 需要执行时另行授权，在 Windows 测试版 `1.0.27-wintest` 或更新版本的收件箱手动领取。只回复明确需求，按已确认的话术编号使用原文。核验新增回复后计入[联系记录](https://test.fpigeon.fun/#data//contacts)，不发一级评论、私信或关注。原「抖音评论线索采集」仍只读。
 
-参阅[操作规范与判断示例](docs/operations/douyin-comments.md)。该规范可从模板目录下载，也随执行单提供。
+在中台[查看操作规范与判断示例](https://test.fpigeon.fun/#tasks/dy_comment/guide)。第 5 章可展开查看拟人化操作指令。页面保留[规范原文](docs/operations/douyin-comments.md)下载，动作说明可单独下载。
 
 ## 获客类项目启动
 
