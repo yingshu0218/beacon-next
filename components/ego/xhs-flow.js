@@ -268,13 +268,15 @@ if (typeof action !== 'function') {
 if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
   out.beforeSubmit = true;
   out.skipTarget = (!ctx.openingEditor && ['notFound', 'targetMismatch'].includes(out.code)) ||
-    (out.code === 'valueNotStuck' && out.canceled === true && !out.posted && !out.risk);
+    (['valueNotStuck', 'editorMissing'].includes(out.code) && out.canceled === true && !out.posted && !out.risk);
 }
 
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
 const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun']);
 if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
+if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)
+  out.stop = true;
 if (OP === 'reply_comment' && cfg.armed === true && out && (out.posted || out.code === 'submitUnconfirmed')) {
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;

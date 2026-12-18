@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { WorkBuddy } from '../apps/client/workbuddy.ts'
 import { claim, command, report } from '../packages/core/domain.ts'
 import { emptyState } from '../packages/core/model.ts'
-import { createTool, type Result, type Tool } from '../packages/runtime/ego.ts'
+import { createTool, notSubmitted, ScrollFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
 import type { Decide } from '../packages/runtime/hermes.ts'
 import { run, type Progress } from '../packages/runtime/run.ts'
 
@@ -120,11 +120,12 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
       decisions: d.comments.map((r: Result) => ({ index: r.index, template: 2, expand: r.canExpand })),
     }
   }
-  const execute = (action = tool, model = decide) =>
+  const execute = (action = tool, model = decide, beforeAction?: (op: string, args: Result) => Promise<void>) =>
     run({
       order: o,
       folder,
       tool: action,
+      beforeAction,
       decide: model,
       scripts: folder,
       signal: AbortSignal.timeout(5000),
@@ -336,6 +337,54 @@ test('取消未核实不继续，提交回执矛盾不解锁重发', async () =>
     assert.equal(tried, 1)
     assert.equal(events.at(-1)?.stats.uncertain, code === 'valueNotStuck' ? 0 : 1)
     if (code === 'submitUnconfirmed') await assert.rejects(execute(), /上次留言/)
+  }
+})
+
+test('未决证据优先于 beforeSubmit，目标变化、账号风险和未清草稿均不给重试', async () => {
+  for (const evidence of [
+    { posted: true }, { our_comment_id: 'r1' }, { uncertain: 1 }, { needs_check: true },
+    { mayHaveSubmitted: true }, { code: 'submitUnconfirmed' }, { followUp: { code: 'unconfirmed' } },
+  ]) assert.equal(notSubmitted({ beforeSubmit: true, ...evidence }), false)
+  for (const evidence of [{ reason: 'draft' }, { reason: 'changed' }, { stop: true }, { risk: 'rate' },
+    { canceled: false }, { code: 'accountMismatch' }]) {
+    const { execute, tool, decide } = fixture(true, 1)
+    let writes = 0
+    await assert.rejects(execute(async (op, args) => {
+      if (op !== 'reply_comment') return tool(op, args)
+      writes++
+      return { beforeSubmit: true, code: 'valueNotStuck', skipTarget: true, canceled: true, ...evidence }
+    }, (goal, input) => {
+      assert.notEqual((input as Result).kind, 'retry')
+      return decide(goal, input)
+    }, async () => {}), /未提交留言/)
+    assert.equal(writes, 1)
+  }
+})
+
+test('滚动失败时只允许显式重试一次，未读完的笔记不记完成', async () => {
+  for (const choice of ['skip', 'retry', 'retryThenSkip']) {
+    const { execute, tool, events, decide, actions } = fixture(true, 2)
+    let attempts = 0, asked = 0
+    await execute(async (op, args) => {
+      if (op === 'scroll_comments' && args?.expectedNoteId === ids[0]) {
+        attempts++
+        if (attempts === 1 || choice === 'retryThenSkip') throw new ScrollFailure('scrollBlocked')
+      }
+      return tool(op, args)
+    }, (goal, input) => {
+      const d = input as Result
+      if (d.kind === 'retry') {
+        asked++
+        assert.equal(d.op, 'scroll_comments')
+        return Promise.resolve({ action: choice === 'skip' ? 'skip' : 'retry' })
+      }
+      if (d.comments && attempts === 0) return Promise.resolve({ decisions: [] })
+      return decide(goal, input)
+    }, async () => {})
+    assert.equal(attempts, choice === 'skip' ? 1 : 2)
+    assert.equal(asked, 1)
+    assert.equal(events.some(e => e.xhs?.completed === ids[0]), choice === 'retry')
+    assert.equal(actions.filter(a => a.op === 'close_note' && a.expectedNoteId === ids[0]).length, 1)
   }
 })
 

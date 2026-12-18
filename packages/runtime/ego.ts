@@ -7,6 +7,18 @@ import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.
 import type { Workspace } from '../core/workspace.ts'
 import { isCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+
+// 只有明确标记为提交前且无相反证据，才解除未决保护。
+export function notSubmitted(r: Result) {
+  return r.beforeSubmit === true && !r.posted && !r.our_comment_id && !r.uncertain && !r.needs_check &&
+    !r.mayHaveSubmitted && r.followUp?.code !== 'unconfirmed' && r.code !== 'submitUnconfirmed'
+}
+
+export class ScrollFailure extends Error {
+  constructor(readonly code: string) {
+    super(code + '，请人工核对')
+  }
+}
 export function renderScreeningScript(
   source: string,
   workspace: string,
@@ -206,12 +218,15 @@ export async function createTool(
       if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
-    if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted &&
-        !result.needs_check && result.code !== 'submitUnconfirmed') {
-      const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable'].includes(result.reason)
+    if (kind === 'xhs_leads' && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
+        !result.stop && !result.risk && ['scrollBlocked', 'scrollMoveFailed', 'scrollRegionChanged', 'scrollRegionMissing'].includes(result.code))
+      throw new ScrollFailure(result.code)
+    if (op === 'reply_comment' && notSubmitted(result)) {
+      const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable', 'editorMissing'].includes(result.reason)
         ? result.reason : undefined
-      return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code,
-        ...(result.code === 'valueNotStuck' && { canceled: result.canceled === true, reason }) }
+      return { beforeSubmit: true, skipTarget: result.skipTarget === true && !result.risk && !result.stop, code: result.code,
+        ...(['valueNotStuck', 'editorMissing'].includes(result.code) &&
+          { canceled: result.canceled === true, reason, entered: result.entered === true }) }
     }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
       const code = String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100)

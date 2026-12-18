@@ -146,6 +146,68 @@ function simulatedReplies(agent: Agent, failure: 'before' | 'unknown' | 'none', 
   }
 }
 
+test('手动执行只允许 Agent 明确重试一次，原步骤失效，同一条只记一次，安全跳过不占额度', async t => {
+  const { agent, deliver, state } = await fixture(t)
+  const { ctx, payload } = await deliver('xhs_leads', true, 3)
+  const call = taskCall(agent, ctx, payload)
+  const tried: string[] = []
+  const decisions: string[] = []
+  agent.manual.makeTool = async order => async (op, p = {}) => {
+    if (op === 'check') return { self_user_id: order.account.account }
+    if (op === 'list_notes') return { notes: [{ note_id }], end: true }
+    if (op === 'open_note') return { note_id, author_id: 'author' }
+    if (op === 'read_comments') return { note_id, comments: Array.from({ length: 5 }, (_, i) =>
+      ({ comment_id: 'c' + i, user_id: 'u' + i, nickname: '用户', text: '测试' })) }
+    if (op !== 'reply_comment') return { ok: true }
+    const id = String(p.comment_id)
+    tried.push(id)
+    assert.equal(p.expectedUserId, id.replace('c', 'u'))
+    assert.equal(p.text, '测试回复')
+    if (id === 'c0' || id === 'c1' || (id === 'c2' && tried.filter(v => v === id).length === 1))
+      return { beforeSubmit: true, posted: false, code: 'valueNotStuck', reason: 'focusLost',
+        canceled: true, skipTarget: true }
+    return { note_id, posted: true, target: { comment_id: id, user_id: p.expectedUserId },
+      reply_text: p.text, our_comment_id: 'r' + id }
+  }
+  const claim = await call('claim')
+  let result = await call('start'), prior: Result | undefined
+  for (let n = 0; result.next && n < 30; n++) {
+    const { id, op, args } = result.next
+    const input = args?.input
+    let choice: Result | undefined
+    if (op === 'decision' && input.kind === 'retry') {
+      decisions.push(input.commentId)
+      assert.equal(result.phase, 'running')
+      assert.equal(result.requiresReview, false)
+      assert.equal(input.remainingRetries, 1)
+      assert.equal(input.canceled, true)
+      assert.equal(input.beforeSubmit, true)
+      choice = { action: input.commentId === 'c0' ? 'skip' : 'retry' }
+      await assert.rejects(call('ego', prior), /步骤已变化/)
+    } else if (op === 'decision') {
+      choice = input.comments ? { decisions: input.comments.map((c: Result) =>
+        ({ index: c.index, template: 1, expand: false })) } : answer(args)
+    }
+    if (op === 'reply_comment') {
+      assert.notEqual(id, prior?.id)
+      prior = { id, op }
+    }
+    result = await call('ego', { id, op, ...(choice && { answer: choice }) })
+  }
+  assert.deepEqual(decisions, ['c0', 'c1', 'c2'])
+  assert.deepEqual(tried, ['c0', 'c1', 'c1', 'c2', 'c2', 'c3', 'c4'])
+  assert.equal(result.phase, 'ready')
+  assert.equal(result.added, 3)
+  await call('finish', { reportNo: result.reportNo, message: '已核验三条', added: 3 })
+  await agent.cycle()
+  const s = await state()
+  assert.equal(s.orders[0].stats.uncertain, 0)
+  const local: Result[] = JSON.parse(readFileSync(join(claim.directory, 'contacts.json'), 'utf8'))
+  assert.deepEqual(local.map(c => c.commentId).sort(), ['c2', 'c3', 'c4'])
+  assert.deepEqual(s.contacts.map(c => c.id).sort(), local.map(c => c.id).sort())
+  assert.equal(new Set(s.contacts.map(c => c.commentId)).size, 3)
+})
+
 test('同机跨项目并行，35 条后异常只结算本轮，另一项目达标，换 Agent 仅续领剩余 15 条', async t => {
   const { cmd, deliver, state, agent, pair, client } = await fixture(t)
   agent.env.profiles.push('p2')

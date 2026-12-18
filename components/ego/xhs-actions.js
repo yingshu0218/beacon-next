@@ -542,9 +542,10 @@ function replyEditorState({ label, quoted, text }) {
   if (bars.length !== 1 || !field ||
       root.querySelector('.reply-content .reply')?.innerText !== label ||
       root.querySelector('.reply-content .content')?.innerText !== quoted) return 'changed';
-  if (document.activeElement !== field && !field.contains(document.activeElement)) return 'focusLost';
   const value = field.innerText;
-  if (text === '') return value === '' || value === '\n' ? 'match' : 'draft';
+  if (text === '' && value !== '' && value !== '\n') return 'draft';
+  if (document.activeElement !== field && !field.contains(document.activeElement)) return 'focusLost';
+  if (text === '') return 'match';
   return value === text ? 'match' : !value || value === '\n' ? 'empty' : 'mismatch';
 }
 
@@ -561,8 +562,9 @@ export async function waitReplyEditor(page, expected) {
   return last === 'match' ? 'unstable' : last;
 }
 
-async function inputFailure(page, ctx, params, bar, reason) {
-  const failure = () => fail('reply_comment', 'valueNotStuck', { reason });
+async function inputFailure(page, ctx, params, bar, reason, entered) {
+  const code = reason === 'editorMissing' ? 'editorMissing' : 'valueNotStuck';
+  const failure = () => fail('reply_comment', code, { reason, entered });
   if (reason === 'changed' || reason === 'draft' || ctx.mayHaveSubmitted) return failure();
   // 只有在同一账号、同一笔记上，且本次编辑器已确认退出时才允许下一条。
   const samePage = async () => {
@@ -573,8 +575,10 @@ async function inputFailure(page, ctx, params, bar, reason) {
         own?.pathname.split('/')[3] === self;
     }, { note: params.expectedNoteId, self: params.selfUserId });
   };
-  if (!await samePage() || await page.evaluate(replyEditorState, { ...bar, text: params.text }) === 'changed' ||
-      !await visible(page, REPLY_BAR) || !await cancelReply(page, ctx) || !await samePage()) return failure();
+  if (!await samePage()) return failure();
+  const state = await page.evaluate(replyEditorState, { ...bar, text: entered ? params.text : '' });
+  if (state === 'changed' || state === 'draft' || !await visible(page, REPLY_BAR) ||
+      !await cancelReply(page, ctx) || !await samePage()) return failure();
   const closed = await page.evaluate(() => !document.querySelector('.engage-bar.active') &&
     ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el => el.innerText.trim()));
   return { ...failure(), canceled: closed };
@@ -629,11 +633,14 @@ export function newReply(before, after, text) {
 async function reply_comment(page, params, ctx) {
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
   const text = String(params.text || '').trim();
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !text) return fail('reply_comment', 'badParams');
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !text || /[\r\n]/.test(text))
+    return fail('reply_comment', 'badParams');
 
   const loc = buildReplyLocators(commentId);
   const target = await resolve(page, { kind: 'css', value: loc.comment });
   if (target.code !== 'ok') return fail('reply_comment', 'notFound', { detail: target.code });
+  if (params.armed && ctx.comments && (await readSelf(page, ctx))?.id !== params.selfUserId)
+    return fail('reply_comment', 'accountMismatch');
   const snapshot = () => page.evaluate(readReplySnapshot, { commentId, selfUserId: params.selfUserId });
   const before = await snapshot();
   if (!before || (params.armed && (!params.selfUserId || before.note_id !== params.expectedNoteId
@@ -677,19 +684,15 @@ async function reply_comment(page, params, ctx) {
   }
 
   const editor = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} ${REPLY_TEXT}` }, profileOf(ctx, 'act'));
-  if (!editor.ok) {
-    await cancelReply(page, ctx);
-    return fail('reply_comment', 'editorMissing', { detail: editor.code });
-  }
+  if (!editor.ok) return inputFailure(page, ctx, params, bar, 'editorMissing', false);
   await sleep(rint(300, 600));
   const empty = await waitReplyEditor(page, { ...bar, text: '' });
-  if (empty !== 'match') return inputFailure(page, ctx, params, bar, empty);
-  if (/[\r\n]/.test(text)) return fail('reply_comment', 'badParams');
+  if (empty !== 'match') return inputFailure(page, ctx, params, bar, empty, false);
   if (text.length > 120) await page.keyboard.insertText(text);
   else await page.keyboard.type(text, { delay: rint(50, 110) });
 
   const typed = await waitReplyEditor(page, { ...bar, text });
-  if (typed !== 'match') return inputFailure(page, ctx, params, bar, typed);
+  if (typed !== 'match') return inputFailure(page, ctx, params, bar, typed, true);
 
   if (params.armed !== true) {
     const canceled = await cancelReply(page, ctx);

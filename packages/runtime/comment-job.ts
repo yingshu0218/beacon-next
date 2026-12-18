@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { dyPerWorkDefault, replyPool, type Order } from '../core/model.ts'
 import { dyWorkId } from '../core/contacts.ts'
 import { xhsNotes, xhsComments } from '../core/xhs.ts'
-import { digest, type Result, type Tool } from './ego.ts'
+import { digest, notSubmitted, ScrollFailure, type Result, type Tool } from './ego.ts'
 import type { Decide } from './hermes.ts'
 import type { Progress } from './run.ts'
 
@@ -59,6 +59,42 @@ export function commentJob(
   let finished = false
   const total = () => (o.write ? stats.sent : previewed)
 
+  // 手动模式才提问。Agent 只能选择是否重试，不能替换动作、目标或话术。
+  async function retryOnce(op: string, code: string, detail: Result) {
+    if (dy || !beforeAction || !decide) return false
+    check()
+    const answer = await decide(
+      (op === 'reply_comment' ? '尚未提交，已核实取消并退出编辑器。可重试原评论和原话术一次，或跳过此评论。'
+        : op === 'scroll_comments' ? '评论滚动未成功。可重试一次，或跳过本篇并保留未完成状态。'
+          : '结果滚动未成功。可重试一次，或结束当前排序。') +
+      '返回 {"action":"retry"} 或 {"action":"skip"}。只有明确选择重试才会生成新的动作步骤。',
+      { kind: 'retry', op, code, remainingRetries: 1, ...detail },
+    )
+    check()
+    if (answer.stop === true) throw Error('Agent 已请求停止')
+    return answer.action === 'retry' && Object.keys(answer).length === 1
+  }
+
+  async function scroll(op: 'scroll_comments' | 'scroll_results', args: Result) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await act(op, args)
+      } catch (error) {
+        if (!(error instanceof ScrollFailure) || dy || !beforeAction || !decide) throw error
+        const step = op === 'scroll_comments' ? 2 : 1
+        if (!attempt) {
+          await emit(step, error.code + '，等待选择重试或跳过')
+          if (await retryOnce(op, error.code, args)) {
+            await emit(step, '按 Agent 选择重新核对页面并滚动一次')
+            continue
+          }
+        }
+        await emit(step, error.code + (step === 2 ? '，跳过本篇，保留未完成记录' : '，结束当前排序'))
+        return undefined
+      }
+    }
+  }
+
   async function inspectNote(id: string, keyword: string, self: string, model: Decide) {
     const { state, save } = receipt(folder, o.project.id, id, dy)
     if (state.pending) throw Error('该' + work + '上次留言未核实，请先人工核对')
@@ -73,6 +109,48 @@ export function commentJob(
     const seen = new Set<string>()
     const answered = new Set<string>(state.users)
     const fingerprint = (uid: string) => digest(id + '|' + uid)
+    async function reply(args: Result) {
+      for (let attempt = 0; ; attempt++) {
+        if (beforeAction) await beforeAction('reply_comment', args)
+        check()
+        if (attempt) {
+          const current = receipt(folder, o.project.id, id, dy).state
+          if (current.pending || current.done || current.users.includes(fingerprint(args.expectedUserId)) ||
+              current.users.join() !== state.users.join()) throw Error('重试前本机回执已变化，未重复提交')
+        }
+        stats.uncertain = 1
+        await emit(3, (attempt ? '重新核对话术 ' : '已选话术 ') + args.template + '，核对回复对象和发送回执',
+          dy ? { pending: id } : undefined)
+        check()
+        state.pending = true
+        save()
+        const res = await act('reply_comment', args)
+        if (!notSubmitted(res)) return res
+        state.pending = false
+        save()
+        stats.uncertain = 0
+        const input = !dy && ['valueNotStuck', 'editorMissing'].includes(res.code)
+        const reason = input && res.reason ? ' / ' + res.reason : ''
+        const label = String(res.code || '未知错误').slice(0, 60) + reason
+        const skip = res.skipTarget === true && !res.risk && !res.stop &&
+          (dy || (input ? res.canceled === true && !['draft', 'changed'].includes(res.reason)
+            : ['notFound', 'targetMismatch'].includes(res.code)))
+        if (!skip) {
+          await emit(3, '发送前检查未通过，未提交', dy ? { cancelled: id } : undefined)
+          throw Error('未提交留言，请检查页面状态（' + label + '）')
+        }
+        if (input && !attempt && beforeAction) {
+          await emit(3, '未提交，已确认取消（' + label + '），等待选择重试或跳过')
+          if (await retryOnce('reply_comment', res.code, {
+            noteId: id, commentId: args.comment_id, template: args.template, beforeSubmit: true,
+            canceled: true, reason: res.reason, entered: res.entered,
+          })) continue
+        }
+        await emit(3, input ? '输入未稳定，已取消并跳过本条（' + label + '）' : '原评论已变化，跳过本条',
+          dy ? { cancelled: id } : undefined)
+        return undefined
+      }
+    }
     const replies = new Set<string>()
     const parentText = new Map<string, string>()
     let count = state.users.length
@@ -151,30 +229,10 @@ export function commentJob(
                 template: plan.template,
                 text,
               }
-              if (beforeAction) await beforeAction('reply_comment', args)
-              check()
-              stats.uncertain = 1
-              await emit(3, '已选话术 ' + plan.template + '，核对回复对象和发送回执', dy ? { pending: id } : undefined)
-              check()
-              state.pending = true
-              save()
-              const res = await act('reply_comment', args)
-              if (res.beforeSubmit === true && !res.posted && !res.needs_check && res.code !== 'submitUnconfirmed') {
-                state.pending = false
-                save()
-                stats.uncertain = 0
-                const input = !dy && res.code === 'valueNotStuck'
-                const skip = res.skipTarget === true && (!input || res.canceled === true)
-                const reason = input && res.reason ? ' / ' + res.reason : ''
-                await emit(3, skip ? (input ? '输入未稳定，已取消并跳过本条（valueNotStuck' + reason + '）'
-                  : '原评论已变化，跳过本条') : '发送前检查未通过，未提交',
-                  dy ? { cancelled: id } : undefined)
-                if (skip) continue
-                throw Error(
-                  '未提交留言，请检查页面状态（' + String(res.code || '未知错误').slice(0, 60) + reason + '）',
-                )
-              }
+              const res = await reply(args)
+              if (!res) continue
               if (
+                res.beforeSubmit || res.needs_check || res.uncertain || res.code === 'submitUnconfirmed' ||
                 res.posted !== true ||
                 res.note_id !== id ||
                 res.target?.comment_id !== row.comment_id ||
@@ -219,7 +277,11 @@ export function commentJob(
       if (count >= cap || total() >= limit) break
       if (changed) continue
       if (atEnd) break
-      const scrolled = await act('scroll_comments', detail)
+      const scrolled = await scroll('scroll_comments', detail)
+      if (!scrolled) {
+        await act('close_note', { keyword, ...detail })
+        return
+      }
       atEnd = scrolled.end === true
     }
     await act('close_note', { keyword, ...detail })
@@ -315,7 +377,8 @@ export function commentJob(
           }
           blank = opened ? 0 : blank + 1
           if (total() >= limit || blank >= 3 || dry >= 5 || page.end) break
-          if ((await act('scroll_results', { keyword })).end) break
+          const next = await scroll('scroll_results', { keyword })
+          if (!next || next.end) break
         }
       }
     }
