@@ -31,7 +31,7 @@ export type Route = { page: Page; id?: string; tab?: string }
 export type Command = { op: string; [key: string]: unknown }
 export type WebState = State & { publicDebug: boolean; orderIds?: string[] }
 export type Editor = {
-  prepare?: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'accounts' | 'task'
+  prepare?: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'dyReplies' | 'accounts' | 'task'
   type: 'order' | 'plan' | 'task' | 'project'
   id?: string
   taskId?: string
@@ -72,7 +72,7 @@ export const dateLabel = (date: string) => Number(date.slice(5, 7)) + ' 月 ' + 
 export const weekday = (date: string) => '周' + '日一二三四五六'[new Date(date).getUTCDay()]
 export const dateTime = (n: number) => (n ? day(n).slice(5) + ' ' + time(n) : '尚未回报')
 export const unit = (k: Kind) =>
-  ({ xhs_leads: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人', tender_research: '份' })[k]
+  ({ xhs_leads: '条', dy_comment: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人', tender_research: '份' })[k]
 export const modeNames: Record<Mode, string> = {
   script: '固定脚本',
   hybrid: '脚本与 Hermes 协作',

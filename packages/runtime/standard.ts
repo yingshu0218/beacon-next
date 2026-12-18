@@ -4,6 +4,7 @@ export const scenarios = [
   'douyin_mutual_follow',
   'xiaohongshu_leads',
   'douyin_leads',
+  'douyin_comment',
   'xiaohongshu_dm_reply',
 ] as const
 type Scenario = (typeof scenarios)[number]
@@ -254,6 +255,23 @@ const step = (label: string, decision: string, ops: string[], readback: string, 
   stop,
 })
 
+function douyinCommentSteps(): EgoStandard['steps'] {
+  return [
+    step('核对本单授权和抖音身份', '按执行单核对项目、有效期、剩余额度、设备、Profile 和登录用户 ID。仅用抖音话术快照。',
+      ['space', 'tabs', 'read'], '账号、项目、执行窗口和话术均匹配。', '跳过已处理或待核对作品。', '无授权、无话术、账号不符、失锁或验证时停止。'),
+    step('搜索并核对作品', '按指定词搜索，未指定时使用项目关键词。可选择同行作品，核对数字作品 ID 和作者。',
+      ['open', 'read', 'scroll', 'dedupe'], '搜索词、视频或图文详情、作者及评论侧栏归属一致。', '跳过无关、重复作品。', '搜索跳转或自动切换作品时停止。'),
+    step('逐条判断明确需求', '对照项目范围、作品、原评论及上文判断，只展开有关讨论。只选预设话术编号，0 表示不回复。',
+      ['locate', 'click', 'read', 'scroll', 'dedupe'], '核实评论 ID、原文、用户 ID 和父子关系。', '跳过本人、作者、推广、已回复、需求不明、无匹配话术的评论。', '标识缺失或编号越界时不提交。'),
+    step('核对引用并定向回复', '仅点目标评论的回复，检查引用和空草稿。按编号原文输入，核对焦点、全文、额度及引用后单击发送一次。',
+      ['locate', 'move', 'click', 'focus', 'paste', 'read', 'dedupe'], '提交前账号、作品、原评论、用户和话术仍一致。', '目标在编辑前消失则跳过。禁止一级留言、私信和关注。', '草稿不明、引用变化、误入普通评论框、短信验证或限频时停止。'),
+    step('只读核验并记录回执', '对照发送前的记录，仅计同一作品、同一原评论下本账号新增的唯一同文回复。',
+      ['wait', 'read', 'reconcile'], '核实新增回复 ID，写入联系记录并累计成功留言。', '评论数变化和输入框清空均不能单独证明成功。', '审核中、发送失败、回执不明或目标变化时停止，禁止重发。'),
+    step('返回与收尾', '达到单作品上限或读完后返回原搜索结果。单个作品同一用户最多回复一次。',
+      ['reacquire', 'read', 'close'], '核对原词、确认量和待处理事项。', '不另存线索，不在其他平台沿用记录。', '达到本单目标、到期或收到停止指令即收尾。'),
+  ]
+}
+
 function xhsMutualSteps(): EgoStandard['steps'] {
   return [
     step(
@@ -456,7 +474,8 @@ export function standardFor(
   const xhsMutual = id === 'xiaohongshu_mutual_follow'
   const commentJob = id === 'xiaohongshu_leads'
   const dmReply = id === 'xiaohongshu_dm_reply'
-  const steps = dmReply ? xhsDmSteps() : commentJob ? [
+  const dyComment = id === 'douyin_comment'
+  const steps = dyComment ? douyinCommentSteps() : dmReply ? xhsDmSteps() : commentJob ? [
     step('核对身份和话术池', '核对项目、设备、Profile、登录用户 ID、有效期和执行单授权。',
       ['space', 'tabs', 'read'], '确认是当前绑定账号，已有项目预设话术。', '预演只读。', '身份、话术或权限不明时停。'),
     step('搜索和选择笔记', '综合优先。AI 优先选同行笔记和求助内容，按配置拓展检索词。',
@@ -588,7 +607,7 @@ export function standardFor(
   return {
     version: xhsMutual ? 4 : commentJob ? 2 : 1,
     status: 'draft',
-    name: site + (dmReply ? '私信巡检与回复' : commentJob ? '评论区留言获客' : leads ? '评论线索采集' : '私信互关'),
+    name: site + (dmReply ? '私信巡检与回复' : commentJob || dyComment ? '评论区留言获客' : leads ? '评论线索采集' : '私信互关'),
     ...source,
     steps,
     rules: [
@@ -600,7 +619,8 @@ export function standardFor(
       '登录失效、验证、频率限制即停并交人工。普通加载失败只允许按已批准的恢复预算做只读复查，写入结果不明时不得重发。',
       '找不到适用动作时，报告当前步骤、预期、实际、已检查的实现与证据。未经批准不得新建脚本、复制修补版或修改共用动作。',
     ],
-    actions: (dmReply ? dmActions(steps) : actions).map((item) => {
+    actions: (dyComment ? actions.filter(a => steps.some(s => s.ops.includes(a.id))) :
+      dmReply ? dmActions(steps) : actions).map((item) => {
       const evidence = observations.find((e) => e.scenario === id && e.op === item.id)
       return evidence ? { ...item, evidence } : item
     }),

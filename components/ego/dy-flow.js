@@ -29,6 +29,10 @@ async function action() {
     await space.finish({ keep: [] })
     return { ok: true }
   }
+  if (cfg.comments) {
+    const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')
+    return douyinComments(space, cfg)
+  }
   const page = space.page('p1')
   const inspect = async () => {
     const state = await page.evaluate(() => {

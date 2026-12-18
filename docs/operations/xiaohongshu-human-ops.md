@@ -96,5 +96,5 @@
 
 ## 参数和调用位置
 
-- [客户端任务](../../packages/runtime/xhs.ts)校验 AI 选择的笔记及话术编号，维护单篇回执和总量。
+- [客户端任务](../../packages/runtime/comment-job.ts)校验 AI 选择的笔记及话术编号，维护单篇回执和总量。
 - [节奏参数](../../components/ego/xhs-human.json)、[导航](../../components/ego/xhs-comments.js)、[站点动作](../../components/ego/xhs-actions.js)和[调度脚本](../../components/ego/xhs-flow.js)负责页面操作及读回。

@@ -63,7 +63,7 @@
   padding: 1rem;
   overflow-wrap: anywhere;
 }
-.account-draft select[data-xhs-profile] {
+.account-draft select[data-comment-profile] {
   min-width: 0;
   text-overflow: ellipsis;
 }

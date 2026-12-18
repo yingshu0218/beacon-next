@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Check, ChevronLeft } from 'lucide-react'
-import { online, profileLabel } from '../../packages/core/model'
+import { online, profileLabel, dyPerWorkDefault } from '../../packages/core/model'
 import { acquisitionSetup } from '../../packages/core/acquisition'
 import { AcquisitionGuide } from './acquisition-guide'
 import { Field, go, Heading, executorLabel, useApp } from './ui'
@@ -33,22 +33,25 @@ function Item({
   )
 }
 
-export function XhsStart() {
+export function AcquisitionStart() {
   const { s, route, edit, scope, problem } = useApp()
+  const dy = route.tab === 'prepare-dy'
+  const site = dy ? '抖音' : '小红书'
+  const kind = dy ? 'dy_comment' : 'xhs_leads'
   const projects = s.projects.filter((p) => p.purpose === 'acquisition')
   const project = projects.find((p) => p.id === route.id)
   const [tid, pickTask] = useState('')
   const [uid, pickAccount] = useState('')
   const [did, pickDevice] = useState('')
-  const r = acquisitionSetup(s, project, tid, uid, did)
+  const r = acquisitionSetup(s, project, tid, uid, did, kind)
   const { tasks, task, accounts, account, devices, device, steps } = r
   const ready = !!device && !r.issue && !problem
   const docs = r.docCount ? ' · ' + r.docCount + ' 份补充资料' : ''
-  const editProject = (focus: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'accounts') =>
-    edit({ type: 'project', id: project?.id, kind: 'xhs_leads', prepare: project ? focus : 'name' })
+  const editProject = (focus: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'dyReplies' | 'accounts') =>
+    edit({ type: 'project', id: project?.id, kind, prepare: project ? focus : 'name' })
   const editTask = () =>
     edit({
-      type: 'task', kind: 'xhs_leads', id: task?.id, projectId: project?.id, prepare: 'task',
+      type: 'task', kind, id: task?.id, projectId: project?.id, prepare: 'task',
       accountIds: !task && account ? [account.account] : undefined,
     })
   const editLink = (title: string, action: () => void) => (
@@ -72,8 +75,13 @@ export function XhsStart() {
     <div className="xhs-start">
       <Heading
         title={project ? '获客项目配置' : 'AI 引导创建获客项目'}
-        sub="小红书评论区留言 · 可用 AI 引导或手动填写。保存任务后不会自动发送。"
+        sub={site + '评论区留言 · 可用 AI 引导或手动填写。保存任务后不会自动发送。'}
       >
+        <select aria-label="留言平台" value={route.tab}
+          onChange={e => go('projects', project?.id || 'new', e.target.value)}>
+          <option value="prepare">小红书</option>
+          <option value="prepare-dy">抖音</option>
+        </select>
         <button className="btn" onClick={() => go('projects', project?.id)}>
           <ChevronLeft />
           返回项目
@@ -105,8 +113,8 @@ export function XhsStart() {
               <details>
                 <summary>查看资料提纲</summary>
                 <p>业务与地区 · 服务内容、适用城市、线上或线下。</p>
-                <p>目标用户 · 包括相关兴趣、相邻需求和代人咨询的人群。</p>
-                <p>笔记来源 · 同行名称、行业常用词、咨询或求助的常见表达。</p>
+                <p>目标用户 · {dy ? '可服务的人群，以及需要跳过的需求。' : '包括相关兴趣、相邻需求和代人咨询的人群。'}</p>
+                <p>内容来源 · 同行名称、行业常用词、咨询或求助的常见表达。</p>
                 <p>回复口径 · 哪些服务可以提供，哪些价格、结果或时效不能承诺。</p>
               </details>
               {project && (
@@ -117,7 +125,7 @@ export function XhsStart() {
             </Item>
             <Item
               number={2}
-              title="搜索词与笔记来源"
+              title={dy ? '搜索词与作品来源' : '搜索词与笔记来源'}
               done={steps.keywords}
               action={project && editLink('编辑搜索词', () => editProject('keywords'))}
             >
@@ -128,13 +136,14 @@ export function XhsStart() {
               ) : (
                 '从地区、业务名称、同行称呼和客户常用问法中选词。'
               )}
-              <p>先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。</p>
+              <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。指定任务搜索词时只查该词。'
+                : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
             </Item>
             <Item
               number={3}
-              title="项目回复话术"
+              title={site + '回复话术'}
               done={steps.replies}
-              action={project && editLink('维护话术', () => editProject('xhsReplies'))}
+              action={project && editLink('维护话术', () => editProject(dy ? 'dyReplies' : 'xhsReplies'))}
             >
               {r.replies.length ? (
                 <details>
@@ -146,19 +155,19 @@ export function XhsStart() {
                   ))}
                 </details>
               ) : (
-                '准备几句明确邀请私信的短回复，每行一条。'
+                dy ? '按常见需求准备已确认的抖音短回复，每行一条。' : '准备几句明确邀请私信的短回复，每行一条。'
               )}
               <p>模型只选编号，按原文回复。</p>
             </Item>
             <Item
               number={4}
-              title="小红书账号与浏览器"
+              title={site + '账号与浏览器'}
               done={steps.account}
               action={project && editLink('配置账号', () => editProject('accounts'))}
             >
               {(accounts.length > 1 || (accounts.length === 1 && !account)) && (
                 <select
-                  aria-label="小红书账号"
+                  aria-label={site + '账号'}
                   value={account?.account || ''}
                   onChange={(e) => {
                     pickAccount(e.target.value)
@@ -178,10 +187,10 @@ export function XhsStart() {
                 </p>
               ) : accounts.length ? (
                 '选择要核对的账号。'
-              ) : r.staleTask && project?.accounts.some(a => a.platform === '小红书') ? (
-                '项目已有小红书账号，请在留言任务中重新选择。'
+              ) : r.staleTask && project?.accounts.some(a => a.platform === site) ? (
+                '项目已有' + site + '账号，请在留言任务中重新选择。'
               ) : (
-                '选择已登录的 Ego Profile，粘贴小红书个人主页链接或用户 ID。'
+                '选择已登录的 Ego Profile，粘贴' + site + '个人主页链接或用户 ID。'
               )}
             </Item>
             <Item
@@ -210,14 +219,17 @@ export function XhsStart() {
               )}
               {task ? (
                 <p>
-                  {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号目标 {task.limit} 条 · 每篇最多{' '}
-                  {Number(task.params.perNoteLimit ?? 50)} 条
+                  {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号目标 {task.limit} 条 · {dy ? '每个作品' : '每篇'}最多{' '}
+                  {Number(task.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 50))} 条
                 </p>
               ) : (
-                '按确认发送数计量。默认每账号目标 100 条，每篇最多 50 条。'
+                dy ? '按确认发送数计量。默认每账号目标 10 条，每个作品最多 ' + dyPerWorkDefault + ' 条。'
+                  : '按确认发送数计量。默认每账号目标 100 条，每篇最多 50 条。'
               )}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
-              <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>
+              {dy ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
+                <a href="/douyin-comments.md" download>下载操作规范</a></p>
+                : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>
         </section>
@@ -229,7 +241,7 @@ export function XhsStart() {
               value={project?.id || ''}
               onChange={(e) => {
                 scope('')
-                go('projects', e.target.value || 'new', 'prepare')
+                go('projects', e.target.value || 'new', route.tab)
               }}
             >
               <option value="">新建获客项目</option>
@@ -239,7 +251,7 @@ export function XhsStart() {
                 </option>
               ))}
             </select>
-            <AcquisitionGuide projectId={project?.id} />
+            <AcquisitionGuide projectId={project?.id} dy={dy} />
             {s.publicDebug && (
               <small>公开测试站。只填写可公开的资料，请勿上传密码、客户名单或内部文件。</small>
             )}

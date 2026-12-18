@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import type { Order } from '../core/model.ts'
+import { isCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 export function renderScreeningScript(
   source: string,
@@ -99,6 +99,8 @@ const ops: Record<string, string[]> = {
     'message',
     'end',
   ],
+  dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
+    'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
   dy_leads: ['check', 'search', 'read_comments', 'end'],
   dy_mutual: ['check', 'profile', 'follow', 'message', 'end'],
   post: ['publish'],
@@ -136,7 +138,7 @@ export async function createTool(
     await writeFile(join(content, 'chat.reply-templates.json'), JSON.stringify({ templates: { reply: p.reply } }))
   }
   const ledgerFile = join(state, 'ledger', 'xiaohongshu.json')
-  const runState = kind === 'xhs_leads' ? work : state
+  const runState = isCommentTask(kind) ? work : state
   const session: Result = {}
   return async (op, params = {}) => {
     if (!ops[kind].includes(op) || (!o.write && writeOps.has(op))) throw Error('动作未在执行单中授权')
@@ -159,14 +161,14 @@ export async function createTool(
       dryRun: !o.write,
       armed: false,
     }
-    if (kind === 'xhs_leads') {
+    if (isCommentTask(kind)) {
       cfg.comments = true
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.stats?.sent || 0)
-      cfg.perNoteLimit = p.perNoteLimit ?? 50
+      cfg.perNoteLimit = p.perNoteLimit ?? (kind === 'dy_comment' ? dyPerWorkDefault : 50)
       if (op === 'reply_comment') {
         const n = Number(params.template)
-        const text = o.project.xhsReplies?.[n - 1]
+        const text = replyPool(o.project, kind)[n - 1]
         if (!Number.isInteger(n) || !text || text !== params.text || params.selfUserId !== o.account.account ||
             !o.write || Date.now() >= o.deadline) throw Error('留言不符合本单账号、话术或授权范围')
         cfg.armed = true
@@ -200,6 +202,10 @@ export async function createTool(
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
+    if (kind === 'dy_comment') {
+      if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
+      if (op === 'close_note') delete session.detailLabel
+    }
     if (op === 'reply_comment' && result.beforeSubmit === true && !result.posted)
       return { beforeSubmit: true, skipTarget: result.skipTarget === true, code: result.code }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {

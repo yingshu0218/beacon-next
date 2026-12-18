@@ -1,5 +1,5 @@
 import type { State } from '../../packages/core/model.ts'
-import { templates } from '../../packages/core/model.ts'
+import { isCommentTask, templates } from '../../packages/core/model.ts'
 import { mcpAccountIds } from '../../packages/core/accounts.ts'
 import { z } from 'zod'
 import { acquisitionTools } from './acquisition.ts'
@@ -84,7 +84,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
           components: s.components,
         })
       case 'beacon_dispatch': {
-        if (s.tasks.some(t => t.id === a.taskId && t.kind === 'xhs_leads')) throw Error('留言任务请在中台明确授权后下发')
+        if (s.tasks.some(t => t.id === a.taskId && isCommentTask(t.kind))) throw Error('留言任务请在中台明确授权后下发')
         const { orderIds } = exec({
           op: 'run', taskId: a.taskId, deviceId: a.deviceId, accountIds: a.accountIds, start: a.start, write: false,
         })

@@ -12,13 +12,13 @@ export function DataTabs({ contacts = false }: { contacts?: boolean }) {
 }
 
 function summary(rows: Contact[]) {
-  const users = new Set(rows.map(c => c.projectId + '/' + c.userId))
-  const notes = new Set(rows.map(c => c.projectId + '/' + c.noteId))
-  return rows.length + ' 条回复 · ' + users.size + ' 位用户 · ' + notes.size + ' 篇笔记'
+  const users = new Set(rows.map(c => c.projectId + '/' + c.platform + '/' + c.userId))
+  const notes = new Set(rows.map(c => c.projectId + '/' + c.platform + '/' + c.noteId))
+  return rows.length + ' 条回复 · ' + users.size + ' 位用户 · ' + notes.size + ' 个作品'
 }
 const clock = (ms: number) => new Date(ms + 8 * 3600000).toISOString().slice(11, 19)
 const who = (c: Contact) => c.nickname || '用户 ' + c.userId.slice(-6)
-const note = (c: Contact) => c.noteTitle || '笔记 ' + c.noteId.slice(-6)
+const note = (c: Contact) => c.platform + ' · ' + (c.noteTitle || (c.platform === '抖音' ? '作品 ' : '笔记 ') + c.noteId.slice(-6))
 const source = (c: Contact) => c.source === 'receipt' ? '发送回执' : '旧报告补录'
 
 export function OrderContacts({ order }: { order: Order }) {
@@ -47,7 +47,7 @@ export function OrderContacts({ order }: { order: Order }) {
 export function Contacts() {
   const { s, route, projectId } = useApp()
   const [query, search] = useState('')
-  const [person, setPerson] = useState<Pick<Contact, 'projectId' | 'userId'>>()
+  const [person, setPerson] = useState<Pick<Contact, 'projectId' | 'platform' | 'userId'>>()
   const [date, setDate] = useState('')
   const [origin, setOrigin] = useState('')
   const [selected, select] = useState('')
@@ -57,7 +57,7 @@ export function Contacts() {
   const rows = (s.contacts || []).filter(c =>
     (!projectId || c.projectId === projectId) && (!order || c.orderId === order) &&
     (!date || day(c.confirmedAt) === date) && (!origin || c.source === origin) &&
-    (person ? c.projectId === person.projectId && c.userId === person.userId :
+    (person ? c.projectId === person.projectId && c.platform === person.platform && c.userId === person.userId :
       !q || [who(c), c.userId, note(c), c.noteId, c.commentId, c.commentText, c.replyId,
       c.replyText, c.keyword, c.orderId, orders.get(c.orderId)?.task.name].some(v => v?.toLowerCase().includes(q)))
   ).sort((a, b) => b.confirmedAt - a.confirmedAt || b.ordinal - a.ordinal)
@@ -65,7 +65,7 @@ export function Contacts() {
   const selectedOrder = c && orders.get(c.orderId)
   function reset(contact?: Contact) {
     search(contact?.userId || '')
-    setPerson(contact && { projectId: contact.projectId, userId: contact.userId })
+    setPerson(contact && { projectId: contact.projectId, platform: contact.platform, userId: contact.userId })
     setDate('')
     setOrigin('')
     select('')
@@ -78,7 +78,7 @@ export function Contacts() {
       <div className="stack">
         <div className="tools">
           <input className="contact-search" aria-label="搜索联系记录" type="search" value={query}
-            placeholder={s.publicDebug ? '搜索用户编号、笔记编号、回复或单号' : '搜索昵称、用户 ID、评论、回复或单号'}
+            placeholder={s.publicDebug ? '搜索用户编号、作品编号、回复或单号' : '搜索昵称、用户 ID、评论、回复或单号'}
             onChange={e => { setPerson(undefined); search(e.target.value) }} />
           <select aria-label="记录来源" value={origin} onChange={e => setOrigin(e.target.value)}>
             <option value="">全部来源</option>
@@ -95,7 +95,7 @@ export function Contacts() {
           <div className="detail-grid data-grid">
             <div className="table-wrap">
               <table>
-                <thead><tr><th>联系用户 / 来源笔记</th><th>已发回复</th><th>确认时间（北京）</th></tr></thead>
+                <thead><tr><th>联系用户 / 来源作品</th><th>已发回复</th><th>确认时间（北京）</th></tr></thead>
                 <tbody>
                   {rows.map(row => (
                     <tr key={row.id} className={row.id === c.id ? 'chosen' : ''} onClick={() => select(row.id)}>
@@ -117,8 +117,8 @@ export function Contacts() {
                 <dt>执行账号</dt><dd>{c.account}</dd>
                 <dt>用户编号</dt><dd>{c.userId}</dd>
                 <dt>搜索词</dt><dd>{c.keyword || '未记录'}</dd>
-                {c.noteTitle && <><dt>来源笔记</dt><dd>{c.noteTitle}</dd></>}
-                <dt>笔记编号</dt><dd>{c.noteId}</dd>
+                {c.noteTitle && <><dt>来源作品</dt><dd>{c.noteTitle}</dd></>}
+                <dt>作品编号</dt><dd>{c.noteId}</dd>
                 <dt>原评论</dt><dd>{c.masked ? '原文已隐藏' : c.commentText}</dd>
                 <dt>原评论编号</dt><dd>{c.commentId}</dd>
                 {c.parentCommentId && <><dt>上级评论编号</dt><dd>{c.parentCommentId}</dd></>}

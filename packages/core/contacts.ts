@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Order } from './model.ts'
+import { replyPool, type Order } from './model.ts'
 
 // 只接收一次已核实的回复。项目、账号、执行批次、话术正文和记录来源均由中台补齐。
 const ref = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
@@ -16,6 +16,8 @@ export const contactReceipt = z.strictObject({
   replyId: ref,
   confirmedAt: z.int().positive().max(253402271999999),
 })
+export const dyWorkId = /^\d{1,22}$/
+export const dyContactReceipt = contactReceipt.extend({ noteId: z.string().regex(dyWorkId) })
 export type ContactReceipt = z.infer<typeof contactReceipt>
 export type Contact = ContactReceipt & {
   id: string
@@ -24,7 +26,7 @@ export type Contact = ContactReceipt & {
   taskId: string
   orderId: string
   attemptId: string
-  platform: '小红书'
+  platform: '小红书' | '抖音'
   account: string
   replyText: string
   receivedAt: number
@@ -34,12 +36,13 @@ export type Contact = ContactReceipt & {
 
 export function contactFor(order: Order, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,
   source: Contact['source'] = 'receipt'): Contact {
-  const replyText = order.project.xhsReplies?.[receipt.template - 1]
+  const replyText = replyPool(order.project, order.task.kind)[receipt.template - 1]
   if (!replyText || receipt.userId === order.account.account || receipt.commentId === receipt.replyId)
     throw Error('联系记录的目标或话术与执行单不符')
   return {
     ...receipt, id: order.id + '-' + ordinal, ordinal, projectId: order.project.id, taskId: order.task.id,
-    orderId: order.id, attemptId, platform: '小红书', account: order.account.account, replyText, receivedAt, source,
+    orderId: order.id, attemptId, platform: order.task.kind === 'dy_comment' ? '抖音' : '小红书',
+    account: order.account.account, replyText, receivedAt, source,
   }
 }
 

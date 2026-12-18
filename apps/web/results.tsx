@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -176,7 +176,7 @@ function OrderDetail({ o }: { o: Order }) {
     filtered: '研判后不匹配',
     discarded: '无意向',
     leads: '有效线索',
-    sent: o.task.kind === 'xhs_leads' ? '成功留言' : '已发送',
+    sent: isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: '已读',
     followed: '已关注',
@@ -326,7 +326,7 @@ function OrderDetail({ o }: { o: Order }) {
               <p>尚未开始执行</p>
             )}
           </section>
-          {o.task.kind === 'xhs_leads' && <OrderContacts order={o} />}
+          {isCommentTask(o.task.kind) && <OrderContacts order={o} />}
         </div>
         <aside className="stack">
           <div className="box pad stack">
@@ -380,7 +380,7 @@ function OrderDetail({ o }: { o: Order }) {
           <div className="box pad stack">
             <h3>业务结果</h3>
             {Object.entries(o.stats)
-              .filter(([k, v]) => o.task.kind === 'xhs_leads' ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
+              .filter(([k, v]) => isCommentTask(o.task.kind) ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
               .map(([k, n]) => (
                 <div className="bar" key={k}>
                   {counts[k] || k}

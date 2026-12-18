@@ -27,6 +27,29 @@ function fixture() {
   return { s, save, call }
 }
 
+test('抖音留言配置与小红书隔离，管理 MCP 可保存配置但不能派单', () => {
+  const { s, call, save } = fixture()
+  const { project } = call('beacon_project_create', { purpose: 'acquisition', name: '示例',
+    xhsReplies: ['小红书'], xhsKeywords: ['其他平台搜索词'] })
+  const projectId = project.id
+  save({ op: 'project', project: { ...project, accounts: [{ platform: '抖音', profile: 'p', account: 'demo' }] } })
+  const before = call('beacon_project_check', { projectId, kind: 'dy_comment' })
+  assert.equal(before.replyCount + before.keywordCount, 0)
+  const { revision } = call('beacon_project_update', { projectId, revision: before.revision, dyReplies: ['原文'] })
+  const config = { projectId, revision, kind: 'dy_comment', name: '抖音留言', keyword: '咨询' }
+  call('beacon_task_create', config, /抖音账号/)
+  call('beacon_task_create', { ...config, accountIds: ['demo'], expandKeywords: true }, /expandKeywords/)
+  const { task } = call('beacon_task_create', { ...config, accountIds: ['demo'] })
+  assert.equal(task.limit, 10)
+  assert.equal(task.params.perNoteLimit, 5)
+  const check = call('beacon_project_check', { projectId, taskId: task.id })
+  assert.equal(check.replyCount, 1)
+  assert.equal(check.keywordCount, 1)
+  assert.equal(call('beacon_project_get', { projectId }).tasks[0].kind, 'dy_comment')
+  call('beacon_dispatch', { taskId: task.id }, /授权/)
+  assert.equal(s.orders.length + s.plans.length, 0)
+})
+
 test('MCP 获客入口按项目类型隔离，不从平台、旧话术或账号推断用途', () => {
   const { s, save, call } = fixture()
   const response = rpc({ id: 1, method: 'tools/list' }, s, save)

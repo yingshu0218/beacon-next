@@ -125,7 +125,7 @@ export class ManualDesk {
     const m = item.manual
     const event = manualEvent.parse({
       ...binding(item, m.owner), phase, seq: m.seq + 1, message, step: p?.step ?? m.step,
-      stats: p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs,
+      stats: p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs, dy: p?.dy,
       status: phase === 'blocked' || phase === 'ready' ? 'running' : phase === 'finished' ? 'done' : phase,
       readKeys: p?.readKeys,
     })

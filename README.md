@@ -37,9 +37,17 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 3. 在「线索库」或[数据中心 → 招投标线索](https://test.fpigeon.fun/#data//tenders)点「深挖线索」。采购公告重点核对资格要求、截止时间和更正。可用「追查同项目公告」按名称查近三个月的公告并提取对照。确认中标后，查中标单位的官网、过往项目、公开商务渠道和可提供的配套服务。候选人公示单独标记。
 4. 可复制深挖指令交给可信的联网 AI，把返回的 JSON 粘回草稿。核实依据、合作切入点和下一步后手动保存。公开测试站的项目及线索可被其他访客查看，勿填个人联系方式和非公开资料。搜索和保存不派单、不报名、不对外联系。
 
+## 抖音评论区留言获客
+
+1. 在[获客项目](https://test.fpigeon.fun/#projects)的「编辑项目」填写业务、目标用户、关键词和抖音专用回复，每行一句。绑定抖音个人主页链接或用户 ID、电脑及 Ego Profile。
+2. 从[任务模板](https://test.fpigeon.fun/#tasks//catalog)选择「抖音评论区留言获客」。默认每个账号目标 10 条，每个作品上限 5 条。指定搜索词时只查该词，留空使用项目关键词。保存任务不派单。
+3. 需要执行时另行授权，在 Windows 测试版 `1.0.27-wintest` 或更新版本的收件箱手动领取。只回复明确需求，按已确认的话术编号使用原文。核验新增回复后计入[联系记录](https://test.fpigeon.fun/#data//contacts)，不发一级评论、私信或关注。原「抖音评论线索采集」仍只读。
+
+参阅[操作规范与判断示例](docs/operations/douyin-comments.md)。该规范可从模板目录下载，也随执行单提供。
+
 ## 获客类项目启动
 
-在「项目 → 新建项目」手动选择项目类型，或进入 [AI 引导创建获客项目](https://test.fpigeon.fun/#projects/new/prepare)。当前引导适用于小红书评论区留言。信息检索、人才沟通等项目使用各自的人工配置。旧项目默认未分类，可在「编辑项目」确认用途。平台、账号和历史话术均不决定项目类型。
+在「项目 → 新建项目」手动选择项目类型，或进入 [AI 引导创建获客项目](https://test.fpigeon.fun/#projects/new/prepare)。可切换[抖音获客配置](https://test.fpigeon.fun/#projects/new/prepare-dy)和小红书获客配置。信息检索、人才沟通等项目使用各自的人工配置。旧项目默认未分类，可在「编辑项目」确认用途。平台、账号和历史话术均不决定项目类型。
 
 将「复制 AI 引导指令」粘贴到 Codex、Hermes 或 WorkBuddy 的对话中。可下载 [获客 Skill](apps/web/public/skills/beacon-acquisition/SKILL.md)，使用中台 [管理 MCP](docs/api.md#获客项目管理-mcp) 保存配置。未接入时可将整理好的内容填入表单。项目可分次保存，测试站只填写可公开的资料。
 
@@ -95,7 +103,7 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 | [apps/server](apps/server) | Fastify、单进程 SQLite、设备协议、管理 MCP、业务同步 |
 | [apps/client](apps/client) | 桌面启动器、设备授权、本地队列、验签更新、本机 MCP |
 | [packages/core](packages/core) | 类型、任务快照、调度规则与结果处理 |
-| [packages/runtime](packages/runtime) | Hermes、WorkBuddy 与本地 Agent 判断、七项任务和写操作回执 |
+| [packages/runtime](packages/runtime) | Hermes、WorkBuddy 与本地 Agent 判断、任务编排和写操作回执 |
 | [components/ego](components/ego) | Ego 浏览器入口、拟人操作、站点定位与读回 |
 | [scripts](scripts) · [deploy](deploy) | 构建、签名、打包、测试环境部署及线上检查 |
 

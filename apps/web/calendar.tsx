@@ -10,7 +10,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { isCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import { tenderSummary } from './tender-task'
@@ -279,7 +279,7 @@ export function Metrics({ o }: { o: Order }) {
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
     [
-      o.task.kind === 'xhs_leads' ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
+      isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
       unit(o.task.kind),
     ],
@@ -597,11 +597,11 @@ function MoveOrder({ order: o, start, close }: { order: Order; start: number; cl
   const [date, setDate] = useState(day(start)),
     [clock, setClock] = useState(time(start))
   const at = stamp(date, clock)
-  const xhsProject = o.write && o.task.kind === 'xhs_leads' ? o.project.id : undefined
+  const commentProject = o.write && isCommentTask(o.task.kind) ? o.project.id : undefined
   const collision = s.orders.filter(
     (x) =>
       x.id !== o.id &&
-      orderConflicts(x, o.account, o.deviceId, xhsProject) &&
+      orderConflicts(x, o.account, o.deviceId, commentProject) &&
       !ended(x) &&
       x.start < at + o.minutes * minute &&
       end(x) > at,
@@ -704,7 +704,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || (tender && plan ? 'daily' : 'once'))
   const [enabled, enable] = useState(existing?.enabled ?? true)
   const [authorization, authorize] = useState('')
-  const signature = JSON.stringify([taskId, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
+  const replies = task && project ? replyPool(project, task.kind) : []
+  const signature = JSON.stringify([taskId, replies, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
   const blocked = accounts.some(a => bindingBlocked(s.devices, a, deviceId))
   const write = !blocked && authorization === signature
   if (authorization && !write) authorize('')
@@ -723,17 +724,17 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   }
   const start = asap ? s.now : stamp(date, clock)
   const current = s.devices.find((d) => d.id === deviceId)
-  const xhsProject = task?.kind === 'xhs_leads' ? projectId : undefined
+  const commentProject = isCommentTask(task?.kind) ? projectId : undefined
   const conflict = s.orders
     .filter((o) => o.planId !== existing?.id || !existing)
     .filter(
       (o) => !ended(o) && o.start < start + minutes * minute && end(o) > start &&
-        accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, xhsProject)),
+        accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, commentProject)),
     )
   const readonly = !task || isLeads(task.kind) || tender
   const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length ||
     (enabled && (blocked || (tender && !authorized.some(d => d.id === deviceId))))
-  const needsConsent = task?.kind === 'xhs_leads' && (!plan || enabled) && !write
+  const needsConsent = isCommentTask(task?.kind) && (!plan || enabled) && !write
   const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
     accounts.length > 1 ? '下发 ' + accounts.length + ' 张执行单' : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -742,7 +743,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
     if (needsConsent) return notify('请先明确授权本次留言')
-    if (task.kind === 'xhs_leads' && !project.xhsReplies?.length) return notify('请先编辑项目，填写小红书评论回复话术')
+    if (isCommentTask(task.kind) && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写已批准的私信内容')
     if (write && task.kind === 'chat' && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
@@ -840,10 +841,14 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
                     <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
-                    {task.kind === 'xhs_leads' && (
+                    {isCommentTask(task.kind) && (
                       <>
-                        <br />每篇最多 {Number(task.params.perNoteLimit || 50)} 条 · {project.xhsReplies?.length || 0} 条预设话术
-                        <br />只回复已有评论，按确认发送的条数计量。
+                        <br />{task.kind === 'dy_comment' ? '每个作品' : '每篇'}最多 {Number(task.params.perNoteLimit)} 条 · {replies.length} 条预设话术
+                        <br />只回复{task.kind === 'dy_comment' ? '需求明确的' : ''}已有评论，按确认发送的条数计量。
+                        {task.kind === 'dy_comment' && !!replies.length && <details>
+                          <summary>核对抖音话术编号与原文</summary>
+                          {replies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}
+                        </details>}
                       </>
                     )}
                     {isLeads(task.kind) && (
@@ -1027,7 +1032,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                         我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map(a => accountLabel(s.devices, a)).join('、')}」真实提交「{templates[task.kind].name}」
                       </label>
                       <small>
-                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}{task.kind === 'xhs_leads' ? '勾选后才可下发或启用计划。' : '未勾选时只读，不对外提交。'}
+                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}{isCommentTask(task.kind) ? '勾选后才可下发或启用计划。' : '未勾选时只读，不对外提交。'}
                       </small>
                     </div>
                   )}

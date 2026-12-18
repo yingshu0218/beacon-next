@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { acquisitionSetup } from '../../packages/core/acquisition.ts'
 import { projectSchema } from '../../packages/core/domain.ts'
-import type { Project, State } from '../../packages/core/model.ts'
+import { isCommentTask, templates, type Project, type State } from '../../packages/core/model.ts'
 
 type Save = (command: unknown) => State
 const id = z.string().trim().min(1).max(200)
@@ -10,6 +10,7 @@ const selected = { projectId: id }
 const revision = (p: Project) => createHash('sha256').update(JSON.stringify(p)).digest('hex')
 const edit = { ...selected, revision: id.describe('最近一次读取项目返回的 revision') }
 const fields = projectSchema.shape
+const commentKind = z.enum(['xhs_leads', 'dy_comment'])
 // 局部更新不使用项目整表保存时的默认值，未提供的字段必须原样保留。
 const content = {
   name: fields.name,
@@ -18,6 +19,7 @@ const content = {
   keywords: fields.keywords.removeDefault().optional(),
   xhsKeywords: fields.xhsKeywords.unwrap().removeDefault().optional(),
   xhsReplies: fields.xhsReplies.describe('经用户确认的固定短回复，每条明确邀请私信'),
+  dyReplies: fields.dyReplies.describe('抖音专用的预设回复，每行一条，按顺序从 1 开始编号'),
 }
 const count = z.int().min(1).max(500)
 function project(s: State, projectId: string, expected?: string) {
@@ -28,12 +30,13 @@ function project(s: State, projectId: string, expected?: string) {
 }
 function describe(s: State, p: Project) {
   return {
-    project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书') },
+    project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书' || a.platform === '抖音') },
     revision: revision(p),
     tasks: s.tasks
-      .filter((t) => t.projectId === p.id && t.kind === 'xhs_leads')
-      .map(({ id, name, version, accountIds, mode, limit, params }) => ({
+      .filter((t) => t.projectId === p.id && isCommentTask(t.kind))
+      .map(({ id, name, kind, version, accountIds, mode, limit, params }) => ({
         id,
+        kind,
         name,
         version,
         accountIds,
@@ -41,7 +44,7 @@ function describe(s: State, p: Project) {
         limit,
         params,
       })),
-    path: '/#projects/' + p.id + '/prepare',
+    path: '/#projects/' + p.id + (p.dyReplies?.length && !p.xhsReplies?.length ? '/prepare-dy' : '/prepare'),
   }
 }
 function saveProject(s: State, save: Save, input: Partial<Project> & { name: string }) {
@@ -75,7 +78,7 @@ function tool<T extends z.ZodRawShape>(
 export const acquisitionTools = [
   tool(
     'beacon_project_get',
-    '仅列出获客项目。传 projectId 读取该项目资料、小红书绑定、留言任务及版本。',
+    '仅列出获客项目。传 projectId 读取项目资料、抖音和小红书绑定、留言任务及版本。',
     {
       projectId: id.optional(),
     },
@@ -116,24 +119,27 @@ export const acquisitionTools = [
     '核对获客配置和设备已上报状态。不会访问平台、调用设备或下发任务。',
     {
       ...selected,
+      kind: commentKind.optional(),
       taskId: id.optional(),
       account: id.optional(),
       deviceId: id.optional(),
     },
-    (s, { projectId, taskId, account, deviceId }) => {
+    (s, { projectId, kind, taskId, account, deviceId }) => {
       const p = project(s, projectId)
-      const r = acquisitionSetup(s, p, taskId, account, deviceId)
+      const selected = kind ?? (s.tasks.some(t => t.id === taskId && t.kind === 'dy_comment') ? 'dy_comment' : 'xhs_leads')
+      const platform = templates[selected].platform
+      const r = acquisitionSetup(s, p, taskId, account, deviceId, selected)
       if ((taskId && !r.task) || (account && !r.account) || (deviceId && r.device?.id !== deviceId))
         throw Error('所选留言任务、账号或设备与项目范围不符')
       const steps = r.steps
       const missing = [
         !steps.brief && '补充业务、地区和适用人群（可填不限）或项目资料',
         !steps.keywords && '补充搜索词',
-        !steps.replies && '确认邀请私信的短话术',
-        !steps.account && !(r.staleTask && p.accounts.some(a => a.platform === '小红书')) &&
+        !steps.replies && (selected === 'dy_comment' ? '确认抖音专用回复话术' : '确认邀请私信的短话术'),
+        !steps.account && !(r.staleTask && p.accounts.some(a => a.platform === platform)) &&
           (r.accounts.length > 1 && !r.account
-            ? '指定要核对的小红书账号'
-            : '在中台核对小红书账号、电脑和 Ego Profile 绑定'),
+            ? '指定要核对的' + platform + '账号'
+            : '在中台核对' + platform + '账号、电脑和 Ego Profile 绑定'),
         !steps.task && (r.staleTask ? '原任务账号已移除或更名，请编辑留言任务重新选择账号'
           : r.tasks.length ? '选择留言任务' : '保存留言任务配置'),
       ].filter(Boolean)
@@ -151,10 +157,10 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅为获客项目保存小红书留言任务配置，不下发、不排期。默认每账号 100 条、每篇 50 条。',
+    '仅保存留言任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇 50 条。',
     {
       ...edit,
-      kind: z.literal('xhs_leads'),
+      kind: commentKind,
       name: fields.name,
       accountIds: z.array(id).min(1).optional(),
       mode: z.enum(['hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).optional(),
@@ -162,20 +168,25 @@ export const acquisitionTools = [
       dshModel: z.string().max(200).optional().describe('自动调用时从设备 dshModels 选择 服务商/模型，省略为手动文件模式'),
       limit: count.optional(),
       perNoteLimit: count.optional(),
+      keyword: z.string().trim().min(1).max(120).optional(),
       expandKeywords: z.boolean().optional(),
     },
-    (s, { revision, perNoteLimit, expandKeywords, ...task }, save) => {
+    (s, { revision, keyword, perNoteLimit, expandKeywords, ...task }, save) => {
       const p = project(s, task.projectId, revision)
       if (s.tasks.some((t) => t.projectId === p.id && t.name.trim() === task.name))
         throw Error('项目已有同名任务，请先核对现有配置')
-      if (p.accounts.some((a) => a.platform === '小红书') && !task.accountIds)
-        throw Error('请明确选择任务使用的已绑定小红书账号')
-      const next = save({ op: 'task', task: { ...task, params: { perNoteLimit, expandKeywords } } })
+      const platform = templates[task.kind].platform
+      if (p.accounts.some((a) => a.platform === platform) && !task.accountIds)
+        throw Error('请明确选择任务使用的已绑定' + platform + '账号')
+      const dy = task.kind === 'dy_comment'
+      if (dy && expandKeywords !== undefined) throw Error('抖音任务不接受 expandKeywords')
+      const params = { ...(keyword && { keyword }), perNoteLimit, ...(!dy && { expandKeywords }) }
+      const next = save({ op: 'task', task: { ...task, params } })
       const saved = next.tasks.find(
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,
       )
       if (!saved) throw Error('未确认任务保存结果，请重新读取并检查幂等键')
-      return { task: saved, path: '/#projects/' + p.id + '/prepare' }
+      return { task: saved, path: '/#projects/' + p.id + (dy ? '/prepare-dy' : '/prepare') }
     },
   ),
 ]

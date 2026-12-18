@@ -19,6 +19,11 @@ export const templates = {
     name: '抖音评论线索采集',
     steps: ['检查登录状态', '搜索视频', '读取评论', '筛选意向', '保存线索'],
   },
+  dy_comment: {
+    platform: '抖音',
+    name: '抖音评论区留言获客',
+    steps: ['核对账号与授权', '搜索作品', '读取评论', '确认需求并选话术编号', '核验定向回复'],
+  },
   dy_mutual: {
     platform: '抖音',
     name: '抖音私信互关',
@@ -46,6 +51,10 @@ export const templates = {
   },
 } as const
 export type Kind = keyof typeof templates
+export const isCommentTask = (kind?: Kind) => kind === 'xhs_leads' || kind === 'dy_comment'
+export const replyPool = (project: Project, kind: Kind) =>
+  (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
+export const dyPerWorkDefault = 5
 export type Platform = (typeof templates)[Kind]['platform']
 export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh'
 // 只传递模型标识。路由、凭据和命令行参数都由本机决定。
@@ -89,6 +98,7 @@ export type Project = {
   tenderProvince?: string
   tenderIndustry?: string
   xhsReplies?: string[]
+  dyReplies?: string[]
   xhsKeywords?: string[]
   accounts: Account[]
 }
@@ -213,6 +223,8 @@ export type Order = {
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
   processedNotes?: string[]
+  dyAnswered?: Record<string, string[]>
+  dyPending?: string
   tenderNotices?: Notice[]
   tenderProcessed?: string[]
 }
@@ -264,6 +276,7 @@ export type State = {
   deliveryOnly?: boolean
   projects: Project[]
   xhsHistory?: Record<string, string[]>
+  dyHistory?: Record<string, string[]>
   tasks: Task[]
   plans: Plan[]
   orders: Order[]
@@ -295,9 +308,10 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
-// 小红书的已处理笔记按项目共享，下一张实发单领取时要拿到上一张的最新记录。
-export function orderConflicts(other: Order, account: Account, deviceId: string, xhsWriteProject?: string) {
-  if (xhsWriteProject && other.write && other.task.kind === 'xhs_leads' && other.project.id === xhsWriteProject)
+// 留言单按项目和平台串行，领取时读取上一单的最新处理记录。
+export function orderConflicts(other: Order, account: Account, deviceId: string, commentProject?: string) {
+  if (commentProject && other.write && isCommentTask(other.task.kind) && other.project.id === commentProject &&
+      other.account.platform === account.platform)
     return true
   return other.account.platform === account.platform &&
     (other.account.account === account.account ||

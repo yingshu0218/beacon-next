@@ -15,7 +15,7 @@ import { configureManual } from '../apps/client/dsh-setup.ts'
 import { startLocal } from '../apps/client/local.ts'
 import { makeServer } from '../apps/server/api.ts'
 import { manualClaim } from '../packages/core/domain.ts'
-import { templates, type Kind, type State } from '../packages/core/model.ts'
+import { isCommentTask, templates, type Kind, type State } from '../packages/core/model.ts'
 import type { Result } from '../packages/runtime/ego.ts'
 
 const version = '1.0.20-wintest', origin = 'https://manual.test'
@@ -36,7 +36,7 @@ async function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'beacon-manual-')), folder = join(dir, 'local')
   for (const name of ['components', 'windows-test']) mkdirSync(join(dir, name))
   writeFileSync(join(dir, 'windows-test', version + '.json'), JSON.stringify({
-    version, published: 1, files: ['runner.cjs'], taskWorkspace: true, dshAgent: true, dshAuto: true, folderAgent: true,
+    version, published: 1, files: ['runner.cjs', 'dy-comments.js'], taskWorkspace: true, dshAgent: true, dshAuto: true, folderAgent: true,
   }))
   const app = makeServer({ folder: dir, release: dir, origin, publicDebugOrigin: origin, password: '', deliveryOnly: true })
   t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }) })
@@ -68,13 +68,14 @@ async function fixture(t: TestContext) {
     }
     agent.manual.makeTool = async order => async (op, args): Promise<Result> => {
       ops.push(op)
+      const work = order.task.kind === 'dy_comment' ? '7321000000000000001' : note_id
       switch (op) {
         case 'check': return { identity: account, self_user_id: account }
         case 'search': return { notes: [{ href: 'https://www.douyin.com/video/1234' }] }
-        case 'list_notes': return { notes: [{ note_id, title: '模拟' }], end: true }
-        case 'open_note': return { note_id, author_id: 'author' }
-        case 'read_comments': return { note_id, comments: [{ text: '想报名', nickname: '甲', user_id: 'visitor', comment_id: 'abc' }] }
-        case 'reply_comment': return { note_id, posted: true, target: { comment_id: 'abc', user_id: 'visitor' },
+        case 'list_notes': return { notes: [{ note_id: work, title: '模拟' }], end: true }
+        case 'open_note': return { note_id: work, author_id: 'author' }
+        case 'read_comments': return { note_id: work, comments: [{ text: '想报名', nickname: '甲', user_id: 'visitor', comment_id: 'abc' }] }
+        case 'reply_comment': return { note_id: work, self_user_id: account, reply_to: 'abc', posted: true, target: { comment_id: 'abc', user_id: 'visitor' },
           reply_text: args?.text, our_comment_id: 'mock' }
         case 'scan': return { candidates: ['visitor'], job: '岗位', quota: 2, cards: [{ name: '甲', expect: '研发', resId: '1' }] }
         case 'greetById': return { greeted: true, quotaAfter: 1 }
@@ -88,11 +89,11 @@ async function fixture(t: TestContext) {
   }
   const agent = client()
   await agent.cycle()
-  const projectId = (await cmd({ op: 'project', project: { name: '隔离项目', keywords: ['音乐'], xhsReplies: ['测试回复'],
+  const projectId = (await cmd({ op: 'project', project: { name: '隔离项目', purpose: 'acquisition', keywords: ['音乐'], xhsReplies: ['测试回复'], dyReplies: ['抖音回复'],
     accounts: ['小红书', '抖音', '诚猎通'].map(platform => ({ platform, account, profile: 'p', deviceId: pair.id })) } })).projects[0].id
   async function deliver(kind: Kind, write = kind !== 'dy_leads', limit = 1, project = projectId) {
     const taskId = (await cmd({ op: 'task', task: { projectId: project, kind, limit, name: templates[kind].name,
-      mode: kind === 'xhs_leads' ? 'hybrid' : 'script', params: kind === 'xhs_leads' ? {} : params } })).tasks[0].id
+      mode: isCommentTask(kind) ? 'hybrid' : 'script', params: isCommentTask(kind) ? {} : params } })).tasks[0].id
     const order = (await cmd({ op: 'run', taskId, write })).orders[0]
     await agent.cycle()
     await agent.cycle()
@@ -428,13 +429,18 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
   const s = await state(), o = s.orders[0]
   assert.equal(s.orders.length, 1)
   assert.equal(o.status, 'done')
-  if (kind === 'xhs_leads') {
+  if (isCommentTask(kind)) {
     const local = JSON.parse(readFileSync(join(dir, 'contacts.json'), 'utf8'))
     assert.equal(local.length, 1)
     assert.equal(local[0].userId, 'visitor')
     assert.equal(local[0].commentText, '想报名')
     assert.equal(local[0].replyId, 'mock')
-    assert.equal(local[0].replyText, '测试回复')
+    assert.equal(local[0].replyText, kind === 'dy_comment' ? '抖音回复' : '测试回复')
+    assert.equal(local[0].platform, templates[kind].platform)
+    if (kind === 'dy_comment') {
+      assert.match(readFileSync(join(dir, '平台操作规范.md'), 'utf8'), /douyin_comment/)
+      assert.doesNotMatch(JSON.stringify(s), /7321000000000000001/)
+    }
     assert.equal(s.leads.length, 0)
     assert.equal(s.contacts.length, 1)
     assert.equal(s.contacts[0].id, local[0].id)

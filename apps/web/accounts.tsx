@@ -1,25 +1,26 @@
 import { taskAccounts } from '../../packages/core/accounts'
-import { xhsProfileId } from '../../packages/core/acquisition'
+import { dyProfileId, xhsProfileId } from '../../packages/core/acquisition'
 import { online, profileLabel, type Account, type AccountSelection, type Device, type Project, type Task } from '../../packages/core/model'
 import { accountLabel, bindingFor, bindingKey, bindingLabels, isLocal, localAccount, type Binding } from './bindings'
 import { dateTime, Field, useApp } from './ui'
 
 export const verificationPath = 'Windows Beacon → 运行环境 → 管理猎聘账号与 Profile'
 
-export function XhsBindingFields({ row, others, change }: {
+export function CommentBindingFields({ row, others, change }: {
   row: Account
   others: Account[]
   change: (fields: Partial<Account>) => void
 }) {
   const { s } = useApp()
-  const id = xhsProfileId(row.account)
+  const dy = row.platform === '抖音'
+  const id = (dy ? dyProfileId : xhsProfileId)(row.account)
   const key = (deviceId: string, profile: string) => JSON.stringify([deviceId, profile])
   const value = row.profile ? key(row.deviceId || '', row.profile) : ''
   const choices = s.devices.flatMap(d => d.profiles.map(profile => ({
     value: key(d.id, profile),
     device: d,
     profile,
-    taken: others.some(a => a.platform === '小红书' && a.deviceId === d.id && a.profile === profile),
+    taken: others.some(a => a.platform === row.platform && a.deviceId === d.id && a.profile === profile),
   })))
   const selected = choices.find(option => option.value === value)
   const invalid = row.account.trim() && !id
@@ -27,7 +28,7 @@ export function XhsBindingFields({ row, others, change }: {
     <>
       <Field label="执行电脑与 Ego Profile">
         <select
-          data-xhs-profile
+          data-comment-profile
           required
           value={value}
           onChange={event => {
@@ -47,9 +48,9 @@ export function XhsBindingFields({ row, others, change }: {
           ))}
         </select>
       </Field>
-      <Field label="小红书个人主页链接或用户 ID">
+      <Field label={row.platform + '个人主页链接或用户 ID'}>
         <input
-          placeholder="https://www.xiaohongshu.com/user/profile/…"
+          placeholder={dy ? 'https://www.douyin.com/user/…' : 'https://www.xiaohongshu.com/user/profile/…'}
           required
           autoComplete="off"
           spellCheck={false}
@@ -59,8 +60,9 @@ export function XhsBindingFields({ row, others, change }: {
         />
       </Field>
       <small aria-live="polite" className={invalid ? 'warn' : id ? 'good' : ''}>
-        {invalid ? '请粘贴网页版个人主页链接或路径中的用户 ID。昵称、笔记链接和分享短链无法用于绑定。'
+        {invalid ? '请粘贴网页版个人主页链接或路径中的用户 ID。昵称、作品链接和分享短链无法用于绑定。'
           : id ? '将保存用户 ID　' + id
+          : dy ? '填写个人主页链接中 /user/ 后的用户 ID（sec_uid）。不可填抖音号或 /user/self。'
           : '在所选环境打开小红书网页版，点击「我」，复制浏览器地址栏中的链接。'}
       </small>
     </>

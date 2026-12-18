@@ -35,7 +35,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   const data = {
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     template, task, project, account, documents: o.documents || [],
-    processedNotes: o.processedNotes, previousStats: o.stats, goal, round,
+    processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({
       attemptId: a.id, round: a.manual!.number, agent: a.manual!.agent, phase: a.manual!.phase,
       started: a.manual!.started, ended: a.end, completed: a.manual!.total, message: a.logs.at(-1)?.message,

@@ -25,13 +25,16 @@ const pack = (entry, out, define = {}) =>
 await Promise.all([
   pack('apps/server/main.ts', 'dist/server.cjs'),
   pack('apps/client/main.ts', 'dist/component/client.cjs', {
-    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md']
+    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md', 'douyin-comments.md']
       .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
   }),
   pack('apps/client/boot.ts', 'dist/app/main.cjs'),
   pack('packages/runtime/run.ts', 'dist/component/runner.cjs'),
 ])
-if (!process.argv.includes('--client-only')) await vite({ root: 'apps/web', logLevel: 'warn' })
+if (!process.argv.includes('--client-only')) {
+  await vite({ root: 'apps/web', logLevel: 'warn' })
+  writeFileSync('dist/web/douyin-comments.md', readFileSync('docs/operations/douyin-comments.md'))
+}
 const writeJSON = (file, data) => writeFileSync(file, JSON.stringify(data))
 writeJSON('dist/app/package.json', {
   name: 'beacon',
@@ -100,7 +103,7 @@ files['package.json'] = Buffer.from('{"type":"module","beaconMacTest":true}').to
 files['actions.json'] = Buffer.from(
   JSON.stringify(Object.fromEntries(scenarios.map((s) => [s, standardFor(s)]))),
 ).toString('base64')
-const version = process.env.BEACON_VERSION || (winTest ? '1.0.26-wintest' : appVersion)
+const version = process.env.BEACON_VERSION || (winTest ? '1.0.27-wintest' : appVersion)
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
 const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'

@@ -3,18 +3,21 @@ import { useApp } from './ui'
 
 const skill = '/skills/beacon-acquisition/SKILL.md'
 
-export function AcquisitionGuide({ projectId }: { projectId?: string }) {
+export function AcquisitionGuide({ projectId, dy }: { projectId?: string; dy: boolean }) {
   const { notify } = useApp()
+  const platform = dy ? '抖音' : '小红书'
   const endpoint = location.origin + '/mcp'
   async function copy() {
     const instruction = [
       projectId
-        ? '请用 beacon-acquisition 继续配置小红书留言获客项目，先用 beacon_project_get 读取 projectId ' +
+        ? '请用 beacon-acquisition 继续配置' + platform + '留言获客项目，先用 beacon_project_get 读取 projectId ' +
           projectId +
           '。'
-        : '请用 beacon-acquisition 引导我新建一个小红书评论区留言获客项目。先问我的业务和服务范围。',
+        : '请用 beacon-acquisition 引导我新建一个' + platform + '评论区留言获客项目。先问我的业务和服务范围。',
       '使用 Beacon 管理 MCP ' + endpoint + '，若未安装 Skill，请先阅读 ' + location.origin + skill + '。',
-      '优先拓宽覆盖，逐步确认搜索词和邀请私信的短话术。只保存我确认的配置，不绑定账号、不下发任务、不发消息。',
+      dy ? '请确认搜索词和抖音专用回复 dyReplies。模板为 dy_comment，仅按话术编号回复有明确需求的已有评论。'
+        : '优先拓宽覆盖，逐步确认搜索词和邀请私信的短话术。',
+      '只保存我确认的配置，不绑定账号、不下发任务、不发消息。',
       '无法连接时整理成可手填的字段并说明未保存。',
     ].join('\n')
     try {

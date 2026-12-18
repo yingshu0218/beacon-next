@@ -26,7 +26,7 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 - {op:'project',project:Project} 账号 account 填平台账号标识或客户端绑定编号，profile 填 Ego Profile ID。客户端绑定须指定 deviceId
 - {op:'task',task:Task} 新任务 nodes 默认 [{type:'run',label:'运行业务流程'}]，可前后加等待 min/max 秒、循环 count 次和 if 分支 children，最多 3 层。params 可高级 JSON 编辑，常用 keyword、intent 字符串数组（keyword 为单字符串）、message、target、job（岗位对象）、companies（职位名到公司名的映射）、criteria（筛选要求）、reply（聊天话术）。bot 默认 default。mode 默认为 hybrid。
-- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，小红书留言必须明确传 `write: true`。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
+- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，抖音和小红书留言均须明确传 `write: true`。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
 - {op:'plan',plan:Plan} 保存周期计划或单次计划，启用自动生成当天执行单。编辑影响未下发的后续实例。{op:'move',id,start} 仅改一次，限未被领取的单。
 - {op:'control',id,action:'pause'|'resume'|'stop'|'retry'} 作用于执行单
 - {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等
@@ -120,11 +120,19 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 | 工具 | 参数与行为 |
 | --- | --- |
-| `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、小红书绑定和留言任务、`revision` 及配置页路径。 |
-| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`。重名时返回错误。 |
+| `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及留言任务、`revision` 及配置页路径。 |
+| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`、`dyReplies`。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
-| `beacon_project_check` | 必填 `projectId`，可传 `taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
-| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind: "xhs_leads"` 和 `name`。已有小红书绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`perNoteLimit`、`expandKeywords`。只新建配置，不接受授权或执行参数。 |
+| `beacon_project_check` | 必填 `projectId`，可传 `kind`、`taskId`、`account`、`deviceId`。检查抖音时传 `kind: "dy_comment"` 或对应任务 ID。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads` 或 `dy_comment`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
+
+## 抖音评论区留言获客
+
+`dy_comment` 限获客项目，使用 `accounts[].account` 中的抖音主页用户 ID（sec_uid）和项目 `dyReplies`。话术每行一条，按数组位置从 1 编号。执行单只带抖音话术快照。指定 `params.keyword` 时只查该词，否则依次用项目 `keywords`。每账号 `limit` 默认 10，每作品 `params.perNoteLimit` 默认 5，范围均为 1 至 500。不支持固定脚本模式。保存配置与执行授权分开，管理 MCP 不下发留言单。
+
+同项目的抖音留言串行核对。中台按平台隔离作品历史，领取时下发 `processedNotes` 和未完成作品的用户摘要 `dyAnswered`。写入前回报 `dy.pending`（作品 ID）及 `stats.uncertain: 1`，确认未点发送时用 `dy.cancelled` 解除。发送后只接受同一作品的 `dy.contact` 回执，字段同留言联系记录，`noteId` 为数字字符串，保留完整精度。每条回执使 `stats.sent` 增加 1，`stats.uncertain` 归零。处理完的作品用 `dy.completed` 登记。未知结果不得重发，未决作品跨单跳过。公开站的联系记录和手动报告脱敏，不写入线索库。
+
+详见[操作规范](operations/douyin-comments.md)。原 `dy_leads` 保持只读，不能使用留言动作。
 
 ## 小红书评论区留言获客
 

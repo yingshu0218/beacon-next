@@ -7,7 +7,7 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
-import { hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
+import { isCommentTask, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
@@ -483,7 +483,7 @@ export function makeServer(opts: Options) {
     const d = s.devices.find((x) => x.id === id)!
     return s.tasks.flatMap((t) => {
       const p = s.projects.find((x) => x.id === t.projectId)
-      if (!p || t.kind === 'xhs_leads' || t.kind === 'tender_research' || !hasExecutor(d, t)) return []
+      if (!p || isCommentTask(t.kind) || t.kind === 'tender_research' || !hasExecutor(d, t)) return []
       try {
         const accountIds = taskAccounts(p, t)
           .filter((a) => a.deviceId === id && d.profiles.includes(a.profile))

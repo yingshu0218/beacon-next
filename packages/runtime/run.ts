@@ -1,17 +1,17 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
 import type { Workspace } from '../core/workspace.ts'
-import { orderGoal, type Order, type NodeSpec } from '../core/model.ts'
+import { isCommentTask, orderGoal, type Order, type NodeSpec } from '../core/model.ts'
 import type { Report } from '../core/domain.ts'
 import { screenCriteria } from '../core/accounts.ts'
 import { dateKey } from '../core/domain.ts'
 import { createTool, digest, type Result, type Tool } from './ego.ts'
 import { hermes, type Decide, type ModelSettings } from './hermes.ts'
-import { commentJob } from './xhs.ts'
+import { commentJob } from './comment-job.ts'
 import { Ledger } from './ledger.ts'
 
 type Leads = Report['leads']
-export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; tender?: Report['tender']; stats: Record<string, number>; readKeys?: string[] }
+export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; dy?: Report['dy']; tender?: Report['tender']; stats: Record<string, number>; readKeys?: string[] }
 export interface RunOptions {
   order: Order
   signal: AbortSignal
@@ -162,7 +162,7 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     stats.uncertain = 0
     return value
   }
-  const comments = kind === 'xhs_leads' ? commentJob(o, folder, act, model, opts.progress, check, opts.beforeAction) : undefined
+  const comments = isCommentTask(kind) ? commentJob(o, folder, act, model, opts.progress, check, opts.beforeAction) : undefined
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
   if (!comments && model && (opts.beforeAction || mode === 'hermes' || mode === 'workbuddy' || mode === 'folder' || mode === 'dsh')) {

@@ -9,7 +9,7 @@ import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { templates, type Order } from '../../packages/core/model.ts'
+import { isCommentTask, templates, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
@@ -297,6 +297,7 @@ export class Agent {
       stats: { ...job.stats },
       leads: data?.leads || [],
       xhs: data?.xhs,
+      dy: data?.dy,
       tender: data?.tender,
     })
     if (status !== 'running') job.state = 'terminal'
@@ -311,9 +312,10 @@ export class Agent {
     this.log(o.task.name + ' · ' + message)
   }
   recordContact(order: Order, workspace: Workspace | undefined, p: Progress) {
-    if (!workspace || !p.xhs?.contact) return
+    const contact = p.dy?.contact ?? p.xhs?.contact
+    if (!workspace || !contact) return
     try {
-      saveContact(workspace, contactFor(order, workspace.attemptId, p.stats.sent, p.xhs.contact, Date.now()))
+      saveContact(workspace, contactFor(order, workspace.attemptId, p.stats.sent, contact, Date.now()))
     } catch {
       this.log('无法保存本机联系记录，已保留中台回执')
     }
@@ -447,7 +449,7 @@ export class Agent {
       this.push(
         job,
         'done',
-        order.task.kind === 'xhs_leads'
+        isCommentTask(order.task.kind)
           ? order.write ? '已确认留言 ' + stats.sent + ' / ' + order.task.limit + ' 条' : '预演完成，未发送留言'
           : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
       )
