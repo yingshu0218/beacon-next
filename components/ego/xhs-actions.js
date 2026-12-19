@@ -688,10 +688,14 @@ async function reply_comment(page, params, ctx) {
 
   ctx.openingEditor = true;
   const icon = await humanClickLocator(page, loc.icon, profileOf(ctx, 'act'));
-  if (!icon.ok) return fail('reply_comment', 'replyIconMissing', { detail: icon.code });
+  if (!icon.ok) {
+    const canceled = await cancelReply(page, ctx);
+    return fail('reply_comment', 'replyIconMissing', { detail: icon.code, canceled });
+  }
   if (!(await waitVisible(page, REPLY_BAR, 6_000))) {
     const p = await probe(page);
-    return fail('reply_comment', riskCode(p.risk) || 'replyBarMissing', { risk: p.risk, toast: p.toast });
+    const canceled = p.risk ? false : await cancelReply(page, ctx);
+    return fail('reply_comment', riskCode(p.risk) || 'replyBarMissing', { risk: p.risk, toast: p.toast, canceled });
   }
 
   const bar = await page.evaluate((selector) => {
@@ -704,9 +708,9 @@ async function reply_comment(page, params, ctx) {
   }, REPLY_BAR);
 
   if (!bar || !replyTargetMatches(bar.label, bar.quoted, nickname, targetText)) {
-    await cancelReply(page, ctx);
+    const canceled = await cancelReply(page, ctx);
     return fail('reply_comment', 'targetMismatch', {
-      expected: { nickname, text: targetText }, got: bar,
+      expected: { nickname, text: targetText }, got: bar, canceled,
     });
   }
 
@@ -733,8 +737,8 @@ async function reply_comment(page, params, ctx) {
   const baseline = await snapshot();
   if (!baseline || baseline.note_id !== before.note_id || baseline.target.user_id !== before.target.user_id
       || baseline.target.comment_text !== targetText || baseline.target.nickname !== nickname) {
-    await cancelReply(page, ctx);
-    return fail('reply_comment', 'targetMismatch');
+    const canceled = await cancelReply(page, ctx);
+    return fail('reply_comment', 'targetMismatch', { canceled });
   }
   const confirmTarget = async point => {
     if (Date.now() >= params.deadline || await ctx.stopped()) return false;
@@ -758,8 +762,8 @@ async function reply_comment(page, params, ctx) {
   const submit = await humanClickLocator(page, { kind: 'css', value: '.engage-bar.active .btn.submit' },
     {...profileOf(ctx, 'act'), beforePress: confirmTarget});
   if (!submit.ok) {
-    await cancelReply(page, ctx);
-    return fail('reply_comment', 'submitFailed', { detail: submit.code });
+    const canceled = await cancelReply(page, ctx);
+    return fail('reply_comment', 'submitFailed', { detail: submit.code, canceled });
   }
   await sleep(rint(500, 1000));
 

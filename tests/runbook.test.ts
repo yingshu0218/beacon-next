@@ -619,6 +619,39 @@ test('comment-job 异常策略 scrollRegionMissing = skip / retry / stop 按已�
   assert.equal(stopped.scrolls, 1)
 })
 
+test('手动模式滚动瞬时错误先允许一次重试，手册 skip 在重试仍失败后生效', async () => {
+  const content = defaultRunbookContent()
+  content.sequence.sorts = ['综合']
+  content.sequence.dryLimit = 99
+  content.sequence.blankLimit = 99
+  content.exceptions.scrollRegionMissing = 'skip'
+  let scrolls = 0, asked = 0
+  const harness = commentHarness(content, {
+    order: { task: { ...jobOrder(content).task, limit: 5, params: { perNoteLimit: 50 } } },
+    decide: async (_goal, input) => {
+      if (input.kind === 'retry') {
+        asked++
+        return { action: 'retry' }
+      }
+      if (input.cards) return { notes: [0], keywords: [] }
+      if (input.comments) return { decisions: [] }
+      return { indexes: [0] }
+    },
+    beforeAction: async () => {},
+    tool: async (op, args, base) => {
+      if (op === 'scroll_comments') {
+        scrolls++
+        throw new ScrollFailure('scrollRegionMissing')
+      }
+      return base(op, args)
+    },
+  })
+  await harness.job.run()
+  assert.equal(scrolls, 2)
+  assert.equal(asked, 1)
+  assert.ok(harness.events.some((e) => /重试仍未成功.*操作手册.*跳过本篇/.test(e.message)))
+})
+
 test('旧 attempt（无 runbook ref）保持原回归行为：默认 prompt 不变，滚动失败走 Agent 重试/跳过询问', async () => {
   const content = defaultRunbookContent()
   // jobOrder 默认带 runbook；删掉 runbook 字段模拟升级前领取的旧 attempt。

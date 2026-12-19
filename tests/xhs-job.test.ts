@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { WorkBuddy } from '../apps/client/workbuddy.ts'
 import { claim, command, report } from '../packages/core/domain.ts'
 import { emptyState } from '../packages/core/model.ts'
-import { createTool, notSubmitted, ScrollFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
+import { ActionFailure, createTool, notSubmitted, ScrollFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
 import type { Decide } from '../packages/runtime/hermes.ts'
 import { run, type Progress } from '../packages/runtime/run.ts'
 
@@ -386,6 +386,93 @@ test('滚动失败时只允许显式重试一次，未读完的笔记不记完�
     assert.equal(events.some(e => e.xhs?.completed === ids[0]), choice === 'retry')
     assert.equal(actions.filter(a => a.op === 'close_note' && a.expectedNoteId === ids[0]).length, 1)
   }
+})
+
+test('手动模式允许所有未提交的瞬时动作失败重试一次，永久错误不询问', async () => {
+  const transient = fixture(true, 1)
+  let searches = 0
+  const asks: string[][] = []
+  const stats = await transient.execute(async (op, args = {}) => {
+    if (op === 'search' && ++searches === 1)
+      throw new ActionFailure('exception', 'exception：网络超时，请人工核对')
+    return transient.tool(op, args)
+  }, async (goal, input) => {
+    const d = input as Result
+    if (d.kind === 'retry') {
+      asks.push([d.op, d.code, String(d.transient), String(d.remainingRetries)])
+      return { action: 'retry' }
+    }
+    return transient.decide(goal, input)
+  }, async () => {})
+  assert.equal(searches, 2)
+  assert.deepEqual(asks, [['search', 'exception', 'true', '1']])
+  assert.equal(stats.sent, 1)
+  assert.ok(transient.events.some((e) => /等待选择重试或跳过/.test(e.message)))
+
+  const blocked = fixture(true, 1)
+  let searchCalls = 0
+  await assert.rejects(blocked.execute(async (op, args = {}) => {
+    if (op === 'search') {
+      searchCalls++
+      throw new ActionFailure('blocked', 'blocked，请人工核对')
+    }
+    return blocked.tool(op, args)
+  }, async (goal, input) => {
+    if ((input as Result).kind === 'retry') throw Error('永久错误不应询问重试')
+    return blocked.decide(goal, input)
+  }, async () => {}), /blocked/)
+  assert.equal(searchCalls, 1)
+})
+
+test('回复未提交的目标校验/回复图标瞬时错误可重试一次，取消未确认仍不重试', async () => {
+  for (const code of ['targetMismatch', 'replyIconMissing']) {
+    const { execute, tool, decide } = fixture(true, 1)
+    let hits = 0
+    const asks: string[][] = []
+    const stats = await execute(async (op, args = {}) => {
+      if (op === 'reply_comment' && args.comment_id === 'c1' && ++hits === 1)
+        return { beforeSubmit: true, skipTarget: false, canceled: true, code }
+      return tool(op, args)
+    }, async (goal, input) => {
+      const d = input as Result
+      if (d.kind === 'retry') {
+        asks.push([d.op, d.code, String(d.canceled)])
+        return { action: 'retry' }
+      }
+      return decide(goal, input)
+    }, async () => {})
+    assert.equal(stats.sent, 1)
+    assert.equal(hits, 2)
+    assert.deepEqual(asks, [['reply_comment', code, 'true']])
+  }
+
+  const thrown = fixture(true, 1)
+  let thrownHits = 0
+  const thrownStats = await thrown.execute(async (op, args = {}) => {
+    if (op === 'reply_comment' && args.comment_id === 'c1' && ++thrownHits === 1)
+      return { beforeSubmit: true, code: 'exception', message: 'Timeout' }
+    return thrown.tool(op, args)
+  }, async (goal, input) => {
+    const d = input as Result
+    if (d.kind === 'retry') return { action: 'retry' }
+    return thrown.decide(goal, input)
+  }, async () => {})
+  assert.equal(thrownStats.sent, 1)
+  assert.equal(thrownHits, 2)
+
+  const unsafe = fixture(true, 1)
+  let hits = 0
+  await assert.rejects(unsafe.execute(async (op, args = {}) => {
+    if (op === 'reply_comment' && args.comment_id === 'c1') {
+      hits++
+      return { beforeSubmit: true, skipTarget: false, canceled: false, code: 'replyIconMissing' }
+    }
+    return unsafe.tool(op, args)
+  }, async (goal, input) => {
+    if ((input as Result).kind === 'retry') throw Error('取消未确认不应询问重试')
+    return unsafe.decide(goal, input)
+  }, async () => {}), /未提交留言/)
+  assert.equal(hits, 1)
 })
 
 test('综合连续三屏无新笔记才切换排序，切词后先恢复综合', async () => {

@@ -19,6 +19,15 @@ export class ScrollFailure extends Error {
     super(code + '，请人工核对')
   }
 }
+
+// 动作本身没有完成，但结果不会把它当作一次成功的业务提交。调用方可以按错误码决定是否
+// 让手动 Agent 重试；账号、风控、授权或提交未确认等不可逆状态不在此列。
+export class ActionFailure extends Error {
+  constructor(readonly code: string, message = code + '，请人工核对') {
+    super(message)
+    this.name = 'ActionFailure'
+  }
+}
 export function renderScreeningScript(
   source: string,
   workspace: string,
@@ -87,13 +96,13 @@ export function invokeEgo(
           child.kill()
         }
       })
-    child.on('error', () => reject(Error('Ego 运行中断，请检查客户端与浏览器')))
+    child.on('error', () => reject(new ActionFailure('executorError', 'Ego 运行中断，请检查客户端与浏览器')))
     child.stdin.on('error', () => {})
     child.stdin.end(source + '\n')
     child.on('close', (code) => {
       const output = code === 0 && !tooLarge && resultFrom(stdout, stderr)
       if (output) return resolve(output)
-      reject(Error('Ego 没有返回有效结果，请检查页面和运行日志'))
+      reject(new ActionFailure('executorError', 'Ego 没有返回有效结果，请检查页面和运行日志'))
     })
   })
 }
@@ -229,8 +238,10 @@ export async function createTool(
       const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable', 'editorMissing'].includes(result.reason)
         ? result.reason : undefined
       return { beforeSubmit: true, skipTarget: result.skipTarget === true && !result.risk && !result.stop, code: result.code,
+        ...(result.risk && { risk: result.risk }), ...(result.stop === true && { stop: true }),
+        ...(typeof result.canceled === 'boolean' && { canceled: result.canceled }),
         ...(['valueNotStuck', 'editorMissing'].includes(result.code) &&
-          { canceled: result.canceled === true, reason, entered: result.entered === true }) }
+          { reason, entered: result.entered === true }) }
     }
     if (result.ok !== true || result.skipped || result.followUp?.code === 'unconfirmed') {
       const code = String(result.code || result.followUp?.code || '页面状态异常').slice(0, 100)
@@ -249,7 +260,7 @@ export async function createTool(
       // 仍是固定错误码前缀，调用方的错误分类/测试匹配不受影响。
       const detail = typeof result.message === 'string' && result.message.trim()
         ? '：' + result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      throw Error(code + detail + '，请人工核对')
+      throw new ActionFailure(code, code + detail + '，请人工核对')
     }
     return result
   }
