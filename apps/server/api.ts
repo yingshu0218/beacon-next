@@ -9,7 +9,7 @@ import { accountSelection, claim, command, forDevice, manualClaim, manualReport,
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { externalTender, isCommentTask, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
 import {
-  DEFAULT_RUNBOOK_TITLE, defaultRunbookContent, nextRunbookVersion, parseRunbookContent, runbookContentSchema, runbookKinds,
+  DEFAULT_RUNBOOK_TITLE, defaultUnifiedRunbookContent, nextRunbookVersion, parseRunbookContent, runbookContentSchema, runbookKinds,
   runbookSha, type Runbook, type RunbookKind,
 } from '../../packages/core/runbook.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
@@ -44,6 +44,7 @@ const environment = z.object({
   folderAgent: z.boolean().optional(),
   dshAgent: z.boolean().optional(),
   windowsTest: z.boolean().optional(),
+  runbookSchema: z.number().int().min(1).max(99).optional(),
   dshModels: z.array(z.string().refine(validDshModel)).max(200).optional(),
   dshDefault: z.string().refine(validDshModel).optional(),
   // 旧版 canResearch 只能处理原来的专用项目，不把客户项目下发给旧版。
@@ -271,7 +272,7 @@ export function makeServer(opts: Options) {
       const now = Date.now()
       const source = input.copyFrom ? runbookRow(state, input.copyFrom) : undefined
       const kind: RunbookKind = source?.kind || input.kind
-      const content = parseRunbookContent(input.content ?? source?.content ?? defaultRunbookContent())
+      const content = parseRunbookContent(input.content ?? source?.content ?? defaultUnifiedRunbookContent())
       const row: Runbook = {
         id: crypto.randomUUID(),
         kind,
@@ -530,6 +531,7 @@ export function makeServer(opts: Options) {
         tenderAccess: env.canCollectTenders && env.dshAgent && env.canWorkspace ? env.tenderAccess : undefined,
         dshModels: env.dshAgent && env.dshModels ? [...new Set(env.dshModels)] : undefined,
         dshDefault: env.dshAgent && env.dshDefault && env.dshModels?.includes(env.dshDefault) ? env.dshDefault : undefined,
+        runbookSchema: env.runbookSchema,
         canCheckXhs: env.canCheckXhs,
         env: env.env,
         bots: env.bots,

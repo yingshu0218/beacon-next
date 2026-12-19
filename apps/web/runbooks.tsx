@@ -3,8 +3,8 @@ import { ArrowDown, ArrowUp, Copy, NotebookPen, Plus, RefreshCw } from 'lucide-r
 import { api, HttpError } from './api'
 import { dateTime, Empty, Field, go, Heading, useApp } from './ui'
 import {
-  defaultRunbookContent, previewRunbookPrompts, runbookScrollPolicies, runbookSorts,
-  type RunbookContentV1, type RunbookSort,
+  defaultUnifiedRunbookContent, previewRunbookPrompts, runbookScrollPolicies, runbookSorts,
+  runbookTransientRetryPolicies, type RunbookContent, type RunbookSort,
 } from '../../packages/core/runbook-text'
 import type { Runbook } from '../../packages/core/runbook'
 
@@ -15,10 +15,18 @@ const scrollPolicyLabel: Record<string, string> = {
   stop: 'stop · 停止本轮，等待人工核对',
 }
 
-type Edit = { id: string; title: string; content: RunbookContentV1; updatedAt?: number }
+type Edit = { id: string; title: string; content: RunbookContent; updatedAt?: number }
 
-function clone(content: RunbookContentV1): RunbookContentV1 {
+function clone(content: RunbookContent): RunbookContent {
   return structuredClone(content)
+}
+
+function workflowText(content: RunbookContent): string {
+  if (content.schemaVersion !== 2) return ''
+  return content.workflow.steps.map((step, index) =>
+    (index + 1) + '. ' + step.label + '\n   说明：' + step.instruction + '\n   动作：' +
+    (step.actions.length ? step.actions.join('、') : '（完成核验，无新动作）'),
+  ).join('\n\n')
 }
 
 export function Runbooks() {
@@ -78,11 +86,11 @@ export function Runbooks() {
     }
   }
 
-  const patch = (change: (content: RunbookContentV1) => RunbookContentV1) =>
+  const patch = (change: (content: RunbookContent) => RunbookContent) =>
     setEdit((prev) => (prev ? { ...prev, content: change(prev.content) } : prev))
 
   async function newDraft() {
-    const row = await run(() => api<Runbook>('runbooks', { kind: 'xhs_leads', content: defaultRunbookContent() }), '已新建草稿')
+    const row = await run(() => api<Runbook>('runbooks', { kind: 'xhs_leads', content: defaultUnifiedRunbookContent() }), '已新建草稿')
     if (row) go('runbooks', row.id)
   }
 
@@ -141,7 +149,7 @@ export function Runbooks() {
 
   return (
     <>
-      <Heading title="操作手册" sub="中台维护「做什么、按什么标准判断、异常怎么办」；发布后随下一轮领取下发客户端并按 sha256 校验">
+      <Heading title="执行规范" sub="中台维护统一执行规范：步骤与动作归属、判断标准、阈值和异常策略；发布后随下一轮领取下发客户端并按 sha256 校验">
         <button className="btn" disabled={busy} onClick={() => refresh()}>
           <RefreshCw />刷新
         </button>
@@ -150,8 +158,8 @@ export function Runbooks() {
         </button>
       </Heading>
       <p className="runbook-note">
-        此处只改<strong>决策与策略</strong>（判断提示、选笔记提示、排序顺序、dry/blank 阈值、滚动异常策略），
-        不能下发任意 JS 或 DOM 选择器；点击、输入、回读等动作仍由客户端组件负责，页面结构变化时仍需发布客户端组件版本。
+        新建草稿使用<strong>统一执行规范 v2</strong>：步骤、每一步的说明和动作归属与判断提示、排序阈值、瞬时错误策略保存在同一份快照里。
+        不能下发任意 JS 或 DOM 选择器；点击、输入、回读等动作实现仍由客户端组件负责，页面结构变化时仍需发布客户端组件版本。
         草稿可改；<strong>发布后版本不可变</strong>，再次修改请复制为新草稿。领取时会把版本、sha256 固定进 attempt，
         同一轮中途再发布新版不影响已领取的轮次。
       </p>
@@ -380,7 +388,7 @@ export function Runbooks() {
                         onChange={(e) =>
                           patch((content) => ({
                             ...content,
-                            exceptions: { ...content.exceptions, scrollRegionMissing: e.target.value as RunbookContentV1['exceptions']['scrollRegionMissing'] },
+                            exceptions: { ...content.exceptions, scrollRegionMissing: e.target.value as RunbookContent['exceptions']['scrollRegionMissing'] },
                           }))
                         }
                       >
@@ -389,6 +397,24 @@ export function Runbooks() {
                         ))}
                       </select>
                     </Field>
+                    {edit.content.schemaVersion === 2 && (
+                      <Field label="未提交的瞬时错误（手动执行）" hint="引擎仍会硬性拦截风控、账号不符、登录失效、预算上限和提交结果未知。">
+                        <select
+                          value={edit.content.policies.transientRetry}
+                          onChange={(e) =>
+                            patch((content) =>
+                              content.schemaVersion === 2
+                                ? { ...content, policies: { ...content.policies, transientRetry: e.target.value as 'manual_once' | 'off' } }
+                                : content,
+                            )
+                          }
+                        >
+                          {runbookTransientRetryPolicies.map((policy) => (
+                            <option key={policy} value={policy}>{policy === 'manual_once' ? 'manual_once · 允许手动重试一次' : 'off · 不提供额外重试'}</option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
 
                     <div className="tools">
                       <button className="primary" type="submit" disabled={busy}>
@@ -409,6 +435,12 @@ export function Runbooks() {
                   <div className="box pad stack runbook-preview-panel">
                     <h2>预览：客户端实际会发给模型的提示</h2>
                     <p className="muted">按当前（可能尚未保存）的表单内容实时拼装，只预览，不发送。</p>
+                    {edit.content.schemaVersion === 2 && (
+                      <div className="runbook-prompt">
+                        <h3>执行步骤与动作归属</h3>
+                        <pre>{workflowText(edit.content)}</pre>
+                      </div>
+                    )}
                     {prompts.map((prompt) => (
                       <div key={prompt.key} className="runbook-prompt">
                         <h3>{prompt.label}</h3>
@@ -427,6 +459,8 @@ export function Runbooks() {
                           'blankLimit = ' + edit.content.sequence.blankLimit,
                           'maxExpandedKeywords = ' + edit.content.notes.maxExpandedKeywords,
                           'scrollRegionMissing = ' + edit.content.exceptions.scrollRegionMissing,
+                          ...(edit.content.schemaVersion === 2
+                            ? ['transientRetry = ' + edit.content.policies.transientRetry] : []),
                         ].join('\n')}
                       </pre>
                     </div>
@@ -438,6 +472,12 @@ export function Runbooks() {
                 <div className="box pad stack">
                   <h2>预览：客户端实际会发给模型的提示</h2>
                   <p className="muted">以上版本为不可变快照；以下由它的 content 拼装，只预览，不发送。</p>
+                  {current.content.schemaVersion === 2 && (
+                    <div className="runbook-prompt">
+                      <h3>执行步骤与动作归属</h3>
+                      <pre>{workflowText(current.content)}</pre>
+                    </div>
+                  )}
                   {prompts.map((prompt) => (
                     <div key={prompt.key} className="runbook-prompt">
                       <h3>{prompt.label}</h3>
@@ -456,6 +496,8 @@ export function Runbooks() {
                         'blankLimit = ' + current.content.sequence.blankLimit,
                         'maxExpandedKeywords = ' + current.content.notes.maxExpandedKeywords,
                         'scrollRegionMissing = ' + current.content.exceptions.scrollRegionMissing,
+                        ...(current.content.schemaVersion === 2
+                          ? ['transientRetry = ' + current.content.policies.transientRetry] : []),
                       ].join('\n')}
                     </pre>
                   </div>

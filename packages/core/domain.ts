@@ -5,7 +5,7 @@ import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { dyProfileId, xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
 import { acceptAgentTenders, acceptTender, agentTenders, tenderFilters, tenderReceipt } from './tender-task.ts'
-import { pickRunbookForClaim, runbookByRef, type RunbookContentV1, type RunbookRef } from './runbook.ts'
+import { pickRunbookForClaim, runbookByRef, type RunbookRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import {
@@ -624,6 +624,11 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
+  if (o.task.kind === 'xhs_leads') {
+    let needsSchema = 1
+    try { needsSchema = pickRunbookForClaim(s, o.task)?.content.schemaVersion ?? 1 } catch { /* 由 claim() 给出明确阻塞原因 */ }
+    if (needsSchema > 1 && (d.runbookSchema ?? 1) < needsSchema) return false
+  }
   if (s.deliveryOnly) {
     if (!d.canDeliver || !d.canWorkspace) return false
   } else if (!tender) {

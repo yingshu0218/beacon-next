@@ -3,8 +3,11 @@ import { join } from 'node:path'
 import { dyPerWorkDefault, replyPool, type Order } from '../core/model.ts'
 import { dyWorkId } from '../core/contacts.ts'
 import { xhsNotes, xhsComments } from '../core/xhs.ts'
-import { DEFAULT_RUNBOOK_CONTENT, isBuiltinRunbook, type RunbookContentV1 } from '../core/runbook.ts'
-import { decisionPromptFromRunbook, noteSelectionPromptFromRunbook } from '../core/runbook-text.ts'
+import { DEFAULT_RUNBOOK_CONTENT, isBuiltinRunbook, type RunbookContent } from '../core/runbook.ts'
+import {
+  decisionPromptFromRunbook, noteSelectionPromptFromRunbook, transientRetryFromRunbook,
+  workflowStepForAction, workflowStepIndex, type RunbookWorkflowStepId,
+} from '../core/runbook-text.ts'
 import { actionErrorDetail, ActionFailure, digest, notSubmitted, ScrollFailure, type Result, type Tool } from './ego.ts'
 import type { Decide } from './hermes.ts'
 import type { Progress } from './run.ts'
@@ -32,8 +35,6 @@ const nonTransientCodes = new Set([
 ])
 const transientActionFailure = (error: unknown): error is ActionFailure =>
   error instanceof ActionFailure && !nonTransientCodes.has(error.code)
-const actionStep = (op: string) => op === 'check' ? 0 : ['search', 'sort_notes', 'list_notes', 'scroll_results'].includes(op) ? 1
-  : op === 'reply_comment' ? 3 : 2
 
 // 只在未完成的笔记中保留单篇用户摘要。回执未决时，换批、重启也不能再提交。
 type Receipt = { users: string[]; pending?: boolean; done?: boolean }
@@ -57,12 +58,15 @@ export function commentJob(
   report: (p: Progress) => Promise<void>,
   check: () => void,
   beforeAction?: (op: string, args: Result) => Promise<void>,
-  runbook?: RunbookContentV1,
+  runbook?: RunbookContent,
 ) {
   const stats = { sent: o.stats?.sent || 0, uncertain: o.stats?.uncertain || 0 }
   const dy = o.task.kind === 'dy_comment'
   // 旧 attempt 没有 runbook 或只拿到内置默认手册时，可变字段等同默认原文。
   const content = runbook ?? DEFAULT_RUNBOOK_CONTENT
+  const manualTransientRetry = transientRetryFromRunbook(content) === 'manual_once'
+  const actionStep = (op: string) => workflowStepForAction(content, op)
+  const stepOf = (id: RunbookWorkflowStepId) => workflowStepIndex(content, id)
   // 仅在用户发布的手册上启用确定性异常策略；无 published 时保持原有交互/失败行为。
   const policy = !dy && runbook && o.runbook && !isBuiltinRunbook(o.runbook)
     ? runbook.exceptions.scrollRegionMissing : undefined
@@ -133,7 +137,7 @@ export function commentJob(
       try {
         return await invoke(op, args)
       } catch (error) {
-        if (attempt || !transientActionFailure(error) || !beforeAction || !decide) throw error
+        if (attempt || !transientActionFailure(error) || !manualTransientRetry || !beforeAction || !decide) throw error
         const step = actionStep(op)
         await emit(step, error.code + '，等待选择重试或跳过')
         if (!(await retryOnce(op, error.code, { transient: true }))) throw error
@@ -148,7 +152,7 @@ export function commentJob(
         return await invoke(op, args)
       } catch (error) {
         if (dy) throw error
-        const step = op === 'scroll_comments' ? 2 : 1
+        const step = actionStep(op)
         const scrollFailure = error instanceof ScrollFailure
         const transient = transientActionFailure(error)
         if (!scrollFailure && !transient) throw error
@@ -161,7 +165,7 @@ export function commentJob(
           continue
         }
         // 手动模式对瞬时失败都提供一次重试选择；只有手册明确 stop 时直接停止。
-        if (manual && !attempt && !(scrollFailure && policy === 'stop')) {
+        if (manual && manualTransientRetry && !attempt && !(scrollFailure && policy === 'stop')) {
           await emit(step, code + '，等待选择重试或跳过')
           if (await retryOnce(op, code, args)) {
             await emit(step, '按 Agent 选择重新核对页面并滚动一次')
@@ -170,7 +174,7 @@ export function commentJob(
         }
         if (scrollFailure) {
           if (policy === 'stop' || (!policy && !manual)) throw error
-          const suffix = step === 2 ? '，跳过本篇，保留未完成记录' : '，结束当前排序'
+          const suffix = op === 'scroll_comments' ? '，跳过本篇，保留未完成记录' : '，结束当前排序'
           await emit(step, policy
             ? code + (attempt ? '，重试仍未成功，按操作手册' : '，按操作手册') + suffix
             : code + suffix)
@@ -186,7 +190,7 @@ export function commentJob(
     if (state.pending) throw Error('该' + work + '上次留言未核实，请先人工核对')
     if (dy) state.users = [...new Set([...state.users, ...(o.dyAnswered?.[id] ?? [])])]
     if (state.done) {
-      if (o.write) await emit(2, '跳过本机已处理' + work, { completed: id })
+      if (o.write) await emit(stepOf('inspect'), '跳过本机已处理' + work, { completed: id })
       return
     }
     const opened = await actRetry('open_note', { note_id: id, keyword })
@@ -206,7 +210,7 @@ export function commentJob(
               current.users.join() !== state.users.join()) throw Error('重试前本机回执已变化，未重复提交')
         }
         stats.uncertain = 1
-        await emit(3, (attempt ? '重新核对话术 ' : '已选话术 ') + args.template + '，核对回复对象和发送回执',
+        await emit(stepOf('engage'), (attempt ? '重新核对话术 ' : '已选话术 ') + args.template + '，核对回复对象和发送回执',
           dy ? { pending: id } : undefined)
         check()
         state.pending = true
@@ -223,25 +227,26 @@ export function commentJob(
         const safeToRetry = input
           ? res.canceled === true && !['draft', 'changed'].includes(res.reason)
           : ['exception', 'networkError'].includes(res.code) || res.canceled === true || res.skipTarget === true
-        const retryable = !dy && !res.risk && !res.stop && !nonTransientCodes.has(String(res.code)) && safeToRetry
+        const retryable = !dy && manualTransientRetry && !res.risk && !res.stop &&
+          !nonTransientCodes.has(String(res.code)) && safeToRetry
         const skip = res.skipTarget === true && !res.risk && !res.stop &&
           (dy || (input ? res.canceled === true && !['draft', 'changed'].includes(res.reason)
             : ['notFound', 'targetMismatch'].includes(res.code)))
         if (retryable && !attempt && beforeAction) {
-          await emit(3, '未提交（' + label + '），等待选择重试或跳过', undefined, issue)
+          await emit(stepOf('engage'), '未提交（' + label + '），等待选择重试或跳过', undefined, issue)
           if (await retryOnce('reply_comment', res.code, {
             noteId: id, commentId: args.comment_id, template: args.template, beforeSubmit: true,
             canceled: res.canceled === true, skipTarget: res.skipTarget === true,
             reason: res.reason, entered: res.entered,
           })) continue
-          await emit(3, '按 Agent 选择跳过本条（' + label + '）', dy ? { cancelled: id } : undefined)
+          await emit(stepOf('engage'), '按 Agent 选择跳过本条（' + label + '）', dy ? { cancelled: id } : undefined)
           return undefined
         }
         if (!skip) {
-          await emit(3, '发送前检查未通过，未提交', dy ? { cancelled: id } : undefined, issue)
+          await emit(stepOf('engage'), '发送前检查未通过，未提交', dy ? { cancelled: id } : undefined, issue)
           throw Error('未提交留言，请检查页面状态（' + label + '）')
         }
-        await emit(3, input ? '输入未稳定，已取消并跳过本条（' + label + '）' : '原评论已变化，跳过本条',
+        await emit(stepOf('engage'), input ? '输入未稳定，已取消并跳过本条（' + label + '）' : '原评论已变化，跳过本条',
           dy ? { cancelled: id } : undefined, issue)
         return undefined
       }
@@ -333,7 +338,7 @@ export function commentJob(
                 replies.has(res.our_comment_id) ||
                 clean(res.reply_text) !== clean(text)
               ) {
-                await emit(3, '新增回复未核实，未计入完成量', undefined,
+                await emit(stepOf('engage'), '新增回复未核实，未计入完成量', undefined,
                   actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
                     actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验'))
                 throw Error('未核实目标评论下的新增回复，停止并等待人工确认')
@@ -346,7 +351,7 @@ export function commentJob(
               stats.sent++
               const postedAt = Date.parse(res.posted_at)
               const now = Date.now()
-              await emit(4, '已确认留言 ' + stats.sent + ' / ' + limit + ' 条', {
+              await emit(stepOf('verify'), '已确认留言 ' + stats.sent + ' / ' + limit + ' 条', {
                 contact: {
                   noteId: id, noteTitle: clean(res.note_title || opened.title).slice(0, 500), keyword: keyword.slice(0, 120),
                   ...(noteText && { noteText: noteText.slice(0, 32768) }),
@@ -359,7 +364,7 @@ export function commentJob(
               })
             } else {
               previewed++
-              await emit(3, '预演选用话术 ' + plan.template + '，未输入或发送')
+              await emit(stepOf('engage'), '预演选用话术 ' + plan.template + '，未输入或发送')
             }
             answered.add(user)
             count++
@@ -385,7 +390,7 @@ export function commentJob(
       state.done = true
       state.users = []
       save()
-      await emit(4, (dy ? '本作品' : '本篇') + '处理完成，累计留言 ' + stats.sent + ' 条', { completed: id })
+      await emit(stepOf('verify'), (dy ? '本作品' : '本篇') + '处理完成，累计留言 ' + stats.sent + ' 条', { completed: id })
     }
   }
 
@@ -396,7 +401,7 @@ export function commentJob(
     if (!Number.isInteger(cap) || cap < 1 || cap > 500) throw Error('单篇留言上限无效')
     if (!words.size) throw Error('请填写关键词')
     if (stats.uncertain) throw Error('上次提交结果不明，请先人工核对')
-    await emit(0, '核对' + site + '登录账号')
+    await emit(stepOf('account'), '核对' + site + '登录账号')
     const { self_user_id: self } = await actRetry('check')
     if (!safeId(self) || self !== o.account.account)
       throw Error('登录账号与项目绑定不符，请核对' + site + '用户 ID')
@@ -404,7 +409,7 @@ export function commentJob(
     let changedSort = false
     for (const keyword of words) {
       if (total() >= limit) break
-      await emit(1, '搜索「' + keyword + '」')
+      await emit(stepOf('discover'), '搜索「' + keyword + '」')
       const found = await actRetry('search', { keyword })
       if (found.empty) continue
       for (const sort of dy ? ['综合'] : sorts) {
@@ -455,14 +460,14 @@ export function commentJob(
                 .slice(0, content.notes.maxExpandedKeywords - expanded)
               extra.forEach((w) => words.add(w))
               expanded += extra.length
-              if (extra.length && o.write) await emit(1, '已拓展项目关键词', { keywords: extra })
+              if (extra.length && o.write) await emit(stepOf('discover'), '已拓展项目关键词', { keywords: extra })
             }
             for (const index of selection.data.notes) {
               const id = cards[index].note_id
               if (visited.has(id)) continue
               visited.add(id)
               const before = total()
-              await emit(2, sort + ' · 读取目标' + work + '评论')
+              await emit(stepOf('inspect'), sort + ' · 读取目标' + work + '评论')
               await inspectNote(id, keyword, self, decide)
               opened++
               dry = total() === before ? dry + 1 : 0
@@ -478,7 +483,7 @@ export function commentJob(
     }
     finished = true
     await emit(
-      4,
+      stepOf('verify'),
       o.write ? '核验结束，已确认留言 ' + stats.sent + ' / ' + limit + ' 条' : '预演完成，未发送留言',
     )
   }

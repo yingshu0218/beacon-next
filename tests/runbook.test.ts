@@ -9,12 +9,15 @@ import { claim, command, manualClaim, manualReport, report } from '../packages/c
 import { emptyState, type Order, type State } from '../packages/core/model.ts'
 import {
   DEFAULT_RUNBOOK_CONTENT, builtinRunbook, canonicalJson, defaultRunbookContent, latestPublishedRunbook,
-  runbookContentSchema, runbookSha, type Runbook, type RunbookContentV1, type RunbookRef,
+  defaultUnifiedRunbookContent, runbookContentSchema, runbookSha, type Runbook, type RunbookContent,
+  type RunbookContentV1, type RunbookRef,
 } from '../packages/core/runbook.ts'
-import { decisionPromptFromRunbook, noteSelectionPromptFromRunbook } from '../packages/core/runbook-text.ts'
+import {
+  decisionPromptFromRunbook, noteSelectionPromptFromRunbook, workflowFromRunbook,
+} from '../packages/core/runbook-text.ts'
 import { commentJob } from '../packages/runtime/comment-job.ts'
 import { run } from '../packages/runtime/run.ts'
-import { ScrollFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
+import { ActionFailure, ScrollFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
 import type { Decide } from '../packages/runtime/hermes.ts'
 
 const selfId = 'd'.repeat(24)
@@ -219,7 +222,7 @@ function domainFixture() {
   return { s, now }
 }
 
-function addRunbook(s: State, content: RunbookContentV1, version: number, status: Runbook['status'], id = 'rb-' + version) {
+function addRunbook(s: State, content: RunbookContent, version: number, status: Runbook['status'], id = 'rb-' + version) {
   const now = Date.now()
   const row: Runbook = {
     id, kind: 'xhs_leads', version, status, sha256: runbookSha(content), title: '手册 v' + version,
@@ -382,7 +385,7 @@ test('saveDelivery 写 runbook.json/task.json：三者版本 sha 一致；篡改
 
 /* ---------------- 5. comment-job 真正消费 runbook：prompt / sorts / 阈值 / 异常策略 ---------------- */
 
-function jobOrder(content: RunbookContentV1, overrides: Partial<Order> = {}): Order {
+function jobOrder(content: RunbookContent, overrides: Partial<Order> = {}): Order {
   const ref: RunbookRef = { id: 'rb-test', version: 1, sha256: runbookSha(content) }
   return {
     id: 'order-1', projectId: 'p1', task: { id: 't1', projectId: 'p1', kind: 'xhs_leads', name: '留言', mode: 'dsh', bot: 'default',
@@ -395,7 +398,7 @@ function jobOrder(content: RunbookContentV1, overrides: Partial<Order> = {}): Or
   } as Order
 }
 
-function commentHarness(content: RunbookContentV1, options: {
+function commentHarness(content: RunbookContent, options: {
   comments?: Result[]
   notes?: () => Result[]
   notesEnd?: boolean
@@ -689,4 +692,100 @@ test('旧 attempt（无 runbook ref）保持原回归行为：默认 prompt 不�
   await legacy.job.run()
   assert.equal(asked, 1)
   assert.ok(legacy.events.some((e) => /等待选择重试或跳过/.test(e.message)))
+})
+
+test('统一执行规范 v2：步骤、动作归属和策略都在同一份 schema 中校验', () => {
+  const good = defaultUnifiedRunbookContent()
+  assert.equal(good.schemaVersion, 2)
+  assert.equal(good.workflow.steps.length, 5)
+  assert.equal(good.policies.transientRetry, 'manual_once')
+  assert.deepEqual(runbookContentSchema.parse(good), good)
+
+  const missing = structuredClone(good)
+  missing.workflow.steps[0].actions = []
+  const duplicate = structuredClone(good)
+  duplicate.workflow.steps[1].actions.push('check')
+  const repeatedId = structuredClone(good)
+  repeatedId.workflow.steps[1].id = repeatedId.workflow.steps[0].id
+  const badPolicy = structuredClone(good) as unknown as { policies: { transientRetry: string } }
+  badPolicy.policies.transientRetry = 'retry_forever'
+  const script = { ...good, workflow: { ...good.workflow, script: 'alert(1)' } }
+  for (const [label, content] of [
+    ['缺少动作', missing], ['重复登记动作', duplicate], ['重复步骤 id', repeatedId],
+    ['非法策略', badPolicy], ['额外脚本字段', script],
+  ] as Array<[string, unknown]>) {
+    assert.equal(runbookContentSchema.safeParse(content).success, false, label)
+  }
+})
+
+test('统一执行规范 v2 驱动进度步骤，transientRetry 控制瞬时错误是否询问重试', async () => {
+  const content = defaultUnifiedRunbookContent()
+  // 调换前两阶段，验证进度里的 step 来自该快照，而不是写死的 actionStep。
+  const [account, discover] = content.workflow.steps
+  content.workflow.steps = [discover, account, ...content.workflow.steps.slice(2)]
+  let asked = 0
+  const harness = commentHarness(content, {
+    order: { task: { ...jobOrder(content).task, limit: 1 } },
+    beforeAction: async () => {},
+    decide: async (_goal, input) => {
+      if (input.kind === 'retry') {
+        asked++
+        return { action: 'retry' }
+      }
+      if (input.cards) return { notes: [0], keywords: [] }
+      if (input.comments) return { decisions: [] }
+      return {}
+    },
+    tool: async (op, args, base) => {
+      if (op === 'search') throw new ActionFailure('exception', 'exception：网络超时，请人工核对')
+      return base(op, args)
+    },
+  })
+  await assert.rejects(harness.job.run(), /网络超时/)
+  assert.equal(asked, 1)
+  assert.equal(harness.events[0].step, 1)
+  assert.ok(harness.events.some((event) => event.step === 0 && /search · exception/.test(event.message)))
+
+  const off = defaultUnifiedRunbookContent()
+  off.policies.transientRetry = 'off'
+  let askedOff = 0
+  let searchesOff = 0
+  const noRetry = commentHarness(off, {
+    order: { task: { ...jobOrder(off).task, limit: 1 } },
+    beforeAction: async () => {},
+    decide: async (_goal, input) => {
+      if (input.kind === 'retry') askedOff++
+      if (input.cards) return { notes: [0], keywords: [] }
+      if (input.comments) return { decisions: [] }
+      return {}
+    },
+    tool: async (op, args, base) => {
+      if (op === 'search') {
+        searchesOff++
+        throw new ActionFailure('exception', 'exception：网络超时，请人工核对')
+      }
+      return base(op, args)
+    },
+  })
+  await assert.rejects(noRetry.job.run(), /网络超时/)
+  assert.equal(askedOff, 0)
+  assert.equal(searchesOff, 1)
+})
+
+test('统一执行规范 v2 只下发给上报支持 schema2 的客户端，旧客户端不会被分到该任务', () => {
+  const { s, now } = domainFixture()
+  const v2 = addRunbook(s, defaultUnifiedRunbookContent(), 1, 'published')
+  command(s, { op: 'task', task: {
+    kind: 'xhs_leads', projectId: s.projects[0].id, name: '统一规范任务', limit: 1, mode: 'dsh', params: {}, runbookId: v2.id,
+  } }, now)
+  command(s, { op: 'run', taskId: s.tasks[0].id, write: true, start: now }, now)
+  assert.equal(claim(s, 'pc', now), undefined, '未上报 runbookSchema 的旧设备不能领取 v2')
+  assert.equal(s.orders[0].status, 'queued')
+  s.devices[0].runbookSchema = 2
+  const delivered = claim(s, 'pc', now)!
+  const deliveredContent = delivered.runbookContent
+  assert.equal(deliveredContent?.schemaVersion, 2)
+  if (deliveredContent?.schemaVersion !== 2) throw Error('应领取统一执行规范 v2')
+  assert.equal(deliveredContent.workflow.steps.length, 5)
+  assert.equal(deliveredContent.policies.transientRetry, 'manual_once')
 })

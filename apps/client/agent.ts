@@ -654,6 +654,7 @@ export class Agent {
         version: this.version,
         component: this.version,
         windowsTest: !!this.bundle,
+        runbookSchema: 2,
         ...this.env,
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,

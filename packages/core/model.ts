@@ -2,7 +2,7 @@ import type { ProfileLink } from './profile-check.ts'
 import type { Diagnostic } from './diagnostics.ts'
 import type { Contact } from './contacts.ts'
 import type { Notice, TenderLead } from './tenders.ts'
-import type { Runbook, RunbookContentV1, RunbookRef } from './runbook.ts'
+import type { Runbook, RunbookContent, RunbookRef } from './runbook.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
   xhs_leads: {
@@ -120,6 +120,8 @@ export type Device = {
   windowsTest?: boolean
   dshModels?: string[]
   dshDefault?: string
+  /** 最高支持的统一执行规范 schemaVersion；旧版未上报按 1 处理。 */
+  runbookSchema?: number
   tenderAccess?: { model: string; projects: string[] }
   canReportTenders?: boolean
   diagnostics?: Diagnostic[]
@@ -237,7 +239,7 @@ export type Order = {
   dependsOn?: string
   /** 领取响应里带出的操作手册引用与内容快照（runbookContent 仅随响应下发，不落库）。 */
   runbook?: RunbookRef
-  runbookContent?: RunbookContentV1
+  runbookContent?: RunbookContent
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
   processedNotes?: string[]

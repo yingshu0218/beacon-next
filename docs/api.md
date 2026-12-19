@@ -192,9 +192,15 @@ Windows `1.0.36-wintest` 起，小红书确认留言时随 `xhs.contact` 回传�
 
 动作失败时，普通和手动回执均可附带 `issue`，包含 `op`、`code`、`detail` 和可选的 `noteId`、`commentId`。明细按原回执序号去重，存到 `attempt.logs`。恢复成功不删除此前的异常，中断记录保留末次错误。异常不增加成功计数。
 
-### 操作手册（Runbook，1.0.33-wintest 起）
+### 操作手册 / 统一执行规范（Runbook，1.0.33-wintest 起）
 
 中台可以维护小红书留言获客的「员工操作手册」：判断提示、选笔记提示、关键词扩展上限、排序顺序、dry/blank 阈值和滚动异常策略。手册只允许固定 schema 的白名单字段（`packages/core/runbook.ts`），不接受任意 JS、DOM 选择器或步骤脚本；点击、输入、回读等动作仍在客户端组件里。
+
+`schemaVersion: 2` 把「执行步骤、动作归属、步骤说明、瞬时错误策略」与上述字段放进同一份不可变快照：
+
+- `workflow.steps`：`account`、`discover`、`inspect`、`engage`、`verify` 五步，每步有 `label`、`instruction`、`actions`。五个步骤各出现一次，11 个小红书动作各归属一个步骤；改动作归属或步骤顺序会反映到进度步骤号，未知字段和任意脚本会被拒绝。
+- `policies.transientRetry`：`manual_once`（手动模式对未提交的瞬时失败先询问一次重试）或 `off`。风控、账号不符、登录失效、预算、参数错误和 `submitUnconfirmed` 等硬停机仍由执行器拦截，不能被该策略绕过。
+- 新建草稿默认新增 v2 内容；旧 `schemaVersion: 1` 手册和已领取的 attempt 保留原样，按旧行为解析执行。设备上报 `runbookSchema: 2`；选中的手册为 v2 而设备未支持时不派单，避免旧客户端误执行新规范。
 
 - `GET /api/runbooks?kind=xhs_leads`：列出草稿、已发布、已归档版本；`GET /api/runbooks/:id` 取单条（含 content）。
 - `POST /api/runbooks`：新建草稿（`{kind, title?, content?, copyFrom?}`；`copyFrom` 复制已有版本内容）。
@@ -203,4 +209,4 @@ Windows `1.0.36-wintest` 起，小红书确认留言时随 `xhs.contact` 回传�
 - `POST /api/runbooks/:id/archive`：归档；`POST /api/runbooks/:id/duplicate`：复制成新草稿。
 - `POST /api/device/manual/claim` 与设备轮询响应中的 `order` 新增 `runbook: {id, version, sha256}` 和 `runbookContent`。领取时固定版本：`task.runbookId` 指定的已发布版本优先，否则取该 kind 最新 published，均无时用内置默认手册（`id: builtin-xhs_leads, version: 0`）。
 - 客户端领取后写 `runDir/runbook.json`（canonical JSON 快照，sha256 即 `runbook.sha256`），`task.json.runbook` 与 `attempt.runbook` 记录同一 ref；`progress.json` 也带 `runbook`。执行前校验 `runbook.json` 的 schema 和 sha256，不一致直接失败，不静默回退。
-- `packages/runtime/comment-job.ts` 从手册读取评论判断提示、选笔记/关键词扩展提示、`sorts`、`dryLimit`、`blankLimit`、异常策略；没有 `attempt.runbook` 的旧执行单继续使用原来的内置原文与行为。发布新版不影响已领取的轮次；续领的新 attempt 重新选当前最新 published。
+- `packages/runtime/comment-job.ts` 从手册读取评论判断提示、选笔记/关键词扩展提示、`sorts`、`dryLimit`、`blankLimit`、异常策略；v2 还从 `workflow.steps` 取进度步骤和动作归属，从 `policies.transientRetry` 决定是否给手动 Agent 瞬时错误重试选项。没有 `attempt.runbook` 的旧执行单继续使用原来的内置原文与行为。发布新版不影响已领取的轮次；续领的新 attempt 重新选当前最新 published。
