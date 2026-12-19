@@ -187,3 +187,16 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 `GET /api/state` 返回 `contacts`，MCP `beacon_order` 返回该单的 `order`、`contacts` 和 `leads`。联系记录不进入有效线索、线索导出或线索推送。以 `order.status` 和 `order.stats` 判断任务状态及达标情况。新版逐条回执标为 `receipt`。旧库升级时，仅对数量、顺序、话术和确认时间均能对应的单批次完整 DSH 终稿补录一次，标为 `report`。其他历史单可能缺少明细。
 
 公开测试站返回 `masked: true`，按项目生成稳定的匿名用户、笔记和评论编号，隐藏昵称、笔记标题与原评论。公开接口不返回已处理笔记原始列表。完整记录保存在服务端，执行电脑在本次任务目录写入 `contacts.json`，仅限可信环境使用。
+
+### 操作手册（Runbook，1.0.33-wintest 起）
+
+中台可以维护小红书留言获客的「员工操作手册」：判断提示、选笔记提示、关键词扩展上限、排序顺序、dry/blank 阈值和滚动异常策略。手册只允许固定 schema 的白名单字段（`packages/core/runbook.ts`），不接受任意 JS、DOM 选择器或步骤脚本；点击、输入、回读等动作仍在客户端组件里。
+
+- `GET /api/runbooks?kind=xhs_leads`：列出草稿、已发布、已归档版本；`GET /api/runbooks/:id` 取单条（含 content）。
+- `POST /api/runbooks`：新建草稿（`{kind, title?, content?, copyFrom?}`；`copyFrom` 复制已有版本内容）。
+- `PUT /api/runbooks/:id`：仅草稿可改（`{expectedUpdatedAt?, title?, content?, note?}`）；`expectedUpdatedAt` 为上次读取的 `updatedAt`，并发冲突返回 409。
+- `POST /api/runbooks/:id/publish`：校验 schema、重算 canonical JSON 的 sha256，分配该 kind 的下一版本号（首次 1）并置为 published；已发布版本不可改，再次发布请先 `duplicate` 成新草稿。
+- `POST /api/runbooks/:id/archive`：归档；`POST /api/runbooks/:id/duplicate`：复制成新草稿。
+- `POST /api/device/manual/claim` 与设备轮询响应中的 `order` 新增 `runbook: {id, version, sha256}` 和 `runbookContent`。领取时固定版本：`task.runbookId` 指定的已发布版本优先，否则取该 kind 最新 published，均无时用内置默认手册（`id: builtin-xhs_leads, version: 0`）。
+- 客户端领取后写 `runDir/runbook.json`（canonical JSON 快照，sha256 即 `runbook.sha256`），`task.json.runbook` 与 `attempt.runbook` 记录同一 ref；`progress.json` 也带 `runbook`。执行前校验 `runbook.json` 的 schema 和 sha256，不一致直接失败，不静默回退。
+- `packages/runtime/comment-job.ts` 从手册读取评论判断提示、选笔记/关键词扩展提示、`sorts`、`dryLimit`、`blankLimit`、异常策略；没有 `attempt.runbook` 的旧执行单继续使用原来的内置原文与行为。发布新版不影响已领取的轮次；续领的新 attempt 重新选当前最新 published。

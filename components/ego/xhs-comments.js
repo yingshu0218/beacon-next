@@ -97,10 +97,10 @@ async function open_note(page, cfg, ctx) {
   );
   if (!click.ok) return fail(click.code);
   await page.waitForSelector('#noteContainer', { state: 'visible', timeout: 15000 });
-  await page.waitForSelector('#noteContainer .author-wrapper .author a.name', { state: 'visible', timeout: 8000 });
+  await page.waitForSelector('#noteContainer .author-wrapper a.name', { state: 'visible', timeout: 8000 });
   const detail = await page.evaluate(() => {
     const root = document.querySelector('#noteContainer');
-    const author = root.querySelector('.author-wrapper .author a.name');
+    const author = root.querySelector('.author-wrapper a.name');
     return {
       note_id: location.pathname.match(/^\/(?:explore|search_result(?:_ai)?)\/([a-f0-9]{24})\/?$/)?.[1],
       author_id:
@@ -117,7 +117,27 @@ async function open_note(page, cfg, ctx) {
 async function close_note(page, cfg, ctx) {
   const old = ctx.state.opened;
   if (!old || old.id !== cfg.expectedNoteId || old.keyword !== cfg.keyword) return fail('noteChanged');
-  if (await page.evaluate(() => !!document.querySelector('.engage-bar.active'))) return fail('draftPresent');
+  const activeEditor = await page.evaluate(() => {
+    const bar = document.querySelector('.engage-bar.active');
+    if (!bar) return null;
+    return (bar.querySelector('#content-textarea')?.innerText || '').trim();
+  });
+  if (activeEditor) return fail('draftPresent');
+  if (activeEditor === '') {
+    // 空编辑栏不是草稿（expand_replies 误点回复数字时会留下空编辑栏）。
+    // 取消它并确认关闭后，继续按 Escape 关闭笔记。
+    const canceled = await humanClickLocator(
+      page,
+      { kind: 'css', value: '.engage-bar.active .btn.cancel' },
+      ctx.human?.profiles?.act,
+    );
+    if (!canceled.ok) return fail('draftPresent');
+    await delay(500);
+    const still = await page.evaluate(() =>
+      !!document.querySelector('.engage-bar.active') ||
+      [...document.querySelectorAll('.engage-bar #content-textarea')].some((el) => el.innerText.trim()));
+    if (still) return fail('draftPresent');
+  }
   await page.keyboard.press('Escape');
   try {
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 2000 });
@@ -146,7 +166,7 @@ async function close_note(page, cfg, ctx) {
 }
 
 // 只在「排序依据」这一组内匹配，避免点击同名推荐词或卡片文字。
-function filterTarget(label) {
+export function filterTarget(label) {
   const all = [...document.querySelectorAll('button,div,span,li')];
   const text = (el) => el.innerText?.trim();
   const shown = (el) => el.getBoundingClientRect().width > 0;
@@ -154,14 +174,21 @@ function filterTarget(label) {
     shown(el) && text(el) === word && ![...el.children].some((child) => shown(child) && text(child) === word);
   const headings = all.filter((el) => match(el, '排序依据'));
   let scope = headings[0]?.parentElement;
-  while (scope && scope !== document.body && !scope.innerText.includes('最多评论')) scope = scope.parentElement;
+  while (scope && scope !== document.body && !(scope.innerText || '').includes('最多评论')) scope = scope.parentElement;
   if (label === '收起') {
-    while (scope && scope !== document.body && !scope.innerText.includes(label)) scope = scope.parentElement;
+    while (scope && scope !== document.body && !(scope.innerText || '').includes(label)) scope = scope.parentElement;
   }
   const panel = headings.length === 1 && scope && scope !== document.body;
   const hits = all.filter((el) => match(el, label) && (label === '筛选' || (panel && scope.contains(el))));
-  if (hits.length !== 1) return null;
-  const el = hits[0];
+  // 搜索结果页会把同一个排序词渲染成两个可点击的重复节点（同为 .tags 内）。
+  // 原先要求恰好 1 个命中，导致「最多评论」永远 sortUnavailable；同组重复时取第一个即可。
+  if (!hits.length) return null;
+  // 重复节点上下叠着，取能被 elementFromPoint 命中的那个（最上层）。
+  const el = hits.find((candidate) => {
+    const r = candidate.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!top && (top === candidate || candidate.contains(top));
+  }) || hits[0];
   return {
     nth: all.indexOf(el),
     active: !!el.closest('.active,.selected,[aria-checked="true"],[aria-selected="true"]'),
@@ -185,6 +212,40 @@ async function sort_notes(page, cfg, ctx) {
     if (!(await click(toggle)).ok) return fail('filterUnavailable');
     await delay(450);
     target = await page.evaluate(filterTarget, cfg.sort);
+    if (!target) {
+      // AI 搜索结果页的「筛选」文字是内层 span：点击它返回 ok，但面板不展开。
+      // 面板未开时改点外层的筛选容器，再等排序词出现。
+      // 不同账号/灰度页面的外层 class 可能是 .filter，也可能是 .filter.ai-chat-filter：
+      // 旧版硬点 .ai-chat-filter 在本号（只有 .filter）会超时抛异常终止整轮，这里按可见外层容器定位。
+      const opened = await page.evaluate(() => document.body.innerText.includes('排序依据'));
+      if (!opened) {
+        try {
+          const nth = await page.evaluate(() => {
+            const all = [...document.querySelectorAll('div.filter, div.ai-chat-filter')];
+            const shown = (el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            };
+            const outer = all.find((el) => shown(el) && (el.innerText || '').trim() === '筛选');
+            return outer ? all.indexOf(outer) : -1;
+          });
+          if (nth >= 0) {
+            const hit = await humanClickLocator(
+              page,
+              { kind: 'css', value: 'div.filter, div.ai-chat-filter', nth, preventScroll: true },
+              ctx.human.profiles.browse,
+            );
+            if (hit.ok) {
+              await delay(600);
+              target = await page.evaluate(filterTarget, cfg.sort);
+            }
+          }
+        } catch {
+          target = null;
+        }
+      }
+    }
+    if (!target) return fail('sortUnavailable');
   }
   if (!target || (!target.active && !(await click(target)).ok)) return fail('sortUnavailable');
   await delay(900);

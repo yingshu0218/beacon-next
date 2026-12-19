@@ -245,7 +245,11 @@ export async function createTool(
         }
         if (Object.hasOwn(reasons, code)) throw Error(reasons[code])
       }
-      throw Error(code + '，请人工核对')
+      // exception 等失败带上动作返回的诊断 message（截断），避免只剩一句「请人工核对」无法定位；
+      // 仍是固定错误码前缀，调用方的错误分类/测试匹配不受影响。
+      const detail = typeof result.message === 'string' && result.message.trim()
+        ? '：' + result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
+      throw Error(code + detail + '，请人工核对')
     }
     return result
   }

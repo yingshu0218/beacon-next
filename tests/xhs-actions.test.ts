@@ -177,7 +177,8 @@ test('只按登录用户 ID 标记我方已回复的主评论，同名访客和�
     return {
       id: 'comment-' + id,
       classList: { contains: (name: string) => name === 'comment-item-sub' && !!parent },
-      closest: () => ({ querySelector: () => ({ id: 'comment-' + parent }) }),
+      // 只有子评论才在 .parent-comment 内；主评论的外层包装没有 show-more/展开入口。
+      closest: () => (parent ? { querySelector: () => ({ id: 'comment-' + parent }) } : null),
       querySelector(selector: string) {
         if (selector.includes('.name')) return {
           innerText: '同名用户',

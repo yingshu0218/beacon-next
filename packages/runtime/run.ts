@@ -1,10 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Workspace } from '../core/workspace.ts'
 import { isCommentTask, orderGoal, type Order, type NodeSpec } from '../core/model.ts'
 import type { Report } from '../core/domain.ts'
 import { screenCriteria } from '../core/accounts.ts'
 import { dateKey } from '../core/domain.ts'
+import { runbookContentSchema, runbookSha } from '../core/runbook.ts'
 import { createTool, digest, type Result, type Tool } from './ego.ts'
 import { hermes, type Decide, type ModelSettings } from './hermes.ts'
 import { commentJob } from './comment-job.ts'
@@ -31,6 +33,37 @@ export interface RunOptions {
 const wanted = (value: unknown, label: string) => {
   if (typeof value !== 'string' || !value.trim()) throw Error('请填写' + label)
   return value.trim()
+}
+/** 执行前取本轮固定的操作手册内容：优先校验 runDir/runbook.json 快照，其次领取响应携带的内容。
+ *  sha256 对不上或快照缺失时明确失败，绝不静默回退默认手册。旧 attempt（没有 runbook ref）返回 undefined。 */
+function runbookForOrder(o: Order, workspace?: Workspace) {
+  if (o.task.kind !== 'xhs_leads' || !o.runbook) return undefined
+  const ref = o.runbook
+  const verify = (value: unknown, source: string) => {
+    let parsed
+    try {
+      parsed = runbookContentSchema.parse(value)
+    } catch {
+      throw Error('操作手册' + source + '格式无效，未开始执行')
+    }
+    if (runbookSha(parsed) !== ref.sha256)
+      throw Error('操作手册' + source + '校验失败：sha256 与领取版本不一致，未开始执行')
+    return parsed
+  }
+  if (workspace) {
+    const file = join(workspace.runDir, 'runbook.json')
+    if (existsSync(file)) {
+      let raw: unknown
+      try {
+        raw = JSON.parse(readFileSync(file, 'utf8'))
+      } catch {
+        throw Error('操作手册快照无法读取，未开始执行')
+      }
+      return verify(raw, '快照')
+    }
+  }
+  if (o.runbookContent) return verify(o.runbookContent, '内容')
+  throw Error('缺少操作手册快照，未开始执行')
 }
 function list(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim().length) : []
@@ -90,6 +123,8 @@ export async function screenComments(rows: Result[], o: Order, decide?: Decide) 
 }
 export async function run(opts: RunOptions): Promise<Record<string, number>> {
   const { order: o, signal, folder } = opts
+  // 一旦携带 runbook ref，必须先通过 schema + sha256 校验，才允许开始任何动作。
+  const runbook = runbookForOrder(o, opts.workspace)
   const { kind, mode } = o.task,
     p = o.task.params as Result
   const manual = o.attempts?.at(-1)?.manual
@@ -162,7 +197,8 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     stats.uncertain = 0
     return value
   }
-  const comments = isCommentTask(kind) ? commentJob(o, folder, act, model, opts.progress, check, opts.beforeAction) : undefined
+  const comments = isCommentTask(kind)
+    ? commentJob(o, folder, act, model, opts.progress, check, opts.beforeAction, runbook) : undefined
   let keyword = String(p.keyword || o.project.keywords[0] || '').trim()
   let budget = limit
   if (!comments && model && (opts.beforeAction || mode === 'hermes' || mode === 'workbuddy' || mode === 'folder' || mode === 'dsh')) {

@@ -41,6 +41,8 @@ export function openStore(folder: string, deliveryOnly = false) {
     if ('capacity' in device) delete device.capacity
   }
   live.contactMaskKey ??= secret()
+  // 旧库没有操作手册；空数组表示未发布过，领取时使用内置默认手册。
+  live.state.runbooks ??= []
   // 仅旧版库缺少 contacts。升级时一次性补录，不再从新报告推断实际发送结果。
   live.state.contacts ??= live.state.orders.flatMap(legacyContacts)
   // 旧版启用中的计划只授权了当时唯一的账号。必须在项目首次增加绑定前固定它。

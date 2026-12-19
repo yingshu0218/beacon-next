@@ -8,6 +8,10 @@ import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { externalTender, isCommentTask, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
+import {
+  DEFAULT_RUNBOOK_TITLE, defaultRunbookContent, nextRunbookVersion, parseRunbookContent, runbookContentSchema, runbookKinds,
+  runbookSha, type Runbook, type RunbookKind,
+} from '../../packages/core/runbook.ts'
 import { hash, secret, same, openStore, type Store } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
@@ -228,6 +232,143 @@ export function makeServer(opts: Options) {
       else t.management = hash(token)
     })
     return { token }
+  })
+  // ---------- 操作手册（Runbook）：中台维护判断标准/排序/阈值/异常策略，领取时随任务下发 ----------
+  const runbookIdent = z.string().trim().min(1).max(80)
+  const runbookEdit = z.strictObject({
+    expectedUpdatedAt: z.number().optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+    content: runbookContentSchema.optional(),
+    note: z.string().trim().max(500).optional(),
+  })
+  function runbookRow(s: State, id: string): Runbook {
+    return (s.runbooks || []).find((row) => row.id === id) || fail('操作手册不存在', 404)
+  }
+  api.get('/api/runbooks', async (r) => {
+    webAccess(r)
+    const { kind } = z.object({ kind: z.enum(runbookKinds).optional() }).parse(r.query)
+    return (db.data.state.runbooks || [])
+      .filter((row) => !kind || row.kind === kind)
+      .slice()
+      .sort((a, b) => (b.publishedAt || b.createdAt) - (a.publishedAt || a.createdAt))
+  })
+  api.get('/api/runbooks/:id', async (r) => {
+    webAccess(r)
+    return runbookRow(db.data.state, runbookIdent.parse((r.params as { id: string }).id))
+  })
+  api.post('/api/runbooks', async (r) => {
+    webAccess(r)
+    const input = z
+      .strictObject({
+        kind: z.enum(runbookKinds).default('xhs_leads'),
+        title: z.string().trim().min(1).max(120).optional(),
+        content: runbookContentSchema.optional(),
+        copyFrom: runbookIdent.optional(),
+        note: z.string().trim().max(500).optional(),
+      })
+      .parse(r.body ?? {})
+    return db.tx(({ state }) => {
+      const now = Date.now()
+      const source = input.copyFrom ? runbookRow(state, input.copyFrom) : undefined
+      const kind: RunbookKind = source?.kind || input.kind
+      const content = parseRunbookContent(input.content ?? source?.content ?? defaultRunbookContent())
+      const row: Runbook = {
+        id: crypto.randomUUID(),
+        kind,
+        version: 0,
+        status: 'draft',
+        sha256: runbookSha(content),
+        title: input.title || source?.title || DEFAULT_RUNBOOK_TITLE,
+        content,
+        ...(input.note !== undefined ? { note: input.note } : {}),
+        createdAt: now,
+        updatedAt: now,
+        createdBy: 'web',
+        ...(source ? { basedOn: source.id } : {}),
+      }
+      ;(state.runbooks ??= []).unshift(row)
+      return structuredClone(row)
+    })
+  })
+  api.put('/api/runbooks/:id', async (r) => {
+    webAccess(r)
+    const id = runbookIdent.parse((r.params as { id: string }).id)
+    const input = runbookEdit.parse(r.body ?? {})
+    if (!['title', 'content', 'note'].some((key) => key in input)) fail('请提供要保存的标题、内容或备注')
+    return db.tx(({ state }) => {
+      const row = runbookRow(state, id)
+      if (row.status !== 'draft') fail('已发布或已归档的手册不可修改，请复制为新草稿', 409)
+      if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== (row.updatedAt ?? row.createdAt))
+        fail('草稿已被其他编辑更新，请刷新后再保存', 409)
+      if (input.title !== undefined) row.title = input.title
+      if (input.note !== undefined) row.note = input.note
+      if (input.content !== undefined) {
+        row.content = parseRunbookContent(input.content)
+        row.sha256 = runbookSha(row.content)
+      }
+      row.updatedAt = Date.now()
+      return structuredClone(row)
+    })
+  })
+  api.post('/api/runbooks/:id/publish', async (r) => {
+    webAccess(r)
+    const id = runbookIdent.parse((r.params as { id: string }).id)
+    const input = z
+      .strictObject({ expectedUpdatedAt: z.number().optional(), note: z.string().trim().max(500).optional() })
+      .parse(r.body ?? {})
+    return db.tx(({ state }) => {
+      const row = runbookRow(state, id)
+      if (row.status !== 'draft') fail('只有草稿可以发布；已发布版本不可变，请复制为新草稿后再发布', 409)
+      if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== (row.updatedAt ?? row.createdAt))
+        fail('草稿已被其他编辑更新，请刷新后再发布', 409)
+      const content = parseRunbookContent(row.content)
+      const now = Date.now()
+      row.content = content
+      row.sha256 = runbookSha(content)
+      row.version = nextRunbookVersion(state, row.kind)
+      row.status = 'published'
+      row.publishedAt = now
+      row.updatedAt = now
+      row.publishedBy = 'web'
+      if (input.note !== undefined) row.note = input.note
+      return structuredClone(row)
+    })
+  })
+  api.post('/api/runbooks/:id/archive', async (r) => {
+    webAccess(r)
+    const id = runbookIdent.parse((r.params as { id: string }).id)
+    return db.tx(({ state }) => {
+      const row = runbookRow(state, id)
+      if (row.status !== 'archived') {
+        row.status = 'archived'
+        row.updatedAt = Date.now()
+      }
+      return structuredClone(row)
+    })
+  })
+  api.post('/api/runbooks/:id/duplicate', async (r) => {
+    webAccess(r)
+    const id = runbookIdent.parse((r.params as { id: string }).id)
+    return db.tx(({ state }) => {
+      const source = runbookRow(state, id)
+      const now = Date.now()
+      const content = parseRunbookContent(source.content)
+      const row: Runbook = {
+        id: crypto.randomUUID(),
+        kind: source.kind,
+        version: 0,
+        status: 'draft',
+        sha256: runbookSha(content),
+        title: source.title,
+        content,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: 'web',
+        basedOn: source.id,
+      }
+      ;(state.runbooks ??= []).unshift(row)
+      return structuredClone(row)
+    })
   })
   api.post('/api/releases', { bodyLimit: 16 * 1024 * 1024 }, async (r) => {
     const management = publicDebug(r) ? db.data.debugManagement : db.data.management

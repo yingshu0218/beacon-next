@@ -2,6 +2,7 @@ import type { ProfileLink } from './profile-check.ts'
 import type { Diagnostic } from './diagnostics.ts'
 import type { Contact } from './contacts.ts'
 import type { Notice, TenderLead } from './tenders.ts'
+import type { Runbook, RunbookContentV1, RunbookRef } from './runbook.ts'
 /** 中台、桌面端、管理工具共享的协议。所有时间均为毫秒时间戳，业务日使用上海时区。 */
 export const templates = {
   xhs_leads: {
@@ -155,6 +156,8 @@ export type Task = {
   id: string
   projectId: string
   kind: Kind
+  /** 可选：指定本任务固定引用哪本已发布的「操作手册」。缺省时领取取最新 published。 */
+  runbookId?: string
   accountIds?: AccountSelection
   name: string
   mode: Mode
@@ -197,6 +200,8 @@ export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound
   readKeys?: string[]
+  /** 领取时固定下来的操作手册版本与 sha256；后续发布新版不影响本轮。 */
+  runbook?: RunbookRef
 }
 export type Order = {
   workDir?: string
@@ -223,6 +228,9 @@ export type Order = {
   control?: 'pause' | 'stop'
   conflict: 'queue' | 'skip'
   dependsOn?: string
+  /** 领取响应里带出的操作手册引用与内容快照（runbookContent 仅随响应下发，不落库）。 */
+  runbook?: RunbookRef
+  runbookContent?: RunbookContentV1
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
   processedNotes?: string[]
@@ -280,6 +288,8 @@ export type State = {
   projects: Project[]
   xhsHistory?: Record<string, string[]>
   dyHistory?: Record<string, string[]>
+  /** 员工操作手册：草稿可改，发布后不可变；每个版本一条。 */
+  runbooks?: Runbook[]
   tasks: Task[]
   plans: Plan[]
   orders: Order[]
@@ -296,6 +306,7 @@ export type State = {
 export function emptyState(): State {
   return {
     projects: [],
+    runbooks: [],
     tasks: [],
     plans: [],
     orders: [],

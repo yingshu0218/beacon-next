@@ -909,6 +909,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const dsh = dshOptions(s, selected)
   const [dshModel, selectDsh] = useState(initial?.mode === 'dsh' ? initial.dshModel || 'manual' : '')
   const staleDsh = !!dshModel && dshModel !== 'manual' && !dsh.models.includes(dshModel)
+  // 操作手册可选绑定；留空表示领取时用最新已发布版本（没有发布则用内置默认）。
+  const [runbookId, pickRunbook] = useState(initial?.runbookId || '')
+  const runbooks = (s.runbooks || []).filter(
+    (row) => row.kind === 'xhs_leads' && (row.status === 'published' || row.id === initial?.runbookId),
+  )
   const needsCommon = !selected.length || selected.some((a) => !Object.keys(a.companies || {}).length)
   const fields = paramsFor(kind)
   const [error, setError] = useState('')
@@ -972,6 +977,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
       projectId,
       name,
       kind,
+      ...(kind === 'xhs_leads' && runbookId ? { runbookId } : {}),
       nodes,
       params,
       mode,
@@ -1032,6 +1038,21 @@ export function TaskForm({ editor: e, close }: FormProps) {
             <Field label="任务名称">
               <input value={name} required maxLength={120} onChange={(e) => rename(e.target.value)} />
             </Field>
+            {kind === 'xhs_leads' && (
+              <Field
+                label="操作手册"
+                hint="默认自动使用领取时最新已发布版本；也可固定绑定某个已发布版本。未发布过时用内置默认手册，行为与旧版一致。发布新版本不会改变已领取的轮次。"
+              >
+                <select value={runbookId} onChange={(e) => pickRunbook(e.target.value)}>
+                  <option value="">自动 · 最新已发布（无则内置默认）</option>
+                  {runbooks.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.status === 'published' ? 'v' + row.version : '已归档 / 已绑定'} · {row.title} · {row.sha256.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
             {options.length ? (
               <AccountPicker
                 options={options}

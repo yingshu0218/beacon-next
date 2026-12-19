@@ -5,6 +5,7 @@ import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { dyProfileId, xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
 import { acceptAgentTenders, acceptTender, agentTenders, tenderFilters, tenderReceipt } from './tender-task.ts'
+import { pickRunbookForClaim, runbookByRef, type RunbookContentV1, type RunbookRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import {
@@ -88,6 +89,7 @@ const taskSchema = z.object({
   projectId: key,
   accountIds: accountSelection.optional(),
   kind: z.enum(Object.keys(templates) as [keyof typeof templates]),
+  runbookId: z.string().trim().min(1).max(80).optional(),
   name: key,
   mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh', 'external']).default('hybrid'),
   bot: ident.default('default'),
@@ -372,6 +374,16 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const changed = old && (old.projectId !== project.id || old.kind !== t.kind || externalTender(old) !== externalTender(t))
       if (!changed) t.accountIds ??= old?.accountIds
       if (t.accountIds) taskAccounts(project, t)
+      // 操作手册只开放给小红书留言获客。绑定必须指向已发布版本，否则保存时报错。
+      if (t.runbookId) {
+        need(t.kind === 'xhs_leads', '仅小红书留言获客任务可以绑定操作手册')
+        const runbook = need(
+          (s.runbooks || []).find((row) => row.id === t.runbookId),
+          '操作手册不存在，请刷新后重新选择',
+        )
+        need(runbook.kind === t.kind, '任务绑定的操作手册类型不符')
+        need(runbook.status === 'published', '请选择已发布的操作手册版本')
+      }
       if (t.kind === 'tender_research') {
         need(t.limit <= 20, '每轮最多研判 20 份公告')
         t.params = tenderFilters.parse(t.params)
@@ -641,12 +653,21 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
       }
       continue
     }
+    let runbook: RunbookRef | undefined
+    try {
+      runbook = pickRunbookForClaim(s, o.task)?.ref
+    } catch (error) {
+      // 任务绑定的手册被归档/删除后不静默换版本：跳过该单并留下原因。
+      o.status = 'skipped'
+      o.message = (error as Error).message || '操作手册不可用'
+      continue
+    }
     o.status = 'running'
     o.deviceId = deviceId
     const deliveryOnly = s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
-      ...(deliveryOnly && { deliveryOnly: true }) })
+      ...(deliveryOnly && { deliveryOnly: true }), ...(runbook && { runbook }) })
     return forDevice(s, o, device)
   }
 }
@@ -664,8 +685,13 @@ export function forDevice(s: State, o: Order, device: Device) {
     return { ...o, component, tenderNotices: o.tenderNotices.filter(n => !o.tenderProcessed?.includes(n.url)) }
   }
   if (deliveryOnly && !o.workDir) o = { ...o, workDir: taskDirectory(o.task) }
+  // 手册版本在领取时固定进 attempt.runbook；这里只按 ref 取回同一版本快照，不读「当前最新」。
+  const runbookRef = o.attempts.at(-1)?.runbook
+  const runbook = runbookByRef(s, runbookRef)
+  if (runbookRef && !runbook) return
+  const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (o.task.kind === 'xhs_leads')
-    return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [] }
+    return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [], ...book }
   if (o.task.kind === 'dy_comment') {
     const done = new Set(s.dyHistory?.[o.project.id])
     for (const previous of s.orders) {
@@ -744,6 +770,8 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       a = { id: attempt, start: now, logs: [], status: 'running', deviceId, deliveryOnly: true }
       o.attempts.push(a)
     }
+    // 首次领取/续领新轮时固定操作手册版本；已在执行中的旧 attempt 不改 ref。
+    if (o.task.kind === 'xhs_leads' && !a.runbook) a.runbook = pickRunbookForClaim(s, o.task)!.ref
     const number = 1 + o.attempts.filter(t => t.manual).length
     a.manual = { owner, phase: 'claimed', claimed: now, updated: now,
       ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }

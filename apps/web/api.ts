@@ -6,9 +6,9 @@ export class HttpError extends Error {
     super(message)
   }
 }
-export async function api<T>(path: string, body?: object, key?: string): Promise<T> {
+export async function api<T>(path: string, body?: object, key?: string, method?: 'GET' | 'POST' | 'PUT'): Promise<T> {
   const r = await fetch('/api/' + path, {
-    method: body ? 'POST' : 'GET',
+    method: method || (body ? 'POST' : 'GET'),
     cache: 'no-store',
     signal: AbortSignal.timeout(18000),
     headers: body ? { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) } : {},

@@ -4,8 +4,9 @@ import { join, relative } from 'node:path'
 import { externalTender, orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
 import { periods, provinces } from '../../packages/core/tenders.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
+import { runbookSha, runbookSnapshotText, type RunbookRef } from '../../packages/core/runbook.ts'
 import { atomic } from './updates.ts'
-import { checkedText, writeHandbook } from './handbook.ts'
+import { checkedText, saveText, writeHandbook } from './handbook.ts'
 import type { ManualRecord } from './manual.ts'
 
 export type Delivery = {
@@ -21,6 +22,7 @@ export type Delivery = {
   digest: string
   projectDir?: string
   guides?: Record<string, string>
+  runbook?: RunbookRef
   manual?: ManualRecord
   goal?: OrderGoal
   round?: number
@@ -39,6 +41,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   const data = {
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     template, task, project, account, documents: o.documents || [],
+    ...(o.runbook && { runbook: o.runbook }),
     ...(collection && { collection: {
       customer: project.name, description: project.description, audience: project.audience,
       sector: task.params.sector === '01' ? '工程建设' : '政府采购', stage: collection.stage,
@@ -53,8 +56,18 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
     })),
   }
   atomic(join(workspace.runDir, 'task.json'), data)
+  const guides = writeHandbook(workspace.runDir, o, version)
+  // 操作手册快照：与 task.json 的 runbook ref、attempt.runbook 同一版本/ sha256。
+  // 校验失败时不写任务资料，避免客户端跑到「领取一个 sha 对不上的手册」。
+  if (o.runbook) {
+    if (!o.runbookContent || runbookSha(o.runbookContent) !== o.runbook.sha256)
+      throw Error('操作手册快照缺失或 sha256 不一致，请重新领取本轮')
+    const text = runbookSnapshotText(o.runbookContent)
+    saveText(workspace.runDir, 'runbook.json', text)
+    guides['runbook.json'] = o.runbook.sha256
+  }
   return {
-    workspace, projectDir, guides: writeHandbook(workspace.runDir, o, version), collection,
+    workspace, projectDir, guides, ...(o.runbook && { runbook: o.runbook }), collection,
     name: task.name, project: project.name, platform: account.platform, profile: account.profile, round, goal,
     start, deadline, write, received: Date.now(),
     digest: createHash('sha256').update(JSON.stringify(data)).digest('hex'),
@@ -95,7 +108,7 @@ export function manualPrompt(item: Delivery, bridge?: { path: string; folder: st
   }
   const prefix = [
     '在项目工作空间 ' + item.projectDir + ' 中，只领取指定的这一轮。每次调用使用 ' + JSON.stringify(target) + '。',
-    '核对领取返回的 goal 和本轮目录，阅读 task.json、执行手册.md、ego-operation-guide.md 和平台操作规范.md。',
+    '核对领取返回的 goal 和本轮目录，阅读 task.json、runbook.json（本轮固定的操作手册快照）、执行手册.md、ego-operation-guide.md 和平台操作规范.md。',
     '按原单授权和剩余数量执行，禁止自行更换账号、绕过客户端操作或自动续领。本轮结束后向我汇报。',
   ]
   if (bridge) return [...prefix,

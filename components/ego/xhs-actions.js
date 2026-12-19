@@ -428,8 +428,13 @@ async function read_note(page) {
 
 async function read_comments(page, params, ctx) {
   const max = Math.max(1, Math.min(100, Number(params.max) || 50));
-  if (params.expectedNoteId && !(await waitVisible(page, '#noteContainer .comments-container', 8000)))
+  if (params.expectedNoteId && !(await waitVisible(page, '#noteContainer .comments-container', 8000))) {
+    // 视频等无评论笔记没有 .comments-container，只有 .comments-el.no-comments。
+    // 这种笔记按 0 条评论处理，不能当成笔记已关闭（commentClosed）中断整轮。
+    const none = await page.evaluate(() => !!document.querySelector('#noteContainer .comments-el .no-comments'));
+    if (none) return { op: 'read_comments', ok: true, note_id: params.expectedNoteId, total: 0, comments: [] };
     return fail('read_comments', 'commentClosed');
+  }
   const data = await page.evaluate(({ limit, selfUserId, expectedNoteId }) => {
     const root = document.querySelector(expectedNoteId ? '#noteContainer .comments-container' : '.comments-container');
     if (expectedNoteId && location.pathname.split('/')[2] !== expectedNoteId) return null;
@@ -471,6 +476,11 @@ async function read_comments(page, params, ctx) {
         const isSub = el.classList.contains('comment-item-sub');
         const parent = mainOf(el);
         const replyLabel = normText(el.querySelector('.reply .count')?.innerText);
+        const moreEl = !isSub ? el.closest('.parent-comment')?.querySelector('.show-more, .expand-replies') : null;
+        const moreStyle = moreEl ? getComputedStyle(moreEl) : null;
+        const moreRect = moreEl?.getBoundingClientRect();
+        const canExpand = !!moreRect && moreRect.width > 0 && moreRect.height > 0 &&
+          moreStyle.visibility !== 'hidden' && moreStyle.display !== 'none';
         return {
           comment_id: (el.id || '').replace(/^comment-/, ''),
           is_sub: isSub,
@@ -482,7 +492,7 @@ async function read_comments(page, params, ctx) {
           date: spans[0] || null,
           location: spans[1] || null,
           likes: normText(el.querySelector('.info .interactions .like-wrapper .count')?.innerText),
-          can_expand: !isSub && (Number(replyLabel) > 0 || !!el.closest('.parent-comment')?.querySelector('.show-more, .expand-replies')),
+          can_expand: canExpand,
           reply_count: /^\d+$/.test(replyLabel || '') ? Number(replyLabel) : 0,
           is_author: /作者/.test(el.querySelector('.author-wrapper')?.innerText || ''),
           has_our_reply: ours.has(el.id),
@@ -500,30 +510,47 @@ async function expand_replies(page, params, ctx) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId)) return fail('expand_replies', 'badParams');
   const loc = buildReplyLocators(commentId);
   const more = '.parent-comment:has(#comment-' + commentId + ') :is(.show-more,.expand-replies)';
+  const subCount = () => page.evaluate((id) => {
+    const main = document.getElementById('comment-' + id);
+    const wrap = main?.closest('.parent-comment');
+    return wrap ? wrap.querySelectorAll('.reply-container .comment-item-sub').length : 0;
+  }, commentId);
+  const beforeCount = await subCount();
   if (await visible(page, more)) {
     const hit = await humanClickLocator(page, {kind:'css',value:more}, profileOf(ctx, 'browse'));
     if (!hit.ok) return fail('expand_replies',hit.code);
     await sleep(950);
-    return { op:'expand_replies',ok:true,expanded:true };
+    const afterCount = await subCount();
+    return { op:'expand_replies',ok:true,expanded: afterCount > beforeCount, count: afterCount };
   }
   const label = await readText(page, loc.count.value);
-  if (!/^\d+$/.test(label || '')) return { op: 'expand_replies', ok: true, expanded: false, count: 0 };
+  if (!/^\d+$/.test(label || '')) return { op: 'expand_replies', ok: true, expanded: false, count: beforeCount };
+  // 没有「展开N条回复」链接时，这个数字和回复图标同属 .reply.icon-container，
+  // 点它会打开回复编辑器而不是展开子评论。只有确实还有未加载的子评论才允许点。
+  if (Number(label) <= beforeCount) {
+    return { op: 'expand_replies', ok: true, expanded: false, count: beforeCount };
+  }
 
   const clicked = await humanClickLocator(page, loc.count, profileOf(ctx, 'browse'));
   if (!clicked.ok) return fail('expand_replies', clicked.code || 'clickFailed');
   // 子评论在 .parent-comment > .reply-container 里，不是评论元素的子节点
-  let count = 0;
+  let count = beforeCount;
   const deadline = Date.now() + 6_000;
   while (Date.now() < deadline) {
-    count = await page.evaluate((id) => {
-      const main = document.getElementById('comment-' + id);
-      const wrap = main?.closest('.parent-comment');
-      return wrap ? wrap.querySelectorAll('.reply-container .comment-item-sub').length : 0;
-    }, commentId);
-    if (count > 0) break;
+    if (await visible(page, REPLY_BAR)) {
+      // 数字入口误开了回复编辑器：立即取消，不能把空编辑栏留给 close_note。
+      await cancelReply(page, ctx);
+      return { op: 'expand_replies', ok: true, expanded: false, count: beforeCount, code: 'expandOpenedReply' };
+    }
+    count = await subCount();
+    if (count > beforeCount) break;
     await sleep(300);
   }
-  return { op: 'expand_replies', ok: true, expanded: true, count };
+  if (count <= beforeCount && await visible(page, REPLY_BAR)) {
+    await cancelReply(page, ctx);
+    return { op: 'expand_replies', ok: true, expanded: false, count: beforeCount, code: 'expandOpenedReply' };
+  }
+  return { op: 'expand_replies', ok: true, expanded: count > beforeCount, count };
 }
 
 async function cancelReply(page, ctx) {

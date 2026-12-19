@@ -105,12 +105,15 @@ export class ManualDesk {
   }
   private publish(item: Bound) {
     const { owner, ...data } = item.manual
+    const runbook = item.runbook
     try {
       const dir = deliveryDirectory(item)
       atomic(join(dir, 'progress.json'), { ...item.workspace, mode: data.agent || 'DSH', ...data,
-        goal: item.goal, round: item.round, status: data.phase })
+        goal: item.goal, round: item.round, status: data.phase,
+        ...(runbook && { runbook }) })
       if (!ongoing(item)) saveText(dir, 'result.md', [
         '# ' + manualLabels[data.phase], data.message, JSON.stringify(data.stats),
+        ...(runbook ? ['操作手册 v' + runbook.version + ' · ' + runbook.sha256] : []),
       ].join('\n\n'))
     } catch { this.agent.log('任务进度文件无法更新，回执已保存在本机队列') }
   }

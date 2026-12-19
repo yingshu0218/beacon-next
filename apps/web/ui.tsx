@@ -21,6 +21,7 @@ export type Page =
   | 'orders'
   | 'projects'
   | 'tasks'
+  | 'runbooks'
   | 'data'
   | 'devices'
   | 'components'

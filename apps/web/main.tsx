@@ -8,6 +8,7 @@ import {
   Layers,
   Folder,
   BookOpen,
+  NotebookPen,
   Play,
   ChartNoAxesColumn,
   Monitor,
@@ -37,12 +38,14 @@ import { Overview } from './overview'
 import { Orders, Data } from './results'
 import { Tasks, Projects, ProjectForm, TaskForm } from './business'
 import { Devices, Components, Knowledge, Downloads, Preferences } from './resources'
+import { Runbooks } from './runbooks'
 import './styles.css'
 import './calendar.css'
 import './pages.css'
 import './overview.css'
 import './accounts.css'
 import './operation-guide.css'
+import './runbooks.css'
 
 const pages = {
   overview: ['运行', '总览', LayoutDashboard, Overview],
@@ -51,6 +54,7 @@ const pages = {
   orders: ['运行', '执行中心', Play, Orders],
   projects: ['业务', '项目', Folder, Projects],
   tasks: ['业务', '任务与模板', Layers, Tasks],
+  runbooks: ['业务', '操作手册', NotebookPen, Runbooks],
   data: ['业务', '数据中心', ChartNoAxesColumn, Data],
   devices: ['资源', '设备', Monitor, Devices],
   components: ['资源', '组件库', LayoutGrid, Components],
