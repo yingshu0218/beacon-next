@@ -4,7 +4,7 @@ import { pendingCheck } from './diagnostics.ts'
 import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { dyProfileId, xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
-import { acceptAgentTenders, acceptTender, agentTenders, tenderFilters, tenderReceipt } from './tender-task.ts'
+import { acceptAgentTenders, acceptTender, agentTenders, collectionBrief, tenderFilters, tenderReceipt } from './tender-task.ts'
 import { pickRunbookForClaim, runbookByRef, type RunbookRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
@@ -94,7 +94,7 @@ const taskSchema = z.object({
   mode: z.enum(['script', 'hybrid', 'hermes', 'workbuddy', 'folder', 'dsh', 'external']).default('hybrid'),
   bot: ident.default('default'),
   dshModel: z.string().refine(validDshModel, '请选择有效的 DSH 服务商和模型').optional(),
-  limit: z.int().min(1).max(500).optional(),
+  limit: z.int().min(0).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
   nodes: z
     .array(node)
@@ -210,7 +210,9 @@ function snapshot(
   if (tender) {
     need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
     if (externalTender(task)) {
-      need(s.deliveryOnly && device && hasExecutor(device, task), '请选择支持外部 Agent 回传的收件客户端')
+      // 只规范新快照，不改已派发的执行单。已有计划可在窗口内等待设备升级。
+      task = { ...task, limit: 0, nodes: [], params: collectionBrief.parse(task.params) }
+      need(s.deliveryOnly && device && (planId || hasExecutor(device, task)), '请选择支持外部 Agent 不定额回传的收件客户端')
     } else if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
   }
   need(profileReady(account, device), '请在绑定的客户端重新核验猎聘 Profile')
@@ -371,6 +373,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const old = s.tasks.find((task) => task.id === t.id)
       need(t.mode !== 'external' || t.kind === 'tender_research', '外部线索回传仅适用于招投标线索收集')
       if (t.kind === 'tender_research') t.mode = t.mode === 'dsh' ? 'dsh' : 'external'
+      need(externalTender(t) || t.limit > 0, '任务目标至少为 1')
       const changed = old && (old.projectId !== project.id || old.kind !== t.kind || externalTender(old) !== externalTender(t))
       if (!changed) t.accountIds ??= old?.accountIds
       if (t.accountIds) taskAccounts(project, t)
@@ -385,11 +388,18 @@ export function command(s: State, body: unknown, now = Date.now()) {
         need(runbook.status === 'published', '请选择已发布的操作手册版本')
       }
       if (t.kind === 'tender_research') {
-        need(t.limit <= 20, '每轮最多研判 20 份公告')
-        t.params = tenderFilters.parse(t.params)
+        if (externalTender(t)) {
+          // 通用 Task 的 0 表示不定额。外部 Agent 不接收目标、页数或流程。
+          t.limit = 0
+          t.params = collectionBrief.parse(t.params)
+          t.nodes = []
+        } else {
+          need(t.limit <= 20, '每轮最多研判 20 份公告')
+          t.params = tenderFilters.parse(t.params)
+          t.nodes = [{ type: 'run', label: '搜索公告并研判' }]
+        }
         t.dshModel = undefined
         t.accountIds = undefined
-        t.nodes = [{ type: 'run', label: externalTender(t) ? '外部 Agent 收集并回传线索' : '搜索公告并研判' }]
       }
       if (t.kind === 'screen' && t.params.companies !== undefined) {
         t.params.companies = companies.parse(t.params.companies)
@@ -409,7 +419,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }).parse(t.params)
       }
       need(
-        cost(t.nodes) <= 200 && JSON.stringify(t.nodes).includes('"type":"run"'),
+        externalTender(t) || (cost(t.nodes) <= 200 && JSON.stringify(t.nodes).includes('"type":"run"')),
         '需包含运行业务节点，展开后不超过 200 步',
       )
       const prev = t.id ? find(s.tasks, t.id).version : 0
@@ -772,8 +782,9 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     need(a.manual.owner === owner && a.status === 'running' && o.status === 'running', '该单已有执行对话或已结束')
   } else {
     need(o.status === 'waiting' && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
+    const external = externalTender(o.task)
     const goal = orderGoal(o)
-    need(externalTender(o.task) || goal.remaining, '任务已达标')
+    need(external || goal.remaining, '任务已达标')
     need(!s.orders.some(row => row !== o && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
       '每单请使用独立的项目新对话')
     need(eligible(o, d, s, now) && (externalTender(o.task) || d.profiles.includes(o.account.profile)) &&
@@ -785,12 +796,12 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     // 首次领取/续领新轮时固定操作手册版本；已在执行中的旧 attempt 不改 ref。
     if (o.task.kind === 'xhs_leads' && !a.runbook) a.runbook = pickRunbookForClaim(s, o.task)!.ref
     const number = 1 + o.attempts.filter(t => t.manual).length
-    a.manual = { owner, phase: 'claimed', claimed: now, updated: now,
+    a.manual = { owner, phase: external ? 'running' : 'claimed', claimed: now, updated: now, ...(external && { started: now }),
       ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }
     delete a.end
     o.step = 0
     o.status = a.status = 'running'
-    o.message = (agent || 'DSH') + (externalTender(o.task) ? ' 已领取，等待开始采集' : ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining)
+    o.message = (agent || 'DSH') + (external ? ' 已领取，正在自主采集' : ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining)
     a.logs.push({ at: now, step: 0, message: o.message, phase: 'claimed' })
   }
   return need(forDevice(s, o, d), '请检查客户端版本')
@@ -818,25 +829,23 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
   need(m.owner === r.owner, '对话不匹配')
   if (r.seq <= a.logs.length) return
   need(r.status === (['ready', 'blocked'].includes(r.phase) ? 'running' : r.phase === 'finished' ? 'done' : r.phase), '执行状态不一致')
-  need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
   need(o.write || !(r.stats.sent || r.stats.posted || r.stats.followed), '本单只读')
-  // 外部收集的上限不是达标配额。只有从原设备、原会话按序回传的明细才能计入。
+  // 外部收集只记录实际回报。只有从原设备、原会话按序回传的明细才能计入。
   if (externalTender(o.task)) {
     need(!o.write && o.project.id === o.task.projectId && !r.tender && !r.readKeys && !r.leads.length &&
       !r.xhs && !r.dy && !Object.keys(r.stats).length, '请仅回传本单公告明细，数量由中台统计')
     need(r.phase !== 'ready' && r.phase !== 'finished', '外部收集请直接回报完成或中断')
-    need(m.started || (r.phase === 'running' && !r.tenders) ||
-      ['failed', 'stopped', 'paused'].includes(r.phase), '请先声明开始采集')
-    if (r.tenders) need(m.started && (r.phase === 'running' || r.phase === 'done'), '当前阶段不接受公告')
+    if (r.tenders) need(r.phase === 'running' || r.phase === 'done', '当前阶段不接受公告')
     if (r.phase === 'done') need(r.tenders, '完成时请提交公告明细，无新增请传空数组')
     if (o.control && r.status !== 'running') r.phase = r.status = o.control === 'pause' ? 'paused' : 'stopped'
     applyReport(s, deviceId, r, now, r.phase)
-    if (!m.started && r.phase === 'running') m.started = now
+    m.started ??= m.claimed
     m.phase = r.phase
     m.updated = now
     m.total = o.stats.read || 0
     return
   }
+  need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
   need(!r.tenders, '此任务不接受招投标线索')
   if (r.status === 'done') need((r.phase === 'finished' ? m.started : m.phase === 'ready') &&
     !r.stats.uncertain && !o.stats.uncertain, '流程未完成或提交结果不明')

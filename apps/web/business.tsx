@@ -616,7 +616,7 @@ export function Tasks() {
                         <b>{templates[k].name}</b>
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
-                      <td>{templates[k].steps.join(' → ')}</td>
+                      <td>{k === 'tender_research' ? '领取后自主采集，按表单回传线索' : templates[k].steps.join(' → ')}</td>
                       <td>{k === 'tender_research' ? '外部 Agent 只读采集' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
@@ -655,7 +655,7 @@ export function Tasks() {
                     </td>
                     <td>{s.deliveryOnly && t.kind !== 'tender_research' ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
-                      {t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}
+                      {t.mode === 'external' ? '不定额' : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
                     </td>
                     <td>
                       <button className="link" onClick={() => setHistory(t)}>

@@ -13,6 +13,16 @@ export const tenderFilters = z.strictObject({
   pages: z.int().min(1).max(3).default(1),
 }).refine(q => q.keywords.length || q.industry, '至少填写一个关键词或行业')
 
+export const collectionBrief = z.strictObject({
+  stage: tenderFilters.shape.stage, province: tenderFilters.shape.province, industry: tenderFilters.shape.industry,
+  sector: z.enum(['', '01', '02']).default(''),
+  period: z.enum(['', '02', '03', '04', '05']).default(''),
+  keywords: z.array(z.string().trim().min(1).max(120)).max(200).default([]).transform(words => [...new Set(words)]),
+  requirements: z.string().trim().max(1600).default(''),
+  pages: z.unknown().optional(), // 兼容旧表单，保存和下发时去掉检索页数。
+}).refine(q => q.keywords.length || q.industry || q.requirements, '请填写行业、关键词或收集需求')
+  .transform(({ pages, ...brief }) => brief)
+
 export const tenderAccess = z.strictObject({
   model: z.string().min(1).max(200), projects: z.array(z.string().min(1).max(120)).min(1).max(100),
 })
@@ -36,16 +46,17 @@ export const agentTenders = z.array(tenderSchema.omit({ status: true }).extend({
   kind: z.enum(['notice', 'award']),
   url: tenderSchema.shape.url.unwrap().refine(Boolean, '缺少公告原文链接'),
 }).refine(row => !isOtherNotice(row.title) && ['other', row.kind].includes(noticeKind(row.title)),
-  '请核对公告类型，排除候选人公示、更正和终止公告')).max(20)
+  '请核对公告类型，排除候选人公示、更正和终止公告'))
 export type AgentTenders = z.infer<typeof agentTenders>
 
-export function reportedSources(previous: string[], rows: AgentTenders, stage: unknown, limit: number) {
+export function reportedSources(previous: string[], rows: AgentTenders, stage: unknown, requireParties: boolean) {
   const keys = new Set(previous)
   for (const row of rows) {
     if (stage !== 'all' && stage !== row.kind) throw Error('公告阶段与本单不符')
+    if (requireParties && !row.buyer) throw Error('请填写采购方 buyer')
+    if (requireParties && row.kind === 'award' && !row.supplier) throw Error('请填写正式中标或成交方 supplier')
     keys.add(sourceKey(row.url))
   }
-  if (keys.size > limit) throw Error('回传的公告数量超过本次收集上限')
   return [...keys]
 }
 
@@ -60,7 +71,8 @@ function insertLead(s: State, o: Order, row: TenderDraft, now: number) {
 }
 
 export function acceptAgentTenders(s: State, o: Order, rows: AgentTenders, now: number) {
-  const sources = reportedSources(o.tenderProcessed || [], rows, o.task.params.stage, o.task.limit)
+  // 旧单可能已有按原字段格式保存的离线回执。
+  const sources = reportedSources(o.tenderProcessed || [], rows, o.task.params.stage, o.task.limit === 0)
   for (const row of rows) insertLead(s, o, { ...row, status: 'new' }, now)
   o.tenderProcessed = sources
   o.stats.read = sources.length

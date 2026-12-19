@@ -109,7 +109,7 @@ export class ManualDesk {
     try {
       const dir = deliveryDirectory(item)
       atomic(join(dir, 'progress.json'), { ...item.workspace, mode: data.agent || 'DSH', ...data,
-        goal: item.goal, round: item.round, status: data.phase,
+        goal: item.collection ? undefined : item.goal, round: item.round, status: data.phase,
         ...(runbook && { runbook }) })
       if (!ongoing(item)) saveText(dir, 'result.md', [
         '# ' + manualLabels[data.phase], data.message, JSON.stringify(data.stats),
@@ -122,13 +122,7 @@ export class ManualDesk {
     if (item?.manual && item.manual.seq === event.seq && phase) {
       item.manual.phase = phase
       item.manual.orderStatus = status
-      if (item.collection && stats) {
-        item.manual.stats = stats
-        if (item.goal) {
-          const completed = stats.read || 0
-          item.goal = { ...item.goal, completed, remaining: Math.max(0, item.goal.target - completed) }
-        }
-      }
+      if (item.collection && stats) item.manual.stats = stats
       item.nextAttempt = nextAttempt
       this.publish(item as Bound)
     }
@@ -143,7 +137,7 @@ export class ManualDesk {
       readKeys: p?.readKeys, issue: p?.issue,
     })
     Object.assign(m, { phase, message, step: event.step, seq: event.seq, stats: item.collection ? m.stats : event.stats, updated: Date.now() })
-    if (item.goal) {
+    if (!item.collection && item.goal) {
       const completed = event.stats[item.goal.metric] ?? item.goal.completed
       item.goal = { ...item.goal, completed, remaining: Math.max(0, item.goal.target - completed) }
     }
@@ -220,10 +214,11 @@ export class ManualDesk {
         this.agent.state.inbox!.unshift(next)
         item = next
       }
-      if (!item.manual || !item.goal) item.goal = orderGoal(order)
+      if (item.collection) delete item.goal
+      else if (!item.manual || !item.goal) item.goal = orderGoal(order)
       item.round = a.manual.number
-      item.manual ??= { owner, phase: 'claimed', message: order.message, updated: a.manual.claimed,
-        agent, base: item.goal.completed, reportNo: 0, seq: a.logs.length, step: order.step, stats: { ...order.stats } }
+      item.manual ??= { owner, phase: item.collection ? 'running' : 'claimed', message: order.message, updated: a.manual.claimed,
+        agent, base: a.manual.base ?? item.goal?.completed ?? 0, reportNo: 0, seq: a.logs.length, step: order.step, stats: { ...order.stats } }
       this.agent.save()
       this.publish(item as Bound)
       if (!item.collection && !this.sessions.has(attemptId) && item.manual.phase === 'claimed') {
@@ -242,13 +237,13 @@ export class ManualDesk {
     const request = move.parse(input)
     const m = item.manual
     if (item.collection) {
-      if (request.id !== 'start' || request.op !== 'start' || request.answer || m.phase !== 'claimed')
-        throw Error('外部收集仅需声明一次开始，后续用进度与完成工具回传')
+      // 旧接入指令仍可调用 start。领取已开始执行，不额外产生步骤和报告。
+      if (request.id !== 'start' || request.op !== 'start' || request.answer || !ongoing(item))
+        throw Error('请用进度与完成工具回传')
       const { control } = await this.agent.request('device/manual/status', binding(item, m.owner))
       if (control || Date.now() >= item.deadline) { this.stop(item.workspace.orderId, control); return }
-      if (this.agent.manualUnavailable || item.manual.phase !== 'claimed') throw Error('当前无法开始收集')
-      manualFiles(item)
-      this.emit(item, 'running', (m.agent || 'Agent') + ' 开始搜索公开公告')
+      if (this.agent.manualUnavailable) throw Error('设备暂停或正在核验')
+      if (m.phase === 'claimed') this.emit(item, 'running', (m.agent || 'Agent') + ' 开始采集')
       return
     }
     const session = this.sessions.get(item.workspace.attemptId)
@@ -282,17 +277,14 @@ export class ManualDesk {
     if (item.collection) {
       const phase = r.phase === 'finished' ? 'done' : r.phase === 'running' && r.blocked ? 'blocked' : r.phase
       if (Date.now() >= item.deadline) throw Error('执行窗口已结束')
-      if (m.phase === 'claimed' && !['failed', 'stopped'].includes(phase)) throw Error('请先声明开始采集')
       if (r.added !== undefined) throw Error('请提交公告明细，数量由中台统计')
       if (phase === 'done' && !r.tenders) throw Error('请在 tenders 中交回线索，无新增传空数组')
       if (r.tenders && !['running', 'done'].includes(phase)) throw Error('当前状态不能回传公告')
       const scope = item.collection
-      const sources = reportedSources(scope.sources, r.tenders || [], scope.stage, item.goal!.target)
-      const step = phase === 'done' ? 3 : r.tenders?.length ? 2 : Math.max(1, m.step)
-      scope.sources = sources
+      scope.sources = reportedSources(scope.sources, r.tenders || [], scope.stage, !!scope.requireParties)
       m.reportNo = r.reportNo
       m.lastReport = key
-      this.emit(item, phase, r.message, { step, message: r.message, stats: {} }, r.tenders)
+      this.emit(item, phase, r.message, undefined, r.tenders)
       return
     }
     if (r.tenders || r.blocked !== undefined) throw Error('此任务不接受外部公告报告')
@@ -336,7 +328,7 @@ export class ManualDesk {
           (ongoing(item) || (item.guides && item.deadline > Date.now() && this.available(item))))
         .map(item => ({ orderId: item.workspace.orderId, attemptId: item.nextAttempt || item.workspace.attemptId, name: item.name,
           ...(item.collection && { kind: 'tender_research', taskId: item.collection.taskId, projectId: item.collection.projectId }),
-          goal: item.goal, round: (item.round || 1) + (item.nextAttempt ? 1 : 0),
+          ...(!item.collection && { goal: item.goal, round: (item.round || 1) + (item.nextAttempt ? 1 : 0) }),
           previous: item.nextAttempt ? item.manual?.message : undefined,
           project: item.project, projectDir: item.projectDir, write: item.write, start: item.start, deadline: item.deadline,
           status: item.nextAttempt ? '待续领' : item.manual ? manualLabels[item.manual.phase] : item.start > Date.now() ? '未到时间' : '待领取' })) }
@@ -369,10 +361,10 @@ export class ManualDesk {
     const m = item.manual, runner = this.sessions.get(item.workspace.attemptId)
     return { orderId, attemptId: item.workspace.attemptId, project: item.project, write: item.write, deadline: item.deadline,
       ...(name === 'beacon_manual_claim' && manualFiles(item)), phase: m.phase, message: m.message, stats: m.stats,
-      goal: item.goal, round: item.round, added: (item.goal?.completed ?? 0) - (m.base ?? 0),
+      ...(!item.collection && { goal: item.goal, round: item.round, added: (item.goal?.completed ?? 0) - (m.base ?? 0),
+        step: m.step, last: runner?.last, next: runner && !runner.started ? { id: 'start', op: 'start' } : runner?.next }),
       orderStatus: m.orderStatus, requiresReview: !!m.stats.uncertain,
-      step: m.step, updated: m.updated, reportNo: m.reportNo + 1, last: runner?.last,
-      next: runner && !runner.started ? { id: 'start', op: 'start' } : runner?.next,
+      updated: m.updated, reportNo: m.reportNo + 1,
       stopped: !ongoing(item) || runner?.ctrl.signal.aborted, pending: this.agent.state.outbox.filter(e => e.attempt === item.workspace.attemptId).length }
   }
   endRound(attemptId: string) {

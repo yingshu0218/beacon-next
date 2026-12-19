@@ -100,29 +100,28 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 ## 招投标线索
 
-任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户，`task.params` 分别保存 `sector, stage, province, industry, keywords, period, pages`，见 [tenderFilters](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供研判背景，项目关键词只用于预填。旧版 `purpose: "tender"` 读入时按未分类处理，保留项目编号、检索默认值和历史任务。
+任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户。`task.params` 中的 `industry`、`keywords`、`requirements` 至少填一项，另可填 `sector, stage, province, period`，见 [collectionBrief](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供背景，项目关键词只用于预填。外部任务无需传目标数、检索页数或执行节点。通用任务记录用 `limit: 0` 表示不定额，不向 Agent 下发目标或步骤。
 
-新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，自行搜索和深挖。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
+新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportUnlimitedTenders, canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，自行搜索和深挖。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
 
 | 工具 | 操作 |
 | --- | --- |
 | `beacon_task_list` | 在外部 Agent 中定期调用。选择授权窗口内的待领取任务，后续调用都传同一组 `orderId, attemptId`。 |
-| `beacon_task_claim` | 领取并取得 `collection`。按客户背景、地区、阶段、行业和关键词查找公开资料，仅作只读调查。 |
-| `beacon_task_start` | 声明开始一次。自行执行检索，无需调用 Ego。 |
+| `beacon_task_claim` | 领取即进入执行中。获取 `collection` 中的客户需求、条件和 `resultFields` 表单。自主选择公开来源和调查方式，只读执行，可直接完成。 |
 | `beacon_task_status` | 定期核对停止指令、截止时间、进度和下一个 `reportNo`。收到 `stopped` 后停止操作。 |
-| `beacon_task_progress` | 提交 `reportNo, message`。可分批提交 `tenders`，每批最多 20 条。受阻时单独传 `blocked: true`，恢复后再报告进展。 |
-| `beacon_task_finish` | 提交 `reportNo, message, tenders`。只传最后一批，没有新增传 `[]`。成功后整单结束，未达到数量上限也可完成。 |
+| `beacon_task_progress` | 按需提交 `reportNo, message`。内容较大时可分批提交 `tenders`。受阻时单独传 `blocked: true`，恢复后再报告进展。 |
+| `beacon_task_finish` | 提交 `reportNo, message, tenders`。只传最后一批，没有新增传 `[]`。成功后整单结束。 |
 | `beacon_task_interrupt` | 异常中断时提交 `reportNo, message` 和原因。保留此前回传的有效线索。 |
 
 使用上次响应的 `reportNo`，重传同一份报告须沿用原序号。客户端暂存待传报告，`pending` 归零并且 `orderStatus` 为 `done` 表示中台已确认完成。中台按执行单确定归属，按公告、标包和项目去重，返回 `stats.read`（不同来源数）、`stats.leads`（新增线索）、`stats.duplicates`（重复数）。不接受手填计数或更改项目。
 
-每个标包一条，必填 `kind`（采购公告用 `notice`，中标结果用 `award`）、`title`、`url`。可传 `code, lot, buyer, supplier, buyerInfo, supplierInfo, region, amount, published, deadline, scope, qualification, opportunity, nextStep, channel, evidence, references`。只使用可公开核实的资料，不上传凭据、截图或私人联系方式。以下为完成报告示例。
+每个标包一条，必填 `kind`（采购公告用 `notice`，中标结果用 `award`）、公告标题 `title`、原文链接 `url`、采购方 `buyer`。正式中标结果另填中标或成交方 `supplier`。可传 `code, lot, buyerInfo, supplierInfo, region, amount, published, deadline, scope, qualification, opportunity, nextStep, channel, evidence, references`。只使用可公开核实的资料，不上传凭据、截图或私人联系方式。以下为领取后直接完成的示例。
 
 ```json
 {
   "name": "beacon_task_finish",
   "arguments": {
-    "orderId": "原单编号", "attemptId": "本次批次编号", "reportNo": 2,
+    "orderId": "原单编号", "attemptId": "本次批次编号", "reportNo": 1,
     "message": "已核对公告原文和供应商名称",
     "tenders": [{
       "kind": "award", "title": "示例设备中标公告", "url": "https://example.org/award",

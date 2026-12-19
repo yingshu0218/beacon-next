@@ -180,11 +180,18 @@ test('新收集任务排期仅下发条件。中台不搜公告，不调用模�
     delete d.tenderAccess
     delete d.dshAgent
     command(s, { op: 'task', task: { projectId, kind: 'tender_research', name: '外部 Agent',
-      params: { stage: 'award', keywords: ['设备'] } } })
+      params: { stage: 'award', requirements: '关注设备供应商的合作机会', pages: 3 }, limit: 30 } })
     const taskId = s.tasks[0].id
     assert.equal(s.tasks[0].mode, 'external')
+    assert.equal(s.tasks[0].limit, 0)
+    assert.equal(s.tasks[0].params.pages, undefined)
+    assert.equal(s.tasks[0].params.period, '')
+    assert.equal(s.tasks[0].params.sector, '')
+    assert.deepEqual(s.tasks[0].nodes, [])
     assert.throws(() => command(s, { op: 'run', taskId, deviceId }), /外部 Agent/)
     d.canReportTenders = true
+    assert.throws(() => command(s, { op: 'run', taskId, deviceId }), /不定额/)
+    d.canReportUnlimitedTenders = true
     assert.throws(() => command(s, { op: 'run', taskId, deviceId, write: true }), /只读/)
     command(s, { op: 'plan', plan: { start: now, taskId, deviceId, repeat: 'daily' } }, now)
     tick(s, now)
@@ -204,9 +211,11 @@ test('新收集任务排期仅下发条件。中台不搜公告，不调用模�
   db.tx(({ state: s }) => manualClaim(s, deviceId, { ...ref, owner, agent: 'Agent' }))
   const base = { ...ref, owner, seq: 3, status: 'running', phase: 'running', step: 0, message: '开始' }
   const submit = (data: object) => db.tx(({ state: s }) => manualReport(s, deviceId, data))
-  assert.throws(() => submit({ ...base, tenders: [award] }), /先声明/)
-  submit(base)
-  const finish = { ...base, seq: 4, status: 'done', phase: 'done', step: 3, message: '结束', tenders: [award] }
+  assert.equal(state().orders[0].attempts[0].manual?.phase, 'running')
+  const finish = { ...base, status: 'done', phase: 'done', message: '结束',
+    tenders: [{ ...award, buyer: '学校', supplier: '设备公司' }] }
+  assert.throws(() => submit({ ...finish, tenders: [award] }), /采购方/)
+  assert.throws(() => submit({ ...finish, tenders: [{ ...award, buyer: '学校' }] }), /中标/)
   assert.throws(() => submit({ ...finish, owner: 'd'.repeat(64) }), /对话/)
   assert.throws(() => submit({ ...finish, stats: { leads: 50 } }), /明细/)
   assert.throws(() => submit({ ...finish, tenders: [notice] }), /阶段/)

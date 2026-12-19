@@ -251,7 +251,7 @@ function Timeline({
                             )}
                           </small>
                         </span>
-                        {o.status === 'running' && quantity(o) != null && (
+                        {o.status === 'running' && !externalTender(o.task) && quantity(o) != null && (
                           <span className="percent">
                             {pct(o)}%
                             <i>
@@ -298,7 +298,7 @@ export function Metrics({ o }: { o: Order }) {
           ) : (
             <div>
               <strong>{n}</strong>
-              {!i && <> / {o.tenderNotices?.length ?? o.task.limit}</>} <span>{u}</span>
+              {!i && !externalTender(o.task) && <> / {o.tenderNotices?.length ?? o.task.limit}</>} <span>{u}</span>
             </div>
           )}
         </div>
@@ -307,6 +307,7 @@ export function Metrics({ o }: { o: Order }) {
   )
 }
 export function Steps({ o }: { o: Order }) {
+  if (externalTender(o.task)) return null
   const labels = templates[o.task.kind].steps
   const current = Math.min(labels.length - 1, o.step)
   return (
@@ -377,7 +378,7 @@ export function Today() {
           {current ? (
             <>
               <h2 className="job-title">
-                {current.project.name} · {current.task.name} · {accountLabel(s.devices, current.account)}
+                {current.project.name} · {current.task.name}{!externalTender(current.task) && ' · ' + accountLabel(s.devices, current.account)}
               </h2>
               <div className="job-meta">
                 <StatusTag order={current} />
@@ -387,7 +388,7 @@ export function Today() {
                 </span>
               </div>
               <Metrics o={current} />
-              {current.tenderNotices?.length === 0 ? <p>{current.message}</p> : <Steps o={current} />}
+              {externalTender(current.task) || current.tenderNotices?.length === 0 ? <p>{current.message}</p> : <Steps o={current} />}
             </>
           ) : (
             <Empty
@@ -681,7 +682,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const task = tasks.find((t) => t.id === taskId)
   const tender = task?.kind === 'tender_research'
   const external = externalTender(task)
-  const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
+  const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && d.canReportUnlimitedTenders && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
     (d.autoUpdate || d.component === d.version))
   const { options, problem } = allowedAccounts(project, task)
   const [ids, selectAccounts] = useState(() => initialAccounts(project, task, existing?.accountIds || e.accountIds))
@@ -830,7 +831,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   {tender ? <>
                     <div className="banner">{tenderSummary(task)}</div>
                     <Field label={external ? '收件客户端' : '研判客户端'} hint={external ?
-                      '请选择外部 Agent 所在的电脑。需要 Windows 测试版 1.0.31 或更新版，首次收单后在收件箱复制本任务 MCP 配置。' :
+                      '请选择外部 Agent 所在的电脑。需要支持不定额回传的 Windows 测试版，首次收单后在收件箱复制本任务 MCP 配置。' :
                       '旧版任务请在客户端运行设置中勾选本项目并保存研判模型。'}>
                       <select value={deviceId} required={enabled} onChange={e => pickDevice(e.target.value)}>
                         <option value="">{external ? (authorized.length ? '选择收件电脑' : '暂无支持外部回传的电脑') :

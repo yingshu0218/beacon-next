@@ -50,6 +50,23 @@ export type TenderDraft = Notice & {
 export type TenderLead = TenderDraft & {
   id: string; projectId: string; version: number; updated: number; found?: number; orderId?: string
 }
+
+// 中台预览与领取时的字段说明共用一份定义。项目归属、状态和计数由 Beacon 维护。
+export function tenderResultFields(stage: string) {
+  return {
+    required: { kind: '公告类型', title: '公告标题', url: '公告原文链接', buyer: '采购方' },
+    ...(stage !== 'notice' && { requiredForAward: { supplier: '中标 / 成交方' } }),
+    optional: {
+      code: '项目编号', lot: '标包', region: '地区', published: '发布日期 (YYYY-MM-DD)',
+      amount: stage === 'notice' ? '预算' : stage === 'award' ? '中标金额' : '预算或中标金额',
+      scope: '采购内容', buyerInfo: '采购方背景与需求',
+      ...(stage !== 'award' && { deadline: '投标截止时间 (YYYY-MM-DDTHH:mm)', qualification: '资格要求' }),
+      ...(stage !== 'notice' && { supplierInfo: '中标方业务与合作方向' }),
+      opportunity: '合作机会', nextStep: '跟进建议', channel: '公开业务渠道',
+      evidence: '佐证链接', references: '其他公开来源链接数组（最多 6 个）',
+    },
+  } satisfies Record<string, Partial<Record<keyof TenderDraft, string>>>
+}
 export const emptyTender: TenderDraft = {
   kind: 'other', title: '', url: '', region: '', published: '', code: '', lot: '', buyer: '', supplier: '',
   amount: '', deadline: '', scope: '', qualification: '', channel: '', evidence: '', opportunity: '', nextStep: '', status: 'new',

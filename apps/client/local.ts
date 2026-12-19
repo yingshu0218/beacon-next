@@ -78,9 +78,14 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
     }
     try {
       let data = ''
+      // 一份中文线索报告可能跨多个 HTTP 分块，按完整 UTF-8 字符解码。
+      req.setEncoding('utf8')
       for await (const chunk of req) {
         data += chunk
-        if (data.length > (manual ? 262144 : 16000)) throw Error()
+        if (data.length > (manual ? 262144 : 16000)) {
+          res.writeHead(413).end()
+          return
+        }
       }
       const { id, method, params } = JSON.parse(data)
       if (method.startsWith('notifications/')) {

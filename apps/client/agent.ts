@@ -667,6 +667,7 @@ export class Agent {
         dshAgent: true,
         canCollectTenders: true,
         canReportTenders: true,
+        canReportUnlimitedTenders: true,
         acceptTenders: this.deliveryOnly && !this.inspecting && !this.checking && !this.config.pause,
         tenderAccess: this.tenderAccess,
         dshModels: !this.deliveryOnly && this.dshEnabled ? this.dsh.models : undefined,

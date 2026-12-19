@@ -50,6 +50,7 @@ const environment = z.object({
   // 旧版 canResearch 只能处理原来的专用项目，不把客户项目下发给旧版。
   canCollectTenders: z.boolean().optional(),
   canReportTenders: z.boolean().optional(),
+  canReportUnlimitedTenders: z.boolean().optional(),
   acceptTenders: z.boolean().optional(),
   tenderAccess: tenderAccess.extend({ model: z.string().refine(validDshModel) }).optional(),
   diagnosticReady: z.boolean().optional(),
@@ -524,6 +525,7 @@ export function makeServer(opts: Options) {
         canWorkspace: env.canWorkspace,
         canDeliver: env.canDeliver === true,
         canReportTenders: !!(env.canReportTenders && env.canDeliver && env.canWorkspace),
+        canReportUnlimitedTenders: !!(env.canReportUnlimitedTenders && env.canReportTenders && env.canDeliver && env.canWorkspace),
         folderAgent: env.folderAgent,
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
@@ -583,7 +585,8 @@ export function makeServer(opts: Options) {
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||
-            (o.status === 'running' && a.manual?.phase === 'claimed' && !known?.has(a.id)))
+            (o.status === 'running' && !known?.has(a.id) && (a.manual?.phase === 'claimed' ||
+              (externalTender(o.task) && a.logs.at(-1)?.phase === 'claimed'))))
         }).map(o => o.attempts.at(-1)!.id),
         // 续领编号仅供显示和人工领取，不进入自动派单队列。
         continuations: s.deliveryOnly ? s.orders.flatMap(o => {

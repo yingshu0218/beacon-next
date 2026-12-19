@@ -448,7 +448,7 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   await agent.cycle()
   const projectId = (await state()).projects[0].id
   const make = async (name: string) => (await cmd({ op: 'task', task: {
-    projectId, name, kind: 'tender_research', limit: 3, params: { keywords: ['设备'], province: '440000' },
+    projectId, name, kind: 'tender_research', params: { keywords: ['设备'], province: '440000', requirements: '关注集成合作' },
   } })).tasks[0]
   const task = await make('公告采集')
   assert.equal(task.mode, 'external')
@@ -464,6 +464,10 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   const payload = await dispatch(task.id)
   const item = agent.state.inbox![0]
   assert.ok(item.collection)
+  assert.equal(item.goal, undefined)
+  const file = JSON.parse(readFileSync(join(item.workspace.runDir, 'task.json'), 'utf8'))
+  assert.doesNotMatch(JSON.stringify(file), /"(goal|limit|pages|nodes|steps|target|remaining)":/)
+  assert.doesNotMatch(readFileSync(join(item.workspace.runDir, '执行手册.md'), 'utf8'), /beacon_task_start|数量上限|20 条/)
   assert.ok(!item.guides?.['ego-operation-guide.md'])
   assert.deepEqual((await state()).orders[0].project.accounts, [])
   const local = startLocal(agent, folder, 0)
@@ -484,13 +488,20 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   const call = (action: string, args: object = {}) =>
     invoke({ name: 'beacon_task_' + action, arguments: action === 'list' ? {} : { ...payload, ...args } })
   const schema = (await invoke({ method: 'tools/list', id: 1 })).result.tools
-  assert.ok(schema.find((v: Result) => v.name === 'beacon_task_finish').inputSchema.properties.tenders)
-  assert.ok(!schema.some((v: Result) => v.name === 'beacon_task_ego'))
+  const fields = schema.find((v: Result) => v.name === 'beacon_task_finish').inputSchema.properties.tenders
+  assert.equal(fields.maxItems, undefined)
+  assert.ok(fields.items.required.includes('buyer'))
+  assert.ok(!schema.some((v: Result) => ['beacon_task_ego', 'beacon_task_start'].includes(v.name)))
   const other = await dispatch((await make('另一区域')).id)
   assert.deepEqual((await call('list')).tasks.map((v: Result) => v.orderId), [payload.orderId])
   assert.match((await call('claim', other)).error, /范围/)
   const claim = await call('claim')
   assert.equal(claim.collection.province, '广东')
+  assert.equal(claim.collection.requirements, '关注集成合作')
+  assert.equal(claim.collection.resultFields.required.buyer, '采购方')
+  assert.ok(claim.collection.resultFields.requiredForAward.supplier)
+  assert.equal(claim.phase, 'running')
+  assert.doesNotMatch(JSON.stringify(claim), /"(goal|step|next|limit|pages|added)":/)
   assert.deepEqual(claim.collection.keywords, ['设备'])
   assert.equal((await call('start')).phase, 'running')
   assert.equal((await call('progress', { reportNo: 1, message: '暂时受阻', blocked: true })).phase, 'blocked')
@@ -510,10 +521,24 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   assert.equal(s.tenders?.length, 3)
   assert.ok(s.tenders?.every(v => v.projectId === projectId && v.orderId === payload.orderId))
   const next = await dispatch(task.id)
-  assert.equal((await call('claim', next)).phase, 'claimed')
-  await call('start', next)
+  assert.equal((await call('claim', next)).phase, 'running')
   assert.equal((await call('finish', { ...next, reportNo: 1, message: '本次没有匹配', tenders: [] })).orderStatus, 'done')
   assert.equal((await state()).tenders?.length, 3)
+  const more = await dispatch(task.id)
+  await call('claim', more)
+  const many = Array.from({ length: 31 }, (_, i) => ({ ...award, title: '设备' + i + '中标结果公告',
+    url: award.url + i, buyerInfo: '需要核实公开采购需求'.repeat(120) }))
+  const large = await call('finish', { ...more, reportNo: 1, message: '超大报告', tenders: Array(8).fill(many).flat() })
+  assert.match(large.error, /分批回传/)
+  const first = await call('progress', { ...more, reportNo: 1, message: '首批', tenders: many })
+  assert.equal(first.stats.leads, 31)
+  assert.ok((await state()).tenders!.slice(0, 31).every(row => row.buyerInfo === many[0].buyerInfo))
+  const final = await call('finish', { ...more, reportNo: 2, message: '采集完成', tenders: [
+    ...many, { ...award, title: '追加设备中标结果公告', url: award.url + '-extra' },
+  ] })
+  assert.deepEqual(final.stats, { read: 32, leads: 32, duplicates: 31 })
+  assert.equal(final.orderStatus, 'done')
+  assert.equal((await state()).tenders?.length, 35)
   assert.deepEqual(ops, [])
 })
 
@@ -532,14 +557,12 @@ test('外部线索按原单、持有人与公告阶段校验，断线补报不�
   await call('claim')
   await assert.rejects(taskCall(agent, { ...ctx, session: 'other' }, binding)('start'), /对话/)
   const report = { reportNo: 1, message: '回传' }
-  await assert.rejects(call('finish', { ...report, tenders: [] }), /开始/)
-  await call('start')
-  const row = { title: '设备中标公告', kind: 'award', url: 'https://example.org/award' }
+  const row = { title: '设备中标公告', kind: 'award', url: 'https://example.org/award', buyer: '学校', supplier: '设备公司' }
   for (const invalid of [
     { added: 1, tenders: [row] }, {}, { tenders: [{ ...row, kind: 'notice' }] },
     { tenders: [{ ...row, title: '中标候选人公示' }] }, { tenders: [{ ...row, projectId: 'elsewhere' }] },
     { tenders: [{ ...row, supplierInfo: pair.token }] }, { tenders: [{ ...row, url: 'javascript:void(0)' }] },
-    { tenders: [row, { ...row, url: 'https://example.org/second' }] },
+    { tenders: [{ ...row, supplier: ' ' }] }, { tenders: [{ ...row, buyer: '' }] },
   ]) await assert.rejects(call('finish', { ...report, ...invalid }))
   assert.equal((await call('status')).reportNo, 1)
   disconnect(true)

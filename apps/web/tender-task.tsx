@@ -1,14 +1,28 @@
-import type { FormEvent, ReactNode } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { templates, type Project, type Task } from '../../packages/core/model'
-import { periods, provinces } from '../../packages/core/tenders'
+import { periods, provinces, tenderResultFields } from '../../packages/core/tenders'
 import { ProvinceOptions } from './tenders'
 import { Empty, Field, go, Sheet, splitList, Submit, useApp } from './ui'
 
 export function tenderSummary(t: Task) {
   const p = t.params
-  return [t.mode === 'external' ? '外部 Agent' : 'DSH 自动研判', p.sector === '01' ? '工程建设' : '政府采购', provinces[String(p.province)] || '全国',
+  return [t.mode === 'external' ? '外部 Agent · 不定额' : 'DSH 自动研判', p.sector === '01' ? '工程建设' : p.sector === '02' ? '政府采购' : '', provinces[String(p.province)] || '全国',
     p.stage === 'award' ? '中标结果' : p.stage === 'notice' ? '采购公告' : '采购与中标',
-    p.industry, (p.keywords as string[]).join('、'), '每轮最多 ' + t.limit + ' 份'].filter(Boolean).join(' · ')
+    p.industry, (p.keywords as string[]).join('、'), periods[p.period as keyof typeof periods],
+    t.mode !== 'external' && '每轮最多 ' + t.limit + ' 份'].filter(Boolean).join(' · ')
+}
+
+export function TenderFields({ stage }: { stage: string }) {
+  const { required, requiredForAward, optional } = tenderResultFields(stage)
+  return <section className="tender-fields" aria-label="线索回传字段">
+    <h3>线索回传字段</h3>
+    <dl>
+      <dt>每条必填</dt><dd>{Object.values(required).join('、')}</dd>
+      {requiredForAward && <><dt>中标另填</dt><dd>{requiredForAward.supplier}</dd></>}
+      <dt>按需补充</dt><dd>{[optional.lot, optional.amount, optional.deadline && '投标截止时间',
+        optional.buyerInfo, optional.supplierInfo, optional.opportunity, optional.nextStep, optional.channel].filter(Boolean).join('、')}</dd>
+    </dl>
+  </section>
 }
 
 export function TenderTaskForm({ project, original, selectors, close }: {
@@ -17,6 +31,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
   const { s, scope, projectId, edit, command, notify } = useApp()
   const p = original?.params || {}
   const external = !original || original.mode === 'external'
+  const [stage, setStage] = useState(String(p.stage || 'all'))
   const names = new Set(s.tasks.filter(t => t.projectId === project?.id).map(t => t.name))
   const base = templates.tender_research.name
   let suggested: string = base
@@ -27,13 +42,16 @@ export function TenderTaskForm({ project, original, selectors, close }: {
     const data = new FormData(event.currentTarget)
     const value = (name: string) => String(data.get(name) || '').trim()
     const keywords = [...new Set(splitList(value('keywords')))]
-    if (!keywords.length && !value('industry')) return notify('至少填写一个关键词或行业')
-    if (keywords.length > 8 || keywords.some(k => k.length > 120)) return notify('最多 8 个关键词，每个不超过 120 字')
+    if (!keywords.length && !value('industry') && !value('requirements'))
+      return notify(external ? '请填写行业、关键词或收集需求' : '至少填写一个关键词或行业')
+    if (keywords.some(k => k.length > 120)) return notify('每个关键词不超过 120 字')
+    if (keywords.length > (external ? 200 : 8)) return notify(external ? '最多填写 200 个关键词' : '最多填写 8 个关键词')
     const params = { sector: value('sector'), province: value('province'), industry: value('industry'),
-      stage: value('stage'), period: value('period'), keywords, pages: Number(value('pages')) }
+      stage, period: value('period'), keywords,
+      ...(external ? { requirements: value('requirements') } : { pages: Number(value('pages')) }) }
     const result = await command({ op: 'task', task: {
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
-      kind: 'tender_research', mode: external ? 'external' : 'dsh', limit: Number(value('limit')), params,
+      kind: 'tender_research', mode: external ? 'external' : 'dsh', params, ...(!external && { limit: Number(value('limit')) }),
     } }, '已在「' + project.name + '」保存招投标线索收集任务')
     if (!result) return
     if (projectId && projectId !== project.id) scope(project.id)
@@ -45,20 +63,21 @@ export function TenderTaskForm({ project, original, selectors, close }: {
   return <Sheet title={original ? '编辑任务' : '新建任务'} close={close}>
     <form onSubmit={save}>
       <div className="pad stack">
-        {selectors}
+        <div className="cols">{selectors}</div>
         {!project ? <Empty action={!s.projects.length && <button type="button" className="btn"
           onClick={() => edit({ type: 'project' })}>新建项目</button>}>请选择客户项目</Empty> :
           <div className="stack" key={project.id}>
-            {external ? <div className="banner info"><b>外部 Agent 采集</b>
-              <div>Agent 根据「{project.name}」的业务背景和下方条件自行搜索公告，核实采购方和中标方。Beacon 负责排期、展示进度和接收线索。</div>
+            {external ? <div className="banner info"><b>外部 Agent 自主采集 · 不定额</b>
+              <div>领取后由 Agent 自选公开来源和调查方法。Beacon 负责排期、记录进度，线索自动归入「{project.name}」。</div>
             </div> : <small>旧版 DSH 自动研判任务。若要改由其他 Agent 采集，请新建任务。</small>}
             <Field label="任务名称"><input name="name" required maxLength={120}
               defaultValue={original?.name || suggested} /></Field>
             <div className="cols">
-              <Field label="业务类型"><select name="sector" defaultValue={String(p.sector || '02')}>
+              <Field label="业务类型"><select name="sector" defaultValue={String(p.sector ?? (external ? '' : '02'))}>
+                {external && <option value="">不限</option>}
                 <option value="02">政府采购</option><option value="01">工程建设</option>
               </select></Field>
-              <Field label="公告阶段"><select name="stage" defaultValue={String(p.stage || 'all')}>
+              <Field label="公告阶段"><select name="stage" value={stage} onChange={e => setStage(e.target.value)}>
                 <option value="all">采购公告和中标结果</option>
                 <option value="notice">仅采购 / 招标公告</option><option value="award">仅中标 / 成交结果</option>
               </select></Field>
@@ -66,23 +85,32 @@ export function TenderTaskForm({ project, original, selectors, close }: {
                 <ProvinceOptions />
               </select></Field>
               <Field label="行业"><input name="industry" maxLength={60} placeholder="如 教育" defaultValue={String(p.industry ?? project.tenderIndustry ?? '')} /></Field>
-            </div>
-            <Field label="关键词" hint="最多 8 个，用逗号分隔。逐词搜索后按行业筛选。修改只影响本任务。">
-              <input name="keywords" defaultValue={((p.keywords as string[]) || project.keywords).join('、')} placeholder="智慧教室、录播" />
-            </Field>
-            <div className="cols">
-              <Field label="公告发布时间"><select name="period" defaultValue={String(p.period || '03')}>
+              <Field label="关键词" hint={external ? '' : '最多 8 个，用逗号分隔。'}>
+                <input name="keywords" defaultValue={((p.keywords as string[]) || project.keywords).join('、')} placeholder="智慧教室、录播" />
+              </Field>
+              <Field label="公告发布时间"><select name="period" defaultValue={String(p.period ?? (external ? '' : '03'))}>
+                {external && <option value="">不限</option>}
                 {Object.entries(periods).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
               </select></Field>
-              <Field label="每个词检索页数"><select name="pages" defaultValue={Number(p.pages || 1)}>
-                {[1, 2, 3].map(n => <option value={n} key={n}>{n} 页</option>)}
-              </select></Field>
             </div>
-            <Field label={external ? '每次最多回传公告数' : '每轮最多研判公告数'} hint="1 至 20 份。同一份公告可含多个标包，没有匹配也可完成。">
-              <input name="limit" type="number" required min={1} max={20} defaultValue={original?.limit || 5} />
-            </Field>
-            {external ? <small>收件电脑无需绑定平台账号或配置 DSH。首次收单后，在客户端复制本任务 MCP 配置，供外部 Agent 定期查单。</small> :
-              <div className="banner info">中台定期查询全国公共资源交易平台，指定电脑上的 DSH 自动研判。</div>}
+            {external ? <>
+              <Field label="收集需求" hint="行业、关键词、收集需求至少填一项。多个关键词用逗号分隔。">
+                <textarea name="requirements" rows={3} maxLength={1600} defaultValue={String(p.requirements || '')}
+                  placeholder="例如，关注学校设备更新项目，了解采购方的需求和中标集成商的配套采购机会。" />
+              </Field>
+              <TenderFields stage={stage} />
+              <small>Agent 可分批回传，没有新线索也可完成。首次收单后，在客户端复制本任务 MCP 配置供 Agent 查单。</small>
+            </> : <>
+              <div className="cols">
+                <Field label="每个词检索页数"><select name="pages" defaultValue={Number(p.pages || 1)}>
+                  {[1, 2, 3].map(n => <option value={n} key={n}>{n} 页</option>)}
+                </select></Field>
+                <Field label="每轮最多研判公告数" hint="1 至 20 份。">
+                  <input name="limit" type="number" required min={1} max={20} defaultValue={original?.limit || 5} />
+                </Field>
+              </div>
+              <div className="banner info">中台定期查询全国公共资源交易平台，指定电脑上的 DSH 自动研判。</div>
+            </>}
             {!original && <label className="check"><input type="checkbox" name="schedule" defaultChecked />保存后设置执行计划</label>}
           </div>}
       </div>

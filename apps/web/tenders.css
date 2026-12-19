@@ -21,6 +21,17 @@
 .tenders .tools input.grow { min-width: min(100%, 16rem) }
 .tenders .tools select { max-width: 100% }
 .tender-pages { justify-content: center }
+.tender-fields { border-top: 1px solid var(--rule); padding-top: 1rem }
+.tender-fields dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin: .7rem 0 0;
+  gap: .4rem 1rem;
+  font-size: .92rem;
+  line-height: 1.55;
+}
+.tender-fields dt { color: var(--primary); font-weight: 550 }
+.tender-fields dd { margin: 0 }
 .tender-intro {
   display: grid;
   grid-template-columns: 1fr 1fr;

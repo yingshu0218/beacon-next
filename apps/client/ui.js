@@ -16,14 +16,14 @@ get('manualSetup').onclick = async () => {
 function progressText(item) {
   const m = item.manual
   return [item.name, goalText(item), '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
-    ...(m ? [phases[m.phase] + ' · 第 ' + (m.step + 1) + ' 步 · ' + new Date(m.updated).toLocaleString('zh-CN'),
+    ...(m ? [phases[m.phase] + (item.collection ? '' : ' · 第 ' + (m.step + 1) + ' 步') + ' · ' + new Date(m.updated).toLocaleString('zh-CN'),
       m.message, Object.entries(m.stats).map(([k, v]) => k + ' ' + v).join('　')] : ['已送达，等待项目对话领取'])].join('\n\n')
 }
 function goalText(item) {
   const { goal, manual: m } = item
+  if (item.collection) return (m ? m.agent + ' · ' : '') + '回传 ' + (m?.stats.read || 0) +
+    ' 份公告 · 新增 ' + (m?.stats.leads || 0) + ' 条线索'
   if (!goal) return ''
-  if (item.collection) return (m ? m.agent + ' · ' : '') + '回传 ' + goal.completed + ' 份公告 · 最多 ' + goal.target +
-    ' 份 · 新增 ' + (m?.stats.leads || 0) + ' 条线索'
   return '第 ' + item.round + ' 轮' + (m ? ' · ' + (m.agent || 'DSH') + ' · 本轮新增 ' + (goal.completed - m.base) : '') +
     ' · 累计 ' + goal.completed + '/' + goal.target + ' · 剩余 ' + goal.remaining
 }
@@ -207,7 +207,7 @@ function render(d) {
       item.available === false ? '等待中台确认或批次已变更' : Date.now() < item.start ? '等待开始' : '已送达 · 待领取'
     div.append(el('p', state + ' · ' + item.workspace.orderId,
       'manual-state' + (m && ['blocked','failed'].includes(m.phase) ? ' attention' : '')))
-    if (item.goal) div.append(el('p', goalText(item)))
+    if (item.goal || item.collection) div.append(el('p', goalText(item)))
     if (m) div.append(el('p', m.message.slice(0, 140)))
     if (progressId === id && get('manualDialog').open) label('manualText', progressText(item))
     const buttons = el('div', '', 'bar')

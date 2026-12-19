@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { externalTender, orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
-import { periods, provinces } from '../../packages/core/tenders.ts'
+import { periods, provinces, tenderResultFields } from '../../packages/core/tenders.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { runbookSha, runbookSnapshotText, type RunbookRef } from '../../packages/core/runbook.ts'
 import { atomic } from './updates.ts'
@@ -27,7 +27,7 @@ export type Delivery = {
   goal?: OrderGoal
   round?: number
   nextAttempt?: string
-  collection?: { taskId: string; projectId: string; stage: string; sources: string[] }
+  collection?: { taskId: string; projectId: string; stage: string; sources: string[]; requireParties?: boolean }
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
@@ -35,19 +35,21 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
   const collection = externalTender(task) ? { taskId: task.id, projectId: project.id,
-    stage: String(task.params.stage), sources: o.tenderProcessed || [] } : undefined
-  const goal = orderGoal(o)
+    stage: String(task.params.stage), sources: o.tenderProcessed || [], requireParties: task.limit === 0 } : undefined
+  const goal = collection ? undefined : orderGoal(o)
   const round = o.attempts.at(-1)?.manual?.number ?? 1 + o.attempts.filter(a => a.manual).length
   const data = {
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
-    template, task, project, account, documents: o.documents || [],
+    ...(collection ? { task: { id: task.id, name: task.name, kind: task.kind, mode: task.mode, version: task.version } }
+      : { template, task, account, documents: o.documents || [] }),
+    project,
     ...(o.runbook && { runbook: o.runbook }),
     ...(collection && { collection: {
       customer: project.name, description: project.description, audience: project.audience,
-      sector: task.params.sector === '01' ? '工程建设' : '政府采购', stage: collection.stage,
+      sector: task.params.sector === '01' ? '工程建设' : task.params.sector === '02' ? '政府采购' : '不限', stage: collection.stage,
       province: provinces[String(task.params.province)] || '全国', industry: task.params.industry,
-      keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods], pages: task.params.pages,
-      limit: task.limit, previousSources: collection.sources,
+      keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods] || '不限',
+      requirements: task.params.requirements, resultFields: tenderResultFields(collection.stage), previousSources: collection.sources,
     } }),
     processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({
@@ -102,8 +104,8 @@ export function manualPrompt(item: Delivery, bridge?: { path: string; folder: st
       '在项目目录 ' + item.projectDir + ' 下从标准输入逐条发送 JSON 到以下同一命令，保留本轮会话编号。',
       'node "' + bridge.path + '" "' + bridge.folder + '" Agent ' + randomUUID(),
       JSON.stringify({ name: 'beacon_task_claim', arguments: target }),
-      '按返回的 collection 和执行手册.md 自行检索公开公告并核实采购方、中标方。始终只读，不对外联系。',
-      '沿用上述 orderId、attemptId，调用 beacon_task_start 开始，用 beacon_task_status 检查停止指令，beacon_task_progress 上报状态，beacon_task_finish 提交 tenders 数组，无匹配传 []。中断用 beacon_task_interrupt。每份报告附最新 reportNo 和 message。',
+      '领取即开始。根据 collection 自行选择公开来源和方法，按 resultFields 回传线索。全程只读，不对外联系。',
+      '沿用上述 orderId、attemptId。用 beacon_task_status 检查停止指令，按需用 beacon_task_progress 上报状态或分批交回线索。可直接用 beacon_task_finish 提交 tenders 数组，无新增传 []。中断用 beacon_task_interrupt。每份报告附最新 reportNo 和 message。',
     ].join('\n')
   }
   const prefix = [

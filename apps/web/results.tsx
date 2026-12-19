@@ -26,6 +26,7 @@ import { orderGroup } from './overview-data'
 import { Contacts, DataTabs, NoteLink, OrderContacts } from './contacts'
 import { attemptIssues, issueMeaning } from './order-issues'
 import { TenderData } from './tenders'
+import { TenderFields, tenderSummary } from './tender-task'
 
 export function Orders() {
   const { s, projectId, route, edit } = useApp()
@@ -121,7 +122,7 @@ export function Orders() {
                 <tr key={o.id}>
                   <td>
                     <a href={'#orders/' + o.id}>{o.task.name}</a>
-                    <small>{o.project.name} · {o.account.platform} · {accountLabel(s.devices, o.account)}</small>
+                    <small>{o.project.name} · {o.account.platform}{!externalTender(o.task) && ' · ' + accountLabel(s.devices, o.account)}</small>
                     {o.batchId && !batch && <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a>}
                   </td>
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
@@ -133,7 +134,8 @@ export function Orders() {
                       <a href={'#orders/' + o.id}>查看中断记录</a>}
                   </td>
                   <td>
-                    {quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}
+                    {externalTender(o.task) ? <>回传 {o.stats.read || 0} 份公告</> :
+                      <>{quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}</>}
                     {o.task.kind === 'tender_research' && <small>新增 {o.stats.leads || 0} 条线索</small>}
                     {!externalTender(o.task) && o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
                   </td>
@@ -186,10 +188,10 @@ function OrderDetail({ o }: { o: Order }) {
     matched: '待研判总数',
     filtered: '研判后不匹配',
     discarded: '无意向',
-    leads: '有效线索',
+    leads: external ? '新增线索' : '有效线索',
     sent: isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
-    read: '已读',
+    read: external ? '回传公告' : '已读',
     followed: '已关注',
     selected: '已筛选',
     quota: '剩余额度',
@@ -211,7 +213,7 @@ function OrderDetail({ o }: { o: Order }) {
         title={o.task.name}
         sub={
           <>
-            {o.project.name} · {accountLabel(s.devices, o.account)} · <code>{o.id}</code>
+            {o.project.name} · {external ? '招投标线索收集' : accountLabel(s.devices, o.account)} · <code>{o.id}</code>
             {o.batchId && <> · <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a></>}
           </>
         }
@@ -266,7 +268,7 @@ function OrderDetail({ o }: { o: Order }) {
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
               resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
-              o.status === 'waiting' && o.deadline <= s.now ? <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
+              o.status === 'waiting' && o.deadline <= s.now ? external ? '授权已到期。' : <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
               latest?.manual && latest.end && isCommentTask(o.task.kind)
                 ? <>累计已核实 {goal.completed} / {goal.target} 条 · 各轮详情见执行记录</>
                 : o.message || '等待回报'}
@@ -284,7 +286,7 @@ function OrderDetail({ o }: { o: Order }) {
             {issues.filter(row => row.failed === showFailed).map(({ log, index, attemptId, round, ending }) => (
               <article key={attemptId + '/' + index}>
                 <div className="bar">
-                  <strong>{round} · {templates[o.task.kind].steps[log.step] || '执行回报'}</strong>
+                  <strong>{round} · {external ? 'Agent 回报' : templates[o.task.kind].steps[log.step] || '执行回报'}</strong>
                   <small>{new Date(log.at + 8 * 3600000).toISOString().slice(5, 19).replace('T', ' ')}</small>
                 </div>
                 <div className="row">
@@ -340,7 +342,8 @@ function OrderDetail({ o }: { o: Order }) {
                 return <button type="button" key={a.id} aria-pressed={attempt?.id === a.id}
                   onClick={() => pick(a.id)}>
                   <span><b>第 {m.number} 轮 · {m.agent}</b><small>{dateTime(m.started || m.claimed)}{a.end && ' – ' + time(a.end)}</small></span>
-                  <span>新增 {(m.total ?? 0) - (m.base ?? 0)}<small>累计 {m.total} / {goal.target}</small></span>
+                  {external ? <span>回传 {(m.total ?? 0) - (m.base ?? 0)} 份公告</span> :
+                    <span>新增 {(m.total ?? 0) - (m.base ?? 0)}<small>累计 {m.total} / {goal.target}</small></span>}
                   <span>{manualLabels[m.phase]}<ChevronRight /></span>
                 </button>
               })}
@@ -367,13 +370,14 @@ function OrderDetail({ o }: { o: Order }) {
                 </p>
                 {attempt.manual && attempt.end && <p className="round-summary">{attempt.logs.at(-1)?.message}</p>}
                 <details key={attempt.id} open={attempt.logs.length <= 10 || !attempt.end}>
-                  <summary>步骤与回执（{attempt.logs.length}）</summary>
+                  <summary>{external ? '状态与回执' : '步骤与回执'}（{attempt.logs.length}）</summary>
                   <div className="stack">
                     {attempt.logs.map((l, i) => (
                       <div className="log" key={i} id={'receipt-' + i} tabIndex={-1}>
                         <time>{time(l.at)}</time>
                         <div>
-                          <b>{l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
+                          <b>{external ? !l.phase ? '客户端收单' : l.phase === 'claimed' ? 'Agent 已领取' : manualLabels[l.phase]
+                            : l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
                             : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
                           <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
                           {l.issue && <p className="round-summary warn">{l.issue.op} · {l.issue.code}{l.issue.detail && ' · ' + l.issue.detail}</p>}
@@ -424,7 +428,12 @@ function OrderDetail({ o }: { o: Order }) {
                 </>
               )}
             </dl>
-            <details className="advanced">
+            {external ? <>
+              <h3>收集需求</h3>
+              <p>{tenderSummary(o.task)}</p>
+              {!!o.task.params.requirements && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{String(o.task.params.requirements)}</p>}
+              <TenderFields stage={String(o.task.params.stage)} />
+            </> : <details className="advanced">
               <summary>流程与输入</summary>
               <pre>
                 {JSON.stringify(
@@ -437,7 +446,7 @@ function OrderDetail({ o }: { o: Order }) {
                   2,
                 )}
               </pre>
-            </details>
+            </details>}
           </div>
           <div className="box pad stack">
             <h3>业务结果</h3>
