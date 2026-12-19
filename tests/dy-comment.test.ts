@@ -181,3 +181,91 @@ test('抖音拒绝自拟文字、越界编号和错误父评论，未决作品�
   await assert.rejects(execute(o), /人工核对/)
   assert.equal(calls.filter(r => r.op === 'reply_comment').length, 1)
 })
+
+test('抖音展开回复后仍把主评论交给模型判断，确认无旧回复后才发送', async t => {
+  const { folder, task, start, tool, events } = setup(t)
+  task.limit = 1
+  task.params = { keyword, perNoteLimit: 1 }
+  const o = start()
+  const actions: Result[] = []
+  let expanded = false
+  const action: Tool = async (op, params = {}) => {
+    actions.push({ op, ...params })
+    if (op === 'read_comments') return {
+      note_id: params.expectedNoteId,
+      comments: expanded
+        ? [row('target', 'u1', '办公室多大', { can_expand: false }),
+            row('author-reply', 'author', '私', { is_sub: true, parent_comment_id: 'target' })]
+        : [row('target', 'u1', '办公室多大', { can_expand: true })],
+    }
+    if (op === 'expand_replies') {
+      expanded = true
+      return { expanded: true }
+    }
+    return tool(op, params)
+  }
+  const result = await run({
+    folder, order: o, tool: action, scripts: folder, signal: AbortSignal.timeout(5000),
+    model: { url: '' }, progress: async p => { events.push(p) },
+    decide: async (goal, input) => {
+      const data = input as Result
+      if (data.cards) return { notes: [0], keywords: [] }
+      assert.match(goal, /作者回复/)
+      if (!expanded) {
+        assert.deepEqual(data.comments.map((r: Result) => r.text), ['办公室多大'])
+        assert.equal(data.comments[0].canReply, true)
+        return { decisions: [{ index: 0, template: 0, expand: true }] }
+      }
+      assert.deepEqual(data.comments.map((r: Result) => r.text), ['办公室多大', '私'])
+      assert.equal(data.comments[0].canReply, true)
+      assert.equal(data.comments[0].canExpand, false)
+      return { decisions: [{ index: 0, template: 2, expand: false }] }
+    },
+  })
+  assert.deepEqual(result, { sent: 1, uncertain: 0 })
+  const expandedAt = actions.findIndex(r => r.op === 'expand_replies' && r.comment_id === 'target')
+  const repliedAt = actions.findIndex(r => r.op === 'reply_comment' && r.comment_id === 'target')
+  assert.ok(expandedAt >= 0 && repliedAt > expandedAt)
+  assert.equal(actions[repliedAt].text, reply)
+})
+
+test('抖音直接选话术时也先展开目标讨论，展开后见本人旧回复就不提交', async t => {
+  const { folder, task, start, tool, events } = setup(t)
+  task.limit = 1
+  task.params = { keyword, perNoteLimit: 1 }
+  const o = start()
+  const actions: Result[] = []
+  let expanded = false
+  let selectedCards = false
+  const action: Tool = async (op, params = {}) => {
+    actions.push({ op, ...params })
+    if (op === 'read_comments') return {
+      note_id: params.expectedNoteId,
+      comments: expanded
+        ? [row('target', 'u1', '办公室多大', { can_expand: false, has_our_reply: true }),
+            row('our-old-reply', account, reply, { is_sub: true, parent_comment_id: 'target' })]
+        : [row('target', 'u1', '办公室多大', { can_expand: true })],
+    }
+    if (op === 'expand_replies') {
+      expanded = true
+      return { expanded: true }
+    }
+    return tool(op, params)
+  }
+  const result = await run({
+    folder, order: o, tool: action, scripts: folder, signal: AbortSignal.timeout(5000),
+    model: { url: '' }, progress: async p => { events.push(p) },
+    decide: async (_goal, input) => {
+      const data = input as Result
+      if (data.cards) {
+        if (selectedCards) return { notes: [], keywords: [] }
+        selectedCards = true
+        return { notes: [0], keywords: [] }
+      }
+      return { decisions: [{ index: 0, template: 2, expand: false }] }
+    },
+  })
+  assert.deepEqual(result, { sent: 0, uncertain: 0 })
+  assert.ok(actions.some(r => r.op === 'expand_replies' && r.comment_id === 'target'))
+  assert.ok(!actions.some(r => r.op === 'reply_comment'))
+})

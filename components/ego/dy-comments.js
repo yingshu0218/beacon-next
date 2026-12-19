@@ -88,7 +88,7 @@ export function readDouyin({ cfg, view, control, point }) {
   const works = all(document, '[data-e2e="feed-active-video"],[data-e2e="aweme-detail"],[data-e2e="video-detail"]').filter(visible)
   const active = works.map(el => el.dataset.awemeId || el.dataset.videoId || el.dataset.modalId).filter(Boolean)
   if (!id || pathId !== id || (modalId && modalId !== id) || active.some(v => v !== id)) return { code: 'wrongWork' }
-  const authorLinks = all(document, '[data-e2e="video-author"] a[href],a[data-e2e="video-author"],[data-e2e="author-info"] a[href],a[data-e2e="video-author-name"],[data-e2e="detail-video-info"] a[href*="/user/"],[data-e2e="feed-active-video"] a[href*="/user/"],[data-e2e="video-detail"] [data-e2e="related-video"] > [data-e2e="user-info"] a[href*="/user/"]')
+  const authorLinks = all(document, '[data-e2e="video-author"] a[href],a[data-e2e="video-author"],[data-e2e="author-info"] a[href],a[data-e2e="video-author-name"],[data-e2e="detail-video-info"] a[href*="/user/"],[data-e2e="feed-active-video"] a[href*="/user/"],[data-e2e="video-detail"] [data-e2e="related-video"] > [data-e2e="user-info"] a[href*="/user/"],[data-e2e="note-detail"] [data-e2e="user-info"] a[href*="/user/"]')
     .filter(a => !a.closest('[data-e2e="comment-item"]') && (visible(a) || a.getBoundingClientRect().width && cfg.expectedAuthor))
   const author = uniqueId(authorLinks)
   if (!author || (cfg.expectedAuthor && cfg.expectedAuthor !== author)) return { code: 'authorUnknown' }
