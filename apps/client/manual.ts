@@ -140,7 +140,7 @@ export class ManualDesk {
       ...binding(item, m.owner), phase, seq: m.seq + 1, message, step: p?.step ?? m.step,
       stats: item.collection ? {} : p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs, dy: p?.dy, tenders,
       status: phase === 'blocked' || phase === 'ready' ? 'running' : phase === 'finished' ? 'done' : phase,
-      readKeys: p?.readKeys,
+      readKeys: p?.readKeys, issue: p?.issue,
     })
     Object.assign(m, { phase, message, step: event.step, seq: event.seq, stats: item.collection ? m.stats : event.stats, updated: Date.now() })
     if (item.goal) {

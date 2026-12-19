@@ -10,7 +10,7 @@
 
 Windows 1.0.20-wintest 起，DSH 项目对话可手动领取。设备用配对凭据调用 `POST /api/device/manual/claim`，提交原单 id、最新批次 attempt 和对话摘要 owner。仅在原窗口内、收单已确认且资源可用时锁定原批次。相同对话重复领取返回当前单，其他对话不能接管。每次动作前用同样的绑定调用 `POST /api/device/manual/status` 检查 control。
 
-`POST /api/device/manual/report` 沿用当前批次的日志序号，增加 owner 和 phase。claimed 由领取生成，首次 running 表示明确开始。running、blocked、ready 保持占用，ready 后才能 done。finished 表示主动提前结束，failed 表示异常中断，paused 和 stopped 用于整单控制。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，禁止附带凭据或截图。公开测试站隐藏小红书手动留言的自由文本，其他任务报告仍可能公开。
+`POST /api/device/manual/report` 沿用当前批次的日志序号，增加 owner 和 phase。claimed 由领取生成，首次 running 表示明确开始。running、blocked、ready 保持占用，ready 后才能 done。finished 表示主动提前结束，failed 表示异常中断，paused 和 stopped 用于整单控制。业务计数、线索与去重记录由本机核验流程产生。文本原文单次最多 32768 字符，禁止附带凭据或截图。公开测试站直接显示手动报告和异常原文。
 
 Windows `1.0.23-wintest` 起，claim 增加 agent，值为 DSH、Codex、Hermes、WorkBuddy 或 Agent。首轮复用送达批次。每轮在 manual 中保存 number、base、total 和开始时间 started。回传按 attempt 和 seq 去重，统计为整单累计快照。读操作用 readKeys 标记本单已读对象。单轮结束后，响应包含整单 status，达标为 done，未达标为 waiting。仅在窗口内且无未决提交时返回 nextAttempt。设备轮询中的 continuations 返回 previous 和 next 的对应关系。下一轮必须显式领取 next 才会创建，原对话或新的项目对话均可领取。重复领取相同轮次只允许本轮持有人。旧客户端省略 agent 时仍按原协议处理。
 
@@ -161,7 +161,7 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 `dy_comment` 限获客项目，使用 `accounts[].account` 中的抖音主页用户 ID（sec_uid）和项目 `dyReplies`。话术每行一条，按数组位置从 1 编号。执行单只带抖音话术快照。指定 `params.keyword` 时只查该词，否则依次用项目 `keywords`。每账号 `limit` 默认 10，每作品 `params.perNoteLimit` 默认 5，范围均为 1 至 500。不支持固定脚本模式。保存配置与执行授权分开，管理 MCP 不下发留言单。
 
-同项目的抖音留言串行核对。中台按平台隔离作品历史，领取时下发 `processedNotes` 和未完成作品的用户摘要 `dyAnswered`。写入前回报 `dy.pending`（作品 ID）及 `stats.uncertain: 1`，确认未点发送时用 `dy.cancelled` 解除。发送后只接受同一作品的 `dy.contact` 回执，字段同留言联系记录，`noteId` 为数字字符串，保留完整精度。每条回执使 `stats.sent` 增加 1，`stats.uncertain` 归零。处理完的作品用 `dy.completed` 登记。未知结果不得重发，未决作品跨单跳过。公开站的联系记录和手动报告脱敏，不写入线索库。
+同项目的抖音留言串行核对。中台按平台隔离作品历史，领取时下发 `processedNotes` 和未完成作品的用户摘要 `dyAnswered`。写入前回报 `dy.pending`（作品 ID）及 `stats.uncertain: 1`，确认未点发送时用 `dy.cancelled` 解除。发送后只接受同一作品的 `dy.contact` 回执，字段同留言联系记录，`noteId` 为数字字符串，保留完整精度。每条回执使 `stats.sent` 增加 1，`stats.uncertain` 归零。处理完的作品用 `dy.completed` 登记。未知结果不得重发，未决作品跨单跳过。公开测试站直接展示联系记录和手动报告原文，联系记录不写入线索库。
 
 详见[操作规范](operations/douyin-comments.md)。原 `dy_leads` 保持只读，不能使用留言动作。
 
@@ -179,14 +179,18 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 | 数据 | 字段 |
 | --- | --- |
-| 来源笔记 | `noteId`、`noteTitle`、`keyword` |
+| 来源笔记 | `noteId`、`noteTitle`、`keyword`，小红书可附 `noteText` 和 `noteTextTruncated` |
 | 联系对象 | `userId`、`nickname`、`commentId`、可选的 `parentCommentId`、`commentText` |
 | 回复核验 | `template`（从 1 开始）、`replyId`、`confirmedAt`（毫秒） |
 | 自动补齐 | `id`、`ordinal`、`projectId`、`taskId`、`orderId`、`attemptId`、`platform`、`account`、`replyText`（执行单话术快照）、`receivedAt`（接收端时间，毫秒）、`source` |
 
 `GET /api/state` 返回 `contacts`，MCP `beacon_order` 返回该单的 `order`、`contacts` 和 `leads`。联系记录不进入有效线索、线索导出或线索推送。以 `order.status` 和 `order.stats` 判断任务状态及达标情况。新版逐条回执标为 `receipt`。旧库升级时，仅对数量、顺序、话术和确认时间均能对应的单批次完整 DSH 终稿补录一次，标为 `report`。其他历史单可能缺少明细。
 
-公开测试站返回 `masked: true`，按项目生成稳定的匿名用户、笔记和评论编号，隐藏昵称、笔记标题与原评论。公开接口不返回已处理笔记原始列表。完整记录保存在服务端，执行电脑在本次任务目录写入 `contacts.json`，仅限可信环境使用。
+**公开测试站免登录显示原文。** 网页、命令响应和管理 MCP 直接返回历次回执、异常、DSH 报告、真实编号、昵称、笔记标题与评论原文。执行器内部的去重历史和未决索引仍不对外提供。执行电脑在本次任务目录写入 `contacts.json`。请勿在报告里提交凭据、连接配置和截图。
+
+Windows `1.0.36-wintest` 起，小红书确认留言时随 `xhs.contact` 回传本轮已读取的笔记正文 `noteText`，保留换行。超过 32768 个字符时标记 `noteTextTruncated: true`。没有读取到正文时省略，历史记录不自动回访平台。先升级中台再升级客户端。
+
+动作失败时，普通和手动回执均可附带 `issue`，包含 `op`、`code`、`detail` 和可选的 `noteId`、`commentId`。明细按原回执序号去重，存到 `attempt.logs`。恢复成功不删除此前的异常，中断记录保留末次错误。异常不增加成功计数。
 
 ### 操作手册（Runbook，1.0.33-wintest 起）
 

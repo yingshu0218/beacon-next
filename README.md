@@ -16,7 +16,7 @@ Beacon 让一个人从 Web 中台安排 Windows 和 macOS 电脑上的自动化�
 
 ### DSH 手动领取与联系记录
 
-使用 [Windows 客户端手动领取](docs/发布与更新.md#在-windows-手动使用-dsh)时，DSH 在项目对话里调用本机 Beacon 工具，客户端负责向中台回传进度。小红书留言从 `1.0.21-wintest` 起逐条保存已核实的回复。在执行单点「查看全部明细」，或进入[数据中心 → 联系记录](https://test.fpigeon.fun/#data//contacts)按用户、日期、来源查找。公开测试站显示匿名编号。原评论和用户资料可以在执行电脑的任务目录 `runs/<批次 ID>/contacts.json` 查看。
+使用 [Windows 客户端手动领取](docs/发布与更新.md#在-windows-手动使用-dsh)时，DSH 在项目对话里调用本机 Beacon 工具，客户端负责向中台回传进度。小红书留言从 `1.0.21-wintest` 起逐条保存已核实的回复。在执行单点「查看全部明细」，或进入[数据中心 → 联系记录](https://test.fpigeon.fun/#data//contacts)按用户、日期、来源查找。执行单的「异常记录」分开展示各轮中断和过程异常，可定位到前后步骤。公开测试站的网页和管理 MCP 免登录显示错误原文、手动报告、用户资料和原评论。Windows `1.0.36-wintest` 起，小红书确认回执还会保存读取到的笔记正文。旧回执可通过「打开原笔记」查看来源，执行电脑仍保留 `runs/<批次 ID>/contacts.json`。
 
 ## 招投标线索
 

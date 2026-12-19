@@ -294,6 +294,7 @@ export class Agent {
       seq: ++job.seq,
       step: job.step,
       message: message.slice(0, 500),
+      issue: data?.issue,
       status,
       stats: { ...job.stats },
       leads: data?.leads || [],

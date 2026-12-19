@@ -132,7 +132,8 @@ test('只选有明确需求的目标，按作品去重、按编号原文发送�
   assert.ok(s.contacts.every(c => c.platform === '抖音' && c.replyText === reply && c.template === 2))
   assert.deepEqual(s.dyHistory?.[project.id], [first, second])
   assert.equal(s.xhsHistory, undefined)
-  assert.doesNotMatch(JSON.stringify(publicContacts(s, 'qa')), /同名|周末有空位吗|7100000000000000001/)
+  assert.deepEqual(publicContacts(s).contacts, s.contacts)
+  assert.equal(publicContacts(s).dyHistory, undefined)
 })
 
 test('同作品同人不重复，跨设备领取可读取该作品已核实的用户摘要', async t => {
@@ -175,7 +176,7 @@ test('抖音拒绝自拟文字、越界编号和错误父评论，未决作品�
   assert.equal(events.at(-1)?.stats.sent, 0)
   events.forEach((p, i) => report(s, 'pc', { ...p, seq: i + 1, status: 'running', id: o.id, attempt: o.attempts[0].id }))
   assert.equal(s.orders[0].dyPending, first)
-  assert.doesNotMatch(JSON.stringify(publicContacts(s, 'qa')), /7100000000000000001/)
+  assert.equal(publicContacts(s).orders[0].dyPending, undefined)
   assert.ok(forDevice(s, o, s.devices[0])?.processedNotes?.includes(first))
   await assert.rejects(execute(o), /人工核对/)
   assert.equal(calls.filter(r => r.op === 'reply_comment').length, 1)

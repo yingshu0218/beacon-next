@@ -73,7 +73,7 @@ async function fixture(t: TestContext) {
         case 'check': return { identity: account, self_user_id: account }
         case 'search': return { notes: [{ href: 'https://www.douyin.com/video/1234' }] }
         case 'list_notes': return { notes: [{ note_id: work, title: '模拟' }], end: true }
-        case 'open_note': return { note_id: work, author_id: 'author' }
+        case 'open_note': return { note_id: work, author_id: 'author', title: '来源标题', desc: '笔记内容\n保留换行' }
         case 'read_comments': return { note_id: work, comments: [{ text: '想报名', nickname: '甲', user_id: 'visitor', comment_id: 'abc' }] }
         case 'reply_comment': return { note_id: work, self_user_id: account, reply_to: 'abc', posted: true, target: { comment_id: 'abc', user_id: 'visitor' },
           reply_text: args?.text, our_comment_id: 'mock' }
@@ -611,21 +611,26 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
     assert.equal(local[0].platform, templates[kind].platform)
     if (kind === 'dy_comment') {
       assert.match(readFileSync(join(dir, '平台操作规范.md'), 'utf8'), /douyin_comment/)
-      assert.doesNotMatch(JSON.stringify(s), /7321000000000000001/)
+      assert.equal(s.contacts[0].noteId, '7321000000000000001')
+      assert.equal(s.contacts[0].noteText, undefined)
+    } else {
+      assert.equal(s.contacts[0].noteText, '笔记内容\n保留换行')
     }
     assert.equal(s.leads.length, 0)
     assert.equal(s.contacts.length, 1)
     assert.equal(s.contacts[0].id, local[0].id)
-    assert.equal(s.contacts[0].masked, true)
+    assert.equal(s.contacts[0].userId, 'visitor')
+    assert.equal(s.contacts[0].commentText, '想报名')
+    assert.equal(s.contacts[0].noteTitle, '来源标题')
     assert.equal(s.contacts[0].source, 'receipt')
-    assert.doesNotMatch(JSON.stringify(s), /原文甲|想报名|visitor|完整文字/)
+    assert.equal(o.attempts[0].logs.at(-1)?.message, message)
     for (const name of ['beacon_status', 'beacon_order']) {
       const response = await app.inject({ method: 'POST', url: '/mcp', headers, payload: {
         id: 1, method: 'tools/call', params: { name, arguments: { id: o.id } },
       } })
-      assert.doesNotMatch(response.body, /原文甲|想报名|visitor|完整文字/)
       const data = JSON.parse(response.json().result.content[0].text)
       if (name === 'beacon_order') assert.deepEqual(data.contacts, s.contacts)
+      else assert.equal(data.orders[0].message, message)
     }
   } else assert.equal(o.message, message)
   assert.equal(o.attempts.length, 1)

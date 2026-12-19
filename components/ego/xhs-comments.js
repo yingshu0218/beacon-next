@@ -245,9 +245,10 @@ async function sort_notes(page, cfg, ctx) {
         }
       }
     }
-    if (!target) return fail('sortUnavailable');
+    if (!target) return { ...fail('sortUnavailable'), detail: '筛选面板未显示排序项「' + cfg.sort + '」' };
   }
-  if (!target || (!target.active && !(await click(target)).ok)) return fail('sortUnavailable');
+  if (!target || (!target.active && !(await click(target)).ok))
+    return { ...fail('sortUnavailable'), detail: '未能点击排序项「' + cfg.sort + '」' };
   await delay(900);
   const after = await page.evaluate(filterTarget, cfg.sort);
   if (after) {

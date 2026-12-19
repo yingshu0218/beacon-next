@@ -6,6 +6,7 @@ import test from 'node:test'
 import { makeServer } from '../apps/server/api.ts'
 import { openStore } from '../apps/server/store.ts'
 import { publicContacts } from '../apps/server/contact-view.ts'
+import { attemptIssues, issueMeaning } from '../apps/web/order-issues.ts'
 import { legacyContacts } from '../packages/core/contacts.ts'
 import { emptyState, type Order } from '../packages/core/model.ts'
 
@@ -57,7 +58,29 @@ test('旧报告需逐条匹配回执、原话术、数量和时间，不能凭�
   }
 })
 
-test('旧库启动只补录一次。网页、命令和 MCP 的公开数据脱敏，受保护的订单仍有逐条原文', async t => {
+test('旧执行单保留中断原因与已恢复的过程异常，同一次失败的两段回执只展示一项', () => {
+  const a = example().attempts[0]
+  a.status = 'failed'
+  a.logs = [
+    { at: 1, step: 2, phase: 'running', message: 'scrollRegionMissing，按操作手册跳过本篇，保留未完成记录' },
+    { at: 2, step: 3, phase: 'running', message: '未提交，已确认取消（valueNotStuck / focusLost），等待选择重试或跳过' },
+    { at: 3, step: 3, phase: 'running', message: '发送前检查未通过，未提交' },
+    { at: 4, step: 3, phase: 'failed', message: '未提交留言，请检查页面状态（targetMismatch）' },
+  ]
+  const entries = attemptIssues(a)
+  assert.deepEqual(entries.map(e => e.failed), [false, false, true])
+  assert.equal(entries[2].ending, a.logs[3].message)
+  assert.match(issueMeaning(entries[2].log, entries[2].ending)!, /回复对象/)
+  a.logs = [
+    { at: 1, step: 1, phase: 'running', message: 'search · exception', issue: { op: 'search', code: 'exception', detail: '读取超时' } },
+    { at: 2, step: 1, phase: 'running', message: 'exception，等待选择重试或跳过' },
+    { at: 3, step: 1, phase: 'running', message: '按 Agent 选择重试一次 search' },
+    { at: 4, step: 1, phase: 'failed', message: 'sortUnavailable，请人工核对' },
+  ]
+  assert.deepEqual(attemptIssues(a).map(e => [e.index, e.failed]), [[0, false], [3, true]])
+})
+
+test('旧库启动只补录一次。测试站网页、命令和 MCP 均返回完整回执，正式站仍需登录', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'beacon-contacts-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const s = emptyState()
@@ -76,18 +99,29 @@ test('旧库启动只补录一次。网页、命令和 MCP 的公开数据脱敏
   const command = await app.inject({ method: 'POST', url: '/api/command', headers, payload: {
     op: 'doc', doc: { title: '隔离资料', body: '' },
   } })
+  const mcp = await app.inject({ method: 'POST', url: '/mcp', headers, payload: {
+    id: 1, method: 'tools/call', params: { name: 'beacon_order', arguments: { id: o.id } },
+  } })
   await app.close()
   assert.equal(command.statusCode, 200)
   assert.equal(exposed.contacts.length, 1)
-  assert.equal(exposed.contacts[0].masked, true)
+  assert.equal(exposed.contacts[0].noteTitle, '测试笔记')
+  assert.equal(exposed.contacts[0].noteId, note)
+  assert.equal(exposed.contacts[0].commentText, '咨询')
+  assert.equal(exposed.contacts[0].userId, 'person')
+  assert.equal(exposed.contacts[0].noteText, undefined)
   assert.deepEqual(command.json().contacts, exposed.contacts)
-  assert.doesNotMatch(command.body, /小明|person|测试笔记|原文：咨询|original/)
+  const result = JSON.parse(mcp.json().result.content[0].text)
+  assert.deepEqual(result.contacts, exposed.contacts)
+  assert.equal(result.order.attempts[0].logs.at(-1).message, o.message)
+  assert.equal(command.json().orders[0].message, o.message)
   const copy = openStore(dir)
   const restored = copy.data.state
-  assert.deepEqual(publicContacts(restored, copy.data.contactMaskKey!).contacts, exposed.contacts)
+  assert.deepEqual(publicContacts(restored).contacts, exposed.contacts)
   assert.equal(restored.contacts[0].nickname, '小明')
   copy.close()
   const secured = makeServer(options)
+  assert.equal((await secured.inject({ url: '/api/state', headers })).statusCode, 401)
   const login = await secured.inject({ method: 'POST', url: '/api/login', headers, payload: { password: options.password } })
   const cookie = String(login.headers['set-cookie']).split(';')[0]
   const res = await secured.inject({ url: '/api/state', headers: { ...headers, cookie } })

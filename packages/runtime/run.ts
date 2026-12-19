@@ -13,7 +13,7 @@ import { commentJob } from './comment-job.ts'
 import { Ledger } from './ledger.ts'
 
 type Leads = Report['leads']
-export type Progress = { step: number; message: string; leads?: Leads; xhs?: Report['xhs']; dy?: Report['dy']; tender?: Report['tender']; stats: Record<string, number>; readKeys?: string[] }
+export type Progress = { step: number; message: string; issue?: Report['issue']; leads?: Leads; xhs?: Report['xhs']; dy?: Report['dy']; tender?: Report['tender']; stats: Record<string, number>; readKeys?: string[] }
 export interface RunOptions {
   order: Order
   signal: AbortSignal

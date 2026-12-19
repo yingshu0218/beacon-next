@@ -195,7 +195,14 @@ export type ManualRound = {
   agent?: AgentName; number?: number; started?: number
   base?: number; total?: number; nextAttempt?: string
 }
-export type Log = { at: number; step: number; message: string; phase?: ManualPhase }
+export type ActionIssue = {
+  op: string
+  code: string
+  detail: string
+  noteId?: string
+  commentId?: string
+}
+export type Log = { at: number; step: number; message: string; phase?: ManualPhase; issue?: ActionIssue }
 export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound

@@ -12,7 +12,6 @@ export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a
 
 export type Store = {
   state: State
-  contactMaskKey?: string
   credentials: Record<string, string>
   management?: string
   debugManagement?: string
@@ -40,7 +39,6 @@ export function openStore(folder: string, deliveryOnly = false) {
   for (const device of live.state.devices) {
     if ('capacity' in device) delete device.capacity
   }
-  live.contactMaskKey ??= secret()
   // 旧库没有操作手册；空数组表示未发布过，领取时使用内置默认手册。
   live.state.runbooks ??= []
   // 仅旧版库缺少 contacts。升级时一次性补录，不再从新报告推断实际发送结果。

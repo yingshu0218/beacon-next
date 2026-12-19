@@ -722,6 +722,13 @@ export const eventSchema = z.object({
   seq: z.int().positive(),
   step: z.int().min(0).max(30),
   message: z.string().max(600),
+  issue: z.strictObject({
+    op: z.string().min(1).max(80),
+    code: z.string().min(1).max(100),
+    detail: z.string().max(4096),
+    noteId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
+    commentId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
+  }).optional(),
   status: z.enum(['running', 'done', 'paused', 'stopped', 'failed', 'waiting']),
   stats: z.record(z.string().regex(/^[a-zA-Z]\w{0,25}$/), z.int().nonnegative()).default({}),
   leads: z.array(leadSchema).max(100).default([]),
@@ -969,7 +976,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     if (r.stats.quotaUnknown === 1) delete o.stats.quota
     else if (r.stats.quota !== undefined) delete o.stats.quotaUnknown
   }
-  a.logs.push({ at: now, step: r.step, message: r.message, ...(phase && { phase }) })
+  a.logs.push({ at: now, step: r.step, message: r.message, ...(phase && { phase }), ...(r.issue && { issue: r.issue }) })
   o.step = r.step
   o.message = r.message
   if (r.status !== 'running') {

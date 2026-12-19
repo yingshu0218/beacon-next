@@ -6,6 +6,9 @@ const ref = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 export const contactReceipt = z.strictObject({
   noteId: z.string().regex(/^[a-f0-9]{24}$/),
   noteTitle: z.string().max(500),
+  // 仅保存页面读到的文字。旧回执没有正文，不能用标题或原评论代填。
+  noteText: z.string().max(32768).optional(),
+  noteTextTruncated: z.literal(true).optional(),
   keyword: z.string().max(120),
   userId: ref,
   nickname: z.string().min(1).max(200),
@@ -31,7 +34,6 @@ export type Contact = ContactReceipt & {
   replyText: string
   receivedAt: number
   source: 'receipt' | 'report'
-  masked?: boolean
 }
 
 export function contactFor(order: Order, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,

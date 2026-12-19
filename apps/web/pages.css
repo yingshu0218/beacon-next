@@ -128,6 +128,25 @@ tr.chosen td:first-child {
 .rounds small { display: block; margin-top: .2rem }
 .rounds span:last-child { display: flex; align-items: center; gap: .3rem }
 .round-summary { overflow-wrap: anywhere; white-space: pre-wrap }
+.order-issues article {
+  display: grid;
+  gap: .4rem;
+  border-left: 3px solid #e5ad60;
+  padding-left: .95rem;
+  overflow-wrap: anywhere;
+}
+.order-issues article p,
+.contact-copy dd,
+.note-body {
+  white-space: pre-wrap;
+}
+.order-issues article .row b { color: var(--bad) }
+.log:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: .35rem;
+  background: var(--soft);
+}
+.log { scroll-margin-top: calc(var(--bar) + 1rem) }
 @media (max-width: 560px) {
   .rounds button { grid-template-columns: 1fr auto }
   .rounds span:last-child { grid-column: 1 / -1; justify-content: space-between }
@@ -212,6 +231,36 @@ tr.chosen td:first-child {
 }
 .contact-detail .kv {
   grid-template-columns: 6.2rem minmax(0, 1fr);
+}
+.contact-source {
+  background: var(--soft);
+  border-radius: var(--radius);
+  padding: 1rem;
+  display: grid;
+  gap: .65rem;
+  overflow-wrap: anywhere;
+}
+.contact-detail h2 { overflow-wrap: anywhere }
+.note-body {
+  max-height: 30dvh;
+  overflow: auto;
+  line-height: 1.75;
+}
+.contact-quote {
+  margin-top: .25rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+td small.order-message {
+  max-height: 5.6rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.order-issues:has(article:nth-of-type(6)) {
+  max-height: 68dvh;
+  overflow: auto;
 }
 @media (max-width: 620px) {
   .contact-line {

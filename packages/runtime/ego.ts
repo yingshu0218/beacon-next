@@ -15,8 +15,8 @@ export function notSubmitted(r: Result) {
 }
 
 export class ScrollFailure extends Error {
-  constructor(readonly code: string) {
-    super(code + '，请人工核对')
+  constructor(readonly code: string, detail = '') {
+    super(code + (detail ? ' · ' + detail : '') + '，请人工核对')
   }
 }
 
@@ -49,6 +49,17 @@ export function renderScreeningScript(
 }
 export type Result = Record<string, any>
 export type Tool = (op: string, params?: Record<string, unknown>) => Promise<Result>
+// 只取动作明确返回的错误字段，不把执行器进程输出、连接参数和浏览器会话一起上传。
+export function actionErrorDetail(result: Result) {
+  const parts: string[] = []
+  for (const key of ['message', 'reason', 'detail', 'risk', 'toast'] as const) {
+    const value = result[key]
+    if (typeof value === 'string' && value.trim()) parts.push(key + '=' + value)
+  }
+  if (typeof result.canceled === 'boolean') parts.push(result.canceled ? '已确认取消' : '取消未确认')
+  if (result.stop) parts.push('已触发停止条件')
+  return parts.join(' · ').slice(0, 4096)
+}
 // 部分 ego lite 版本将 console.log 路由到 stderr，尾部还可能追加版本或空间提示。
 // 只接受完整的顶层 JSON 对象，不把诊断输出、网页原文或其他进程日志传回中台。
 export function resultFrom(stdout: string, stderr: string): Result | undefined {
@@ -233,11 +244,12 @@ export async function createTool(
     }
     if (kind === 'xhs_leads' && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
         !result.stop && !result.risk && ['scrollBlocked', 'scrollMoveFailed', 'scrollRegionChanged', 'scrollRegionMissing'].includes(result.code))
-      throw new ScrollFailure(result.code)
+      throw new ScrollFailure(result.code, actionErrorDetail(result))
     if (op === 'reply_comment' && notSubmitted(result)) {
       const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable', 'editorMissing'].includes(result.reason)
         ? result.reason : undefined
       return { beforeSubmit: true, skipTarget: result.skipTarget === true && !result.risk && !result.stop, code: result.code,
+        diagnostic: actionErrorDetail(result),
         ...(result.risk && { risk: result.risk }), ...(result.stop === true && { stop: true }),
         ...(typeof result.canceled === 'boolean' && { canceled: result.canceled }),
         ...(['valueNotStuck', 'editorMissing'].includes(result.code) &&
@@ -256,11 +268,9 @@ export async function createTool(
         }
         if (Object.hasOwn(reasons, code)) throw Error(reasons[code])
       }
-      // exception 等失败带上动作返回的诊断 message（截断），避免只剩一句「请人工核对」无法定位；
-      // 仍是固定错误码前缀，调用方的错误分类/测试匹配不受影响。
-      const detail = typeof result.message === 'string' && result.message.trim()
-        ? '：' + result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      throw new ActionFailure(code, code + detail + '，请人工核对')
+      const detail = isCommentTask(kind) ? actionErrorDetail(result) :
+        typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
+      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请人工核对')
     }
     return result
   }

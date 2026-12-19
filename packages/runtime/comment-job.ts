@@ -5,7 +5,7 @@ import { dyWorkId } from '../core/contacts.ts'
 import { xhsNotes, xhsComments } from '../core/xhs.ts'
 import { DEFAULT_RUNBOOK_CONTENT, isBuiltinRunbook, type RunbookContentV1 } from '../core/runbook.ts'
 import { decisionPromptFromRunbook, noteSelectionPromptFromRunbook } from '../core/runbook-text.ts'
-import { ActionFailure, digest, notSubmitted, ScrollFailure, type Result, type Tool } from './ego.ts'
+import { actionErrorDetail, ActionFailure, digest, notSubmitted, ScrollFailure, type Result, type Tool } from './ego.ts'
 import type { Decide } from './hermes.ts'
 import type { Progress } from './run.ts'
 
@@ -69,8 +69,28 @@ export function commentJob(
   const sorts = dy ? ['综合'] : content.sequence.sorts
   const site = dy ? '抖音' : '小红书'
   const work = dy ? '作品' : '笔记'
-  const emit = (step: number, message: string, data?: Progress['xhs'] | Progress['dy']) =>
-    report({ step, message, stats: { ...stats }, ...(dy ? { dy: data } : { xhs: data }) })
+  const emit = (step: number, message: string, data?: Progress['xhs'] | Progress['dy'], issue?: Progress['issue']) =>
+    report({ step, message, stats: { ...stats }, ...(dy ? { dy: data } : { xhs: data }), ...(issue && { issue }) })
+  function actionIssue(op: string, args: Result, code: string, detail: string) {
+    const noteId = args.expectedNoteId || args.note_id
+    return {
+      op, code: String(code || 'unknown').slice(0, 100), detail: detail.slice(0, 4096),
+      ...(safeId(noteId) && { noteId }),
+      ...(safeId(args.comment_id) && { commentId: args.comment_id }),
+    }
+  }
+  // 每次动作失败只记录一次，即使随后重试成功也保留原始原因。此处不改变重试、额度和未决状态。
+  async function invoke(op: string, args: Result) {
+    try {
+      return await act(op, args)
+    } catch (error) {
+      if (error instanceof ActionFailure || error instanceof ScrollFailure) {
+        const issue = actionIssue(op, args, error.code, error.message)
+        await emit(actionStep(op), op + ' · ' + issue.code, undefined, issue)
+      }
+      throw error
+    }
+  }
   const { params, limit } = o.task
   const pool = replyPool(o.project, o.task.kind)
   const cap = Number(params.perNoteLimit ?? (dy ? dyPerWorkDefault : 50))
@@ -111,7 +131,7 @@ export function commentJob(
   async function actRetry(op: string, args: Result = {}): Promise<Result> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await act(op, args)
+        return await invoke(op, args)
       } catch (error) {
         if (attempt || !transientActionFailure(error) || !beforeAction || !decide) throw error
         const step = actionStep(op)
@@ -125,7 +145,7 @@ export function commentJob(
   async function scroll(op: 'scroll_comments' | 'scroll_results', args: Result) {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await act(op, args)
+        return await invoke(op, args)
       } catch (error) {
         if (dy) throw error
         const step = op === 'scroll_comments' ? 2 : 1
@@ -171,6 +191,7 @@ export function commentJob(
     }
     const opened = await actRetry('open_note', { note_id: id, keyword })
     if (opened.note_id !== id || !safeId(opened.author_id)) throw Error('无法核实' + work + '和作者')
+    const noteText = !dy && typeof opened.desc === 'string' ? opened.desc.trim() : ''
     const detail = { expectedNoteId: id, ...(dy && { expectedAuthor: opened.author_id }) }
     const seen = new Set<string>()
     const answered = new Set<string>(state.users)
@@ -190,7 +211,7 @@ export function commentJob(
         check()
         state.pending = true
         save()
-        const res = await act('reply_comment', args)
+        const res = await invoke('reply_comment', args)
         if (!notSubmitted(res)) return res
         state.pending = false
         save()
@@ -198,6 +219,7 @@ export function commentJob(
         const input = !dy && ['valueNotStuck', 'editorMissing'].includes(res.code)
         const reason = input && res.reason ? ' / ' + res.reason : ''
         const label = String(res.code || '未知错误').slice(0, 60) + reason
+        const issue = actionIssue('reply_comment', args, res.code, res.diagnostic || actionErrorDetail(res))
         const safeToRetry = input
           ? res.canceled === true && !['draft', 'changed'].includes(res.reason)
           : ['exception', 'networkError'].includes(res.code) || res.canceled === true || res.skipTarget === true
@@ -206,7 +228,7 @@ export function commentJob(
           (dy || (input ? res.canceled === true && !['draft', 'changed'].includes(res.reason)
             : ['notFound', 'targetMismatch'].includes(res.code)))
         if (retryable && !attempt && beforeAction) {
-          await emit(3, '未提交（' + label + '），等待选择重试或跳过')
+          await emit(3, '未提交（' + label + '），等待选择重试或跳过', undefined, issue)
           if (await retryOnce('reply_comment', res.code, {
             noteId: id, commentId: args.comment_id, template: args.template, beforeSubmit: true,
             canceled: res.canceled === true, skipTarget: res.skipTarget === true,
@@ -216,11 +238,11 @@ export function commentJob(
           return undefined
         }
         if (!skip) {
-          await emit(3, '发送前检查未通过，未提交', dy ? { cancelled: id } : undefined)
+          await emit(3, '发送前检查未通过，未提交', dy ? { cancelled: id } : undefined, issue)
           throw Error('未提交留言，请检查页面状态（' + label + '）')
         }
         await emit(3, input ? '输入未稳定，已取消并跳过本条（' + label + '）' : '原评论已变化，跳过本条',
-          dy ? { cancelled: id } : undefined)
+          dy ? { cancelled: id } : undefined, issue)
         return undefined
       }
     }
@@ -310,8 +332,12 @@ export function commentJob(
                 res.our_comment_id === row.comment_id ||
                 replies.has(res.our_comment_id) ||
                 clean(res.reply_text) !== clean(text)
-              )
+              ) {
+                await emit(3, '新增回复未核实，未计入完成量', undefined,
+                  actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
+                    actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验'))
                 throw Error('未核实目标评论下的新增回复，停止并等待人工确认')
+              }
               replies.add(res.our_comment_id)
               state.pending = false
               state.users.push(user)
@@ -323,6 +349,8 @@ export function commentJob(
               await emit(4, '已确认留言 ' + stats.sent + ' / ' + limit + ' 条', {
                 contact: {
                   noteId: id, noteTitle: clean(res.note_title || opened.title).slice(0, 500), keyword: keyword.slice(0, 120),
+                  ...(noteText && { noteText: noteText.slice(0, 32768) }),
+                  ...(noteText.length > 32768 && { noteTextTruncated: true }),
                   userId: row.user_id, nickname: String(row.nickname).slice(0, 200), commentId: row.comment_id,
                   ...(safeId(row.parent_comment_id) && { parentCommentId: row.parent_comment_id }),
                   commentText: String(row.text).slice(0, 4000), template: plan.template,

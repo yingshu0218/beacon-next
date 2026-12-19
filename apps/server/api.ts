@@ -74,7 +74,7 @@ export function makeServer(opts: Options) {
     if (!publicDebug(r) && (sessions.get(cookie(r)) || 0) <= Date.now()) fail('中台需要管理会话', 401)
   }
   const visible = (r: FastifyRequest, state: State) =>
-    publicDebug(r) ? publicContacts(state, db.data.contactMaskKey!) : state
+    publicDebug(r) ? publicContacts(state) : state
   const webState = (r: FastifyRequest, state: State) => ({
     ...visible(r, state),
     now: Date.now(),

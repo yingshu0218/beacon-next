@@ -1,0 +1,47 @@
+import type { Attempt, Log } from '../../packages/core/model'
+
+// 老客户端只上报文字。只识别执行器已有的固定消息，避免在用户评论或 DSH 终稿里猜测异常。
+const retryPrompt = /^(?:未提交.*等待选择重试或跳过|[\w-]+，(?:等待选择重试或跳过|按操作手册重试一次|重试仍未成功|按操作手册跳过|按操作手册结束|跳过本篇|结束当前排序))/
+const skipped = /^(?:输入未稳定，已取消并跳过本条|原评论已变化，跳过本条|发送前检查未通过，未提交)/
+
+const meanings: Record<string, string> = {
+  targetMismatch: '回复对象或引用内容与目标不一致',
+  replyIconMissing: '未能点击目标评论的回复按钮',
+  replyBarMissing: '没有出现回复编辑栏',
+  sortUnavailable: '未能打开筛选或切换排序',
+  scrollRegionMissing: '未找到可滚动区域',
+  scrollRegionChanged: '滚动区域发生变化',
+  scrollBlocked: '滚动后位置没有变化',
+  valueNotStuck: '输入内容未通过回读检查',
+  draftPresent: '编辑栏仍有草稿或未确认关闭',
+  submitUnconfirmed: '提交结果待核对',
+}
+
+export function issueMeaning(log: Log, ending?: string) {
+  const code = log.issue?.code || (ending || log.message).match(/(?:^|（)([a-zA-Z][\w-]+)(?:[，） ]|$)/)?.[1]
+  return code && Object.hasOwn(meanings, code) ? meanings[code] : undefined
+}
+
+export function attemptIssues(attempt: Attempt) {
+  const entries: { log: Log; index: number; failed: boolean; ending?: string }[] = []
+  const { logs } = attempt
+  for (const [index, log] of logs.entries()) {
+    const failed = log.phase === 'failed' || (!log.phase && index === logs.length - 1 && attempt.status === 'failed')
+    const previous = entries.at(-1)
+    // 一个动作会先报失败、再报本轮结束，二者合并展示，保留两段原文。
+    if (failed && previous && previous.index === index - 1 && previous.log.step === log.step &&
+        (previous.log.issue || previous.log.message === '发送前检查未通过，未提交')) {
+      previous.failed = true
+      if (log.message !== previous.log.issue?.detail && log.message !== previous.log.message) previous.ending = log.message
+      continue
+    }
+    if (log.issue || failed || log.phase === 'blocked') {
+      entries.push({ log, index, failed })
+      continue
+    }
+    if (attempt.deliveryOnly && log.phase !== 'running') continue
+    if (logs[index - 1]?.issue || (!retryPrompt.test(log.message) && !skipped.test(log.message))) continue
+    entries.push({ log, index, failed: false })
+  }
+  return entries
+}

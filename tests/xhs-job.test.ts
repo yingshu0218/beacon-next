@@ -405,6 +405,9 @@ test('手动模式允许所有未提交的瞬时动作失败重试一次，永�
     return transient.decide(goal, input)
   }, async () => {})
   assert.equal(searches, 2)
+  assert.deepEqual(transient.events.filter(e => e.issue).map(e => e.issue), [
+    { op: 'search', code: 'exception', detail: 'exception：网络超时，请人工核对' },
+  ])
   assert.deepEqual(asks, [['search', 'exception', 'true', '1']])
   assert.equal(stats.sent, 1)
   assert.ok(transient.events.some((e) => /等待选择重试或跳过/.test(e.message)))
@@ -459,6 +462,9 @@ test('回复未提交的目标校验/回复图标瞬时错误可重试一次，�
   }, async () => {})
   assert.equal(thrownStats.sent, 1)
   assert.equal(thrownHits, 2)
+  assert.deepEqual(thrown.events.find(e => e.issue)?.issue, {
+    op: 'reply_comment', commentId: 'c1', noteId: ids[0], code: 'exception', detail: 'message=Timeout',
+  })
 
   const unsafe = fixture(true, 1)
   let hits = 0
@@ -473,6 +479,28 @@ test('回复未提交的目标校验/回复图标瞬时错误可重试一次，�
     return unsafe.decide(goal, input)
   }, async () => {}), /未提交留言/)
   assert.equal(hits, 1)
+})
+
+test('小红书留言回执保留正文换行与动作错误，重传不增加回执、异常和计数', async () => {
+  const { s, o, execute, tool, events } = fixture(true, 1)
+  const body = '第一段\n第二段 ' + '正文'.repeat(1300)
+  await execute(async (op, args) => {
+    if (op === 'open_note') return { ...await tool(op, args), desc: body }
+    if (op === 'reply_comment' && args?.comment_id === 'c1')
+      return { beforeSubmit: true, code: 'targetMismatch', skipTarget: true, detail: '原评论文字已变化' }
+    return tool(op, args)
+  })
+  for (const [i, e] of events.entries()) {
+    const event = { ...e, seq: i + 1, id: o.id, attempt: o.attempts[0].id, status: 'running' }
+    report(s, 'pc', event)
+    report(s, 'pc', event)
+  }
+  const logs = s.orders[0].attempts[0].logs
+  assert.equal(logs.filter(l => l.issue).length, 1)
+  assert.equal(logs.find(l => l.issue)?.issue?.detail, 'detail=原评论文字已变化')
+  assert.equal(s.contacts.length, 1)
+  assert.equal(s.contacts[0].noteText, body)
+  assert.equal(s.orders[0].stats.sent, 1)
 })
 
 test('综合连续三屏无新笔记才切换排序，切词后先恢复综合', async () => {

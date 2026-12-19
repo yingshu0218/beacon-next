@@ -15,6 +15,7 @@ import {
   quantity,
   statuses,
   StatusTag,
+  Tabs,
   time,
   useApp,
 } from './ui'
@@ -22,7 +23,8 @@ import { Metrics, Steps } from './calendar'
 import { BindingStatus, verificationPath } from './accounts'
 import { accountLabel, isLocal, orderBinding, originalSelection } from './bindings'
 import { orderGroup } from './overview-data'
-import { Contacts, DataTabs, OrderContacts } from './contacts'
+import { Contacts, DataTabs, NoteLink, OrderContacts } from './contacts'
+import { attemptIssues, issueMeaning } from './order-issues'
 import { TenderData } from './tenders'
 
 export function Orders() {
@@ -126,7 +128,9 @@ export function Orders() {
                   <td>{dateTime(o.start)}</td>
                   <td>
                     {externalTender(o.task) ? '外部 Agent 采集' : o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
-                    {o.message && <small>{o.message}</small>}
+                    {o.message && <small className="order-message">{o.message}</small>}
+                    {o.attempts.some(a => a.status === 'failed') &&
+                      <a href={'#orders/' + o.id}>查看中断记录</a>}
                   </td>
                   <td>
                     {quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}
@@ -168,6 +172,12 @@ function OrderDetail({ o }: { o: Order }) {
   const canStop = waiting || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
   const retry = !resume && (external || !latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
   const rounds = o.attempts.filter(a => a.manual?.number)
+  const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
+    ...entry, attemptId: a.id, round: a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次',
+  })))
+  const failures = issues.filter(item => item.failed)
+  const [issueView, viewIssues] = useState<'failed' | 'other'>()
+  const showFailed = failures.length > 0 && (issueView !== 'other' || failures.length === issues.length)
   const change = (action: string) => command({ op: 'control', id: o.id, action }, '已提交操作，请核对最新状态')
   const counts: Record<string, string> = {
     comments: '读取评论',
@@ -257,13 +267,50 @@ function OrderDetail({ o }: { o: Order }) {
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
               resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
               o.status === 'waiting' && o.deadline <= s.now ? <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
-              o.message || '等待回报'}
+              latest?.manual && latest.end && isCommentTask(o.task.kind)
+                ? <>累计已核实 {goal.completed} / {goal.target} 条 · 各轮详情见执行记录</>
+                : o.message || '等待回报'}
             {d && !online(d, s.now) && (
               <p>
                 设备离线，最后于 {dateTime(d.lastSeen)} 回报。{o.control ? '设备可能仍在执行，请在本机确认。' : ''}
               </p>
             )}
           </div>
+          {issues.length > 0 && <section className="box pad stack order-issues" aria-label="异常记录">
+            <div className="bar"><h2>异常记录 · {issues.length}</h2><small>全部轮次 · 北京时间</small></div>
+            {failures.length > 0 && failures.length < issues.length &&
+              <Tabs items={{ failed: '执行中断 ' + failures.length, other: '过程异常 ' + (issues.length - failures.length) }}
+                value={showFailed ? 'failed' : 'other'} change={viewIssues} />}
+            {issues.filter(row => row.failed === showFailed).map(({ log, index, attemptId, round, ending }) => (
+              <article key={attemptId + '/' + index}>
+                <div className="bar">
+                  <strong>{round} · {templates[o.task.kind].steps[log.step] || '执行回报'}</strong>
+                  <small>{new Date(log.at + 8 * 3600000).toISOString().slice(5, 19).replace('T', ' ')}</small>
+                </div>
+                <div className="row">
+                  <b>{issueMeaning(log, ending) || (log.phase === 'blocked' ? '等待处理' : showFailed ? '执行中断' : '动作异常')}</b>
+                  {log.issue && <code>{log.issue.op} · {log.issue.code}</code>}
+                </div>
+                {(!log.issue || log.message !== log.issue.op + ' · ' + log.issue.code) && <p>{log.message}</p>}
+                {log.issue?.detail && <p>{log.issue.detail}</p>}
+                {ending && <p>{ending}</p>}
+                {log.issue?.noteId && <small>作品 {log.issue.noteId}
+                  {log.issue.commentId && ' · 评论 ' + log.issue.commentId}</small>}
+                <div className="row">
+                  <button type="button" className="link" onClick={() => {
+                    pick(attemptId)
+                    requestAnimationFrame(() => {
+                      const row = document.getElementById('receipt-' + index)
+                      const list = row?.closest('details')
+                      if (list) list.open = true
+                      row?.focus()
+                    })
+                  }}>查看前后步骤 <ChevronRight /></button>
+                  {o.task.kind === 'xhs_leads' && log.issue?.noteId && <NoteLink id={log.issue.noteId} />}
+                </div>
+              </article>
+            ))}
+          </section>}
           {external && <section className="box pad stack">
             <div className="bar"><h2>Agent 回传线索</h2><a href={'#projects/' + o.project.id + '/tenders'}>项目线索库</a></div>
             <small>已收录 {o.stats.leads || 0} 条 · 重复 {o.stats.duplicates || 0} 条</small>
@@ -323,12 +370,13 @@ function OrderDetail({ o }: { o: Order }) {
                   <summary>步骤与回执（{attempt.logs.length}）</summary>
                   <div className="stack">
                     {attempt.logs.map((l, i) => (
-                      <div className="log" key={i}>
+                      <div className="log" key={i} id={'receipt-' + i} tabIndex={-1}>
                         <time>{time(l.at)}</time>
                         <div>
                           <b>{l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
                             : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
                           <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
+                          {l.issue && <p className="round-summary warn">{l.issue.op} · {l.issue.code}{l.issue.detail && ' · ' + l.issue.detail}</p>}
                         </div>
                       </div>
                     ))}
@@ -417,7 +465,7 @@ const syncNames = { pending: '待同步', synced: '已同步', failed: '同步�
 export function Data() {
   const { route } = useApp()
   if (route.tab?.startsWith('tenders')) return <TenderData />
-  return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts /> : <Leads />
+  return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts key={route.id} /> : <Leads />
 }
 function Leads() {
   const { s, route, projectId, busy, command } = useApp()
