@@ -125,6 +125,34 @@
   border-radius: 4px;
   background: white;
 }
+.runbook-workflow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.runbook-workflow-step {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: white;
+}
+.runbook-workflow-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
+}
+.runbook-workflow-head small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.runbook-action-assign {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem 0.8rem;
+}
 .runbook-preview-panel {
   position: sticky;
   top: 0.8rem;
@@ -163,5 +191,8 @@
   .runbook-list {
     position: static;
     max-height: none;
+  }
+  .runbook-action-assign {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

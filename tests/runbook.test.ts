@@ -707,11 +707,13 @@ test('统一执行规范 v2：步骤、动作归属和策略都在同一份 sche
   duplicate.workflow.steps[1].actions.push('check')
   const repeatedId = structuredClone(good)
   repeatedId.workflow.steps[1].id = repeatedId.workflow.steps[0].id
+  const reordered = structuredClone(good)
+  ;[reordered.workflow.steps[0], reordered.workflow.steps[1]] = [reordered.workflow.steps[1], reordered.workflow.steps[0]]
   const badPolicy = structuredClone(good) as unknown as { policies: { transientRetry: string } }
   badPolicy.policies.transientRetry = 'retry_forever'
   const script = { ...good, workflow: { ...good.workflow, script: 'alert(1)' } }
   for (const [label, content] of [
-    ['缺少动作', missing], ['重复登记动作', duplicate], ['重复步骤 id', repeatedId],
+    ['缺少动作', missing], ['重复登记动作', duplicate], ['重复步骤 id', repeatedId], ['调换固定阶段顺序', reordered],
     ['非法策略', badPolicy], ['额外脚本字段', script],
   ] as Array<[string, unknown]>) {
     assert.equal(runbookContentSchema.safeParse(content).success, false, label)
@@ -720,9 +722,10 @@ test('统一执行规范 v2：步骤、动作归属和策略都在同一份 sche
 
 test('统一执行规范 v2 驱动进度步骤，transientRetry 控制瞬时错误是否询问重试', async () => {
   const content = defaultUnifiedRunbookContent()
-  // 调换前两阶段，验证进度里的 step 来自该快照，而不是写死的 actionStep。
-  const [account, discover] = content.workflow.steps
-  content.workflow.steps = [discover, account, ...content.workflow.steps.slice(2)]
+  // 把 search 改归到 account 阶段，验证进度步骤来自快照的动作归属，而不是写死的 actionStep。
+  content.workflow.steps[0].actions.push('search')
+  content.workflow.steps[1].actions = content.workflow.steps[1].actions.filter((action) => action !== 'search')
+  assert.deepEqual(runbookContentSchema.parse(content), content)
   let asked = 0
   const harness = commentHarness(content, {
     order: { task: { ...jobOrder(content).task, limit: 1 } },
@@ -743,7 +746,7 @@ test('统一执行规范 v2 驱动进度步骤，transientRetry 控制瞬时错�
   })
   await assert.rejects(harness.job.run(), /网络超时/)
   assert.equal(asked, 1)
-  assert.equal(harness.events[0].step, 1)
+  assert.equal(harness.events[0].step, 0)
   assert.ok(harness.events.some((event) => event.step === 0 && /search · exception/.test(event.message)))
 
   const off = defaultUnifiedRunbookContent()

@@ -4,7 +4,7 @@ import { api, HttpError } from './api'
 import { dateTime, Empty, Field, go, Heading, useApp } from './ui'
 import {
   defaultUnifiedRunbookContent, previewRunbookPrompts, runbookScrollPolicies, runbookSorts,
-  runbookTransientRetryPolicies, type RunbookContent, type RunbookSort,
+  runbookTransientRetryPolicies, runbookWorkflowActions, type RunbookContent, type RunbookSort,
 } from '../../packages/core/runbook-text'
 import type { Runbook } from '../../packages/core/runbook'
 
@@ -27,6 +27,13 @@ function workflowText(content: RunbookContent): string {
     (index + 1) + '. ' + step.label + '\n   说明：' + step.instruction + '\n   动作：' +
     (step.actions.length ? step.actions.join('、') : '（完成核验，无新动作）'),
   ).join('\n\n')
+}
+
+type WorkflowAction = (typeof runbookWorkflowActions)[number]
+
+function workflowActionStep(content: RunbookContent, action: WorkflowAction): string {
+  if (content.schemaVersion !== 2) return ''
+  return content.workflow.steps.find((step) => step.actions.includes(action))?.id || ''
 }
 
 export function Runbooks() {
@@ -144,8 +151,27 @@ export function Runbooks() {
     })
   }
 
+  function assignWorkflowAction(action: WorkflowAction, toStepId: string) {
+    patch((content) => {
+      if (content.schemaVersion !== 2) return content
+      return {
+        ...content,
+        workflow: {
+          ...content.workflow,
+          steps: content.workflow.steps.map((step) => ({
+            ...step,
+            actions: step.id === toStepId
+              ? [...step.actions.filter((item) => item !== action), action]
+              : step.actions.filter((item) => item !== action),
+          })),
+        },
+      }
+    })
+  }
+
   const previewContent = edit?.content || current?.content
   const prompts = previewContent ? previewRunbookPrompts(previewContent) : []
+  const editWorkflow = edit?.content.schemaVersion === 2 ? edit.content.workflow : null
 
   return (
     <>
@@ -256,6 +282,87 @@ export function Runbooks() {
                         onChange={(e) => setEdit((prev) => (prev ? { ...prev, title: e.target.value } : prev))}
                       />
                     </Field>
+
+                    {editWorkflow && (
+                      <>
+                        <h3>执行步骤</h3>
+                        <p className="muted">
+                          五个阶段的顺序由执行器固定；这里可以修改步骤名称、步骤说明和动作归属。动作归属会决定进度里显示或回传的步骤号，
+                          不能注入脚本或选择器。
+                        </p>
+                        <div className="runbook-workflow">
+                          {editWorkflow.steps.map((step, index) => (
+                            <div className="runbook-workflow-step" key={step.id}>
+                              <div className="runbook-workflow-head">
+                                <b>{index + 1}. {step.id}</b>
+                                <small>动作：{step.actions.join('、') || '（完成核验，无新动作）'}</small>
+                              </div>
+                              <Field label="步骤名称">
+                                <input
+                                  required
+                                  maxLength={100}
+                                  value={step.label}
+                                  onChange={(e) =>
+                                    patch((content) =>
+                                      content.schemaVersion === 2
+                                        ? {
+                                            ...content,
+                                            workflow: {
+                                              ...content.workflow,
+                                              steps: content.workflow.steps.map((item) =>
+                                                item.id === step.id ? { ...item, label: e.target.value } : item,
+                                              ),
+                                            },
+                                          }
+                                        : content,
+                                    )
+                                  }
+                                />
+                              </Field>
+                              <Field label="步骤说明">
+                                <textarea
+                                  required
+                                  rows={2}
+                                  maxLength={1000}
+                                  value={step.instruction}
+                                  onChange={(e) =>
+                                    patch((content) =>
+                                      content.schemaVersion === 2
+                                        ? {
+                                            ...content,
+                                            workflow: {
+                                              ...content.workflow,
+                                              steps: content.workflow.steps.map((item) =>
+                                                item.id === step.id ? { ...item, instruction: e.target.value } : item,
+                                              ),
+                                            },
+                                          }
+                                        : content,
+                                    )
+                                  }
+                                />
+                              </Field>
+                            </div>
+                          ))}
+                        </div>
+                        <h3>动作归属</h3>
+                        <p className="muted">11 个固定动作必须且只能归属一个步骤；把动作改到别的步骤时，原步骤会自动移除它。</p>
+                        <div className="runbook-action-assign">
+                          {runbookWorkflowActions.map((action) => (
+                            <Field key={action} label={action}>
+                              <select
+                                value={workflowActionStep(edit.content, action)}
+                                onChange={(e) => assignWorkflowAction(action, e.target.value)}
+                              >
+                                {editWorkflow.steps.map((step) => (
+                                  <option key={step.id} value={step.id}>{step.label || step.id}</option>
+                                ))}
+                              </select>
+                            </Field>
+                          ))}
+                        </div>
+                      </>
+                    )}
 
                     <h3>选笔记</h3>
                     <Field label="选笔记判断提示" hint="替代 comment-job 里写死的选笔记判断文字；返回 JSON 的格式仍由代码拼接。">

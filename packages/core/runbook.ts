@@ -66,6 +66,11 @@ const workflowSchema = z.strictObject({
   for (const id of runbookWorkflowStepIds)
     if (!ids.includes(id))
       ctx.addIssue({ code: 'custom', message: '执行规范缺少步骤 ' + id, path: ['steps'] })
+  if (ids.some((id, index) => id !== runbookWorkflowStepIds[index]))
+    ctx.addIssue({
+      code: 'custom', path: ['steps'],
+      message: '执行步骤顺序由执行器固定：' + runbookWorkflowStepIds.join(' → '),
+    })
   const actions = value.steps.flatMap((step) => step.actions)
   if (new Set(actions).size !== actions.length)
     ctx.addIssue({ code: 'custom', message: '同一动作不能登记在多个步骤', path: ['steps'] })

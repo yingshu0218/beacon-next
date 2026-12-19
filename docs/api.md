@@ -198,7 +198,7 @@ Windows `1.0.36-wintest` 起，小红书确认留言时随 `xhs.contact` 回传�
 
 `schemaVersion: 2` 把「执行步骤、动作归属、步骤说明、瞬时错误策略」与上述字段放进同一份不可变快照：
 
-- `workflow.steps`：`account`、`discover`、`inspect`、`engage`、`verify` 五步，每步有 `label`、`instruction`、`actions`。五个步骤各出现一次，11 个小红书动作各归属一个步骤；改动作归属或步骤顺序会反映到进度步骤号，未知字段和任意脚本会被拒绝。
+- `workflow.steps`：`account → discover → inspect → engage → verify` 五个阶段的顺序由执行器固定，每步有可编辑的 `label`、`instruction`、`actions`。11 个小红书动作必须各归属一个步骤；改动作归属会反映到进度步骤号，未知字段、调换阶段顺序和任意脚本会被拒绝。
 - `policies.transientRetry`：`manual_once`（手动模式对未提交的瞬时失败先询问一次重试）或 `off`。风控、账号不符、登录失效、预算、参数错误和 `submitUnconfirmed` 等硬停机仍由执行器拦截，不能被该策略绕过。
 - 新建草稿默认新增 v2 内容；旧 `schemaVersion: 1` 手册和已领取的 attempt 保留原样，按旧行为解析执行。设备上报 `runbookSchema: 2`；选中的手册为 v2 而设备未支持时不派单，避免旧客户端误执行新规范。
 
