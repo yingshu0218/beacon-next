@@ -7,6 +7,7 @@ import { publicContacts } from '../apps/server/contact-view.ts'
 import { dyProfileId } from '../packages/core/acquisition.ts'
 import { command, claim, forDevice, report } from '../packages/core/domain.ts'
 import { emptyState, templates } from '../packages/core/model.ts'
+import { xhsComments } from '../packages/core/xhs.ts'
 import { createTool, digest, type Result, type Tool } from '../packages/runtime/ego.ts'
 import { run, type Progress } from '../packages/runtime/run.ts'
 import { standardFor } from '../packages/runtime/standard.ts'
@@ -16,6 +17,14 @@ const account = 'MS4wLjAB_qa', platform = '抖音', keyword = '成人课程'
 const reply = '可以私信说下方便的时间'
 const row = (comment_id: string, user_id: string, text = '周末有空位吗', more = {}) =>
   ({ comment_id, user_id, text, nickname: '同名', ...more })
+
+test('评论决策省略 expand 时按 false 解析，全 0 未选话术不报格式错误', () => {
+  const parsed = xhsComments.safeParse({
+    decisions: [{ index: 0, template: 0 }, { index: 1, template: 0 }],
+  })
+  assert.equal(parsed.success, true)
+  if (parsed.success) assert.deepEqual(parsed.data.decisions.map(row => row.expand), [false, false])
+})
 
 function setup(t: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), 'beacon-dy-'))

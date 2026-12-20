@@ -17,5 +17,5 @@ export const xhsNotes = z.strictObject({
     .default([]),
 })
 export const xhsComments = z.strictObject({
-  decisions: z.array(z.strictObject({ index, template: index, expand: z.boolean() })).max(100),
+  decisions: z.array(z.strictObject({ index, template: index, expand: z.boolean().default(false) })).max(100),
 })
