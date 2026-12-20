@@ -257,16 +257,17 @@ test('拒绝模型自拟文本、越界话术和笔记变更，校验整批后�
   assert.ok(!actions.some((a) => a.op === 'reply_comment'))
 })
 
-test('未决回执不计数且阻止重发，预先处理过的笔记直接跳过', async () => {
-  const { o, execute, events, actions, tool } = fixture()
+test('未核实回执直接跳过，不阻止后续机会；预先处理过的笔记直接跳过', async () => {
+  const { o, execute, events, actions, tool } = fixture(true, 1)
   o.processedNotes = [ids[0]]
-  await assert.rejects(
-    execute((op, p) => (op === 'reply_comment' ? Promise.resolve({ posted: true }) : tool(op, p))),
-    /未核实/,
+  const stats = await execute((op, p) =>
+    op === 'reply_comment' ? Promise.resolve({ posted: true }) : tool(op, p),
   )
-  assert.deepEqual(events.at(-1)?.stats, { sent: 0, uncertain: 1 })
-  await assert.rejects(execute(), /上次留言/)
-  assert.ok(!actions.some((a) => a.note_id === ids[0] || a.op === 'reply_comment'))
+  assert.deepEqual(stats, { sent: 0, uncertain: 0 })
+  assert.equal(events.at(-1)?.stats.uncertain, 0)
+  assert.ok(events.some(e => e.message.includes('已忽略并跳过本条') && e.issue?.code === 'submitUnconfirmed'))
+  assert.ok(!actions.some(a => a.op === 'open_note' && a.note_id === ids[0]))
+  assert.ok(actions.some(a => a.op === 'close_note' && a.expectedNoteId === ids[1]))
 })
 
 test('WorkBuddy 能接收选卡和话术编号，无法在判断中传入替换文案', async () => {
@@ -326,18 +327,52 @@ test('小红书输入未稳定且已确认取消时跳过一条，继续下一�
 })
 
 test('取消未核实不继续，提交回执矛盾不解锁重发', async () => {
-  for (const code of ['valueNotStuck', 'submitUnconfirmed']) {
-    const { execute, tool, events } = fixture(true, 1)
-    let tried = 0
-    await assert.rejects(execute(async (op, args) => {
-      if (op !== 'reply_comment') return tool(op, args)
-      tried++
-      return { beforeSubmit: true, code, skipTarget: true, canceled: false }
-    }), /未提交留言|未核实/)
-    assert.equal(tried, 1)
-    assert.equal(events.at(-1)?.stats.uncertain, code === 'valueNotStuck' ? 0 : 1)
-    if (code === 'submitUnconfirmed') await assert.rejects(execute(), /上次留言/)
-  }
+  const { execute, tool, events } = fixture(true, 1)
+  let tried = 0
+  await assert.rejects(execute(async (op, args) => {
+    if (op !== 'reply_comment') return tool(op, args)
+    tried++
+    return { beforeSubmit: true, code: 'valueNotStuck', skipTarget: true, canceled: false }
+  }), /未提交留言/)
+  assert.equal(tried, 1)
+  assert.equal(events.at(-1)?.stats.uncertain, 0)
+})
+
+test('提交回执未确认直接跳过本条并继续其它机会，不计额度也不算失败', async () => {
+  const { execute, tool, events, actions } = fixture(true, 1)
+  const tried: string[] = []
+  const stats = await execute(async (op, args: Result = {}) => {
+    if (op !== 'reply_comment') return tool(op, args)
+    tried.push(args.comment_id)
+    if (args.comment_id === 'c1') return { code: 'submitUnconfirmed', needs_check: true }
+    return tool(op, args)
+  })
+  assert.deepEqual(stats, { sent: 1, uncertain: 0 })
+  assert.deepEqual(tried, ['c1', 'c3'])
+  assert.ok(events.some(e => e.issue?.code === 'submitUnconfirmed' && e.issue.commentId === 'c1'))
+  const contacts = events.filter(e => e.xhs?.contact)
+  assert.equal(contacts.length, 1)
+  assert.equal(contacts[0].xhs?.contact?.commentId, 'c3')
+  assert.ok(actions.some(a => a.op === 'close_note'))
+})
+
+test('createTool 抛出的 submitUnconfirmed 同样跳过并继续，不阻塞后续机会', async () => {
+  const { execute, tool, events } = fixture(true, 1)
+  const stats = await execute(async (op, args: Result = {}) => {
+    if (op === 'reply_comment' && args.comment_id === 'c1')
+      throw new ActionFailure('submitUnconfirmed', 'submitUnconfirmed，请人工核对')
+    return tool(op, args)
+  })
+  assert.deepEqual(stats, { sent: 1, uncertain: 0 })
+  assert.ok(events.some(e => e.issue?.code === 'submitUnconfirmed'))
+  assert.equal(events.filter(e => e.xhs?.contact).length, 1)
+})
+
+test('上次未确认的 uncertain 标记按忽略处理并可以继续', async () => {
+  const { o, execute } = fixture(true, 1)
+  o.stats = { sent: 0, uncertain: 1 }
+  const stats = await execute()
+  assert.deepEqual(stats, { sent: 1, uncertain: 0 })
 })
 
 test('未决证据优先于 beforeSubmit，目标变化、账号风险和未清草稿均不给重试', async () => {

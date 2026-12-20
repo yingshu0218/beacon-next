@@ -154,6 +154,12 @@ test('写动作先核对再输入、发送后回读，dry-run 不点发送', () 
   assert.match(actionsSource, /submitUnconfirmed/, '回读不到要返回待核对');
 });
 
+test('未确认提交不占写额度也不算连续失败，直接按跳过处理', () => {
+  assert.match(flowSource, /skipFailures = new Set\(\[[^\]]*'submitUnconfirmed'/);
+  assert.match(flowSource, /out\.ok === true && out\.posted === true/);
+  assert.doesNotMatch(flowSource, /out\.posted \|\| out\.code === 'submitUnconfirmed'/);
+});
+
 test('调度器复用 ego 空间并支持 end 收尾', () => {
   assert.match(flowSource, /xhs-actions\.js/);
   assert.match(flowSource, /taskSpace/);

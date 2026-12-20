@@ -272,12 +272,12 @@ if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
 }
 
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
-const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun']);
+const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun', 'submitUnconfirmed']);
 if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
 if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)
   out.stop = true;
-if (OP === 'reply_comment' && cfg.armed === true && out && (out.posted || out.code === 'submitUnconfirmed')) {
+if (OP === 'reply_comment' && cfg.armed === true && out && out.ok === true && out.posted === true) {
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }

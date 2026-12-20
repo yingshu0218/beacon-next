@@ -39,8 +39,8 @@ const nonTransientCodes = new Set([
 const transientActionFailure = (error: unknown): error is ActionFailure =>
   error instanceof ActionFailure && !nonTransientCodes.has(error.code)
 
-// 只在未完成的笔记中保留单篇用户摘要。回执未决时，换批、重启也不能再提交。
-type Receipt = { users: string[]; pending?: boolean; done?: boolean }
+// 只在未完成的笔记中保留单篇用户摘要。未确认提交记入 skipped，不算完成也不占上限。
+type Receipt = { users: string[]; skipped?: string[]; pending?: boolean; done?: boolean }
 function receipt(folder: string, project: string, id: string, dy: boolean) {
   const dir = join(folder, 'receipts', dy ? 'dy' : 'xhs', digest(project))
   const path = join(dir, id + '.json')
@@ -191,7 +191,16 @@ export function commentJob(
 
   async function inspectNote(id: string, keyword: string, self: string, model: Decide) {
     const { state, save } = receipt(folder, o.project.id, id, dy)
-    if (state.pending) throw Error('该' + work + '上次留言未核实，请先人工核对')
+    if (state.pending) {
+      if (dy) throw Error('该' + work + '上次留言未核实，请先人工核对')
+      // 上次提交在结果确认前中断：不追查、不重试，也不让整单卡在这里。
+      // 不知道具体是哪条评论时，安全地跳过整篇笔记，继续寻找其它获客机会。
+      state.pending = false
+      state.done = true
+      save()
+      await emit(stepOf('inspect'), '上次提交结果未确认，已忽略并跳过本篇，不计入完成量', { completed: id })
+      return
+    }
     if (dy) state.users = [...new Set([...state.users, ...(o.dyAnswered?.[id] ?? [])])]
     if (state.done) {
       if (o.write) await emit(stepOf('inspect'), '跳过本机已处理' + work, { completed: id })
@@ -205,7 +214,7 @@ export function commentJob(
     // 抖音折叠回复只能展开一次。展开后把主评论放回候选，模型才能结合新回复重新判断；
     // 同时记住已展开的主评论，避免反复点击同一「展开」入口。
     const expandedThreads = new Set<string>()
-    const answered = new Set<string>(state.users)
+    const answered = new Set<string>([...state.users, ...(state.skipped ?? [])])
     const fingerprint = (uid: string) => digest(id + '|' + uid)
     async function reply(args: Result) {
       for (let attempt = 0; ; attempt++) {
@@ -257,6 +266,14 @@ export function commentJob(
           dy ? { cancelled: id } : undefined, issue)
         return undefined
       }
+    }
+    const markUnconfirmedSkipped = (user: string) => {
+      state.pending = false
+      stats.uncertain = 0
+      state.skipped ??= []
+      if (!state.skipped.includes(user)) state.skipped.push(user)
+      save()
+      answered.add(user)
     }
     const replies = new Set<string>()
     const parentText = new Map<string, string>()
@@ -342,7 +359,17 @@ export function commentJob(
                 template: plan.template,
                 text,
               }
-              const res = await reply(args)
+              let res: Result | undefined
+              try {
+                res = await reply(args)
+              } catch (error) {
+                if (!dy && error instanceof ActionFailure && error.code === 'submitUnconfirmed') {
+                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条')
+                  markUnconfirmedSkipped(user)
+                  continue
+                }
+                throw error
+              }
               if (!res) continue
               if (
                 res.beforeSubmit || res.needs_check || res.uncertain || res.code === 'submitUnconfirmed' ||
@@ -356,9 +383,14 @@ export function commentJob(
                 replies.has(res.our_comment_id) ||
                 clean(res.reply_text) !== clean(text)
               ) {
-                await emit(stepOf('engage'), '新增回复未核实，未计入完成量', undefined,
-                  actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
-                    actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验'))
+                const issue = actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
+                  actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验')
+                if (!dy) {
+                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
+                  markUnconfirmedSkipped(user)
+                  continue
+                }
+                await emit(stepOf('engage'), '新增回复未核实，未计入完成量', undefined, issue)
                 throw Error('未核实目标评论下的新增回复，停止并等待人工确认')
               }
               replies.add(res.our_comment_id)
@@ -423,7 +455,11 @@ export function commentJob(
       throw Error('请先配置项目回复话术')
     if (!Number.isInteger(cap) || cap < 1 || cap > 500) throw Error('单篇留言上限无效')
     if (!words.size) throw Error('请填写关键词')
-    if (stats.uncertain) throw Error('上次提交结果不明，请先人工核对')
+    if (stats.uncertain) {
+      if (dy) throw Error('上次提交结果不明，请先人工核对')
+      stats.uncertain = 0
+      await emit(stepOf('verify'), '上次提交结果未确认，已忽略并跳过，不计入完成量')
+    }
     await emit(stepOf('account'), '核对' + site + '登录账号')
     const { self_user_id: self } = await actRetry('check')
     if (!safeId(self) || self !== o.account.account)
