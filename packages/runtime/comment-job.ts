@@ -115,7 +115,8 @@ export function commentJob(
 
   // 手动模式才提问。Agent 只能选择是否重试，不能替换动作、目标或话术。
   async function retryOnce(op: string, code: string, detail: Result) {
-    if (dy || !beforeAction || !decide) return false
+    // 抖音只对有明确提交副作用的 reply_comment 禁用瞬时重试；读评论、滚动和打开作品未改变任何内容，可重试一次。
+    if ((dy && op === 'reply_comment') || !beforeAction || !decide) return false
     check()
     const prompt = op === 'reply_comment'
       ? '提交前遇到瞬时错误，尚未提交。页面或网络波动时可重试原评论和原话术一次；只有确认目标永久变化或无法安全恢复时才跳过此评论。'
