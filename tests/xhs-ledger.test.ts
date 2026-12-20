@@ -91,16 +91,19 @@ test('搜索和开笔记的每日用量独立记账', () => {
   assert.equal(usageGate(ledger, { accountId: 'acc_a', field: 'noteOpens', now: at(11), limits: searchLimits }).code, 'dailyLimit');
 });
 
-test('每日用量设为 null 时不设限，但仍累计用量', () => {
+test('每日搜索和开笔记用量设为 null 时不设限，但仍累计用量', () => {
   assert.equal(DEFAULT_LIMITS.noteOpensPerDay, null);
-  const ledger = seed();
-  const unlimited = { ...limits, noteOpensPerDay: null };
-  for (let i = 0; i < 200; i += 1) {
-    assert.equal(usageGate(ledger, { accountId: 'acc_a', field: 'noteOpens', now: at(11), limits: unlimited }).ok, true);
-    bumpUsage(ledger, { accountId: 'acc_a', field: 'noteOpens', now: at(11) });
+  assert.equal(DEFAULT_LIMITS.searchesPerDay, null);
+  for (const [field, key] of [['searches', 'searchesPerDay'], ['noteOpens', 'noteOpensPerDay']] as const) {
+    const ledger = seed();
+    const unlimited = { ...limits, [key]: null };
+    for (let i = 0; i < 200; i += 1) {
+      assert.equal(usageGate(ledger, { accountId: 'acc_a', field, now: at(11), limits: unlimited }).ok, true);
+      bumpUsage(ledger, { accountId: 'acc_a', field, now: at(11) });
+    }
+    assert.equal(ledger.accounts.acc_a!.daily['2026-12-11']![field], 200);
+    assert.equal(usageGate(ledger, { accountId: 'acc_a', field, now: at(11), limits: unlimited }).ok, true);
   }
-  assert.equal(ledger.accounts.acc_a!.daily['2026-12-11']!.noteOpens, 200);
-  assert.equal(usageGate(ledger, { accountId: 'acc_a', field: 'noteOpens', now: at(11), limits: unlimited }).ok, true);
 });
 
 test('台账按 UTC 日期分桶', () => {

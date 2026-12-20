@@ -129,7 +129,8 @@ test('账号限额是正整数，静默时段格式合法', () => {
   for (const time of limits.quietHours) assert.match(time, /^([01]\d|2[0-3]):[0-5]\d$/);
 });
 
-test('开笔记每日额度可设为不设限', () => {
+test('每日搜索和开笔记额度可设为不设限', () => {
+  assert.equal(config.limits.searchesPerDay, null);
   assert.equal(config.limits.noteOpensPerDay, null);
 });
 

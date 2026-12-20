@@ -51,7 +51,7 @@
   "limits": {
     "searchesPerHour": 10,
     "noteOpensPerHour": 30,
-    "searchesPerDay": 60,
+    "searchesPerDay": null,
     "noteOpensPerDay": null,
     "repliesPerDay": 10,
     "repliesPerNote": 2,

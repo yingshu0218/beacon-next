@@ -6,7 +6,7 @@ export const DEFAULT_LIMITS: {
   repliesPerDay: number;
   repliesPerNote: number;
   sameUserDays: number;
-  searchesPerDay: number;
+  searchesPerDay: number | null;
   noteOpensPerDay: number | null;
 };
 

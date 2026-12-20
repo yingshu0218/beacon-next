@@ -15,7 +15,7 @@ export const DEFAULT_LIMITS = {
   repliesPerDay: 10,
   repliesPerNote: 2,
   sameUserDays: 30,
-  searchesPerDay: 60,
+  searchesPerDay: null, // null = 不设限
   noteOpensPerDay: null, // null = 不设限
 };
 
