@@ -304,7 +304,18 @@ export async function douyinComments(space, cfg) {
     await open(page, card.path)
     await page.waitForFunction(() => !!document.querySelector('[data-e2e="comment-list"],[data-e2e="comment-item"],[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"],.comment-item'),
       undefined, { timeout: 9000 }).catch(() => {})
-    const detail = await read(page, 'detail')
+    // 作品详情是分块渲染的：评论骨架有时先于右上角作者卡出现，直接读会把加载中误判成 authorUnknown。
+    // 只对这一种可恢复的页面加载状态短暂重读；其它错误仍然立即抛出。
+    let detail = null
+    for (let attempt = 0; attempt < 10 && !detail; attempt++) {
+      try { detail = await read(page, 'detail') } catch (error) {
+        if (attempt === 9 || !(error instanceof Error) || error.message !== 'authorUnknown') throw error
+        await sleep(500)
+      }
+    }
+    need(detail, 'authorUnknown')
+    // 向下滚到评论时作者卡会离开视区。提前固定已确认的作者，后续回读才不会被当成作者不明。
+    cfg.expectedAuthor = detail.author_id
     if (!detail.ready && !detail.point && detail.below) {
       await wheelTarget(page, detail.below)
       need((await read(page, 'detail')).author_id === detail.author_id, 'authorUnknown')
@@ -314,7 +325,6 @@ export async function douyinComments(space, cfg) {
       await click(page, 'detail', 'comments')
       await sleep(1000)
     }
-    cfg.expectedAuthor = detail.author_id
     const state = await read(page, 'detail')
     need(state.ready && state.author_id === detail.author_id, 'commentUnavailable')
     return { ...state, ok: true, detailLabel: page.label }
