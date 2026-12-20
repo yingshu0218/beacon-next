@@ -110,7 +110,8 @@ export function usageGate(ledger, input = {}) {
   const { day, row } = dailyOf(account, input.now);
   const field = input.field === 'noteOpens' ? 'noteOpens' : 'searches';
   const limit = field === 'noteOpens' ? limits.noteOpensPerDay : limits.searchesPerDay;
-  if (row[field] >= limit) {
+  // null 表示该维度的每日额度不设限；仍累计用量，便于观察，但不阻断。
+  if (limit !== null && row[field] >= limit) {
     return { ok: false, code: 'dailyLimit', detail: { day, field, used: row[field], limit } };
   }
   return { ok: true, day, field, used: row[field], limit };

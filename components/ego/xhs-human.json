@@ -52,7 +52,7 @@
     "searchesPerHour": 10,
     "noteOpensPerHour": 30,
     "searchesPerDay": 60,
-    "noteOpensPerDay": 150,
+    "noteOpensPerDay": null,
     "repliesPerDay": 10,
     "repliesPerNote": 2,
     "sameUserDays": 30,

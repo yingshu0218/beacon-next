@@ -46,6 +46,8 @@ interface HumanConfig {
   limits: {
     searchesPerHour: number;
     noteOpensPerHour: number;
+    searchesPerDay: number | null;
+    noteOpensPerDay: number | null;
     repliesPerDay: number;
     repliesPerNote: number;
     sameUserDays: number;
@@ -125,6 +127,10 @@ test('账号限额是正整数，静默时段格式合法', () => {
     assert.ok(Number.isInteger(limits[key]) && limits[key] > 0, `${key} 必须是正整数`);
   }
   for (const time of limits.quietHours) assert.match(time, /^([01]\d|2[0-3]):[0-5]\d$/);
+});
+
+test('开笔记每日额度可设为不设限', () => {
+  assert.equal(config.limits.noteOpensPerDay, null);
 });
 
 test('文档把五类异常逐条说清楚', () => {
