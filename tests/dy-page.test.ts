@@ -129,3 +129,29 @@ test('抖音 main 内 note-container 布局从 user-info 识别作者', () => {
   assert.equal(read.author_id, authorId)
   assert.equal(read.ready, true)
 })
+
+test('抖音打开时已核实作者后，评论懒加载重绘不会丢失作者身份', () => {
+  const id = '7720906464906218762', authorId = 'MS4wLjAB_verified_author'
+  const bounds = () => ({ width: 30, height: 30, top: 2, bottom: 32, left: 5, right: 35 })
+  const img = { src: 'https://img.example/test-id?signature=test', complete: true, naturalWidth: 32, getBoundingClientRect: bounds }
+  const header = { origin, pathname: '/user/self', getBoundingClientRect: bounds,
+    closest: (s: string) => s === 'header' ? header : null, querySelectorAll: () => [img] }
+  const emptyList = { innerText: '暂无评论', dataset: {}, getBoundingClientRect: bounds, querySelectorAll: () => [] }
+  const document = {
+    title: '带图视频的评论', body: { innerText: '' }, querySelector: () => null,
+    querySelectorAll(s: string) {
+      if (s.startsWith('header a')) return [header]
+      if (s.includes('[data-e2e="comment-list"]')) return [emptyList]
+      return []
+    },
+  }
+  const location = new URL(origin + '/video/' + id)
+  const read = runInNewContext('(' + readDouyin + ')(args)', {
+    args: { view: 'detail', cfg: { accountId, keyword, expectedNoteId: id, expectedAuthor: authorId, checkedAvatar: '/test-id' } },
+    document, URL, location, innerHeight: 900, innerWidth: 1500,
+    getComputedStyle: () => ({ visibility: 'visible', opacity: '1' }),
+  })
+  assert.equal(read.code, undefined)
+  assert.equal(read.author_id, authorId)
+  assert.equal(read.ready, true)
+})

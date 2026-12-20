@@ -90,8 +90,12 @@ export function readDouyin({ cfg, view, control, point }) {
   if (!id || pathId !== id || (modalId && modalId !== id) || active.some(v => v !== id)) return { code: 'wrongWork' }
   const authorLinks = all(document, '[data-e2e="video-author"] a[href],a[data-e2e="video-author"],[data-e2e="author-info"] a[href],a[data-e2e="video-author-name"],[data-e2e="detail-video-info"] a[href*="/user/"],[data-e2e="feed-active-video"] a[href*="/user/"],[data-e2e="video-detail"] [data-e2e="related-video"] > [data-e2e="user-info"] a[href*="/user/"],[data-e2e="note-detail"] [data-e2e="user-info"] a[href*="/user/"],[data-e2e="note-container"] [data-e2e="user-info"] a[href*="/user/"],main [data-e2e="user-info"] a[href*="/user/"]')
     .filter(a => !a.closest('[data-e2e="comment-item"]') && (visible(a) || a.getBoundingClientRect().width && cfg.expectedAuthor))
-  const author = uniqueId(authorLinks)
-  if (!author || (cfg.expectedAuthor && cfg.expectedAuthor !== author)) return { code: 'authorUnknown' }
+  const detectedAuthor = uniqueId(authorLinks)
+  if (cfg.expectedAuthor) {
+    // 打开作品时已核实唯一作者；后续滚动/评论懒加载可能短暂重绘作者区，沿用已核实作者继续读评论。
+    if (detectedAuthor && detectedAuthor !== cfg.expectedAuthor) return { code: 'authorUnknown' }
+  } else if (!detectedAuthor) return { code: 'authorUnknown' }
+  const author = cfg.expectedAuthor || detectedAuthor
   const title = text(document.querySelector('[data-e2e="video-desc"],[data-e2e="detail-video-desc"]')) || document.title
   const item = '[data-e2e="comment-item"],.comment-item'
   const lists = all(document, '[data-e2e="comment-list"],[data-e2e="comment-container"],.comment-list')
