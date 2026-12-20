@@ -92,6 +92,7 @@ test('搜索和开笔记的每日用量独立记账', () => {
 });
 
 test('每日用量设为 null 时不设限，但仍累计用量', () => {
+  assert.equal(DEFAULT_LIMITS.noteOpensPerDay, null);
   const ledger = seed();
   const unlimited = { ...limits, noteOpensPerDay: null };
   for (let i = 0; i < 200; i += 1) {

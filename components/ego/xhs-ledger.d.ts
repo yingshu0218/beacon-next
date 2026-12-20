@@ -7,7 +7,7 @@ export const DEFAULT_LIMITS: {
   repliesPerNote: number;
   sameUserDays: number;
   searchesPerDay: number;
-  noteOpensPerDay: number;
+  noteOpensPerDay: number | null;
 };
 
 export interface XhsLedger {

@@ -16,7 +16,7 @@ export const DEFAULT_LIMITS = {
   repliesPerNote: 2,
   sameUserDays: 30,
   searchesPerDay: 60,
-  noteOpensPerDay: 150,
+  noteOpensPerDay: null, // null = 不设限
 };
 
 export function newLedger() {
