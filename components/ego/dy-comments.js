@@ -331,7 +331,11 @@ export async function douyinComments(space, cfg) {
         await sleep(1000)
       } catch (error) {
         // 评论可能在这瞬间由懒加载自动出现，原评论按钮随 ready=true 消失；若评论区已就绪则不算失败。
-        const settled = await read(page, 'detail')
+        let settled = await read(page, 'detail')
+        for (let wait = 0; wait < 6 && !settled.ready; wait++) {
+          await sleep(500)
+          settled = await read(page, 'detail')
+        }
         if (!settled.ready) throw error
       }
     }
