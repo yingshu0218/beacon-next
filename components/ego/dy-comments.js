@@ -326,8 +326,14 @@ export async function douyinComments(space, cfg) {
       await page.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
       await sleep(1000)
     } else if (!detail.ready) {
-      await click(page, 'detail', 'comments')
-      await sleep(1000)
+      try {
+        await click(page, 'detail', 'comments')
+        await sleep(1000)
+      } catch (error) {
+        // 评论可能在这瞬间由懒加载自动出现，原评论按钮随 ready=true 消失；若评论区已就绪则不算失败。
+        const settled = await read(page, 'detail')
+        if (!settled.ready) throw error
+      }
     }
     const state = await read(page, 'detail')
     need(state.ready && state.author_id === detail.author_id, 'commentUnavailable')
