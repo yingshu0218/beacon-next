@@ -364,8 +364,8 @@ export function commentJob(
                 res = await reply(args)
               } catch (error) {
                 if (!dy && error instanceof ActionFailure && error.code === 'submitUnconfirmed') {
-                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条')
                   markUnconfirmedSkipped(user)
+                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条')
                   continue
                 }
                 throw error
@@ -386,8 +386,8 @@ export function commentJob(
                 const issue = actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
                   actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验')
                 if (!dy) {
-                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
                   markUnconfirmedSkipped(user)
+                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
                   continue
                 }
                 await emit(stepOf('engage'), '新增回复未核实，未计入完成量', undefined, issue)
