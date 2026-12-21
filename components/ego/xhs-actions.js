@@ -874,9 +874,13 @@ export function readMutualPage(keyword) {
     try { matches=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
   }
   const tabs=document.querySelector('#channel-container');
+  const userTab=document.querySelector('#channel-container #user');
+  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
+    || Boolean(userTab?.classList?.contains('active'))
+    || Boolean(userTab?.querySelector?.('.channel-content.active'));
   return {site,route,depth:Math.min(parts.length,32),
     notes:document.querySelectorAll('section.note-item').length, users:document.querySelectorAll('.user-list-item').length,
-    tab:!tabs?'none':document.querySelector('#channel-container #user.active')?'user':'note',
+    tab:!tabs?'none':userActive?'user':'note',
     keyword:!param?'absent':matches?'matched':'mismatch'};
 }
 
@@ -904,7 +908,11 @@ export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
   if ((param && !urlMatch) || (values.length ? !values.every(v=>v===keyword)
     : !(confirmedEditor || (urlMatch && document.title?.includes(keyword)))))
     return {ok:false,stage:'list_keyword'};
-  if (Boolean(document.querySelector('#channel-container #user.active')) !== users) return {ok:false,stage:'list_tab'};
+  const userTab=document.querySelector('#channel-container #user');
+  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
+    || Boolean(userTab?.classList?.contains('active'))
+    || Boolean(userTab?.querySelector?.('.channel-content.active'));
+  if (userActive !== users) return {ok:false,stage:'list_tab'};
   const scope = users ? '.user-list-item' : 'section.note-item';
   const selector = users ? 'a[href*="/user/profile/"]' : 'a.author[href*="/user/profile/"]';
   const top = channel?.getBoundingClientRect()?.bottom || 0;
@@ -967,7 +975,7 @@ export function readMutualHome(input) {
     return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
       && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity!=='0';
   });
-  const name=el=>(el.innerText||el.getAttribute?.('aria-label')||'').replace(/\s+/g,'');
+  const name=el=>(el.innerText||el.getAttribute?.('aria-label')||el.getAttribute?.('title')||'').replace(/\s+/g,'');
   const states = buttons.filter(el => /^(?:[+＋]?关注|已关注|互相关注|回关)$/.test(name(el)));
   const relation = states.length !== 1 ? 'unknown' :
     /^(?:[+＋]?关注|回关)$/.test(name(states[0])) ? 'unfollowed' : 'followed';
@@ -983,56 +991,58 @@ export function readMutualHome(input) {
   return {...result,loc:{kind:'css',value,nth:controls.indexOf(el),preventScroll:true}};
 }
 
-// Only inspect the active chat with a verifiable peer. Return no message text or identifiers.
+// Current XHS opens a private chat in its own tab (/chat?openUid=<uid>).
+// Read only that tab, pin the URL to the target and require a clean composer.
+// Return no message text or identifiers.
 export function readMutualChat({target,action,point,track}) {
   const unknown={skip:'unverified'};
   if (location.origin!=='https://www.xiaohongshu.com') return unknown;
-  const visible=el=>{
+  let url;
+  try { url=new URL(location.href); } catch { return unknown; }
+  if (url.pathname.replace(/\/$/,'')!=='/chat' || url.searchParams.get('openUid')!==target) return unknown;
+  const shown=el=>{
+    if (!el) return false;
     const r=el.getBoundingClientRect(), style=getComputedStyle(el);
     return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth
       && style.display!=='none' && style.visibility!=='hidden' && style.opacity!=='0';
   };
-  const scope='.chat-container,.private-chat,.chat-dialog,[role="dialog"][data-peer-id],.chat-panel';
-  const roots=[...document.querySelectorAll(scope)].filter(visible);
+  const roots=[...document.querySelectorAll('.xhs-im-chat-window')].filter(shown);
   if (roots.length!==1) return unknown;
   const root=roots[0];
-  const peer=root.getAttribute('data-peer-id');
-  const link=root.querySelector('.chat-header a[href*="/user/profile/"],.chat-title a[href*="/user/profile/"]');
-  if ((!peer&&!link) || (peer && peer!==target) || (link &&
-    (link.origin!==location.origin || link.pathname.replace(/\/$/,'')!=='/user/profile/'+target))) return unknown;
-  const list=root.querySelector('.message-list,.chat-history,[role="log"]');
-  if (!list || !visible(list) || root.querySelector('[aria-busy="true"],.loading,.load-error,.chat-disabled')) return unknown;
-  const messages=[...list.querySelectorAll('[data-message-id],.message-item,.chat-message,.msg-item')];
-  if (action==='receipt') {
-    if (messages.length!==1) return unknown;
-    const msg=messages[0], body=msg.querySelector('.message-text,.message-content,.msg-content');
-    const status=msg.getAttribute('data-status')||msg.querySelector('.message-status,.send-status')?.innerText?.trim();
-    const outgoing=msg.getAttribute('data-direction')==='outgoing'||msg.matches('.is-self,.outgoing,.from-me');
-    if (!msg.getAttribute('data-message-id') || !outgoing || !visible(msg) || body?.innerText!==track
-        || !/^(?:sent|success|delivered|已发送|发送成功|已送达)$/.test(status||'')
-        || msg.querySelector('.failed,.sending,.error')) return unknown;
-    return {confirmed:true,matched:true,outgoing:true};
+  const activeConvs=[...document.querySelectorAll('.xhs-im-conv-item--active[data-conv-id]')].filter(shown);
+  if (activeConvs.length!==1 || activeConvs[0].getAttribute('data-conv-id')!==target) return unknown;
+  const peer=(root.querySelector('.xhs-im-chat-window__header-name')?.innerText||'').replace(/\s+/g,' ').trim();
+  if (!peer) return unknown;
+  const list=root.querySelector('.xhs-im-msg-list');
+  if (!shown(list)) return unknown;
+  const clean=s=>String(s??'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim();
+  const messages=[...list.querySelectorAll('.chat-item')].map(el=>{
+    const text=[...el.querySelectorAll('.xhs-im-bubble__text')].map(x=>clean(x.innerText)).join('\n').trim();
+    return {id:el.getAttribute('data-message-id')||'', text,
+      mine:Boolean(el.querySelector('.chat-item__bubble--me, .chat-item__content--right'))};
+  }).filter(m=>m.id && m.text);
+  const editor=root.querySelector('.xhs-im-input-bar-editor');
+  if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return unknown;
+  const text=clean(editor.innerText);
+  if (action==='editor') {
+    if (messages.length) return {skip:'history'};
+    if (text) return {skip:'draft'};
+    const value='.xhs-im-chat-window .xhs-im-input-bar-editor';
+    const nth=[...document.querySelectorAll(value)].indexOf(editor);
+    if (nth<0) return unknown;
+    if (point && !editor.contains(document.elementFromPoint(point.x,point.y))) return unknown;
+    return {loc:{kind:'css',value,nth,preventScroll:true},focused:document.activeElement===editor,peer,count:messages.length};
   }
-  if (messages.length) return {skip:'history'};
-  const empty=list.querySelector('.empty-state,.no-message,[data-empty="true"]');
-  if (list.getAttribute('data-loaded')==='false' || (!empty && (list.getAttribute('data-loaded')!=='true'
-      || list.children.length!==0 || list.innerText.trim())) || (empty && (!visible(empty)
-      || list.innerText.trim()!==empty.innerText.trim() || list.querySelector('img,video,audio')))) return unknown;
-  const editorSelector='textarea,[contenteditable="true"]';
-  const fields=[...root.querySelectorAll(editorSelector)].filter(visible);
-  if (fields.length!==1 || fields[0].disabled || fields[0].readOnly) return unknown;
-  const field=fields[0], typed=field.value??field.innerText;
-  if (action==='send') {
-    if (!track || typed!==track || document.activeElement!==field) return unknown;
-  } else if (typed!=='' && typed!=='\n') return {skip:'draft'};
-  const value=action==='send'?'button,[role="button"],.send-btn':editorSelector;
-  const buttons=action==='send'?[...root.querySelectorAll(value)].filter(el=>visible(el)&&el.innerText.trim()==='发送'):fields;
-  const el=buttons[0];
-  if (buttons.length!==1 || el.disabled || el.getAttribute('aria-disabled')==='true'
-    || (point && !el.contains(document.elementFromPoint(point.x,point.y)))) return unknown;
-  const nth=[...document.querySelectorAll(value)].indexOf(el);
-  if (nth<0) return unknown;
-  return {loc:{kind:'css',value,nth,preventScroll:true},focused:document.activeElement===field};
+  if (action==='draft') {
+    return {text, exact:clean(track)!=='' && text===clean(track), focused:document.activeElement===editor};
+  }
+  if (action==='receipt') {
+    if (text) return unknown;
+    const hits=messages.filter(m=>m.mine && m.text===clean(track));
+    if (hits.length!==1) return unknown;
+    return {confirmed:true,matched:true,outgoing:true,messageId:hits[0].id};
+  }
+  return unknown;
 }
 
 // Mutual actions stay outside ACTIONS, the comment op table.
@@ -1146,10 +1156,15 @@ export async function previewMutual(page, cfg, ctx) {
         return stop('EXECUTOR_ERROR');
       const home=await ownedHome(label);
       if (!home) return stop('SPACE_UNAVAILABLE');
+      let chat=null;
+      const closeChat=async()=>{
+        if (chat) await chat.close().catch(()=>{});
+        chat=null;
+      };
       const skip=async reason=>{
         stage='return';
         await current();
-        await measured('back',()=>home.close());
+        await measured('back',async()=>{ await closeChat(); await home.close(); });
         return {ok:true,target,sent:false,skip:reason,timing};
       };
       await pause(ctx);
@@ -1159,40 +1174,65 @@ export async function previewMutual(page, cfg, ctx) {
       const state=await home.evaluate(readMutualHome,choice);
       if (!state.ok || state.relation!=='followed') return stop('SITE_CHANGED');
       if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
+      // Current XHS opens the chat in a fresh tab. Start listening before the
+      // click so the popup cannot be missed between the click and our read.
+      const popup=home.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
       const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,state.loc));
       if (!open.ok) return stop('SITE_CHANGED');
+      chat=await popup;
+      if (!chat || chat.spaceId!==ctx.task.spaceId || chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE');
+      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000)))
+        return stop('SITE_CHANGED');
       await pause(ctx);
       blocked=await verify(home);
       if (blocked) return stop(blocked);
-      const chat=action=>({target,track,action});
-      const read=action=>home.evaluate(readMutualChat,chat(action));
+      const chatArg=action=>({target,track,action});
+      const read=action=>chat.evaluate(readMutualChat,chatArg(action));
       stage='editor';
       const editor=await read('editor');
       if (!editor.loc) return await skip(editor.skip||'unverified');
-      const focus=await measured('editor',()=>guardedClick(home,readMutualChat,chat('editor'),editor.loc));
+      const focus=await measured('editor',()=>guardedClick(chat,readMutualChat,chatArg('editor'),editor.loc));
       if (!focus.ok) return stop('SITE_CHANGED');
       await sleep(rint(300,600));
-      blocked=await verify(home);
+      blocked=await verify(chat);
       if (blocked) return stop(blocked);
       const blank=await read('editor');
       if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
       stage='compose';
-      await measured('compose',()=>home.keyboard.type(track,{delay:rint(50,110)}));
+      await measured('compose',()=>chat.keyboard.type(track,{delay:rint(50,110)}));
       await sleep(rint(...ctx.human.dwellMs.beforeSend));
-      blocked=await verify(home);
+      blocked=await verify(chat);
       if (blocked) return stop(blocked);
-      const ready=await read('send');
-      if (!ready.loc) return stop('SITE_CHANGED');
+      const draft=await read('draft');
+      if (!draft.exact || !draft.focused) return stop('SITE_CHANGED');
       stage='send';
-      const submit=await measured('send',()=>guardedClick(home,readMutualChat,chat('send'),ready.loc));
-      if (!submit.ok) return stop('SITE_CHANGED');
+      await measured('send',()=>chat.keyboard.press('Enter'));
       stage='send_receipt';
       await sleep(rint(...ctx.human.dwellMs.afterSend));
-      blocked=await verify(home);
+      blocked=await verify(chat);
       if (blocked) return stop(blocked);
-      const receipt=await read('receipt');
-      if (!receipt.confirmed) return stop('SITE_CHANGED');
-      return {ok:true,target,sent:true,...receipt,timing};
+      let receipt=null;
+      for (let i=0;i<25;i++) {
+        receipt=await read('receipt');
+        if (receipt.confirmed) break;
+        await sleep(300);
+      }
+      if (!receipt?.confirmed) return stop('SITE_CHANGED');
+      stage='receipt_reload';
+      await chat.reload({waitUntil:'domcontentloaded',timeout:30_000}).catch(()=>{});
+      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000)))
+        return stop('SITE_CHANGED');
+      await sleep(rint(800,1300));
+      let persisted=null;
+      for (let i=0;i<25;i++) {
+        persisted=await read('receipt');
+        if (persisted.confirmed) break;
+        await sleep(300);
+      }
+      if (!persisted?.confirmed) return stop('SITE_CHANGED');
+      await closeChat();
+      await measured('back',()=>home.close());
+      return {ok:true,target,sent:true,...persisted,timing};
     }
     if (!['note','user'].includes(cfg.tab) || (live && !Array.isArray(cfg.seen))) return stop('EXECUTOR_ERROR');
     const click = async (value, nth) => {

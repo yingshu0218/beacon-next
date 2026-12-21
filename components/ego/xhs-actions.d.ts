@@ -18,11 +18,12 @@ export type XhsAction = (
 ) => Promise<Record<string, unknown>>;
 
 export const ACTIONS: Record<string, XhsAction>;
-export function readMutualList(input: {tab: 'note'|'user'; keyword:string; self:string}): unknown;
+export function readMutualPage(keyword:string): unknown;
+export function readMutualList(input: {tab: 'note'|'user'; keyword:string; self:string; confirmedEditor?:boolean}): unknown;
 export function readMutualHome(target:string): unknown;
 export function readSearchControl(input?:{keyword?:string;point?:{x:number;y:number};comments?:boolean}): unknown;
 export { readSearchControl as readMutualSearch };
-export function readMutualChat(input:{target:string;action:string;track?:string}): unknown;
+export function readMutualChat(input:{target:string;action:string;track?:string;point?:{x:number;y:number}}): unknown;
 
 interface ReplySnapshot {
   note_id: string;
