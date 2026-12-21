@@ -13,7 +13,7 @@ export const templates = {
   xhs_mutual: {
     platform: '小红书',
     name: '小红书私信互关',
-    steps: ['检查登录状态', '核对目标', '关注与私信', '核对回执'],
+    steps: ['核对账号', '搜业务相关用户', '核实主页与作品', '关注并回读', '私信并回读'],
   },
   dy_leads: {
     platform: '抖音',
@@ -28,7 +28,7 @@ export const templates = {
   dy_mutual: {
     platform: '抖音',
     name: '抖音私信互关',
-    steps: ['检查登录状态', '核对目标', '关注与私信', '核对回执'],
+    steps: ['核对账号', '搜业务相关用户', '核实主页与作品', '关注并回读', '私信并回读'],
   },
   post: {
     platform: '诚猎通',

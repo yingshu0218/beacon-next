@@ -750,6 +750,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     if (isCommentTask(task.kind) && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写已批准的私信内容')
+    if (write && task.kind.endsWith('mutual') && !task.params.criteria)
+      return notify('请先编辑任务，填写业务相关筛选要求')
     if (write && task.kind === 'chat' && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
     const params = {
       taskId,

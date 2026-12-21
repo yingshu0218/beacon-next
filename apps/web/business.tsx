@@ -825,9 +825,11 @@ function Nodes({ list, set, depth = 1 }: { list: NodeSpec[]; set: (v: NodeSpec[]
 const paramNames: Record<string, string> = {
   keyword: '搜索关键词',
   intent: '意向词（逗号分隔）',
-  target: '获准联系的用户 ID',
+  target: '指定用户 ID（可选 · 仅指定名单时填）',
   jobTitle: '指定岗位',
-  message: '私信内容',
+  message: '首条私信原文',
+  followLimit: '最多新增关注（人）',
+  messageLimit: '最多首信（人）',
   reply: '回复话术',
   criteria: '筛选要求',
 }
@@ -840,7 +842,9 @@ const paramsFor = (k: Kind) =>
         ? ['reply']
         : k === 'screen'
           ? ['jobTitle', 'criteria']
-          : ['keyword', 'target', 'message']
+          : k === 'xhs_mutual' || k === 'dy_mutual'
+            ? ['keyword', 'criteria', 'target', 'message', 'followLimit', 'messageLimit']
+            : ['keyword', 'target', 'message']
 const jobFields = {
   id: '岗位 ID',
   company: '公司',
@@ -1166,12 +1170,21 @@ export function TaskForm({ editor: e, close }: FormProps) {
               </Field>
             )}
             {fields.map((k) => (
-              <Field key={kind + k} label={paramNames[k]}>
+              <Field key={kind + k} label={k === 'criteria' && (kind === 'xhs_mutual' || kind === 'dy_mutual') ? '业务相关筛选要求' : paramNames[k]}>
                 <input
                   name={k}
                   required={k === 'criteria'}
                   defaultValue={String(initial?.params[k] || '')}
-                  placeholder={k === 'keyword' ? '留空时使用项目关键词' : ''}
+                  placeholder={k === 'keyword' ? '留空时使用项目关键词'
+                    : k === 'criteria' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
+                      ? '如：重卡司机、货车车主、货运车队；须看主页简介与作品核实'
+                      : k === 'message' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
+                        ? '首条私信原文，按平台分别填写'
+                        : k === 'target' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
+                          ? '留空则按搜索与筛选要求找人；仅指定名单时填'
+                          : (k === 'followLimit' || k === 'messageLimit') && (kind === 'xhs_mutual' || kind === 'dy_mutual')
+                            ? '留空则按本单目标'
+                        : ''}
                 />
               </Field>
             ))}
