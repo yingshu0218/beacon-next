@@ -853,8 +853,10 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
                     {isCommentTask(task.kind) && (
                       <>
-                        <br />{task.kind === 'dy_comment' ? '每个作品' : '每篇'}最多 {Number(task.params.perNoteLimit)} 条 · {replies.length} 条预设话术
-                        <br />只回复{task.kind === 'dy_comment' ? '需求明确的' : ''}已有评论，按确认发送的条数计量。
+                        <br />{task.kind === 'dy_comment'
+                          ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`
+                          : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
+                        <br />只回复{task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。
                         {task.kind === 'dy_comment' && !!replies.length && <details>
                           <summary>核对抖音话术编号与原文</summary>
                           {replies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}

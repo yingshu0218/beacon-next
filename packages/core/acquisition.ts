@@ -110,7 +110,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
   const steps = {
     brief: brief || !!docCount,
     keywords: !!keywords.size,
-    replies: !!replies.length,
+    replies: dy ? !!replies.length : true,
     account: bound,
     task: !!task && task.mode !== 'script' && !staleTask,
   }

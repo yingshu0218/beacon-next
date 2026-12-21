@@ -43,10 +43,20 @@ const desktopTools = [
           decisions: {
             type: 'array',
             items: {
-              type: 'object',
-              properties: { index: { type: 'integer' }, template: { type: 'integer' }, expand: { type: 'boolean' } },
-              required: ['index', 'template', 'expand'],
-              additionalProperties: false,
+              anyOf: [
+                {
+                  type: 'object',
+                  properties: { index: { type: 'integer' }, template: { type: 'integer' }, expand: { type: 'boolean' } },
+                  required: ['index', 'template', 'expand'],
+                  additionalProperties: false,
+                },
+                {
+                  type: 'object',
+                  properties: { index: { type: 'integer' }, reply: { type: 'string' }, expand: { type: 'boolean' } },
+                  required: ['index', 'reply', 'expand'],
+                  additionalProperties: false,
+                },
+              ],
             },
           },
           indexes: { type: 'array', items: { type: 'integer' } },

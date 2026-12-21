@@ -29,9 +29,9 @@ description: 在 Beacon 中引导创建或补齐获客类项目，支持抖音�
 - 用户确认后调用 beacon_project_create，传 purpose 为 acquisition、name 以及确认的 description、audience、keywords 和对应平台的 dyReplies 或 xhsReplies。搜索词和话术各为字符串数组。xhsKeywords 存放已拓展的词。也可只保存名称。
 - 修改用 beacon_project_update，传 projectId、最新 revision 和本次确认的字段。数组整体替换，先合并需保留的旧值。版本冲突重新读取，遇到同一字段的冲突再请用户选择。账号绑定由用户在中台配置。
 - 用 beacon_project_check 读取缺项和设备上报状态。需要时传 taskId、account、deviceId。设备在线不能证明已登录。多账号要核对用户指定的范围。
-- 保存小红书任务用 beacon_task_create，传 projectId、最新 revision、kind 为 xhs_leads、name。已绑定账号时传用户确定的 accountIds 数组。每账号目标 limit 默认 100，每篇上限 perNoteLimit 默认 50，expandKeywords 默认 true。已有任务不重复创建。运行根目录在客户端设置。
+- 保存小红书任务用 beacon_task_create，传 projectId、最新 revision、kind 为 xhs_leads、name。已绑定账号时传用户确定的 accountIds 数组。每账号目标 limit 默认 100，每篇上限 perNoteLimit 默认 3 且不能超过 3，expandKeywords 默认 true。已有任务不重复创建。运行根目录在客户端设置。
 - 最后返回项目链接和实际待补齐项。仅保存配置，不调用下发、排期、设备诊断或任何平台动作，不创建测试单。真实执行须用户在中台另行授权。
 
 ## 小红书留言规则
 
-只回复已有评论。判断可能有需求时仅选择预设话术编号，运行时禁止生成或改写。已处理笔记跳过，每篇内同一用户最多回复一次，跨笔记允许再次回复。唯一核心指标是确认发送的留言数。此任务不记录潜在客户、不跟踪私信、不做线索质量评分。
+只回复已有评论。判断评论者是真实潜在客户后，由 AI 根据项目资料和该评论上下文现场生成一条简短回复，不使用固定话术模板；同行评论一律不回复。已处理笔记跳过，每篇最多 3 条，同一用户每篇内最多回复一次，跨笔记允许再次回复。唯一核心指标是确认发送的留言数。此任务不记录潜在客户、不跟踪私信、不做线索质量评分。

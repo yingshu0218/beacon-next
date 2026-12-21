@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
-import { xhsNotes, xhsComments } from '../../packages/core/xhs.ts'
+import { xhsNotes, xhsComments, xhsGeneratedComments } from '../../packages/core/xhs.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import type { Order } from '../../packages/core/model.ts'
 import type { Decide } from '../../packages/runtime/hermes.ts'
@@ -53,6 +53,7 @@ export function configureDesktop(
 const answers = z.union([
   xhsNotes,
   xhsComments,
+  xhsGeneratedComments,
   z.strictObject({ stop: z.literal(true) }),
   z.strictObject({ count: z.int().min(1).max(500), keyword: z.string().max(200).optional() }),
   z.strictObject({ indexes: z.array(z.int().nonnegative()).max(500) }),

@@ -58,8 +58,8 @@ export const DEFAULT_RUNBOOK_WORKFLOW: { steps: RunbookWorkflowStep[] } = {
       actions: ['open_note', 'read_comments', 'expand_replies', 'scroll_comments', 'close_note'],
     },
     {
-      id: 'engage', label: '判断意向并选择话术',
-      instruction: '只接受预设话术编号；进入目标评论的回复框，核对引用、对象和原文后只提交一次。',
+      id: 'engage', label: '判断意向并生成回复',
+      instruction: '由模型根据项目资料和该评论上下文现场生成简短回复；同行评论一律不回复；进入目标评论的回复框，核对引用、对象和原文后只提交一次。',
       actions: ['reply_comment'],
     },
     {
@@ -72,6 +72,9 @@ export const DEFAULT_RUNBOOK_WORKFLOW: { steps: RunbookWorkflowStep[] } = {
 
 /** 与当前 comment-job.ts 内置原文逐字一致；无 published 手册时的默认行为。 */
 export const DEFAULT_RUNBOOK_TITLE = '小红书留言获客 · 内置默认手册'
+export const AI_REPLY_USAGE =
+  '回复必须由你根据项目资料、原笔记和该评论上下文现场生成，简短、自然、中文，只回答对方的问题或提供有帮助的本地信息；' +
+  '不得照抄固定话术或输出话术编号，不得重复同一句回复。不要留微信/手机号/链接，不要用“私信我、私我、加我”等招揽表达，不做虚假承诺。'
 export const DEFAULT_RUNBOOK_CONTENT: RunbookContentV1 = {
   schemaVersion: 1,
   notes: {
@@ -80,8 +83,8 @@ export const DEFAULT_RUNBOOK_CONTENT: RunbookContentV1 = {
     maxExpandedKeywords: 20,
   },
   comments: {
-    decisionPrompt: '结合项目、笔记与上下文，宽松判断是否可能为客户，包含蹲、同求、询价。排除同行推广、明确拒绝和无关内容。',
-    replyTemplateUsage: '不得改写话术。',
+    decisionPrompt: '结合项目资料、笔记与上下文，判断评论者是否是可能成为客户的真实个人用户。优先留意明确表达兴趣、询价、地址、工期、服务细节、同求或求助的正向评论。评论者本身是同行、商家、厂家、施工队、老师/教练/培训机构/招生或接单账号，或其评论是在招揽客户、报价接单、同行互推，一律不要回复；明确拒绝和无关内容也不要回复。',
+    replyTemplateUsage: AI_REPLY_USAGE,
   },
   sequence: {
     sorts: [...runbookSorts],
@@ -128,8 +131,10 @@ export function workflowStepForAction(content: RunbookContent | undefined, actio
 }
 
 export const DECISION_FORMAT =
-  '返回 {"decisions":[{"index":0,"template":1,"expand":false}]}。index 从 0 开始，template 为预设话术编号（从 1 开始），' +
-  '无需回复或不可回复填 0。只对有咨询价值且可展开的主评论选 expand。可省略无需处理的行。'
+  '返回 {"decisions":[{"index":0,"reply":"针对该评论现场生成的一句简短中文回复","expand":false}]}。index 从 0 开始；' +
+  '只为可能成为客户且值得回复的非同行评论返回 decision，不回复的评论不要列入。reply 必须结合项目资料与评论上下文现场生成；' +
+  '同行评论（评论者本身是同行、商家、厂家、施工队、老师/教练/培训机构/招生或接单账号，或内容是在招揽客户、报价接单、同行互推）一律不回复。' +
+  'expand 仅对可能需要展开的主评论设为 true。'
 
 export const NOTE_FORMAT = '返回 {"notes":[0,1],"keywords":[]}，序号从 0 开始。'
 
@@ -137,7 +142,10 @@ export const NO_KEYWORD_EXPANSION = '不拓展关键词。'
 
 /** 评论判断：xhs 手写字段 + 代码固定格式 + 话术使用规则。 */
 export function decisionPromptFromRunbook(content: RunbookContent): string {
-  return content.comments.decisionPrompt + DECISION_FORMAT + content.comments.replyTemplateUsage
+  const usage = /(预设话术|话术编号|不得改写话术|只能原样使用话术)/.test(content.comments.replyTemplateUsage)
+    ? AI_REPLY_USAGE
+    : content.comments.replyTemplateUsage
+  return content.comments.decisionPrompt + DECISION_FORMAT + usage
 }
 
 /** 选笔记：selectionPrompt + 固定返回格式 + 是否扩展关键词的提示。 */
@@ -165,7 +173,7 @@ export function previewRunbookPrompts(content: RunbookContent) {
     },
     {
       key: 'comments.replyTemplateUsage',
-      label: '话术使用规则（已拼入评论判断提示）',
+      label: '回复生成规则（已拼入评论判断提示）',
       text: content.comments.replyTemplateUsage,
     },
   ]

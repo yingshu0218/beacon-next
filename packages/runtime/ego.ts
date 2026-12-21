@@ -197,12 +197,19 @@ export async function createTool(
       cfg.comments = true
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.stats?.sent || 0)
-      cfg.perNoteLimit = p.perNoteLimit ?? (kind === 'dy_comment' ? dyPerWorkDefault : 50)
+      cfg.perNoteLimit = kind === 'dy_comment' ? (p.perNoteLimit ?? dyPerWorkDefault) : Math.min(3, Number(p.perNoteLimit ?? 3))
       if (op === 'reply_comment') {
-        const n = Number(params.template)
-        const text = replyPool(o.project, kind)[n - 1]
-        if (!Number.isInteger(n) || !text || text !== params.text || params.selfUserId !== o.account.account ||
-            !o.write || Date.now() >= o.deadline) throw Error('留言不符合本单账号、话术或授权范围')
+        if (kind === 'xhs_leads') {
+          const text = String(params.text ?? '')
+          if (params.template !== undefined || !text || text.trim() !== text || text.length > 300 || /[\r\n]/.test(text) ||
+              params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
+            throw Error('留言不符合本单账号、话术或授权范围，小红书回复必须使用 AI 现场生成文本')
+        } else {
+          const n = Number(params.template)
+          const text = replyPool(o.project, kind)[n - 1]
+          if (!Number.isInteger(n) || !text || text !== params.text || params.selfUserId !== o.account.account ||
+              !o.write || Date.now() >= o.deadline) throw Error('留言不符合本单账号、话术或授权范围')
+        }
         cfg.armed = true
       }
     }

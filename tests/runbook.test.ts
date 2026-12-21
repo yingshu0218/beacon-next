@@ -13,7 +13,7 @@ import {
   type RunbookContentV1, type RunbookRef,
 } from '../packages/core/runbook.ts'
 import {
-  decisionPromptFromRunbook, noteSelectionPromptFromRunbook, workflowFromRunbook,
+  DECISION_FORMAT, decisionPromptFromRunbook, noteSelectionPromptFromRunbook, workflowFromRunbook,
 } from '../packages/core/runbook-text.ts'
 import { commentJob } from '../packages/runtime/comment-job.ts'
 import { run } from '../packages/runtime/run.ts'
@@ -48,7 +48,7 @@ test('runbook schema：合法默认通过；未知字段/非法排序/重复排�
   }
 })
 
-test('canonical sha256 稳定：key 顺序无关、值变化即变化，且默认内容与旧硬编码 prompt 逐字一致', () => {
+test('canonical sha256 稳定：key 顺序无关、值变化即变化，且默认内容与 AI 回复 prompt 逐字一致', () => {
   const content = defaultRunbookContent()
   const reordered = {
     exceptions: content.exceptions,
@@ -60,14 +60,13 @@ test('canonical sha256 稳定：key 顺序无关、值变化即变化，且默�
   assert.equal(canonicalJson(content), canonicalJson(reordered))
   assert.equal(runbookSha(content), runbookSha(reordered))
   const changed = defaultRunbookContent()
-  changed.comments.decisionPrompt = changed.comments.decisionPrompt.replace('宽松', '严格')
+  changed.comments.decisionPrompt = changed.comments.decisionPrompt.replace('真实个人用户', '严格核实的客户')
   assert.notEqual(runbookSha(changed), runbookSha(content))
 
-  const legacyDecision =
-    '结合项目、笔记与上下文，宽松判断是否可能为客户，包含蹲、同求、询价。排除同行推广、明确拒绝和无关内容。' +
-    '返回 {"decisions":[{"index":0,"template":1,"expand":false}]}。index 从 0 开始，template 为预设话术编号（从 1 开始），' +
-    '无需回复或不可回复填 0。只对有咨询价值且可展开的主评论选 expand。可省略无需处理的行。不得改写话术。'
-  assert.equal(decisionPromptFromRunbook(content), legacyDecision)
+  assert.equal(decisionPromptFromRunbook(content), content.comments.decisionPrompt + DECISION_FORMAT + content.comments.replyTemplateUsage)
+  assert.match(decisionPromptFromRunbook(content), /"reply"/)
+  assert.doesNotMatch(decisionPromptFromRunbook(content), /"template"/)
+  assert.match(decisionPromptFromRunbook(content), /同行/)
   const legacyNotes =
     '按优先顺序选择可能聚集目标客户的笔记，优先同行的招生、展示、案例和求助笔记。' +
     '返回 {"notes":[0,1],"keywords":[]}，序号从 0 开始。' +
@@ -454,12 +453,12 @@ function commentHarness(content: RunbookContent, options: {
 test('comment-job 评论判断 prompt 来自 runbook：改一个字，送去模型的提示就变', async () => {
   const contentA = defaultRunbookContent()
   contentA.comments.decisionPrompt = 'RUNBOOK-判断-甲：只看明确询价。'
-  contentA.comments.replyTemplateUsage = '只能原样使用话术编号。'
+  contentA.comments.replyTemplateUsage = '请结合上下文自然生成回复。'
   const a = commentHarness(contentA)
   await a.job.run()
   assert.ok(a.prompts.length >= 1)
   assert.ok(a.prompts[0].startsWith('RUNBOOK-判断-甲：只看明确询价。'))
-  assert.match(a.prompts[0], /只能原样使用话术编号。$/)
+  assert.match(a.prompts[0], /请结合上下文自然生成回复。$/)
 
   const contentB = structuredClone(contentA)
   contentB.comments.decisionPrompt = 'RUNBOOK-判断-乙：只看明确询价。'
@@ -484,7 +483,7 @@ test('comment-job 选笔记 prompt 与关键词扩展上限来自 runbook', asyn
       }
       if (input.comments) {
         // 第一条评论直接发送一条，达到 limit=1 结束，避免继续扩展关键词。
-        return { decisions: [{ index: 0, template: 1, expand: false }] }
+        return { decisions: [{ index: 0, reply: 'AI 现场生成的回复', expand: false }] }
       }
       return { indexes: [0] }
     },
@@ -520,7 +519,7 @@ test('comment-job 排序顺序与 dryLimit / blankLimit 阈值按 runbook 生效
     order: { task: { ...jobOrder(sortContent).task, limit: 1 } },
     decide: async (_goal, input) => {
       if (input.cards) return { notes: [0], keywords: [] }
-      if (input.comments) return { decisions: [{ index: 0, template: 1, expand: false }] }
+      if (input.comments) return { decisions: [{ index: 0, reply: 'AI 现场生成的回复', expand: false }] }
       return { indexes: [0] }
     },
   })

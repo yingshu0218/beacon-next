@@ -414,7 +414,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
         }).parse(t.params) : z.object({
           keyword: key.optional(),
-          perNoteLimit: z.int().min(1).max(500).default(50),
+          perNoteLimit: z.int().min(1).max(3).default(3),
           expandKeywords: z.boolean().default(true),
         }).parse(t.params)
       }
@@ -941,6 +941,11 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
         need(!s.dyHistory?.[o.project.id]?.includes(contact.noteId), '抖音作品已处理')
         need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '抖音' &&
           c.noteId === contact.noteId).length < Number(o.task.params.perNoteLimit), '超过单个作品留言上限')
+      }
+      if (r.xhs) {
+        const cap = Math.min(3, Number(o.task.params.perNoteLimit ?? 3))
+        need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' &&
+          c.noteId === contact.noteId).length < cap, '超过单篇笔记留言上限')
       }
       s.contacts.unshift(contactFor(o, a.id, r.stats.sent, contact, now))
     }

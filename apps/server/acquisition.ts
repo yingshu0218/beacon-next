@@ -157,7 +157,7 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅保存留言任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇 50 条。',
+    '仅保存留言任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。',
     {
       ...edit,
       kind: commentKind,

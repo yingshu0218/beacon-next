@@ -140,26 +140,33 @@ export function AcquisitionStart() {
               <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。指定任务搜索词时只查该词。'
                 : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
             </Item>
-            <Item
-              number={3}
-              title={site + '回复话术'}
-              done={steps.replies}
-              action={project && editLink('维护话术', () => editProject(dy ? 'dyReplies' : 'xhsReplies'))}
-            >
-              {r.replies.length ? (
-                <details>
-                  <summary>查看 {r.replies.length} 条预设话术</summary>
-                  {r.replies.map((t, i) => (
-                    <p key={i}>
-                      {i + 1}. {t}
-                    </p>
-                  ))}
-                </details>
-              ) : (
-                dy ? '按常见需求准备已确认的抖音短回复，每行一条。' : '准备几句明确邀请私信的短回复，每行一条。'
-              )}
-              <p>模型只选编号，按原文回复。</p>
-            </Item>
+            {dy ? (
+              <Item
+                number={3}
+                title={site + '回复话术'}
+                done={steps.replies}
+                action={project && editLink('维护话术', () => editProject('dyReplies'))}
+              >
+                {r.replies.length ? (
+                  <details>
+                    <summary>查看 {r.replies.length} 条预设话术</summary>
+                    {r.replies.map((t, i) => (
+                      <p key={i}>
+                        {i + 1}. {t}
+                      </p>
+                    ))}
+                  </details>
+                ) : (
+                  '按常见需求准备已确认的抖音短回复，每行一条。'
+                )}
+                <p>模型只选编号，按原文回复。</p>
+              </Item>
+            ) : (
+              <Item number={3} title="AI 现场生成回复" done={steps.replies}>
+                <p>AI 根据项目资料、笔记和评论上下文现场生成回复，不再使用固定话术模板。</p>
+                <p>同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。</p>
+              </Item>
+            )}
             <Item
               number={4}
               title={site + '账号与浏览器'}
@@ -221,11 +228,11 @@ export function AcquisitionStart() {
               {task ? (
                 <p>
                   {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号目标 {task.limit} 条 · {dy ? '每个作品' : '每篇'}最多{' '}
-                  {Number(task.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 50))} 条
+                  {dy ? Number(task.params.perNoteLimit ?? dyPerWorkDefault) : Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条
                 </p>
               ) : (
                 dy ? '按确认发送数计量。默认每账号目标 10 条，每个作品最多 ' + dyPerWorkDefault + ' 条。'
-                  : '按确认发送数计量。默认每账号目标 100 条，每篇最多 50 条。'
+                  : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
               )}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
               {dy ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。

@@ -8,7 +8,7 @@ export const templates = {
   xhs_leads: {
     platform: '小红书',
     name: '小红书评论区留言获客',
-    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并选择话术', '核验回复数量'],
+    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并生成回复', '核验回复数量'],
   },
   xhs_mutual: {
     platform: '小红书',

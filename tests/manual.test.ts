@@ -28,7 +28,8 @@ function answer({ input }: Result) {
   if (input.choices) return { count: 1 }
   if (input.cards && input.job) return { indexes: [0] }
   if (input.cards) return { notes: [0], keywords: [] }
-  if (input.comments && input.comments[0]?.index === 0) return { decisions: [{ index: 0, template: 1, expand: false }] }
+  if (input.comments && input.comments[0]?.index === 0)
+    return { decisions: [{ index: 0, ...(input.templates ? { template: 1 } : { reply: 'AI 现场生成的回复' }), expand: false }] }
   if (input.comments) return { indexes: [0] }
   return input.job ? { ready: true } : { send: true }
 }
@@ -119,7 +120,9 @@ async function drive(call: TaskCall, until = Infinity) {
     const { id, op, args } = result.next
     const comments = args?.input?.comments
     const decision = op === 'decision' && (comments?.[0]?.canReply !== undefined
-      ? { decisions: comments.filter((c: Result) => c.canReply).map((c: Result) => ({ index: c.index, template: 1, expand: false })) }
+      ? { decisions: comments.filter((c: Result) => c.canReply).map((c: Result) => ({
+          index: c.index, ...(args?.input?.templates ? { template: 1 } : { reply: 'AI 现场生成的回复' }), expand: false,
+        })) }
       : answer(args))
     result = await call('ego', { id, op, ...(decision && { answer: decision }) })
   }
@@ -135,7 +138,7 @@ function simulatedReplies(agent: Agent, failure: 'before' | 'unknown' | 'none', 
       ({ comment_id: 'c' + i, user_id: 'u' + i, nickname: '用户', text: '测试' })) }
     if (op === 'reply_comment') {
       if (order.account.account === account && order.attempts.length === 1) {
-        if (failure === 'before' && args.comment_id === 'c35') return { beforeSubmit: true, posted: false, code: 'simulated' }
+        if (failure === 'before' && args.comment_id === 'c2') return { beforeSubmit: true, posted: false, code: 'simulated' }
         if (failure === 'unknown') throw Error('提交回执丢失')
       }
       written.push(key + args.comment_id)
@@ -162,7 +165,7 @@ test('手动执行只允许 Agent 明确重试一次，原步骤失效，同一�
     const id = String(p.comment_id)
     tried.push(id)
     assert.equal(p.expectedUserId, id.replace('c', 'u'))
-    assert.equal(p.text, '测试回复')
+    assert.equal(p.text, 'AI 现场生成的回复')
     if (id === 'c0' || id === 'c1' || (id === 'c2' && tried.filter(v => v === id).length === 1))
       return { beforeSubmit: true, posted: false, code: 'valueNotStuck', reason: 'focusLost',
         canceled: true, skipTarget: true }
@@ -185,8 +188,9 @@ test('手动执行只允许 Agent 明确重试一次，原步骤失效，同一�
       choice = { action: input.commentId === 'c0' ? 'skip' : 'retry' }
       await assert.rejects(call('ego', prior), /步骤已变化/)
     } else if (op === 'decision') {
-      choice = input.comments ? { decisions: input.comments.map((c: Result) =>
-        ({ index: c.index, template: 1, expand: false })) } : answer(args)
+      choice = input.comments ? { decisions: input.comments.map((c: Result) => ({
+        index: c.index, ...(input.templates ? { template: 1 } : { reply: 'AI 现场生成的回复' }), expand: false,
+      })) } : answer(args)
     }
     if (op === 'reply_comment') {
       assert.notEqual(id, prior?.id)
@@ -208,25 +212,25 @@ test('手动执行只允许 Agent 明确重试一次，原步骤失效，同一�
   assert.equal(new Set(s.contacts.map(c => c.commentId)).size, 3)
 })
 
-test('同机跨项目并行，35 条后异常只结算本轮，另一项目达标，换 Agent 仅续领剩余 15 条', async t => {
+test('同机跨项目并行，2 条后异常只结算本轮，另一项目达标，换 Agent 仅续领剩余 1 条', async t => {
   const { cmd, deliver, state, agent, pair, client } = await fixture(t)
   agent.env.profiles.push('p2')
   await agent.cycle()
   const project = (await cmd({ op: 'project', project: { name: '第二项目', keywords: ['示例'], xhsReplies: ['模拟'],
     accounts: [{ account: 'f'.repeat(24), profile: 'p2', deviceId: pair.id, platform: '小红书' }] } })).projects[0]
-  const a = await deliver('xhs_leads', true, 50), b = await deliver('xhs_leads', true, 50, project.id)
+  const a = await deliver('xhs_leads', true, 3), b = await deliver('xhs_leads', true, 3, project.id)
   const written: string[] = []
   simulatedReplies(agent, 'before', written)
   const first = taskCall(agent, a.ctx, a.payload), other = taskCall(agent, b.ctx, b.payload)
   const [claimA, claimB] = await Promise.all([first('claim'), other('claim')])
-  assert.equal(claimA.goal.remaining, 50)
+  assert.equal(claimA.goal.remaining, 3)
   assert.notEqual(claimA.directory, claimB.directory)
   const [broken, ready] = await Promise.all([drive(first), drive(other)])
   assert.equal(broken.phase, 'failed')
-  assert.equal(broken.added, 35)
+  assert.equal(broken.added, 2)
   assert.equal(broken.requiresReview, false)
   assert.equal(ready.phase, 'ready')
-  const final = { reportNo: ready.reportNo, message: '乙完成', added: 50 }
+  const final = { reportNo: ready.reportNo, message: '乙完成', added: 3 }
   await other('finish', final)
   await other('finish', final)
   for (let i = 0; i < 3; i++) await agent.cycle()
@@ -234,9 +238,9 @@ test('同机跨项目并行，35 条后异常只结算本轮，另一项目达�
   const before = snapshot.orders.find(o => o.id === a.payload.orderId)!
   assert.equal(before.status, 'waiting')
   assert.equal(before.attempts.length, 1)
-  assert.equal(before.stats.sent, 35)
+  assert.equal(before.stats.sent, 2)
   assert.equal(snapshot.orders.find(o => o.id === b.payload.orderId)?.status, 'done')
-  assert.equal(snapshot.contacts.length, 85)
+  assert.equal(snapshot.contacts.length, 5)
   assert.equal(snapshot.orders.length, 2)
   assert.match(manualPrompt(a.item), /禁止.*自动续领/)
   await assert.rejects(first('claim'), /已领取或结束/)
@@ -246,30 +250,30 @@ test('同机跨项目并行，35 条后异常只结算本轮，另一项目达�
   const list = await taskCall(reboot, ctx, {})('list')
   assert.equal(list.tasks.length, 1)
   const { goal, orderId, attemptId, round } = list.tasks[0]
-  assert.equal(goal.remaining, 15)
+  assert.equal(goal.remaining, 1)
   assert.equal(round, 2)
   assert.notEqual(attemptId, a.payload.attemptId)
   const second = taskCall(reboot, ctx, { orderId, attemptId })
   const next = await second('claim')
-  assert.equal(next.goal.completed, 35)
+  assert.equal(next.goal.completed, 2)
   assert.notEqual(next.directory, claimA.directory)
-  assert.equal(JSON.parse(readFileSync(join(next.directory, 'task.json'), 'utf8')).history[0].completed, 35)
+  assert.equal(JSON.parse(readFileSync(join(next.directory, 'task.json'), 'utf8')).history[0].completed, 2)
   await assert.rejects(taskCall(reboot, a.ctx, { orderId, attemptId })('claim'))
   const result = await drive(second)
   assert.equal(result.goal.remaining, 0)
-  assert.equal(result.added, 15)
-  await assert.rejects(second('finish', { ...final, added: 50 }), /核验/)
-  await second('finish', { ...final, message: '甲完成', added: 15 })
+  assert.equal(result.added, 1)
+  await assert.rejects(second('finish', { ...final, added: 3 }), /核验/)
+  await second('finish', { ...final, message: '甲完成', added: 1 })
   await reboot.cycle()
   const after = await state(), o = after.orders.find(o => o.id === orderId)!
   assert.equal(o.status, 'done')
   assert.equal(o.deadline, before.deadline)
   assert.deepEqual(o.attempts.map(a => [a.manual?.agent, a.manual?.base, a.manual?.total]),
-    [['DSH', 0, 35], ['Codex', 35, 50]])
+    [['DSH', 0, 2], ['Codex', 2, 3]])
   assert.equal(after.orders.length, 2)
-  assert.equal(after.contacts.length, 100)
+  assert.equal(after.contacts.length, 6)
   assert.equal(new Set(written).size, written.length)
-  assert.equal(written.length, 100)
+  assert.equal(written.length, 6)
   assert.equal((await second('list')).tasks.length, 0)
 })
 
@@ -630,7 +634,7 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
     assert.equal(local[0].userId, 'visitor')
     assert.equal(local[0].commentText, '想报名')
     assert.equal(local[0].replyId, 'mock')
-    assert.equal(local[0].replyText, kind === 'dy_comment' ? '抖音回复' : '测试回复')
+    assert.equal(local[0].replyText, kind === 'dy_comment' ? '抖音回复' : 'AI 现场生成的回复')
     assert.equal(local[0].platform, templates[kind].platform)
     if (kind === 'dy_comment') {
       assert.match(readFileSync(join(dir, '平台操作规范.md'), 'utf8'), /douyin_comment/)

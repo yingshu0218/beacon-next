@@ -116,8 +116,12 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
   const decide: Decide = async (_goal, data) => {
     const d = data as Result
     if (d.cards) return { notes: d.cards.map((_: unknown, index: number) => index), keywords: ['声乐'] }
+    assert.equal(d.templates, undefined)
+    assert.ok(d.project)
+    assert.match(_goal, /同行/)
+    assert.ok(d.comments.every((r: Result) => typeof r.nickname === 'string'))
     return {
-      decisions: d.comments.map((r: Result) => ({ index: r.index, template: 2, expand: r.canExpand })),
+      decisions: d.comments.map((r: Result) => ({ index: r.index, reply: 'AI 生成回复 ' + r.index, expand: r.canExpand })),
     }
   }
   const execute = (action = tool, model = decide, beforeAction?: (op: string, args: Result) => Promise<void>) =>
@@ -137,7 +141,7 @@ function fixture(write = true, limit = 3, perNoteLimit?: number) {
   return { s, o, folder, dispatch, events, actions, noteRows, execute, tool, decide }
 }
 
-test('同篇同用户只回复一次、同名不同人及跨篇同用户允许，按预设编号发送，不回传线索', async () => {
+test('同篇同用户只回复一次、同名不同人及跨篇同用户允许，按 AI 生成文本发送，不回传线索', async () => {
   const { s, o, events, actions, execute, dispatch } = fixture(true, 3, 2)
   assert.deepEqual(await execute(), { sent: 3, uncertain: 0 })
   const replies = actions.filter((a) => a.op === 'reply_comment')
@@ -145,7 +149,7 @@ test('同篇同用户只回复一次、同名不同人及跨篇同用户允许�
     replies.map((a) => a.comment_id),
     ['c1', 'sub', 'c3'],
   )
-  assert.ok(replies.every((a) => a.text === '话术二，原样发送'))
+  assert.ok(replies.every((a) => /^AI 生成回复 \d+$/.test(String(a.text))))
   assert.equal(actions.filter((a) => a.op === 'close_note').length, 2)
   assert.doesNotMatch(JSON.stringify(events.map(e => e.message)), /询价原文|同名|话术二/)
   assert.ok(events.every(e => !e.leads && !JSON.stringify(e.xhs || {}).includes('话术二')))
@@ -167,7 +171,7 @@ test('同篇同用户只回复一次、同名不同人及跨篇同用户允许�
     [3, 'c3', 'one', undefined], [2, 'sub', 'two', 'c1'], [1, 'c1', 'one', undefined],
   ])
   assert.ok(s.contacts.every(c => c.orderId === o.id && c.attemptId === o.attempts[0].id &&
-    c.source === 'receipt' && c.commentText === '询价原文' && c.replyText === '话术二，原样发送' &&
+    c.source === 'receipt' && c.commentText === '询价原文' && /^AI 生成回复 \d+$/.test(c.replyText) &&
     c.keyword === '音乐' && c.replyId === 'posted-' + c.commentId && c.nickname === '同名'))
   assert.throws(
     () =>
@@ -195,7 +199,8 @@ test('仅新增成功回执能写入联系记录，保留失败前的明细，�
   for (const invalid of [
     { stats: { sent: 1, uncertain: 1 } }, { stats: { sent: 0, uncertain: 0 } },
     { xhs: { contact: { ...c, template: 99 } } }, { xhs: { contact: { ...c, userId: selfId } } },
-    { xhs: { contact: { ...c, replyText: '任意话术' } } }, { step: 2 }, { status: 'failed' },
+    { xhs: { contact: { ...c, replyText: undefined } } }, { xhs: { contact: { ...c, replyText: 'x'.repeat(301) } } },
+    { step: 2 }, { status: 'failed' },
   ]) assert.throws(() => push(invalid))
   assert.equal(s.contacts.length, 0)
   push({})
@@ -206,24 +211,26 @@ test('仅新增成功回执能写入联系记录，保留失败前的明细，�
   assert.equal(s.orders[0].status, 'waiting')
 })
 
-test('默认每篇 50，确认后换篇，达到总目标立即收尾', async () => {
-  const { o, noteRows, execute, actions } = fixture(true, 51)
-  assert.equal(o.task.params.perNoteLimit, 50)
-  noteRows[0] = Array.from({ length: 60 }, (_, i) => row('r' + i, 'u' + i))
-  assert.equal((await execute()).sent, 51)
-  assert.equal(actions.filter((a) => a.op === 'reply_comment' && a.expectedNoteId === ids[0]).length, 50)
+test('默认每篇最多 3 条，换篇继续，达到总目标立即收尾', async () => {
+  const { o, noteRows, execute, actions } = fixture(true, 7)
+  assert.equal(o.task.params.perNoteLimit, 3)
+  noteRows[0] = Array.from({ length: 10 }, (_, i) => row('r' + i, 'u' + i))
+  noteRows[1] = Array.from({ length: 10 }, (_, i) => row('s' + i, 'v' + i))
+  noteRows[2] = [row('t0', 'w0')]
+  assert.equal((await execute()).sent, 7)
+  assert.deepEqual(ids.map(id => actions.filter((a) => a.op === 'reply_comment' && a.expectedNoteId === id).length), [3, 3, 1])
   assert.equal(actions.at(-1)?.op, 'end')
 })
 
-test('空评论笔记立即关闭跳过不触发滚动，之后仍能跑满 50 条额度', async () => {
-  const { o, noteRows, execute, actions, events } = fixture(true, 50, 50)
+test('空评论笔记立即关闭跳过不触发滚动，之后仍能跑满 3 条额度', async () => {
+  const { o, noteRows, execute, actions, events } = fixture(true, 3, 3)
   noteRows[0] = []
   noteRows[1] = Array.from({ length: 60 }, (_, i) => row('z' + i, 'v' + i))
-  assert.deepEqual(await execute(), { sent: 50, uncertain: 0 })
+  assert.deepEqual(await execute(), { sent: 3, uncertain: 0 })
   assert.ok(events.some(e => e.message.includes('本篇无评论') && e.xhs?.completed === ids[0]))
   assert.equal(actions.filter(a => a.op === 'close_note' && a.expectedNoteId === ids[0]).length, 1)
   assert.equal(actions.filter(a => a.op === 'scroll_comments' && a.expectedNoteId === ids[0]).length, 0)
-  assert.equal(actions.filter(a => a.op === 'reply_comment' && a.expectedNoteId === ids[1]).length, 50)
+  assert.equal(actions.filter(a => a.op === 'reply_comment' && a.expectedNoteId === ids[1]).length, 3)
 })
 
 test('预演只读，不写已处理记录，动作白名单和话术快照独立拦截越权', async () => {
@@ -240,21 +247,17 @@ test('预演只读，不写已处理记录，动作白名单和话术快照独�
   await assert.rejects(actual('message'), /未在执行单中授权/)
 })
 
-test('拒绝模型自拟文本、越界话术和笔记变更，校验整批后才允许操作', async () => {
-  for (const bad of [{ template: 3 }, { text: '自拟' }, { index: 100 }]) {
+test('拒绝越界、空、超长、换行或照抄固定话术的生成回复，校验整批后才允许操作', async () => {
+  for (const bad of [{ reply: '' }, { reply: '字'.repeat(301) },
+    { reply: '第一行\n第二行' }, { reply: '话术二，原样发送' }, { template: 1 }, { index: 100 }]) {
     const { execute, actions, tool, decide } = fixture()
     await assert.rejects(
       execute(tool, async (g, d) =>
         (d as Result).cards
           ? decide(g, d)
-          : {
-              decisions: [
-                { index: 3, template: 1, expand: false },
-                { index: 4, template: 2, expand: false, ...bad },
-              ],
-            },
+          : { decisions: [{ index: 3, reply: 'AI 合法回复', expand: false }, { index: 4, ...bad, expand: false }] },
       ),
-      /格式|编号/,
+      /格式|编号|话术/,
     )
     assert.ok(!actions.some((a) => a.op === 'reply_comment'))
   }
@@ -281,13 +284,13 @@ test('未核实回执直接跳过，不阻止后续机会；预先处理过的�
   assert.ok(actions.some(a => a.op === 'close_note' && a.expectedNoteId === ids[1]))
 })
 
-test('WorkBuddy 能接收选卡和话术编号，无法在判断中传入替换文案', async () => {
+test('WorkBuddy 能接收选卡和 AI 回复正文，无法在判断中夹带额外字段', async () => {
   const { o } = fixture()
   const buddy = new WorkBuddy()
   const ask = buddy.decide(o, AbortSignal.timeout(3000))
   for (const result of [
     { notes: [1], keywords: ['吉他'] },
-    { decisions: [{ index: 0, template: 1, expand: false }] },
+    { decisions: [{ index: 0, reply: 'AI 定制回复', expand: false }] },
   ]) {
     const promise = ask(JSON.stringify(result), {})
     const q = await buddy.next(0)

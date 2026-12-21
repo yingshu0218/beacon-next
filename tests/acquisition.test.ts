@@ -116,11 +116,11 @@ test('AI 与表单共用项目，局部更新保留已绑定账号和拓展词�
   const saved = call('beacon_task_create', {
     ...task,
     accountIds: ['user'],
-    perNoteLimit: 12,
+    perNoteLimit: 3,
     limit: 40,
     expandKeywords: false,
   })
-  assert.equal(saved.task.params.perNoteLimit, 12)
+  assert.equal(saved.task.params.perNoteLimit, 3)
   assert.equal(saved.task.params.expandKeywords, false)
   assert.equal(saved.task.limit, 40)
   assert.deepEqual(saved.task.accountIds, ['user'])
@@ -137,16 +137,17 @@ test('先存项目再补配置，检查不操作设备，创建任务不授权�
   const { project, revision } = call('beacon_project_create', { purpose: 'acquisition', name: '新项目' })
   const projectId = project.id
   const before = structuredClone(s)
-  assert.equal(call('beacon_project_check', { projectId }).missing.length, 5)
+  assert.equal(call('beacon_project_check', { projectId }).missing.length, 4)
   assert.deepEqual(s, before)
   const task = { projectId, revision, name: '留言', kind: 'xhs_leads' }
   call('beacon_task_create', { ...task, kind: 'chat' }, /xhs_leads/)
   for (const field of ['write', 'op', 'nodes', 'start', 'preview'])
     call('beacon_task_create', { ...task, [field]: true }, new RegExp(field))
   call('beacon_task_create', { ...task, perNoteLimit: 0 }, /perNoteLimit/)
+  call('beacon_task_create', { ...task, perNoteLimit: 4 }, /perNoteLimit/)
   const { task: saved } = call('beacon_task_create', task)
   assert.equal(saved.limit, 100)
-  assert.deepEqual(saved.params, { perNoteLimit: 50, expandKeywords: true })
+  assert.deepEqual(saved.params, { perNoteLimit: 3, expandKeywords: true })
   assert.equal(call('beacon_project_check', { projectId }).steps.task, true)
   call('beacon_project_check', { projectId, taskId: 'other' }, /不符/)
   call('beacon_task_create', task, /同名/)

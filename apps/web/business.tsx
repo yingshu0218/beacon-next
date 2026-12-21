@@ -1130,19 +1130,21 @@ export function TaskForm({ editor: e, close }: FormProps) {
             {comment && (
               <>
                 <Field label={dy ? '每个作品留言上限（条）' : '每篇笔记留言上限（条）'}>
-                  <input key={kind} required type="number" min={1} max={500} name="perNoteLimit"
-                    defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 50))} />
+                  <input key={kind} required type="number" min={1} max={dy ? 500 : 3} name="perNoteLimit"
+                    defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 3))} />
                 </Field>
                 {!dy && <label className="check">
                   <input type="checkbox" name="expandKeywords" defaultChecked={initial?.params.expandKeywords !== false} />
                   允许 AI 拓展项目关键词
                 </label>}
                 <div className="banner info">
-                  {target && replyPool(target, kind).length
-                    ? <>项目已配置 {replyPool(target, kind).length} 条{t.platform}回复话术。</>
-                    : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>}
+                  {dy
+                    ? (target && replyPool(target, kind).length
+                        ? <>项目已配置 {replyPool(target, kind).length} 条{t.platform}回复话术。</>
+                        : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>)
+                    : '回复由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不回复。'}
                   {dy ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
-                    : '仅回复已有评论，每篇对同一用户最多回复一次。'}按确认发送数计量。
+                    : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
                   {dy && <GuideLinks editing />}
                 </div>
               </>

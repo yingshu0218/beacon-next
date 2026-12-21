@@ -405,7 +405,7 @@ export function Runbooks() {
                       </Field>
                     </div>
 
-                    <h3>评论判断与话术</h3>
+                    <h3>评论判断与回复生成</h3>
                     <Field label="评论判断提示" hint="替代 comment-job 里写死的评论是否客户的判断文字；返回格式仍由代码拼接。">
                       <textarea
                         required
@@ -417,7 +417,7 @@ export function Runbooks() {
                         }
                       />
                     </Field>
-                    <Field label="话术使用规则" hint="拼在评论判断提示末尾，和固定格式一起发给模型。">
+                    <Field label="回复生成规则" hint="拼在评论判断提示末尾，和固定格式一起发给模型。">
                       <textarea
                         required
                         rows={2}

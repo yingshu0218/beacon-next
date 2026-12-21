@@ -46,7 +46,7 @@ export function OrderContacts({ order }: { order: Order }) {
             <small>{note(c)}</small>
             {c.commentText && <p className="contact-quote">{c.commentText}</p>}
           </div>
-          <div>{c.replyText}<small>话术 {c.template} · {source(c)}</small></div>
+          <div>{c.replyText}<small>{c.template ? '话术 ' + c.template : 'AI 生成'} · {source(c)}</small></div>
         </div>
       ))}
     </section>
@@ -112,7 +112,7 @@ export function Contacts() {
                         {row.commentText && <p className="contact-quote">{row.commentText}</p>}
                         <small>{note(row)}</small>
                       </td>
-                      <td>{row.replyText}<small>话术 {row.template} · {source(row)}</small></td>
+                      <td>{row.replyText}<small>{row.template ? '话术 ' + row.template : 'AI 生成'} · {source(row)}</small></td>
                       <td>{day(row.confirmedAt)}<small>{clock(row.confirmedAt)}</small></td>
                     </tr>
                   ))}
@@ -134,7 +134,7 @@ export function Contacts() {
               </div>
               <dl className="kv contact-copy">
                 <dt>原评论</dt><dd>{c.commentText || '未记录'}</dd>
-                <dt>回复 · 话术 {c.template}</dt><dd>{c.replyText}</dd>
+                <dt>回复 · {c.template ? '话术 ' + c.template : 'AI 生成'}</dt><dd>{c.replyText}</dd>
               </dl>
               <hr />
               <dl className="kv">

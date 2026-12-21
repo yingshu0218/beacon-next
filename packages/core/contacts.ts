@@ -15,7 +15,8 @@ export const contactReceipt = z.strictObject({
   commentId: ref,
   parentCommentId: ref.optional(),
   commentText: z.string().min(1).max(4000),
-  template: z.int().min(1).max(100),
+  template: z.int().min(1).max(100).optional(),
+  replyText: z.string().trim().min(1).max(300).optional(),
   replyId: ref,
   confirmedAt: z.int().positive().max(253402271999999),
 })
@@ -38,7 +39,9 @@ export type Contact = ContactReceipt & {
 
 export function contactFor(order: Order, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,
   source: Contact['source'] = 'receipt'): Contact {
-  const replyText = replyPool(order.project, order.task.kind)[receipt.template - 1]
+  if ((receipt.template === undefined) === (receipt.replyText === undefined))
+    throw Error('联系记录必须且只能包含话术编号或 AI 生成回复之一')
+  const replyText = receipt.replyText ?? replyPool(order.project, order.task.kind)[receipt.template! - 1]
   if (!replyText || receipt.userId === order.account.account || receipt.commentId === receipt.replyId)
     throw Error('联系记录的目标或话术与执行单不符')
   return {
