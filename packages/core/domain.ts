@@ -183,7 +183,7 @@ function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[]
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
   if (isCommentTask(task.kind)) {
-    need(p.write, templates[task.kind].platform + '留言需要在中台明确授权后才能下发')
+    // write:false 是合法的只读预演（不输入、不提交，只做筛选）；真实写入仍只由 write:true 授权。
     need(project.purpose === 'acquisition' || (!project.purpose && task.kind === 'xhs_leads'), '请确认该项目属于获客类')
   }
   const accounts = resolveAccounts(project, task, p.accountIds)

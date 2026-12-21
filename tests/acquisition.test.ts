@@ -46,7 +46,7 @@ test('抖音留言配置与小红书隔离，管理 MCP 可保存配置但不能
   assert.equal(check.replyCount, 1)
   assert.equal(check.keywordCount, 1)
   assert.equal(call('beacon_project_get', { projectId }).tasks[0].kind, 'dy_comment')
-  call('beacon_dispatch', { taskId: task.id }, /授权/)
+  call('beacon_dispatch', { taskId: task.id }, /执行组件/)
   assert.equal(s.orders.length + s.plans.length, 0)
 })
 
@@ -150,7 +150,7 @@ test('先存项目再补配置，检查不操作设备，创建任务不授权�
   assert.equal(call('beacon_project_check', { projectId }).steps.task, true)
   call('beacon_project_check', { projectId, taskId: 'other' }, /不符/)
   call('beacon_task_create', task, /同名/)
-  call('beacon_dispatch', { taskId: saved.id, write: true }, /授权/)
+  call('beacon_dispatch', { taskId: saved.id, write: true }, /绑定项目的小红书账号/)
   assert.equal(s.tasks.length, 1)
   assert.deepEqual(s.orders, [])
   assert.deepEqual(s.plans, [])

@@ -26,7 +26,7 @@ POST /api/command 直接返回最新 State。请求如下，保存对象没 id �
 
 - {op:'project',project:Project} 账号 account 填平台账号标识或客户端绑定编号，profile 填 Ego Profile ID。客户端绑定须指定 deviceId
 - {op:'task',task:Task} 新任务 nodes 默认 [{type:'run',label:'运行业务流程'}]，可前后加等待 min/max 秒、循环 count 次和 if 分支 children，最多 3 层。params 可高级 JSON 编辑，常用 keyword、intent 字符串数组（keyword 为单字符串）、message、target、job（岗位对象）、companies（职位名到公司名的映射）、criteria（筛选要求）、reply（聊天话术）。bot 默认 default。mode 默认为 hybrid。
-- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，真实提交必须明确授权。抖音评论采集始终只读，抖音和小红书留言均须明确传 `write: true`。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
+- {op:'run',taskId,accountIds,deviceId,start,minutes,write,offline,group,conflict,dependsOn} deviceId 空串沿用各账号绑定或自动分配。start 默认立即，minutes 默认 60。write 默认 false，是合法的只读预演；真实提交必须明确传 write:true。抖音评论采集始终只读；抖音和小红书留言的只读预演不输入、不提交、不增加 sent。dependsOn 为前置执行单 id。可带 Idempotency-Key 请求头。
 - {op:'plan',plan:Plan} 保存周期计划或单次计划，启用自动生成当天执行单。编辑影响未下发的后续实例。{op:'move',id,start} 仅改一次，限未被领取的单。
 - {op:'control',id,action:'pause'|'resume'|'stop'|'retry'} 作用于执行单
 - {op:'approve',id} 或 {op:'reject',id} 对应 pending 注册，提示用户先比对客户端上的 code。{op:'device',id,name?,group?,paused?,autoUpdate?,component?} 指定组件版本、暂停接新任务等

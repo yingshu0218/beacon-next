@@ -93,8 +93,6 @@ test('抖音定向留言有独立动作目录、平台话术和授权，旧组�
   assert.deepEqual(task.params, { perNoteLimit: 5 })
   assert.throws(() => command(s, { op: 'task', task: { ...config, mode: 'script' } }), /判断/)
   assert.throws(() => command(s, { op: 'task', task: { ...config, params: { message: '替换' } } }))
-  assert.throws(() => command(s, { op: 'run', taskId }), /明确授权/)
-  assert.throws(() => command(s, { op: 'plan', plan: { taskId, enabled: true } }), /明确授权/)
   project.dyReplies = []
   assert.throws(start, /抖音评论回复话术/)
   project.dyReplies = [reply]
@@ -115,6 +113,14 @@ test('抖音定向留言有独立动作目录、平台话术和授权，旧组�
   await assert.rejects((await create())('reply_comment'), /未在执行单中授权/)
   command(s, { op: 'task', task: { ...config, kind: 'dy_leads' } })
   assert.throws(() => command(s, { op: 'run', taskId: s.tasks[0].id, write: true }), /只允许读取/)
+})
+
+test('抖音留言也允许 write:false 只读预演', (t) => {
+  const { s, taskId } = setup(t)
+  const preview = command(s, { op: 'run', taskId, write: false })
+  assert.equal(preview.length, 1)
+  assert.equal(preview[0].write, false)
+  assert.equal(preview[0].task.kind, 'dy_comment')
 })
 
 test('只选有明确需求的目标，按作品去重、按编号原文发送，回执跨平台隔离', async t => {
