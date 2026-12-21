@@ -282,6 +282,18 @@ export function commentJob(
     while (count < cap && total() < limit) {
       const read = await actRetry('read_comments', { ...detail, max: 100 })
       if (read.note_id !== id || !Array.isArray(read.comments)) throw Error('评论区归属变化')
+      if (read.total === 0 || read.comments.length === 0) {
+        // 空评论笔记没有可回复对象，也没有可滚动区域。立即关闭并记为本轮已处理，
+        // 不再调用 scroll_comments、不占 sent 额度、也不计失败。
+        await actRetry('close_note', { keyword, ...detail })
+        if (o.write) {
+          state.done = true
+          state.users = []
+          save()
+          await emit(stepOf('verify'), '本篇无评论，已跳过，不计入完成量', { completed: id })
+        }
+        return
+      }
       for (const row of read.comments) {
         if (row.has_our_reply && safeId(row.user_id)) answered.add(fingerprint(row.user_id))
         if (!row.is_sub) parentText.set(row.comment_id, clean(row.text).slice(0, 300))

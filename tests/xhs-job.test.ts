@@ -215,6 +215,17 @@ test('默认每篇 50，确认后换篇，达到总目标立即收尾', async ()
   assert.equal(actions.at(-1)?.op, 'end')
 })
 
+test('空评论笔记立即关闭跳过不触发滚动，之后仍能跑满 50 条额度', async () => {
+  const { o, noteRows, execute, actions, events } = fixture(true, 50, 50)
+  noteRows[0] = []
+  noteRows[1] = Array.from({ length: 60 }, (_, i) => row('z' + i, 'v' + i))
+  assert.deepEqual(await execute(), { sent: 50, uncertain: 0 })
+  assert.ok(events.some(e => e.message.includes('本篇无评论') && e.xhs?.completed === ids[0]))
+  assert.equal(actions.filter(a => a.op === 'close_note' && a.expectedNoteId === ids[0]).length, 1)
+  assert.equal(actions.filter(a => a.op === 'scroll_comments' && a.expectedNoteId === ids[0]).length, 0)
+  assert.equal(actions.filter(a => a.op === 'reply_comment' && a.expectedNoteId === ids[1]).length, 50)
+})
+
 test('预演只读，不写已处理记录，动作白名单和话术快照独立拦截越权', async () => {
   const { o, events, execute, actions, folder } = fixture(false, 1)
   assert.equal((await execute()).sent, 0)
