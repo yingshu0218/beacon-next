@@ -189,7 +189,7 @@ function OrderDetail({ o }: { o: Order }) {
     filtered: '研判后不匹配',
     discarded: '无意向',
     leads: external ? '新增线索' : '有效线索',
-    sent: isCommentTask(o.task.kind) ? '成功留言' : '已发送',
+    sent: o.task.kind === 'xhs_comment_dm' ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : '已读',
     followed: '已关注',
@@ -308,7 +308,7 @@ function OrderDetail({ o }: { o: Order }) {
                       row?.focus()
                     })
                   }}>查看前后步骤 <ChevronRight /></button>
-                  {o.task.kind === 'xhs_leads' && log.issue?.noteId && <NoteLink id={log.issue.noteId} />}
+                  {(o.task.kind === 'xhs_leads' || o.task.kind === 'xhs_comment_dm') && log.issue?.noteId && <NoteLink id={log.issue.noteId} />}
                 </div>
               </article>
             ))}

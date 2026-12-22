@@ -12,6 +12,7 @@ import {
   agentNames,
   externalTender,
   isCommentTask,
+  isXhsCommentTask,
   dyPerWorkDefault,
   orderGoal,
   nextManualAttempt,
@@ -101,7 +102,7 @@ const taskSchema = z.object({
     .max(25)
     .default([{ type: 'run', label: '运行业务流程' }]),
   version: z.int().optional(),
-}).transform(task => ({ ...task, limit: task.limit ?? (task.kind === 'xhs_leads' ? 100 : 10) }))
+}).transform(task => ({ ...task, limit: task.limit ?? (isXhsCommentTask(task.kind) ? 100 : 10) }))
 const scope = {
   taskId: key,
   accountIds: accountSelection.optional(),
@@ -259,14 +260,13 @@ function snapshot(
     need(task.params.keyword || project.keywords.length, '请先填写搜索关键词')
     need(selected.files.includes('dy-comments.js'), '请更新支持抖音留言的客户端或选择已更新的设备')
   }
-  if (task.kind === 'xhs_leads') {
-    need(task.mode !== 'script', '请为留言任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
+  if (isXhsCommentTask(task.kind)) {
+    need(task.mode !== 'script', '请为评论区获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
-    need(project.xhsReplies?.length, '请先在项目中填写小红书回复话术')
     need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
-      '该组件仍为旧版评论采集，请先更新留言获客组件')
+      '该组件仍为旧版评论采集，请先更新评论区获客组件')
   }
   need(!p.offline || !!device, '离线任务需要指定设备')
   const documents = tender ? [] : latest(s.documents).filter((d) => !d.projectId || d.projectId === project.id)
@@ -616,7 +616,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   if (o.task.mode === 'dsh' && (!installed.dshAgent || (o.task.dshModel && !installed.dshAuto))) return
   if (o.task.mode === 'folder' && !installed.folderAgent) return
   if (o.task.mode === 'workbuddy' && !installed.files.includes('workbuddy-mcp.cjs')) return
-  if (o.task.kind === 'xhs_leads' && !installed.files.includes('xhs-comments.js')) return
+  if (isXhsCommentTask(o.task.kind) && !installed.files.includes('xhs-comments.js')) return
   return installed.version
 }
 function eligible(o: Order, d: Device, s: State, now: number) {
@@ -705,8 +705,15 @@ export function forDevice(s: State, o: Order, device: Device) {
   const runbook = runbookByRef(s, runbookRef)
   if (runbookRef && !runbook) return
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
-  if (o.task.kind === 'xhs_leads')
-    return { ...o, component, processedNotes: s.xhsHistory?.[o.project.id] || [], ...book }
+  if (isXhsCommentTask(o.task.kind)) {
+    const dm = o.task.kind === 'xhs_comment_dm'
+    const history = dm ? s.xhsDmHistory?.[o.project.id] : s.xhsHistory?.[o.project.id]
+    const xhsAnswered = dm
+      ? [...new Set(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' && c.channel === 'dm')
+          .map(c => c.userId))]
+      : undefined
+    return { ...o, component, processedNotes: history || [], ...book, ...(xhsAnswered?.length ? { xhsAnswered } : {}) }
+  }
   if (o.task.kind === 'dy_comment') {
     const done = new Set(s.dyHistory?.[o.project.id])
     for (const previous of s.orders) {
@@ -913,13 +920,17 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
   if (o.task.kind === 'tender_research' && !externalTender(o.task) && r.status === 'done')
     need(o.tenderNotices?.length && o.tenderProcessed?.length === o.tenderNotices.length, '还有公告未回传')
   if (isCommentTask(o.task.kind) && r.stats.sent !== undefined) {
-    need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0), '留言计数异常')
+    need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0),
+      o.task.kind === 'xhs_comment_dm' ? '私信计数异常' : '留言计数异常')
     if (o.task.kind === 'dy_comment' && r.stats.sent !== (o.stats.sent || 0))
       need(r.dy?.contact, '缺少已核实的抖音留言明细')
+    if (o.task.kind === 'xhs_comment_dm' && r.stats.sent !== (o.stats.sent || 0))
+      need(r.xhs?.contact, '缺少已核实的私信明细')
   }
   if (r.xhs || r.dy) {
-    need(o.write && !(r.dy && r.xhs) && o.task.kind === (r.dy ? 'dy_comment' : 'xhs_leads'),
-      '只有实发留言单可更新处理记录')
+    const dm = o.task.kind === 'xhs_comment_dm'
+    need(o.write && !(r.dy && r.xhs) && (r.dy ? o.task.kind === 'dy_comment' : isXhsCommentTask(o.task.kind)),
+      '只有实发的评论或私信任务可更新处理记录')
     const { completed, contact } = r.dy ?? r.xhs!
     const keywords = r.xhs?.keywords
     if (r.dy?.cancelled) need(!completed && !contact && !r.dy.pending && r.status === 'running' &&
@@ -932,10 +943,12 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     if (contact) {
       need(r.status === 'running' && (!phase || phase === 'running') && r.step === 4 &&
         r.stats.sent === (o.stats.sent || 0) + 1 && r.stats.uncertain === 0 &&
-        !completed && !keywords, '联系记录必须对应本次新增的一条已核实留言')
+        !completed && !keywords, dm ? '私信记录必须对应本次新增的一条已核实私信' : '联系记录必须对应本次新增的一条已核实留言')
       need(!s.contacts.some(c => c.projectId === o.project.id && c.platform === o.account.platform &&
-        (c.replyId === contact.replyId || ((r.dy || c.orderId === o.id) && (c.commentId === contact.commentId ||
-          (c.noteId === contact.noteId && c.userId === contact.userId))))), '联系记录重复')
+        (c.replyId === contact.replyId ||
+          (dm && c.channel === 'dm' && c.userId === contact.userId) ||
+          ((r.dy || c.orderId === o.id) && (c.commentId === contact.commentId ||
+            (c.noteId === contact.noteId && c.userId === contact.userId))))), '联系记录重复')
       if (r.dy) {
         need(o.dyPending === contact.noteId, '抖音留言回执与待核对作品不符')
         need(!s.dyHistory?.[o.project.id]?.includes(contact.noteId), '抖音作品已处理')
@@ -945,13 +958,14 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
       if (r.xhs) {
         const cap = Math.min(3, Number(o.task.params.perNoteLimit ?? 3))
         need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' &&
-          c.noteId === contact.noteId).length < cap, '超过单篇笔记留言上限')
+          (c.channel ?? 'comment') === (dm ? 'dm' : 'comment') && c.noteId === contact.noteId).length < cap,
+          dm ? '超过单篇笔记私信上限' : '超过单篇笔记留言上限')
       }
       s.contacts.unshift(contactFor(o, a.id, r.stats.sent, contact, now))
     }
     if (completed) {
       if (r.dy) need(!o.dyPending && r.status === 'running' && !r.stats.uncertain, '抖音作品仍有未决提交')
-      const index = r.dy ? (s.dyHistory ??= {}) : (s.xhsHistory ??= {})
+      const index = r.dy ? (s.dyHistory ??= {}) : dm ? (s.xhsDmHistory ??= {}) : (s.xhsHistory ??= {})
       const history = (index[o.project.id] ??= [])
       if (!history.includes(completed)) history.push(completed)
     }

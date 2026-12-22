@@ -24,6 +24,7 @@ const dyReplyFormat =
 const dyNotePrompt = '选择与项目需求直接相关的抖音视频或图文，优先咨询、求助、案例和同行作品。'
 const noteId = /^[a-f0-9]{24}$/
 const safeId = (s: unknown): s is string => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s)
+const safeMessageId = (s: unknown): s is string => typeof s === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(s)
 const clean = (s: unknown) =>
   String(s || '')
     .replace(/\s+/g, ' ')
@@ -65,10 +66,12 @@ export function commentJob(
 ) {
   const stats = { sent: o.stats?.sent || 0, uncertain: o.stats?.uncertain || 0 }
   const dy = o.task.kind === 'dy_comment'
+  const dm = o.task.kind === 'xhs_comment_dm'
   // 旧 attempt 没有 runbook 或只拿到内置默认手册时，可变字段等同默认原文。
   const content = runbook ?? DEFAULT_RUNBOOK_CONTENT
   const manualTransientRetry = transientRetryFromRunbook(content) === 'manual_once'
-  const actionStep = (op: string) => workflowStepForAction(content, op)
+  const actionStep = (op: string) => op === 'dm_comment_user'
+    ? workflowStepIndex(content, 'engage') : workflowStepForAction(content, op)
   const stepOf = (id: RunbookWorkflowStepId) => workflowStepIndex(content, id)
   // 仅在用户发布的手册上启用确定性异常策略；无 published 时保持原有交互/失败行为。
   const policy = !dy && runbook && o.runbook && !isBuiltinRunbook(o.runbook)
@@ -108,6 +111,7 @@ export function commentJob(
     ),
   )
   const visited = new Set(o.processedNotes)
+  const dmDone = new Set(o.xhsAnswered ?? [])
   let previewed = 0
   let expanded = 0
   let finished = false
@@ -216,9 +220,11 @@ export function commentJob(
     const expandedThreads = new Set<string>()
     const answered = new Set<string>([...state.users, ...(state.skipped ?? [])])
     const fingerprint = (uid: string) => digest(id + '|' + uid)
+    const userKey = (uid: string) => dm ? uid : fingerprint(uid)
     async function reply(args: Result) {
+      const sendOp = dm ? 'dm_comment_user' : 'reply_comment'
       for (let attempt = 0; ; attempt++) {
-        if (beforeAction) await beforeAction('reply_comment', args)
+        if (beforeAction) await beforeAction(sendOp, args)
         check()
         if (attempt) {
           const current = receipt(folder, o.project.id, id, dy).state
@@ -226,12 +232,30 @@ export function commentJob(
               current.users.join() !== state.users.join()) throw Error('重试前本机回执已变化，未重复提交')
         }
         stats.uncertain = 1
-        await emit(stepOf('engage'), (attempt ? '重新核对 ' : '已选 ') + (dy ? '话术 ' + args.template : 'AI 生成回复') + '，核对回复对象和发送回执',
+        await emit(stepOf('engage'), (attempt ? '重新核对 ' : '已选 ') +
+          (dy ? '话术 ' + args.template : dm ? 'AI 生成私信' : 'AI 生成回复') +
+          '，核对' + (dm ? '目标用户和发送回执' : '回复对象和发送回执'),
           dy ? { pending: id } : undefined)
         check()
         state.pending = true
         save()
-        const res = await invoke('reply_comment', args)
+        const res = await invoke(sendOp, args)
+        if (dm) {
+          if (res.sent === true) return res
+          if (res.beforeSubmit === true) {
+            state.pending = false
+            save()
+            stats.uncertain = 0
+            const code = String(res.code || res.skip || 'unverified').slice(0, 60)
+            const issue = actionIssue(sendOp, args, code, res.detail || res.reason || '')
+            await emit(stepOf('engage'), '未发送私信（' + code + '），跳过该用户', undefined, issue)
+            return undefined
+          }
+          state.pending = false
+          save()
+          stats.uncertain = 0
+          throw Error('私信回执异常，请人工核对')
+        }
         if (!notSubmitted(res)) return res
         state.pending = false
         save()
@@ -274,6 +298,7 @@ export function commentJob(
       if (!state.skipped.includes(user)) state.skipped.push(user)
       save()
       answered.add(user)
+      if (dm) dmDone.add(user)
     }
     const replies = new Set<string>()
     const parentText = new Map<string, string>()
@@ -295,7 +320,7 @@ export function commentJob(
         return
       }
       for (const row of read.comments) {
-        if (row.has_our_reply && safeId(row.user_id)) answered.add(fingerprint(row.user_id))
+        if (row.has_our_reply && safeId(row.user_id)) answered.add(userKey(row.user_id))
         if (!row.is_sub) parentText.set(row.comment_id, clean(row.text).slice(0, 300))
       }
       const rows: Result[] = read.comments.filter((row: Result) => {
@@ -313,7 +338,7 @@ export function commentJob(
             (!dy || (!r.is_sub || (safeId(r.parent_comment_id) && !!parentText.get(r.parent_comment_id)))) &&
             (!dy || (r.replyable !== false && !r.unconfirmed && /[\p{L}\p{N}]/u.test(r.text) &&
               !/^(蹲|蹲蹲|同问|同求|围观|路过)[\s\p{P}]*$/u.test(clean(r.text)))) &&
-            !answered.has(fingerprint(r.user_id)) &&
+            !answered.has(userKey(r.user_id)) && !(dm && dmDone.has(r.user_id)) &&
             !!r.nickname,
         )
         const response = await model(
@@ -356,7 +381,7 @@ export function commentJob(
           if (count >= cap || total() >= limit) break
           const plan = plans.get(i)
           if (!plan) continue
-          const user = fingerprint(row.user_id)
+          const user = userKey(row.user_id)
           const template = dy ? Number(plan.template) : 0
           const text = dy ? (template ? pool[template - 1] : '') : String(plan.reply || '').trim()
           if ((dy ? template > 0 : !!text) && eligible[i] && !answered.has(user)) {
@@ -390,43 +415,55 @@ export function commentJob(
               } catch (error) {
                 if (!dy && error instanceof ActionFailure && error.code === 'submitUnconfirmed') {
                   markUnconfirmedSkipped(user)
-                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条')
+                  await emit(stepOf('engage'), (dm ? '新增私信' : '新增回复') + '未核实，未计入完成量，已忽略并跳过本条')
                   continue
                 }
                 throw error
               }
-              if (!res) continue
+              if (!res) {
+                if (dm) {
+                  answered.add(user)
+                  dmDone.add(row.user_id)
+                }
+                continue
+              }
+              const sendOp = dm ? 'dm_comment_user' : 'reply_comment'
+              const delivered = dm ? (
+                res.sent === true && res.code === 'ok' && res.note_id === id &&
+                res.target?.comment_id === row.comment_id && res.target?.user_id === row.user_id &&
+                safeMessageId(res.message_id) && res.message_id !== row.comment_id &&
+                !replies.has(res.message_id) && clean(res.message_text) === clean(text)
+              ) : (
+                res.posted === true && res.note_id === id &&
+                res.target?.comment_id === row.comment_id && res.target?.user_id === row.user_id &&
+                !(dy && (res.self_user_id !== self || res.reply_to !== row.comment_id || res.reply_text !== text)) &&
+                safeId(res.our_comment_id) && res.our_comment_id !== row.comment_id &&
+                !replies.has(res.our_comment_id) && clean(res.reply_text) === clean(text)
+              )
               if (
-                res.beforeSubmit || res.needs_check || res.uncertain || res.code === 'submitUnconfirmed' ||
-                res.posted !== true ||
-                res.note_id !== id ||
-                res.target?.comment_id !== row.comment_id ||
-                res.target?.user_id !== row.user_id ||
-                (dy && (res.self_user_id !== self || res.reply_to !== row.comment_id || res.reply_text !== text)) ||
-                !safeId(res.our_comment_id) ||
-                res.our_comment_id === row.comment_id ||
-                replies.has(res.our_comment_id) ||
-                clean(res.reply_text) !== clean(text)
+                res.beforeSubmit || res.needs_check || res.uncertain || res.code === 'submitUnconfirmed' || !delivered
               ) {
-                const issue = actionIssue('reply_comment', args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
-                  actionErrorDetail(res) || '新增回复的目标、编号或正文未通过核验')
+                const issue = actionIssue(sendOp, args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
+                  actionErrorDetail(res) || (dm ? '新增私信的目标、编号或正文未通过核验' : '新增回复的目标、编号或正文未通过核验'))
                 if (!dy) {
                   markUnconfirmedSkipped(user)
-                  await emit(stepOf('engage'), '新增回复未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
+                  await emit(stepOf('engage'), (dm ? '新增私信' : '新增回复') + '未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
                   continue
                 }
                 await emit(stepOf('engage'), '新增回复未核实，未计入完成量', undefined, issue)
                 throw Error('未核实目标评论下的新增回复，停止并等待人工确认')
               }
-              replies.add(res.our_comment_id)
+              const messageId = dm ? res.message_id : res.our_comment_id
+              replies.add(messageId)
               state.pending = false
               state.users.push(user)
+              if (dm) dmDone.add(row.user_id)
               save()
               stats.uncertain = 0
               stats.sent++
               const postedAt = Date.parse(res.posted_at)
               const now = Date.now()
-              await emit(stepOf('verify'), '已确认留言 ' + stats.sent + ' / ' + limit + ' 条', {
+              await emit(stepOf('verify'), (dm ? '已确认私信 ' : '已确认留言 ') + stats.sent + ' / ' + limit + ' 条', {
                 contact: {
                   noteId: id, noteTitle: clean(res.note_title || opened.title).slice(0, 500), keyword: keyword.slice(0, 120),
                   ...(noteText && { noteText: noteText.slice(0, 32768) }),
@@ -435,12 +472,13 @@ export function commentJob(
                   ...(safeId(row.parent_comment_id) && { parentCommentId: row.parent_comment_id }),
                   commentText: String(row.text).slice(0, 4000),
                   ...(dy ? { template } : { replyText: text }),
-                  replyId: res.our_comment_id, confirmedAt: Math.abs(postedAt - now) <= 300_000 ? postedAt : now,
+                  replyId: messageId, confirmedAt: Math.abs(postedAt - now) <= 300_000 ? postedAt : now,
                 },
               })
             } else {
               previewed++
-              await emit(stepOf('engage'), dy ? '预演选用话术 ' + template + '，未输入或发送' : '预演生成 AI 回复，未输入或发送')
+              await emit(stepOf('engage'), dy ? '预演选用话术 ' + template + '，未输入或发送'
+                : dm ? '预演生成 AI 私信，未输入或发送' : '预演生成 AI 回复，未输入或发送')
             }
             answered.add(user)
             count++
@@ -471,15 +509,16 @@ export function commentJob(
       state.done = true
       state.users = []
       save()
-      await emit(stepOf('verify'), (dy ? '本作品' : '本篇') + '处理完成，累计留言 ' + stats.sent + ' 条', { completed: id })
+      await emit(stepOf('verify'), (dy ? '本作品' : '本篇') + '处理完成，累计' +
+        (dm ? '私信 ' : '留言 ') + stats.sent + ' 条', { completed: id })
     }
   }
 
   async function run() {
-    if (!decide) throw Error('请选择 Hermes、WorkBuddy 或本地 Agent 判断留言')
+    if (!decide) throw Error('请选择 Hermes、WorkBuddy 或本地 Agent 判断评论')
     if (dy && (!pool.length || !pool.every((x) => typeof x === 'string' && x.trim())))
       throw Error('请先配置项目回复话术')
-    if (!Number.isInteger(cap) || cap < 1 || cap > 500) throw Error('单篇留言上限无效')
+    if (!Number.isInteger(cap) || cap < 1 || cap > 500) throw Error(dm ? '单篇私信上限无效' : '单篇留言上限无效')
     if (!words.size) throw Error('请填写关键词')
     if (stats.uncertain) {
       if (dy) throw Error('上次提交结果不明，请先人工核对')
@@ -569,7 +608,8 @@ export function commentJob(
     finished = true
     await emit(
       stepOf('verify'),
-      o.write ? '核验结束，已确认留言 ' + stats.sent + ' / ' + limit + ' 条' : '预演完成，未发送留言',
+      o.write ? '核验结束，已确认' + (dm ? '私信 ' : '留言 ') + stats.sent + ' / ' + limit + ' 条'
+        : '预演完成，未发送' + (dm ? '私信' : '留言'),
     )
   }
   return { run, stats, finished: () => finished || total() >= limit }

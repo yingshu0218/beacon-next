@@ -83,7 +83,7 @@ try {
 const budgetConfig = { ...human.runBudget,
   maxDurationMs: Math.max(1, cfg.deadline - (state.startedAt || Date.now())),
   maxOps: Math.max(2000, cfg.maxReplies * 20),
-  maxWrites: OP === 'reply_comment' ? cfg.maxReplies : 0,
+  maxWrites: OP === 'reply_comment' || OP === 'dm_comment_user' ? cfg.maxReplies : 0,
 };
 const STOP_FILE = cfg.stopFile || `${SPACE_DIR}/${budgetConfig.stopFile || 'STOP'}`;
 const LIMITS = human.limits || {};
@@ -229,11 +229,11 @@ if (OP !== 'check' && await page.evaluate(() => {
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};
-if (['read_comments','scroll_comments','reply_comment','expand_replies','close_note'].includes(OP)) {
+if (['read_comments','scroll_comments','reply_comment','dm_comment_user','expand_replies','close_note'].includes(OP)) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
-if (OP === 'reply_comment' && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
+if ((OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
     !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
     !(state.opened?.sent < cfg.perNoteLimit) || !((state.writes || 0) < cfg.maxReplies))) skip = {code:'notAllowed'};
 if (OP === 'search' || OP === 'open_note') {
@@ -277,7 +277,8 @@ if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
 if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)
   out.stop = true;
-if (OP === 'reply_comment' && cfg.armed === true && out && out.ok === true && out.posted === true) {
+if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true && out && out.ok === true &&
+    (OP === 'reply_comment' ? out.posted === true : out.sent === true)) {
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }

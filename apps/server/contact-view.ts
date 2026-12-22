@@ -5,6 +5,7 @@ export function publicContacts(state: State): State {
   return {
     ...state,
     xhsHistory: undefined,
+    xhsDmHistory: undefined,
     dyHistory: undefined,
     orders: state.orders.map(order => order.dyPending ? { ...order, dyPending: undefined } : order),
   }

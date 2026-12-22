@@ -855,9 +855,188 @@ async function check(page, params, ctx) {
   return { op: 'check', ok: true, loggedIn: true, selfName, self_user_id: self?.id ?? null, risk: null, href: p.href };
 }
 
+// 从评论作者头像进入主页，再从主页的「发消息」入口打开一对一会话。
+// 不发评论、不关注，也不清理任何既有草稿。提交后必须同时回读到新增消息与刷新后的持久回执。
+async function dm_comment_user(page, params, ctx) {
+  const op = 'dm_comment_user';
+  const commentId = String(params.comment_id || '').replace(/^comment-/, '');
+  const text = String(params.text || '').trim();
+  const expectedUser = String(params.expectedUserId || '');
+  const self = String(params.selfUserId || '');
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(expectedUser) ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(self) || !text || text.length > 300 || /[\r\n]/.test(text) ||
+      params.armed !== true || !params.expectedNoteId ||
+      typeof params.expectedText !== 'string' || typeof params.nickname !== 'string')
+    return fail(op, 'badParams');
+
+  let home = null, chat = null;
+  const skip = (reason, extra = {}) => ({ op, ok: true, sent: false, skip: reason, code: reason, beforeSubmit: true, ...extra });
+  const failure = (code, extra = {}) => fail(op, code, extra);
+  const sameTarget = now => now && now.note_id === params.expectedNoteId &&
+    now.target.user_id === expectedUser && now.target.user_id !== self &&
+    now.target.user_id !== ctx.state?.opened?.author &&
+    (params.expectedParent == null
+      ? now.target.parent_comment_id == null
+      : now.target.parent_comment_id === params.expectedParent) &&
+    norm(now.target.comment_text) === norm(params.expectedText) &&
+    norm(now.target.nickname) === norm(params.nickname);
+  const sameAccount = target => target.evaluate((id) => {
+    const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
+    const me = links.find(a => a.closest('.side-bar,.sidebar,nav,.user.side-bar-component'))
+      || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item,.comment-item,#noteContainer'));
+    return me?.pathname?.replace(/\/$/, '') === '/user/profile/' + id;
+  }, self);
+  try {
+    if (await ctx.stopped()) return failure('stopped', { stop: true });
+    if (Date.now() >= params.deadline) return failure('expired');
+    const before = await page.evaluate(readReplySnapshot, { commentId, selfUserId: self });
+    if (!before) return skip('commentMissing');
+    if (!sameTarget(before)) return skip('targetChanged');
+
+    const anchor = await page.evaluate(({ commentId, expectedUser }) => {
+      const root = document.getElementById('comment-' + commentId);
+      const links = [...(root?.querySelectorAll('.avatar a[href*="/user/profile/"]') || [])];
+      if (links.length !== 1) return null;
+      const link = links[0];
+      let url;
+      try { url = new URL(link.href); } catch { return null; }
+      return url.origin === 'https://www.xiaohongshu.com' &&
+        url.pathname.replace(/\/$/, '') === '/user/profile/' + expectedUser &&
+        link.getAttribute('data-user-id') === expectedUser && link.target === '_blank'
+        ? { href: link.href } : null;
+    }, { commentId, expectedUser });
+    if (!anchor) return skip('profileLinkMissing');
+
+    const profilePopup = page.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
+    const clicked = await humanClickLocator(page, {
+      kind: 'css', value: `#comment-${commentId} .avatar a[href*="/user/profile/"]`,
+    }, {
+      ...profileOf(ctx, 'browse'),
+      beforePress: async point => {
+        if (await ctx.stopped()) return false;
+        const now = await page.evaluate(readReplySnapshot, { commentId, selfUserId: self });
+        if (!sameTarget(now)) return false;
+        return page.evaluate(({ point, commentId, expectedUser }) => {
+          if (location.origin !== 'https://www.xiaohongshu.com') return false;
+          const root = document.getElementById('comment-' + commentId);
+          const link = root?.querySelector('.avatar a[href*="/user/profile/"]');
+          if (!link) return false;
+          let url;
+          try { url = new URL(link.href); } catch { return false; }
+          if (url.pathname.replace(/\/$/, '') !== '/user/profile/' + expectedUser) return false;
+          const hit = document.elementFromPoint(point.x, point.y);
+          return !!hit && (link.contains(hit) || link.closest('.avatar')?.contains(hit));
+        }, { point, commentId, expectedUser });
+      },
+    });
+    if (!clicked.ok) {
+      await profilePopup;
+      return skip(clicked.code === 'targetChanged' ? 'targetChanged' : 'profileLinkMissing', { detail: clicked.code });
+    }
+    home = await profilePopup;
+    if (!home || home.spaceId !== ctx.task.spaceId || home.openedBy === 'unknown')
+      return failure('SPACE_UNAVAILABLE');
+    await home.waitForURL(new RegExp('/user/profile/' + expectedUser + '/?(?:[?#]|$)'), { timeout: 12_000 }).catch(() => {});
+    let homeUrl;
+    try { homeUrl = new URL(await home.url()); } catch { homeUrl = null; }
+    if (!homeUrl || homeUrl.origin !== ORIGIN || homeUrl.pathname.replace(/\/$/, '') !== '/user/profile/' + expectedUser)
+      return failure('targetMismatch');
+    await home.waitForSelector('.user-page-header, .user-info', { state: 'visible', timeout: 12_000 }).catch(() => {});
+    let blocked = await probe(home);
+    if (blocked.risk) return failure(riskCode(blocked.risk) || 'blocked', { risk: blocked.risk, toast: blocked.toast });
+    if (!(await sameAccount(home))) return failure('accountMismatch');
+    const profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
+    if (!profile.ok) return failure('SITE_CHANGED');
+    if (!profile.entrance || !profile.loc) return skip(profile.entrance ? 'unverified' : 'no_entry');
+    if (await ctx.stopped()) return failure('stopped', { stop: true });
+
+    const chatPopup = home.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
+    const opened = await humanClickLocator(home, profile.loc, {
+      ...profileOf(ctx, 'browse'),
+      beforePress: async point => {
+        if (await ctx.stopped() || !(await sameAccount(home))) return false;
+        const now = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm', point });
+        return !!now.loc && now.loc.value === profile.loc.value && now.loc.nth === profile.loc.nth;
+      },
+    });
+    if (!opened.ok) {
+      await chatPopup;
+      return skip('entryChanged', { detail: opened.code });
+    }
+    chat = await chatPopup;
+    if (!chat || chat.spaceId !== ctx.task.spaceId || chat.openedBy === 'unknown')
+      return failure('SPACE_UNAVAILABLE');
+    await chat.waitForURL(/\/chat(?:\?openUid=|\/)/, { timeout: 12_000 }).catch(() => {});
+    if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000))) {
+      const p = await probe(chat);
+      return failure(riskCode(p.risk) || 'chatUnavailable', p.risk ? { risk: p.risk, toast: p.toast } : {});
+    }
+    await pause(ctx);
+    blocked = await probe(chat);
+    if (blocked.risk) return failure(riskCode(blocked.risk) || 'blocked', { risk: blocked.risk, toast: blocked.toast });
+    if (!(await sameAccount(chat))) return failure('accountMismatch');
+
+    const args = action => ({ target: expectedUser, track: text, action });
+    const read = action => chat.evaluate(readMutualChat, args(action));
+    const editor = await read('editor');
+    if (!editor.loc) return skip(editor.skip === 'history' || editor.skip === 'draft' ? editor.skip : 'unverified');
+    if (params.nickname && norm(editor.peer) !== norm(params.nickname)) return failure('targetMismatch');
+    const focus = await humanClickLocator(chat, editor.loc, {
+      ...profileOf(ctx, 'act'),
+      beforePress: async point => {
+        if (await ctx.stopped() || !(await sameAccount(chat))) return false;
+        const now = await chat.evaluate(readMutualChat, { ...args('editor'), point });
+        return !!now.loc && now.loc.value === editor.loc.value && now.loc.nth === editor.loc.nth;
+      },
+    });
+    if (!focus.ok) return skip('editorFocusFailed', { detail: focus.code });
+    await sleep(rint(300, 600));
+    const blank = await read('editor');
+    if (!blank.loc || !blank.focused) return skip(blank.skip || 'editorFocusFailed');
+
+    await chat.keyboard.type(text, { delay: rint(50, 110) });
+    await sleep(rint(...ctx.human.dwellMs.beforeSend));
+    if (await ctx.stopped()) return failure('stopped', { stop: true });
+    if (!(await sameAccount(chat))) return failure('accountMismatch');
+    const draft = await read('draft');
+    if (!draft.exact || !draft.focused) return failure('draftMismatch');
+
+    await chat.keyboard.press('Enter');
+    let receipt = null;
+    for (let i = 0; i < 25; i++) {
+      receipt = await read('receipt');
+      if (receipt.confirmed) break;
+      await sleep(300);
+    }
+    if (!receipt?.confirmed)
+      return failure('submitUnconfirmed', { needs_check: true, sent: false, entered: true });
+
+    await chat.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000)))
+      return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
+    await sleep(rint(800, 1300));
+    let persisted = null;
+    for (let i = 0; i < 25; i++) {
+      persisted = await read('receipt');
+      if (persisted.confirmed) break;
+      await sleep(300);
+    }
+    if (!persisted?.confirmed)
+      return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
+    return {
+      op, ok: true, code: 'ok', sent: true, message_id: persisted.messageId, message_text: text,
+      posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.note_title,
+      target: { comment_id: commentId, user_id: expectedUser },
+    };
+  } finally {
+    if (chat) await chat.close().catch(() => {});
+    if (home) await home.close().catch(() => {});
+  }
+}
+
 export const ACTIONS = {
   open, reload, recover, search, ...navigation, read_note, read_comments,
-  expand_replies, reply_comment, cancel_reply, scroll, screenshot, check,
+  expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user,
 };
 
 // Only retain the first route segment when it looks like a static page name.
@@ -962,6 +1141,7 @@ export function readMutualHome(input) {
     || location.pathname.replace(/\/$/,'') !== '/user/profile/' + target) return {ok:false};
   const value = '.user-page-header button, .user-page-header [role="button"], .user-info button, .user-info [role="button"], '
     + '.user-info .follow-button, .user-info .follow-btn, .user-info .message-btn, .user-info .chat-btn, '
+    + '.xhs-user-im-btn, '
     + '.user-page .interaction button, .user-page .interaction .follow-button, .user-page .interaction .follow-btn, '
     + '.user-page .user .interaction-container button, .user-page .user .interaction-container .follow-button, '
     + '.user-page .user .follow-btn, .user-page .user .follow-button, .user-page .user .chat-btn, '
@@ -979,13 +1159,14 @@ export function readMutualHome(input) {
   const states = buttons.filter(el => /^(?:[+＋]?关注|已关注|互相关注|回关)$/.test(name(el)));
   const relation = states.length !== 1 ? 'unknown' :
     /^(?:[+＋]?关注|回关)$/.test(name(states[0])) ? 'unfollowed' : 'followed';
-  const chats=buttons.filter(el=>/^(私信|发私信|发消息)$/.test(name(el)));
+  const chats=buttons.filter(el=>el.matches?.('.xhs-user-im-btn') || /^(私信|发私信|发消息)$/.test(name(el)));
   const result={ok:true,relation,entrance:chats.length===1};
   if (!action) return result;
   const bio=document.querySelector('.user-page-header .desc,.user-info .user-desc,.user-page .user .user-desc')?.innerText;
   if (/谢绝私信|请勿私信|勿扰/.test(bio||'')) return result;
   const el=action==='follow' && relation==='unfollowed'?states[0]:
-    action==='chat' && relation==='followed' && chats.length===1?chats[0]:null;
+    action==='chat' && relation==='followed' && chats.length===1?chats[0]:
+    action==='comment_dm' && chats.length===1?chats[0]:null;
   if (!el || el.disabled || el.getAttribute?.('aria-disabled')==='true'
       || (point && !el.contains(document.elementFromPoint(point.x,point.y)))) return result;
   return {...result,loc:{kind:'css',value,nth:controls.indexOf(el),preventScroll:true}};
@@ -999,7 +1180,10 @@ export function readMutualChat({target,action,point,track}) {
   if (location.origin!=='https://www.xiaohongshu.com') return unknown;
   let url;
   try { url=new URL(location.href); } catch { return unknown; }
-  if (url.pathname.replace(/\/$/,'')!=='/chat' || url.searchParams.get('openUid')!==target) return unknown;
+  const path=url.pathname.replace(/\/$/,'');
+  const openById=path==='/chat' && url.searchParams.get('openUid')===target;
+  const openByPath=path.startsWith('/chat/') && path.slice('/chat/'.length)===target;
+  if (!openById && !openByPath) return unknown;
   const shown=el=>{
     if (!el) return false;
     const r=el.getBoundingClientRect(), style=getComputedStyle(el);

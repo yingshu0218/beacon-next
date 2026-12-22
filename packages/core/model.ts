@@ -10,6 +10,11 @@ export const templates = {
     name: '小红书评论区留言获客',
     steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并生成回复', '核验回复数量'],
   },
+  xhs_comment_dm: {
+    platform: '小红书',
+    name: '小红书评论区私信获客',
+    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并生成私信', '核验私信'],
+  },
   xhs_mutual: {
     platform: '小红书',
     name: '小红书私信互关',
@@ -52,7 +57,8 @@ export const templates = {
   },
 } as const
 export type Kind = keyof typeof templates
-export const isCommentTask = (kind?: Kind) => kind === 'xhs_leads' || kind === 'dy_comment'
+export const isXhsCommentTask = (kind?: Kind) => kind === 'xhs_leads' || kind === 'xhs_comment_dm'
+export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || kind === 'dy_comment'
 export const replyPool = (project: Project, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
 export const dyPerWorkDefault = 5
@@ -246,6 +252,7 @@ export type Order = {
   processedNotes?: string[]
   dyAnswered?: Record<string, string[]>
   dyPending?: string
+  xhsAnswered?: string[]
   tenderNotices?: Notice[]
   tenderProcessed?: string[]
 }
@@ -297,6 +304,7 @@ export type State = {
   deliveryOnly?: boolean
   projects: Project[]
   xhsHistory?: Record<string, string[]>
+  xhsDmHistory?: Record<string, string[]>
   dyHistory?: Record<string, string[]>
   /** 员工操作手册：草稿可改，发布后不可变；每个版本一条。 */
   runbooks?: Runbook[]

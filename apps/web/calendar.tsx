@@ -281,7 +281,8 @@ export function Metrics({ o }: { o: Order }) {
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
     [
-      isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
+      o.task.kind === 'xhs_comment_dm' ? '成功私信'
+        : isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
       unit(o.task.kind),
     ],
@@ -680,6 +681,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const tasks = s.tasks.filter((t) => t.projectId === projectId)
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
+  const dm = task?.kind === 'xhs_comment_dm'
   const tender = task?.kind === 'tender_research'
   const external = externalTender(task)
   const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && d.canReportUnlimitedTenders && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
@@ -746,8 +748,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
-    if (needsConsent) return notify('请先明确授权本次留言')
-    if (isCommentTask(task.kind) && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
+    if (needsConsent) return notify(dm ? '请先明确授权本次私信' : '请先明确授权本次留言')
+    if (task.kind === 'dy_comment' && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写已批准的私信内容')
     if (write && task.kind.endsWith('mutual') && !task.params.criteria)
@@ -855,8 +857,11 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       <>
                         <br />{task.kind === 'dy_comment'
                           ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`
-                          : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
-                        <br />只回复{task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。
+                          : dm
+                            ? `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 私信由 AI 现场生成，同行评论不发`
+                            : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
+                        <br />{dm ? '点击选定评论作者头像进入主页后发送私信，不发评论、不关注，同一用户只私信一次，按确认发送的条数计量。'
+                          : `只回复${task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。`}
                         {task.kind === 'dy_comment' && !!replies.length && <details>
                           <summary>核对抖音话术编号与原文</summary>
                           {replies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}

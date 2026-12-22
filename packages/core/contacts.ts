@@ -3,6 +3,8 @@ import { replyPool, type Order } from './model.ts'
 
 // 只接收一次已核实的回复。项目、账号、执行批次、话术正文和记录来源均由中台补齐。
 const ref = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+// 小红书私信消息 ID 由双方用户 ID 与消息序号组成，页面返回时带点分隔。
+const messageRef = z.string().regex(/^[a-zA-Z0-9_.:-]{1,256}$/)
 export const contactReceipt = z.strictObject({
   noteId: z.string().regex(/^[a-f0-9]{24}$/),
   noteTitle: z.string().max(500),
@@ -17,7 +19,7 @@ export const contactReceipt = z.strictObject({
   commentText: z.string().min(1).max(4000),
   template: z.int().min(1).max(100).optional(),
   replyText: z.string().trim().min(1).max(300).optional(),
-  replyId: ref,
+  replyId: messageRef,
   confirmedAt: z.int().positive().max(253402271999999),
 })
 export const dyWorkId = /^\d{1,22}$/
@@ -35,6 +37,8 @@ export type Contact = ContactReceipt & {
   replyText: string
   receivedAt: number
   source: 'receipt' | 'report'
+  /** AI 评论回复进入评论；评论区私信进入私信。旧回执缺省视为评论回复。 */
+  channel?: 'comment' | 'dm'
 }
 
 export function contactFor(order: Order, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,
@@ -48,6 +52,7 @@ export function contactFor(order: Order, attemptId: string, ordinal: number, rec
     ...receipt, id: order.id + '-' + ordinal, ordinal, projectId: order.project.id, taskId: order.task.id,
     orderId: order.id, attemptId, platform: order.task.kind === 'dy_comment' ? '抖音' : '小红书',
     account: order.account.account, replyText, receivedAt, source,
+    channel: order.task.kind === 'xhs_comment_dm' ? 'dm' : 'comment',
   }
 }
 

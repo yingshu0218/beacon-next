@@ -10,7 +10,7 @@ const selected = { projectId: id }
 const revision = (p: Project) => createHash('sha256').update(JSON.stringify(p)).digest('hex')
 const edit = { ...selected, revision: id.describe('最近一次读取项目返回的 revision') }
 const fields = projectSchema.shape
-const commentKind = z.enum(['xhs_leads', 'dy_comment'])
+const commentKind = z.enum(['xhs_leads', 'xhs_comment_dm', 'dy_comment'])
 // 局部更新不使用项目整表保存时的默认值，未提供的字段必须原样保留。
 const content = {
   name: fields.name,
@@ -126,7 +126,9 @@ export const acquisitionTools = [
     },
     (s, { projectId, kind, taskId, account, deviceId }) => {
       const p = project(s, projectId)
-      const selected = kind ?? (s.tasks.some(t => t.id === taskId && t.kind === 'dy_comment') ? 'dy_comment' : 'xhs_leads')
+      const requested = s.tasks.find(t => t.id === taskId)
+      const selected = kind ?? (requested?.kind === 'dy_comment' ? 'dy_comment' :
+        requested?.kind === 'xhs_comment_dm' ? 'xhs_comment_dm' : 'xhs_leads')
       const platform = templates[selected].platform
       const r = acquisitionSetup(s, p, taskId, account, deviceId, selected)
       if ((taskId && !r.task) || (account && !r.account) || (deviceId && r.device?.id !== deviceId))
@@ -157,7 +159,7 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅保存留言任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。',
+    '仅保存评论区获客任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
     {
       ...edit,
       kind: commentKind,
@@ -186,7 +188,7 @@ export const acquisitionTools = [
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,
       )
       if (!saved) throw Error('未确认任务保存结果，请重新读取并检查幂等键')
-      return { task: saved, path: '/#projects/' + p.id + (dy ? '/prepare-dy' : '/prepare') }
+      return { task: saved, path: '/#projects/' + p.id + (dy ? '/prepare-dy' : task.kind === 'xhs_comment_dm' ? '/prepare-dm' : '/prepare') }
     },
   ),
 ]

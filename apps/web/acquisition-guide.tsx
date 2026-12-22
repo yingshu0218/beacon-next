@@ -3,20 +3,22 @@ import { useApp } from './ui'
 
 const skill = '/skills/beacon-acquisition/SKILL.md'
 
-export function AcquisitionGuide({ projectId, dy }: { projectId?: string; dy: boolean }) {
+export function AcquisitionGuide({ projectId, dy, dm = false }: { projectId?: string; dy: boolean; dm?: boolean }) {
   const { notify } = useApp()
   const platform = dy ? '抖音' : '小红书'
+  const taskName = dm ? '评论区私信获客' : '评论区留言获客'
   const endpoint = location.origin + '/mcp'
   async function copy() {
     const instruction = [
       projectId
-        ? '请用 beacon-acquisition 继续配置' + platform + '留言获客项目，先用 beacon_project_get 读取 projectId ' +
+        ? '请用 beacon-acquisition 继续配置' + platform + taskName + '项目，先用 beacon_project_get 读取 projectId ' +
           projectId +
           '。'
-        : '请用 beacon-acquisition 引导我新建一个' + platform + '评论区留言获客项目。先问我的业务和服务范围。',
+        : '请用 beacon-acquisition 引导我新建一个' + platform + taskName + '项目。先问我的业务和服务范围。',
       '使用 Beacon 管理 MCP ' + endpoint + '，若未安装 Skill，请先阅读 ' + location.origin + skill + '。',
       dy ? '请确认搜索词和抖音专用回复 dyReplies。模板为 dy_comment，仅按话术编号回复有明确需求的已有评论。'
-        : '优先拓宽覆盖，逐步确认搜索词和邀请私信的短话术。',
+        : dm ? '模板为 xhs_comment_dm。确认搜索词和拓展规则，AI 按评论上下文生成私信；不评论、不关注。'
+          : '优先拓宽覆盖，逐步确认搜索词。AI 按评论上下文生成回复，不使用固定话术。',
       '只保存我确认的配置，不绑定账号、不下发任务、不发消息。',
       '无法连接时整理成可手填的字段并说明未保存。',
     ].join('\n')
@@ -31,7 +33,7 @@ export function AcquisitionGuide({ projectId, dy }: { projectId?: string; dy: bo
   return (
     <div className="stack guide">
       <h3>{projectId ? '用 AI 补齐配置' : '用 AI 开始'}</h3>
-      <p>将指令发给 Codex、Hermes 或 WorkBuddy，确认搜索词和短话术后再保存。</p>
+      <p>将指令发给 Codex、Hermes 或 WorkBuddy，确认任务类型、搜索词和项目资料后再保存。</p>
       <button className="primary" onClick={copy}>
         <Copy />
         复制 AI 引导指令

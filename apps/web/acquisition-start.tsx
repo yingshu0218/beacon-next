@@ -37,8 +37,9 @@ function Item({
 export function AcquisitionStart() {
   const { s, route, edit, scope, problem } = useApp()
   const dy = route.tab === 'prepare-dy'
+  const dm = route.tab === 'prepare-dm'
   const site = dy ? '抖音' : '小红书'
-  const kind = dy ? 'dy_comment' : 'xhs_leads'
+  const kind = dy ? 'dy_comment' : dm ? 'xhs_comment_dm' : 'xhs_leads'
   const projects = s.projects.filter((p) => p.purpose === 'acquisition')
   const project = projects.find((p) => p.id === route.id)
   const [tid, pickTask] = useState('')
@@ -76,11 +77,12 @@ export function AcquisitionStart() {
     <div className="xhs-start">
       <Heading
         title={project ? '获客项目配置' : 'AI 引导创建获客项目'}
-        sub={site + '评论区留言 · 可用 AI 引导或手动填写。保存任务后不会自动发送。'}
+        sub={site + (dm ? '评论区私信' : '评论区留言') + ' · 可用 AI 引导或手动填写。保存任务后不会自动发送。'}
       >
-        <select aria-label="留言平台" value={route.tab}
+        <select aria-label="获客任务类型" value={route.tab}
           onChange={e => go('projects', project?.id || 'new', e.target.value)}>
           <option value="prepare">小红书</option>
+          <option value="prepare-dm">小红书 · 评论区私信</option>
           <option value="prepare-dy">抖音</option>
         </select>
         <button className="btn" onClick={() => go('projects', project?.id)}>
@@ -162,9 +164,9 @@ export function AcquisitionStart() {
                 <p>模型只选编号，按原文回复。</p>
               </Item>
             ) : (
-              <Item number={3} title="AI 现场生成回复" done={steps.replies}>
-                <p>AI 根据项目资料、笔记和评论上下文现场生成回复，不再使用固定话术模板。</p>
-                <p>同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。</p>
+              <Item number={3} title={dm ? 'AI 现场生成私信' : 'AI 现场生成回复'} done={steps.replies}>
+                <p>AI 根据项目资料、笔记和评论上下文现场生成{dm ? '私信' : '回复'}，不再使用固定话术模板。</p>
+                <p>{dm ? '同行评论不发私信；每篇最多 3 条，同一用户只私信一次。' : '同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。'}</p>
               </Item>
             )}
             <Item
@@ -203,13 +205,13 @@ export function AcquisitionStart() {
             </Item>
             <Item
               number={5}
-              title="留言任务"
+              title={dm ? '私信任务' : '留言任务'}
               done={steps.task}
               action={project && editLink(task ? '编辑任务' : '新建任务', editTask)}
             >
               {(tasks.length > 1 || (tasks.length === 1 && !task)) && (
                 <select
-                  aria-label="留言任务"
+                  aria-label={dm ? '私信任务' : '留言任务'}
                   value={task?.id || ''}
                   onChange={(e) => {
                     pickTask(e.target.value)
@@ -232,12 +234,16 @@ export function AcquisitionStart() {
                 </p>
               ) : (
                 dy ? '按确认发送数计量。默认每账号目标 10 条，每个作品最多 ' + dyPerWorkDefault + ' 条。'
-                  : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
+                  : dm
+                    ? '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；私信由 AI 现场生成，同行评论不发。'
+                    : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
               )}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
               {dy ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
                 <GuideLinks projectId={project?.id || 'new'} /></p>
-                : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
+                : dm
+                  ? <p>点击评论区目标用户头像进入主页后发送私信，不发评论、不关注；同一用户只私信一次，跳过已处理笔记。</p>
+                  : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>
         </section>
@@ -259,7 +265,7 @@ export function AcquisitionStart() {
                 </option>
               ))}
             </select>
-            <AcquisitionGuide projectId={project?.id} dy={dy} />
+            <AcquisitionGuide projectId={project?.id} dy={dy} dm={dm} />
             {s.publicDebug && (
               <small>公开测试站。只填写可公开的资料，请勿上传密码、客户名单或内部文件。</small>
             )}

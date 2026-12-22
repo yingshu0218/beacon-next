@@ -194,6 +194,11 @@ test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () 
   assert.equal(editor.loc?.value, '.xhs-im-chat-window .xhs-im-input-bar-editor');
   assert.equal(editor.loc?.kind, 'css');
   assert.equal(editor.peer, '卡车女司机～丽姐');
+  const routed = chatWorld();
+  routed.world.location.href = 'https://www.xiaohongshu.com/chat/' + TARGET;
+  assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'editor' }, routed.world) as any).loc?.kind, 'css');
+  routed.world.location.href = 'https://www.xiaohongshu.com/chat/someone-else';
+  assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'editor' }, routed.world) as any).skip, 'unverified');
 });
 
 test('readMutualChat 空会话才给编辑器；已有消息给 history skip', () => {
@@ -246,4 +251,39 @@ test('readMutualHome 用 title=发消息 的图标按钮也能识别为私信入
   assert.equal(state.relation, 'followed');
   assert.equal(state.entrance, true);
   assert.ok(state.loc);
+});
+
+test('评论区私信的 message 入口不依赖已关注，未关注主页也能定位唯一的发消息按钮', () => {
+  const follow: any = {
+    innerText: '关注',
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ width: 80, height: 32, top: 300, bottom: 332, left: 500, right: 580 }),
+    contains: () => false,
+  };
+  const message: any = {
+    innerText: '',
+    getAttribute: (name: string) => name === 'title' ? '发消息' : null,
+    matches: (selector: string) => selector === '.xhs-user-im-btn',
+    getBoundingClientRect: () => ({ width: 32, height: 32, top: 300, bottom: 332, left: 600, right: 632 }),
+    contains: () => false,
+    disabled: false,
+  };
+  const document: any = {
+    querySelectorAll: (sel: string) => sel.includes('button') ? [follow, message] : [],
+    querySelector: () => null,
+  };
+  const world = {
+    document,
+    location: { origin: 'https://www.xiaohongshu.com', pathname: '/user/profile/' + TARGET,
+      href: 'https://www.xiaohongshu.com/user/profile/' + TARGET },
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
+    innerWidth: 1920, innerHeight: 956,
+  };
+  const state = runInPage(actions.readMutualHome, { target: TARGET, action: 'comment_dm' }, world) as any;
+  assert.equal(state.ok, true);
+  assert.equal(state.relation, 'unfollowed');
+  assert.equal(state.entrance, true);
+  assert.ok(state.loc);
+  // 原互关 chat 动作仍然只允许已关注的主页。
+  assert.equal((runInPage(actions.readMutualHome, { target: TARGET, action: 'chat' }, world) as any).loc, undefined);
 });

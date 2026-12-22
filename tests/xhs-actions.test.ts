@@ -156,7 +156,8 @@ test('写动作先核对再输入、发送后回读，dry-run 不点发送', () 
 
 test('未确认提交不占写额度也不算连续失败，直接按跳过处理', () => {
   assert.match(flowSource, /skipFailures = new Set\(\[[^\]]*'submitUnconfirmed'/);
-  assert.match(flowSource, /out\.ok === true && out\.posted === true/);
+  assert.match(flowSource, /out\.posted === true/);
+  assert.match(flowSource, /out\.ok === true &&[\s\S]{0,120}out\.sent === true/);
   assert.doesNotMatch(flowSource, /out\.posted \|\| out\.code === 'submitUnconfirmed'/);
 });
 

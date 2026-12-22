@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { isCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { isCommentTask, isXhsCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
@@ -117,9 +117,11 @@ export function invokeEgo(
     })
   })
 }
+const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
+  'expand_replies', 'scroll_comments', 'close_note', 'end']
 const ops: Record<string, string[]> = {
-  xhs_leads: ['check', 'search', 'sort_notes', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
-    'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
+  xhs_leads: [...xhsCommentOps, 'reply_comment'],
+  xhs_comment_dm: [...xhsCommentOps, 'dm_comment_user'],
   xhs_mutual: [
     'check',
     'preview',
@@ -139,7 +141,7 @@ const ops: Record<string, string[]> = {
   screen: ['quota', 'scan', 'greetById', 'end'],
   chat: ['list', 'open', 'send', 'end'],
 }
-export const writeOps = new Set(['reply_comment', 'follow_home', 'message', 'follow', 'greetById', 'send'])
+export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'follow_home', 'message', 'follow', 'greetById', 'send'])
 export async function createTool(
   o: Order,
   base: string,
@@ -212,6 +214,16 @@ export async function createTool(
         }
         cfg.armed = true
       }
+      if (op === 'dm_comment_user') {
+        const text = String(params.text ?? '')
+        const uid = String(params.expectedUserId ?? '')
+        const comment = String(params.comment_id ?? '')
+        if (kind !== 'xhs_comment_dm' || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
+            !/^[a-zA-Z0-9_-]{1,128}$/.test(comment) || !text || text.trim() !== text || text.length > 300 ||
+            /[\r\n]/.test(text) || params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
+          throw Error('私信不符合本单账号、目标或授权范围')
+        cfg.armed = true
+      }
     }
     if (kind === 'xhs_mutual') {
       Object.assign(cfg, {
@@ -249,7 +261,7 @@ export async function createTool(
       if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
-    if (kind === 'xhs_leads' && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
+    if (isXhsCommentTask(kind) && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
         !result.stop && !result.risk && ['scrollBlocked', 'scrollMoveFailed', 'scrollRegionChanged', 'scrollRegionMissing'].includes(result.code))
       throw new ScrollFailure(result.code, actionErrorDetail(result))
     if (op === 'reply_comment' && notSubmitted(result)) {

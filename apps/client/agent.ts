@@ -452,7 +452,9 @@ export class Agent {
         job,
         'done',
         isCommentTask(order.task.kind)
-          ? order.write ? '已确认留言 ' + stats.sent + ' / ' + order.task.limit + ' 条' : '预演完成，未发送留言'
+          ? order.write
+            ? '已确认' + (order.task.kind === 'xhs_comment_dm' ? '私信 ' : '留言 ') + stats.sent + ' / ' + order.task.limit + ' 条'
+            : '预演完成，未发送' + (order.task.kind === 'xhs_comment_dm' ? '私信' : '留言')
           : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
       )
     } catch (e) {
