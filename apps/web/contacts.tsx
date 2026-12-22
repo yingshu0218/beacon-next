@@ -14,8 +14,12 @@ export function DataTabs({ contacts = false }: { contacts?: boolean }) {
 function summary(rows: Contact[]) {
   const users = new Set(rows.map(c => c.projectId + '/' + c.platform + '/' + c.userId))
   const notes = new Set(rows.map(c => c.projectId + '/' + c.platform + '/' + c.noteId))
-  return rows.length + ' 条回复 · ' + users.size + ' 位用户 · ' + notes.size + ' 个作品'
+  const dm = rows.filter(c => c.channel === 'dm').length
+  const reply = rows.length - dm
+  return [dm && dm + ' 条私信', reply && reply + ' 条回复', users.size + ' 位用户', notes.size + ' 个作品'].filter(Boolean).join(' · ')
 }
+const isDm = (c: Contact) => c.channel === 'dm'
+const action = (c: Contact) => isDm(c) ? '私信' : '回复'
 const clock = (ms: number) => new Date(ms + 8 * 3600000).toISOString().slice(11, 19)
 const who = (c: Contact) => c.nickname || '用户 ' + c.userId.slice(-6)
 const note = (c: Contact) => c.platform + ' · ' + (c.noteTitle || (c.platform === '抖音' ? '作品 ' : '笔记 ') + c.noteId.slice(-6))
@@ -37,7 +41,7 @@ export function OrderContacts({ order }: { order: Order }) {
         <a href={'#data//contacts-' + order.id}>查看全部明细 <ChevronRight /></a>
       </div>
       {rows.length > 0 && <small>{summary(rows)} · 北京时间</small>}
-      {rows.length < order.stats.sent && <p className="warn">另有 {order.stats.sent - rows.length} 条已确认的回复缺少逐条明细。</p>}
+      {rows.length < order.stats.sent && <p className="warn">另有 {order.stats.sent - rows.length} 条已确认的{order.task.kind === 'xhs_comment_dm' ? '私信' : '回复'}缺少逐条明细。</p>}
       {rows.slice(-5).map(c => (
         <div key={c.id} className="contact-line">
           <time>{clock(c.confirmedAt)}</time>
@@ -87,7 +91,7 @@ export function Contacts() {
       <div className="stack">
         <div className="tools">
           <input className="contact-search" aria-label="搜索联系记录" type="search" value={query}
-            placeholder="搜索笔记标题、正文、昵称、评论、回复或编号"
+            placeholder="搜索笔记标题、正文、昵称、评论、私信、回复或编号"
             onChange={e => { setPerson(undefined); search(e.target.value) }} />
           <select aria-label="记录来源" value={origin} onChange={e => setOrigin(e.target.value)}>
             <option value="">全部来源</option>
@@ -103,7 +107,7 @@ export function Contacts() {
           <div className="detail-grid data-grid">
             <div className="table-wrap">
               <table>
-                <thead><tr><th>用户 / 原评论 / 来源</th><th>已发回复</th><th>确认时间（北京）</th></tr></thead>
+                <thead><tr><th>用户 / 原评论 / 来源</th><th>已发私信 / 回复</th><th>确认时间（北京）</th></tr></thead>
                 <tbody>
                   {rows.map(row => (
                     <tr key={row.id} className={row.id === c.id ? 'chosen' : ''} onClick={() => select(row.id)}>
@@ -134,7 +138,7 @@ export function Contacts() {
               </div>
               <dl className="kv contact-copy">
                 <dt>原评论</dt><dd>{c.commentText || '未记录'}</dd>
-                <dt>回复 · {c.template ? '话术 ' + c.template : 'AI 生成'}</dt><dd>{c.replyText}</dd>
+                <dt>{action(c)} · {c.template ? '话术 ' + c.template : 'AI 生成'}</dt><dd>{c.replyText}</dd>
               </dl>
               <hr />
               <dl className="kv">
@@ -147,7 +151,7 @@ export function Contacts() {
                 <dt>作品编号</dt><dd>{c.noteId}</dd>
                 <dt>原评论编号</dt><dd>{c.commentId}</dd>
                 {c.parentCommentId && <><dt>上级评论编号</dt><dd>{c.parentCommentId}</dd></>}
-                <dt>回复编号</dt><dd>{c.replyId}</dd>
+                <dt>{action(c)}编号</dt><dd>{c.replyId}</dd>
                 <dt>确认时间</dt><dd>{day(c.confirmedAt)} {clock(c.confirmedAt)}</dd>
                 <dt>记录来源</dt><dd>{source(c)}</dd>
                 <dt>单内序号</dt><dd>第 {c.ordinal} 条</dd>

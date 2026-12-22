@@ -150,11 +150,11 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 | 工具 | 参数与行为 |
 | --- | --- |
-| `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及留言任务、`revision` 及配置页路径。 |
+| `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及评论区获客任务、`revision` 及配置页路径。 |
 | `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`、`dyReplies`。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
-| `beacon_project_check` | 必填 `projectId`，可传 `kind`、`taskId`、`account`、`deviceId`。检查抖音时传 `kind: "dy_comment"` 或对应任务 ID。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
-| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads` 或 `dy_comment`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
+| `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm` 或 `dy_comment`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm` 或 `dy_comment`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
 
 ## 抖音评论区留言获客
 
@@ -172,6 +172,12 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 下发需要包含 `xhs-comments.js` 的新版组件。`write:false` 可下发只读预演，真实提交仍须 `write:true` 授权。管理 MCP 和设备请求入口只可下发只读预演单。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。
 
+### 小红书评论区私信获客（`xhs_comment_dm`）
+
+新模板复用 `xhs_leads` 的笔记搜索、评论读取、AI 判断、单篇/整单上限和 `xhs-comments.js` 组件要求，但把发送动作改为 `dm_comment_user`：点击选定评论作者头像进入已核实的个人主页，再从「发消息」入口进入空会话发送一条 AI 现场生成的私信。不发评论、不关注；已有会话、草稿、入口缺失或回执不明不计数且不重发。`limit` 默认 100，`perNoteLimit` 默认 3 且不超过 3，`expandKeywords` 默认 true。模板不需要 `xhsReplies` 固定话术。
+
+私信按平台用户 ID 跨笔记去重。中台领单时提供独立于留言任务的 `processedNotes`（`xhsDmHistory`）以及已私信用户 `xhsAnswered`；执行完成写回 `xhs.completed` 和 `xhs.contact`。联系记录由执行单类型自动标记 `channel: "dm"`，`replyId` 为平台私信消息 ID（可含点号），正文仍为 `replyText`；历史没有该字段的联系记录视为评论回复。状态和回执接口不变，实发仍按 `stats.sent` 计数。
+
 ### 已确认的联系记录
 
 从 Windows `1.0.21-wintest` 起，客户端回读确认新增回复后，在同一条第 4 步 `running` 事件中提交 `xhs.contact`。要求 `stats.sent` 增加 1 且 `stats.uncertain` 为 0。DSH 只需按原有本机工具流程操作。重放同一序号不会重复计数。失败或中止仍保留此前确认的记录，结果不明的留言不计入。旧版的纯统计事件继续兼容。
@@ -181,7 +187,7 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 | 来源笔记 | `noteId`、`noteTitle`、`keyword`，小红书可附 `noteText` 和 `noteTextTruncated` |
 | 联系对象 | `userId`、`nickname`、`commentId`、可选的 `parentCommentId`、`commentText` |
 | 回复核验 | `template`（从 1 开始）、`replyId`、`confirmedAt`（毫秒） |
-| 自动补齐 | `id`、`ordinal`、`projectId`、`taskId`、`orderId`、`attemptId`、`platform`、`account`、`replyText`（执行单话术快照）、`receivedAt`（接收端时间，毫秒）、`source` |
+| 自动补齐 | `id`、`ordinal`、`projectId`、`taskId`、`orderId`、`attemptId`、`platform`、`account`、`replyText`（AI 生成原文）、`receivedAt`（接收端时间，毫秒）、`source`、`channel`（`comment` 或 `dm`） |
 
 `GET /api/state` 返回 `contacts`，MCP `beacon_order` 返回该单的 `order`、`contacts` 和 `leads`。联系记录不进入有效线索、线索导出或线索推送。以 `order.status` 和 `order.stats` 判断任务状态及达标情况。新版逐条回执标为 `receipt`。旧库升级时，仅对数量、顺序、话术和确认时间均能对应的单批次完整 DSH 终稿补录一次，标为 `report`。其他历史单可能缺少明细。
 

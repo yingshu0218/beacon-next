@@ -63,7 +63,8 @@ export function Projects() {
   const counts = new Map<string, number>()
   for (const row of s.tenders || []) counts.set(row.projectId, (counts.get(row.projectId) || 0) + 1)
   if (tab === 'guide-dy') return <OperationGuide {...guide} projectId={route.id} />
-  if (tab === 'prepare' || tab === 'prepare-dy') return <AcquisitionStart key={route.id + '/' + tab} />
+  if (tab === 'prepare' || tab === 'prepare-dy' || tab === 'prepare-dm')
+    return <AcquisitionStart key={route.id + '/' + tab} />
   return (
     <>
       <Heading title="项目" sub="管理业务资料、平台账号和项目任务">
@@ -106,6 +107,7 @@ export function Projects() {
               {p.purpose === 'acquisition' && (
                 <>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare')}>小红书获客配置</button>
+                  <button className="btn" onClick={() => go('projects', p.id, 'prepare-dm')}>小红书评论私信</button>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare-dy')}>抖音获客配置</button>
                 </>
               )}
@@ -895,6 +897,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const canUseReplies = target?.purpose === 'acquisition'
   const comment = isCommentTask(kind)
   const dy = kind === 'dy_comment'
+  const dm = kind === 'xhs_comment_dm'
   const needsTemplate = comment && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
   const [mode, setMode] = useState<Mode>(comment && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
@@ -992,7 +995,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
     }
     if (await command({ op: 'task', task }, '任务已保存')) {
       close()
-      if (e.prepare && comment) go('projects', task.projectId, dy ? 'prepare-dy' : 'prepare')
+      if (e.prepare && comment) go('projects', task.projectId, dy ? 'prepare-dy' : dm ? 'prepare-dm' : 'prepare')
       else go('tasks')
     }
   }
@@ -1035,7 +1038,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
           <div className="pad stack">
             {selectors}
             {needsTemplate && (isCommentTask(e.kind) || initial) && (
-              <p className="banner info">{t.platform}留言仅适用于获客项目，请选择获客项目或在「编辑项目」中核对项目类型。</p>
+              <p className="banner info">{t.platform}评论区任务仅适用于获客项目，请选择获客项目或在「编辑项目」中核对项目类型。</p>
             )}
             {!needsTemplate && <>
             <small>{t.steps.join(' → ')}</small>
@@ -1098,7 +1101,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   ))}
                 </select>}
               </Field>
-              <Field label={comment ? '每账号目标留言量（条）' : '每账号目标量（' + unit(kind) + '）'}>
+              <Field label={comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
                 <input
                   key={kind}
                   name="limit"
@@ -1106,7 +1109,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   required
                   min={1}
                   max={500}
-                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' ? 100 : 10)}
+                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' || dm ? 100 : 10)}
                 />
               </Field>
             </div>
@@ -1129,7 +1132,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
             )}
             {comment && (
               <>
-                <Field label={dy ? '每个作品留言上限（条）' : '每篇笔记留言上限（条）'}>
+                <Field label={dy ? '每个作品留言上限（条）' : dm ? '每篇笔记私信上限（条）' : '每篇笔记留言上限（条）'}>
                   <input key={kind} required type="number" min={1} max={dy ? 500 : 3} name="perNoteLimit"
                     defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 3))} />
                 </Field>
@@ -1142,9 +1145,13 @@ export function TaskForm({ editor: e, close }: FormProps) {
                     ? (target && replyPool(target, kind).length
                         ? <>项目已配置 {replyPool(target, kind).length} 条{t.platform}回复话术。</>
                         : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>)
+                  : dm
+                    ? '私信由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不发私信。'
                     : '回复由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不回复。'}
                   {dy ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
-                    : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
+                    : dm
+                      ? '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每篇最多 3 条。'
+                      : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
                   {dy && <GuideLinks editing />}
                 </div>
               </>

@@ -78,6 +78,9 @@ async function fixture(t: TestContext) {
         case 'read_comments': return { note_id: work, comments: [{ text: '想报名', nickname: '甲', user_id: 'visitor', comment_id: 'abc' }] }
         case 'reply_comment': return { note_id: work, self_user_id: account, reply_to: 'abc', posted: true, target: { comment_id: 'abc', user_id: 'visitor' },
           reply_text: args?.text, our_comment_id: 'mock' }
+        case 'dm_comment_user': return { ok: true, code: 'ok', sent: true, message_id: 'mock', message_text: args?.text,
+          note_id: work, note_title: '来源标题', posted_at: new Date().toISOString(),
+          target: { comment_id: args?.comment_id, user_id: args?.expectedUserId } }
         case 'scan': return { candidates: ['visitor'], job: '岗位', quota: 2, cards: [{ name: '甲', expect: '研发', resId: '1' }] }
         case 'greetById': return { greeted: true, quotaAfter: 1 }
         case 'publish': return { code: order.write ? 'SUBMITTED' : 'DRY_RUN_OK' }

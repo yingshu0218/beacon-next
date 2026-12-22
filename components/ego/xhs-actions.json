@@ -93,6 +93,14 @@
       "impl": "reply_comment"
     },
     {
+      "id": "dm_comment_user",
+      "group": "input",
+      "summary": "点击指定评论作者头像进入主页，再打开空私信会话发送一条私信",
+      "params": ["comment_id", "nickname", "text", "armed", "expectedNoteId", "expectedUserId", "expectedParent", "expectedText", "selfUserId", "deadline"],
+      "pass": "评论、用户和主页 ID 一致；空会话输入回读一致；刷新后回读到自己的唯一新增消息 ID",
+      "impl": "dm_comment_user"
+    },
+    {
       "id": "cancel_reply",
       "group": "input",
       "summary": "取消当前回复条，清空草稿",
@@ -132,6 +140,6 @@
   "notActions": {
     "展开与回复": "数字是展开子评论，图标才是进入回复；动作层已分开绑定",
     "登录/验证码": "只检测和停下，不自动过验证",
-    "私信": "桌面 Web 无主动私信入口，不在本目录内"
+    "私信": "评论区私信只能从选定评论作者的头像进入主页后点发消息；不得从搜索用户结果直接跳转、关注或复用互关空会话流程"
   }
 }

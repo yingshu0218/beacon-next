@@ -23,12 +23,14 @@ export function checkedText(dir: string, name: string, expected: string) {
   return bytes.toString('utf8')
 }
 const scenarios: Partial<Record<Kind, string>> = {
-  xhs_leads: 'xiaohongshu_leads', xhs_mutual: 'xiaohongshu_mutual_follow',
+  xhs_leads: 'xiaohongshu_leads', xhs_comment_dm: 'xiaohongshu_comment_dm',
+  xhs_mutual: 'xiaohongshu_mutual_follow',
   dy_leads: 'douyin_leads', dy_comment: 'douyin_comment', dy_mutual: 'douyin_mutual_follow',
 }
 const rules: Record<Kind, string> = {
   tender_research: '仅核对公开公告与关联资料，按标包回传采购方和中标方研判，不联系、不报名。',
-  xhs_leads: '按项目关键词搜索，依据笔记内容选择目标，检查作者和已处理记录。逐条阅读原评论与上下文，排除本人、作者及已回复对象。只选本项目话术编号，逐条核对目标用户、评论和新增回复 ID。遵守每篇及整单上限，未核实的留言禁止重发。',
+  xhs_leads: '按项目关键词搜索，依据笔记内容选择目标，检查作者和已处理记录。逐条阅读原评论与上下文，排除本人、作者及已回复对象。由 AI 根据项目资料与评论现场生成回复，核对目标用户、评论和新增回复 ID。遵守每篇及整单上限，未核实的留言禁止重发。',
+  xhs_comment_dm: '按项目关键词搜索并选择目标笔记，逐条阅读原评论与上下文，排除本人、作者及同行。AI 根据项目资料与评论现场生成简短私信，只点击选定评论作者头像进入已核实个人主页，再从发消息入口核对空会话、收件人与全文后发送一条。核对刷新后仍存在的唯一新增私信 ID，按用户去重；不发评论、不关注，不清理草稿，未核实或结果不明禁止重发。',
   xhs_mutual: '按项目词库搜索「用户」，看主页简介与作品核实业务相关性，不能只看昵称，也不能拿旧名单当白名单。核对用户 ID 和关系，本人、已关注/互相关注、明确拒绝及无关账号跳过。按当日额度关注并回读关系，再核对收件人、空会话、原文与发送回执；只发一条，不追发，不把关注计为互关。只读时仅预览。',
   dy_leads: '只读搜索指定关键词，逐个打开结果并对齐视频来源。读取原评论，排除作者及本人，按项目意向选择序号。保留原文、昵称、来源和评论 ID，按评论去重，不回复。',
   dy_comment: '只定向回复抖音作品下有明确需求的已有评论。仅选本单 dyReplies 话术编号，不改写、不发一级评论、不私信、不关注。逐条核对原评论与本账号新增回复，未知即停，禁止重发。',

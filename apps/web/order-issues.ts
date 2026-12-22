@@ -15,6 +15,13 @@ const meanings: Record<string, string> = {
   valueNotStuck: '输入内容未通过回读检查',
   draftPresent: '编辑栏仍有草稿或未确认关闭',
   submitUnconfirmed: '提交结果待核对',
+  profileLinkMissing: '未找到目标评论作者的唯一主页链接',
+  no_entry: '目标主页没有可用的发消息入口',
+  history: '已有私信会话记录，未发送',
+  draft: '私信输入框已有草稿，未发送',
+  editorFocusFailed: '私信输入框未取得焦点，未发送',
+  draftMismatch: '私信输入内容回读不一致，未发送',
+  accountMismatch: '当前登录账号与本单不符',
 }
 
 export function issueMeaning(log: Log, ending?: string) {

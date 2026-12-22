@@ -29,7 +29,7 @@ export function dyProfileId(input: string) {
   return id && id !== 'self' ? id : undefined
 }
 
-type CommentKind = 'xhs_leads' | 'dy_comment'
+type CommentKind = 'xhs_leads' | 'xhs_comment_dm' | 'dy_comment'
 function commentAccounts(project: Project | undefined, task: Task | undefined, kind: CommentKind) {
   if (!project) return []
   if (!task) return project.accounts.filter((a) => a.platform === templates[kind].platform)
@@ -42,10 +42,10 @@ function commentAccounts(project: Project | undefined, task: Task | undefined, k
 }
 
 export function xhsAccounts(project: Project | undefined, task?: Task) {
-  return commentAccounts(project, task, 'xhs_leads')
+  return commentAccounts(project, task, task?.kind === 'xhs_comment_dm' ? 'xhs_comment_dm' : 'xhs_leads')
 }
 export function inspectXhs(s: State, project?: Project, task?: Task, account?: Account, device?: Device) {
-  return inspectComments('xhs_leads', s, project, task, account, device)
+  return inspectComments(task?.kind === 'xhs_comment_dm' ? 'xhs_comment_dm' : 'xhs_leads', s, project, task, account, device)
 }
 function inspectComments(kind: CommentKind, s: State, project?: Project, task?: Task, account?: Account, device?: Device) {
   const dy = kind === 'dy_comment'
@@ -87,7 +87,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
   else if (s.deliveryOnly) {
     if (!device.canDeliver || !device.canWorkspace) issue = '请升级至支持仅收单的客户端'
   }
-  else if (!release?.files.includes(dy ? 'dy-comments.js' : 'xhs-comments.js')) issue = '执行组件不支持留言，请升级'
+  else if (!release?.files.includes(dy ? 'dy-comments.js' : 'xhs-comments.js')) issue = '执行组件不支持评论区获客，请升级'
   else if ((release.taskWorkspace || task?.workDir) && !device.canWorkspace)
     issue = '客户端需要更新才能使用运行目录'
   else if (device.env['Ego Browser'] !== '已就绪') issue = 'Ego Browser 未就绪'
