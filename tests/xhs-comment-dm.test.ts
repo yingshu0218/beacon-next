@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { claim, command, report } from '../packages/core/domain.ts'
+import { acquisitionSetup } from '../packages/core/acquisition.ts'
 import { emptyState, isCommentTask, isXhsCommentTask, templates } from '../packages/core/model.ts'
 import { publicContacts } from '../apps/server/contact-view.ts'
 import { ActionFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
@@ -194,6 +195,11 @@ test('只读预演不调用私信动作，模板不要求旧固定话术，独�
     kind: 'xhs_comment_dm', projectId: noLegacy.projects[0].id, name: '私信', limit: 1, params: {},
   } }))
   assert.doesNotThrow(() => command(noLegacy, { op: 'run', taskId: noLegacy.tasks[0].id, write: true }))
+  const setup = acquisitionSetup(noLegacy, noLegacy.projects[0], noLegacy.tasks[0].id, selfId, 'pc', 'xhs_comment_dm')
+  assert.equal(setup.task?.kind, 'xhs_comment_dm')
+  assert.equal(setup.accounts.length, 1)
+  assert.equal(setup.steps.replies, true)
+  assert.equal(setup.steps.task, true)
 
   const guide = standardFor('xiaohongshu_comment_dm')!
   assert.equal(guide.name, '小红书评论区私信获客')
