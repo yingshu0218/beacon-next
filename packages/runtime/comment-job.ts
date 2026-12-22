@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { dyPerWorkDefault, replyPool, type Order } from '../core/model.ts'
+import { dyPerWorkDefault, isCommentDmTask, isDyCommentTask, replyPool, type Order } from '../core/model.ts'
 import { dyWorkId } from '../core/contacts.ts'
 import { xhsNotes, xhsComments, xhsGeneratedComments } from '../core/xhs.ts'
 import { DEFAULT_RUNBOOK_CONTENT, isBuiltinRunbook, type RunbookContent } from '../core/runbook.ts'
@@ -65,8 +65,9 @@ export function commentJob(
   runbook?: RunbookContent,
 ) {
   const stats = { sent: o.stats?.sent || 0, uncertain: o.stats?.uncertain || 0 }
-  const dy = o.task.kind === 'dy_comment'
-  const dm = o.task.kind === 'xhs_comment_dm'
+  const dy = isDyCommentTask(o.task.kind)
+  const dyReply = o.task.kind === 'dy_comment'
+  const dm = isCommentDmTask(o.task.kind)
   // 旧 attempt 没有 runbook 或只拿到内置默认手册时，可变字段等同默认原文。
   const content = runbook ?? DEFAULT_RUNBOOK_CONTENT
   const manualTransientRetry = transientRetryFromRunbook(content) === 'manual_once'
@@ -111,7 +112,7 @@ export function commentJob(
     ),
   )
   const visited = new Set(o.processedNotes)
-  const dmDone = new Set(o.xhsAnswered ?? [])
+  const dmDone = new Set((dy ? o.dyDmAnswered : o.xhsAnswered) ?? [])
   let previewed = 0
   let expanded = 0
   let finished = false
@@ -196,7 +197,7 @@ export function commentJob(
   async function inspectNote(id: string, keyword: string, self: string, model: Decide) {
     const { state, save } = receipt(folder, o.project.id, id, dy)
     if (state.pending) {
-      if (dy) throw Error('该' + work + '上次留言未核实，请先人工核对')
+      if (dyReply) throw Error('该' + work + '上次留言未核实，请先人工核对')
       // 上次提交在结果确认前中断：不追查、不重试，也不让整单卡在这里。
       // 不知道具体是哪条评论时，安全地跳过整篇笔记，继续寻找其它获客机会。
       state.pending = false
@@ -205,7 +206,7 @@ export function commentJob(
       await emit(stepOf('inspect'), '上次提交结果未确认，已忽略并跳过本篇，不计入完成量', { completed: id })
       return
     }
-    if (dy) state.users = [...new Set([...state.users, ...(o.dyAnswered?.[id] ?? [])])]
+    if (dyReply) state.users = [...new Set([...state.users, ...(o.dyAnswered?.[id] ?? [])])]
     if (state.done) {
       if (o.write) await emit(stepOf('inspect'), '跳过本机已处理' + work, { completed: id })
       return
@@ -233,9 +234,9 @@ export function commentJob(
         }
         stats.uncertain = 1
         await emit(stepOf('engage'), (attempt ? '重新核对 ' : '已选 ') +
-          (dy ? '话术 ' + args.template : dm ? 'AI 生成私信' : 'AI 生成回复') +
+          (dm ? 'AI 生成私信' : dyReply ? '话术 ' + args.template : 'AI 生成回复') +
           '，核对' + (dm ? '目标用户和发送回执' : '回复对象和发送回执'),
-          dy ? { pending: id } : undefined)
+          dyReply ? { pending: id } : undefined)
         check()
         state.pending = true
         save()
@@ -342,12 +343,12 @@ export function commentJob(
             !!r.nickname,
         )
         const response = await model(
-          dy ? dyDecisionPrompt + dyReplyFormat : decisionPromptFromRunbook(content),
+          dyReply ? dyDecisionPrompt + dyReplyFormat : decisionPromptFromRunbook(content),
           {
             keyword,
             title: opened.title,
             body: clean(opened.desc).slice(0, 2000),
-            ...(dy
+            ...(dyReply
               ? { templates: pool.map((text, i) => [i + 1, text]) }
               : {
                   project: {
@@ -366,14 +367,14 @@ export function commentJob(
             })),
           },
         )
-        const parsed = (dy ? xhsComments : xhsGeneratedComments).safeParse(response)
+        const parsed = (dyReply ? xhsComments : xhsGeneratedComments).safeParse(response)
         if (!parsed.success) throw Error('评论判断格式无效，未提交')
         const decisions = parsed.data.decisions as Array<{ index: number; template?: number; reply?: string; expand: boolean }>
         const plans = new Map<number, (typeof decisions)[number]>()
         for (const d of decisions) {
-          if (!rows[d.index] || plans.has(d.index) || (dy && Number(d.template) > pool.length))
+          if (!rows[d.index] || plans.has(d.index) || (dyReply && Number(d.template) > pool.length))
             throw Error('评论或话术编号越界或重复，未提交')
-          if (!dy && pool.some((template) => clean(template) === clean(d.reply)))
+          if (!dyReply && pool.some((template) => clean(template) === clean(d.reply)))
             throw Error('AI 生成回复不能照抄固定话术')
           plans.set(d.index, d)
         }
@@ -382,12 +383,12 @@ export function commentJob(
           const plan = plans.get(i)
           if (!plan) continue
           const user = userKey(row.user_id)
-          const template = dy ? Number(plan.template) : 0
-          const text = dy ? (template ? pool[template - 1] : '') : String(plan.reply || '').trim()
-          if ((dy ? template > 0 : !!text) && eligible[i] && !answered.has(user)) {
+          const template = dyReply ? Number(plan.template) : 0
+          const text = dyReply ? (template ? pool[template - 1] : '') : String(plan.reply || '').trim()
+          if ((dyReply ? template > 0 : !!text) && eligible[i] && !answered.has(user)) {
             // 抖音的折叠回复里可能已有本账号旧回复，不能用当前可见的 has_our_reply 直接判重。
             // 即使模型直接选了话术，也先展开目标讨论并在下一轮用完整回复重新判断，避免重复回复和 submitUnconfirmed。
-            if (dy && row.can_expand && !expandedThreads.has(row.comment_id)) {
+            if (dyReply && row.can_expand && !expandedThreads.has(row.comment_id)) {
               expandedThreads.add(row.comment_id)
               const result = await actRetry('expand_replies', { ...detail, comment_id: row.comment_id })
               if (result.expanded) {
@@ -406,14 +407,14 @@ export function commentJob(
                 expectedParent: row.parent_comment_id || null,
                 selfUserId: self,
                 comment_id: row.comment_id,
-                ...(dy ? { template } : {}),
+                ...(dyReply ? { template } : {}),
                 text,
               }
               let res: Result | undefined
               try {
                 res = await reply(args)
               } catch (error) {
-                if (!dy && error instanceof ActionFailure && error.code === 'submitUnconfirmed') {
+                if (!dyReply && error instanceof ActionFailure && error.code === 'submitUnconfirmed') {
                   markUnconfirmedSkipped(user)
                   await emit(stepOf('engage'), (dm ? '新增私信' : '新增回复') + '未核实，未计入完成量，已忽略并跳过本条')
                   continue
@@ -445,7 +446,7 @@ export function commentJob(
               ) {
                 const issue = actionIssue(sendOp, args, res.code && res.code !== 'ok' ? res.code : 'submitUnconfirmed',
                   actionErrorDetail(res) || (dm ? '新增私信的目标、编号或正文未通过核验' : '新增回复的目标、编号或正文未通过核验'))
-                if (!dy) {
+                if (!dyReply) {
                   markUnconfirmedSkipped(user)
                   await emit(stepOf('engage'), (dm ? '新增私信' : '新增回复') + '未核实，未计入完成量，已忽略并跳过本条', undefined, issue)
                   continue
@@ -471,13 +472,13 @@ export function commentJob(
                   userId: row.user_id, nickname: String(row.nickname).slice(0, 200), commentId: row.comment_id,
                   ...(safeId(row.parent_comment_id) && { parentCommentId: row.parent_comment_id }),
                   commentText: String(row.text).slice(0, 4000),
-                  ...(dy ? { template } : { replyText: text }),
+                  ...(dyReply ? { template } : { replyText: text }),
                   replyId: messageId, confirmedAt: Math.abs(postedAt - now) <= 300_000 ? postedAt : now,
                 },
               })
             } else {
               previewed++
-              await emit(stepOf('engage'), dy ? '预演选用话术 ' + template + '，未输入或发送'
+              await emit(stepOf('engage'), dyReply ? '预演选用话术 ' + template + '，未输入或发送'
                 : dm ? '预演生成 AI 私信，未输入或发送' : '预演生成 AI 回复，未输入或发送')
             }
             answered.add(user)
@@ -516,12 +517,12 @@ export function commentJob(
 
   async function run() {
     if (!decide) throw Error('请选择 Hermes、WorkBuddy 或本地 Agent 判断评论')
-    if (dy && (!pool.length || !pool.every((x) => typeof x === 'string' && x.trim())))
+    if (dyReply && (!pool.length || !pool.every((x) => typeof x === 'string' && x.trim())))
       throw Error('请先配置项目回复话术')
     if (!Number.isInteger(cap) || cap < 1 || cap > 500) throw Error(dm ? '单篇私信上限无效' : '单篇留言上限无效')
     if (!words.size) throw Error('请填写关键词')
     if (stats.uncertain) {
-      if (dy) throw Error('上次提交结果不明，请先人工核对')
+      if (dyReply) throw Error('上次提交结果不明，请先人工核对')
       stats.uncertain = 0
       await emit(stepOf('verify'), '上次提交结果未确认，已忽略并跳过，不计入完成量')
     }

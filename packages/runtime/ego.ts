@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { isCommentTask, isXhsCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { isCommentDmTask, isCommentTask, isDyCommentTask, isXhsCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
@@ -135,6 +135,8 @@ const ops: Record<string, string[]> = {
   ],
   dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
+  dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
+    'expand_replies', 'scroll_comments', 'dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check', 'search', 'read_comments', 'end'],
   dy_mutual: ['check', 'profile', 'follow', 'message', 'end'],
   post: ['publish'],
@@ -199,7 +201,8 @@ export async function createTool(
       cfg.comments = true
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.stats?.sent || 0)
-      cfg.perNoteLimit = kind === 'dy_comment' ? (p.perNoteLimit ?? dyPerWorkDefault) : Math.min(3, Number(p.perNoteLimit ?? 3))
+      cfg.perNoteLimit = isDyCommentTask(kind) ? Number(p.perNoteLimit ?? dyPerWorkDefault)
+        : Math.min(3, Number(p.perNoteLimit ?? 3))
       if (op === 'reply_comment') {
         if (kind === 'xhs_leads') {
           const text = String(params.text ?? '')
@@ -218,7 +221,7 @@ export async function createTool(
         const text = String(params.text ?? '')
         const uid = String(params.expectedUserId ?? '')
         const comment = String(params.comment_id ?? '')
-        if (kind !== 'xhs_comment_dm' || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
+        if (!isCommentDmTask(kind) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
             !/^[a-zA-Z0-9_-]{1,128}$/.test(comment) || !text || text.trim() !== text || text.length > 300 ||
             /[\r\n]/.test(text) || params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
           throw Error('私信不符合本单账号、目标或授权范围')
@@ -253,7 +256,7 @@ export async function createTool(
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
-    if (kind === 'dy_comment') {
+    if (isDyCommentTask(kind)) {
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof

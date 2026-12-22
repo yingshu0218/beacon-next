@@ -25,7 +25,8 @@ export function checkedText(dir: string, name: string, expected: string) {
 const scenarios: Partial<Record<Kind, string>> = {
   xhs_leads: 'xiaohongshu_leads', xhs_comment_dm: 'xiaohongshu_comment_dm',
   xhs_mutual: 'xiaohongshu_mutual_follow',
-  dy_leads: 'douyin_leads', dy_comment: 'douyin_comment', dy_mutual: 'douyin_mutual_follow',
+  dy_leads: 'douyin_leads', dy_comment: 'douyin_comment', dy_comment_dm: 'douyin_comment_dm',
+  dy_mutual: 'douyin_mutual_follow',
 }
 const rules: Record<Kind, string> = {
   tender_research: '仅核对公开公告与关联资料，按标包回传采购方和中标方研判，不联系、不报名。',
@@ -34,6 +35,7 @@ const rules: Record<Kind, string> = {
   xhs_mutual: '按项目词库搜索「用户」，看主页简介与作品核实业务相关性，不能只看昵称，也不能拿旧名单当白名单。核对用户 ID 和关系，本人、已关注/互相关注、明确拒绝及无关账号跳过。按当日额度关注并回读关系，再核对收件人、空会话、原文与发送回执；只发一条，不追发，不把关注计为互关。只读时仅预览。',
   dy_leads: '只读搜索指定关键词，逐个打开结果并对齐视频来源。读取原评论，排除作者及本人，按项目意向选择序号。保留原文、昵称、来源和评论 ID，按评论去重，不回复。',
   dy_comment: '只定向回复抖音作品下有明确需求的已有评论。仅选本单 dyReplies 话术编号，不改写、不发一级评论、不私信、不关注。逐条核对原评论与本账号新增回复，未知即停，禁止重发。',
+  dy_comment_dm: '按任务搜索词或项目关键词搜索抖音作品，逐条阅读原评论与上下文，排除本人、作者及同行。AI 根据项目资料与评论现场生成简短私信，只点击选定评论作者头像进入已核实个人主页，再从私信入口核对空会话、收件人与全文后发送一条。核对刷新后仍存在的唯一新增私信消息 ID，按用户去重；不发评论、不关注，不清理草稿，未核实或结果不明禁止重发。',
   dy_mutual: '按项目词库搜索「用户」，看主页简介与作品核实业务相关性，不能只看昵称，也不能拿旧名单当白名单。核对账号、主页和关系，本人、已关注/互相关注、明确拒绝及无关账号跳过。遵守关注和私信日限额；核实新关注后点私信，确认面板展开、收件人一致、会话为空且原文无误后，只发送一条并回读。面板未展开不发送，不追发，不把关注计为互关。',
   post: '核对岗位 ID、企业、城市、薪资、年限、学历和职位描述。信息不完整或矛盾时停止。核对账号和企业后填表并逐项回读。只读只核验表单，有权限时按岗位 ID 去重，上架须取得 SUBMITTED 回执。',
   screen: '先核对猎聘身份和主动沟通额度，检查完整岗位下拉与企业映射。指定岗位不可替换，否则选当天未筛的映射岗位。每次最多读取 20 份且不超过剩余额度。按 criteria 选中匹配序号，依据简历 ID 去重，核对姓名与岗位后开聊。逐条核验回执及剩余额度，额度未知立即停止。',
@@ -118,6 +120,7 @@ export function writeHandbook(dir: string, order: Order, version: string) {
         ...standard.actions.map(a => '### ' + a.name + '\n' + [a.method, a.check, a.stop].join('\n'))] : []),
       ...(kind.startsWith('xhs') ? [guide('xiaohongshu-human-ops.md')] : []),
       ...(kind === 'dy_comment' ? [guide('douyin-comments.md')] : []),
+      ...(kind === 'dy_comment_dm' ? [guide('douyin-comment-dm.md')] : []),
     ].join('\n\n'),
   }
   return Object.fromEntries(Object.entries(files).map(([file, text]) => {

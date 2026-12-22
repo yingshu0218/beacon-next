@@ -11,7 +11,9 @@ import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2
 import {
   profileLabel,
   dshOptions,
+  isCommentDmTask,
   isCommentTask,
+  isDyCommentTask,
   replyPool,
   dyPerWorkDefault,
   projectPurposes,
@@ -63,7 +65,7 @@ export function Projects() {
   const counts = new Map<string, number>()
   for (const row of s.tenders || []) counts.set(row.projectId, (counts.get(row.projectId) || 0) + 1)
   if (tab === 'guide-dy') return <OperationGuide {...guide} projectId={route.id} />
-  if (tab === 'prepare' || tab === 'prepare-dy' || tab === 'prepare-dm')
+  if (tab === 'prepare' || tab === 'prepare-dy' || tab === 'prepare-dy-dm' || tab === 'prepare-dm')
     return <AcquisitionStart key={route.id + '/' + tab} />
   return (
     <>
@@ -109,6 +111,7 @@ export function Projects() {
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare')}>小红书获客配置</button>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare-dm')}>小红书评论私信</button>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare-dy')}>抖音获客配置</button>
+                  <button className="btn" onClick={() => go('projects', p.id, 'prepare-dy-dm')}>抖音评论私信</button>
                 </>
               )}
               <button className="btn" onClick={() => edit({ type: 'project', id: p.id })}>
@@ -250,7 +253,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   const [base] = useState(() => s.projects.find((p) => p.id === e.id))
   const [purpose, setPurpose] = useState<Project['purpose']>(e.prepare ? 'acquisition' : base?.purpose)
   const acquisition = purpose === 'acquisition'
-  const site = e.kind === 'dy_comment' ? '抖音' : '小红书'
+  const site = isDyCommentTask(e.kind) ? '抖音' : '小红书'
   const siteOnly = !!base && e.prepare === 'accounts'
   const accountOnly = !!base && (siteOnly || e.focusAccounts || !!e.profile)
   const [accounts, set] = useState(() => {
@@ -350,7 +353,9 @@ export function ProjectForm({ editor: e, close }: FormProps) {
     if (next) {
       close()
       if (!base) scope('')
-      go('projects', base?.id || next.projects[0].id, e.prepare ? (site === '抖音' ? 'prepare-dy' : 'prepare') : e.focusAccounts || e.profile ? 'accounts' : '')
+      go('projects', base?.id || next.projects[0].id,
+        e.prepare ? (e.kind === 'dy_comment_dm' ? 'prepare-dy-dm' : e.kind === 'xhs_comment_dm' ? 'prepare-dm'
+          : site === '抖音' ? 'prepare-dy' : 'prepare') : e.focusAccounts || e.profile ? 'accounts' : '')
     }
   }
   return (
@@ -896,8 +901,9 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
   const canUseReplies = target?.purpose === 'acquisition'
   const comment = isCommentTask(kind)
-  const dy = kind === 'dy_comment'
-  const dm = kind === 'xhs_comment_dm'
+  const dy = isDyCommentTask(kind)
+  const dyReply = kind === 'dy_comment'
+  const dm = isCommentDmTask(kind)
   const needsTemplate = comment && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
   const [mode, setMode] = useState<Mode>(comment && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
@@ -995,7 +1001,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
     }
     if (await command({ op: 'task', task }, '任务已保存')) {
       close()
-      if (e.prepare && comment) go('projects', task.projectId, dy ? 'prepare-dy' : dm ? 'prepare-dm' : 'prepare')
+      if (e.prepare && comment) go('projects', task.projectId, dyReply ? 'prepare-dy'
+        : kind === 'dy_comment_dm' ? 'prepare-dy-dm' : dm ? 'prepare-dm' : 'prepare')
       else go('tasks')
     }
   }
@@ -1109,7 +1116,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   required
                   min={1}
                   max={500}
-                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' || dm ? 100 : 10)}
+                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' || kind === 'xhs_comment_dm' ? 100 : 10)}
                 />
               </Field>
             </div>
@@ -1132,7 +1139,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
             )}
             {comment && (
               <>
-                <Field label={dy ? '每个作品留言上限（条）' : dm ? '每篇笔记私信上限（条）' : '每篇笔记留言上限（条）'}>
+                <Field label={dy ? (dm ? '每个作品私信上限（条）' : '每个作品留言上限（条）')
+                  : dm ? '每篇笔记私信上限（条）' : '每篇笔记留言上限（条）'}>
                   <input key={kind} required type="number" min={1} max={dy ? 500 : 3} name="perNoteLimit"
                     defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 3))} />
                 </Field>
@@ -1141,18 +1149,20 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   允许 AI 拓展项目关键词
                 </label>}
                 <div className="banner info">
-                  {dy
+                  {dyReply
                     ? (target && replyPool(target, kind).length
                         ? <>项目已配置 {replyPool(target, kind).length} 条{t.platform}回复话术。</>
                         : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>)
                   : dm
                     ? '私信由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不发私信。'
                     : '回复由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不回复。'}
-                  {dy ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
+                  {dyReply ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
                     : dm
-                      ? '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每篇最多 3 条。'
+                      ? (dy
+                          ? '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每个作品最多 5 条。'
+                          : '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每篇最多 3 条。')
                       : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
-                  {dy && <GuideLinks editing />}
+                  {dyReply && <GuideLinks editing />}
                 </div>
               </>
             )}

@@ -22,6 +22,13 @@ const meanings: Record<string, string> = {
   editorFocusFailed: '私信输入框未取得焦点，未发送',
   draftMismatch: '私信输入内容回读不一致，未发送',
   accountMismatch: '当前登录账号与本单不符',
+  profileOpenFailed: '未能打开目标评论作者的抖音主页',
+  profileUnavailable: '抖音主页尚未加载出可核实的用户资料',
+  ambiguousEntry: '抖音主页存在多个私信入口',
+  chatUnavailable: '抖音私信面板未打开',
+  chatIdentityUnknown: '无法核实抖音私信会话收件人',
+  editorUnknown: '未找到抖音私信输入框',
+  sendNotPressed: '发送按钮在按下前发生变化，未发送',
 }
 
 export function issueMeaning(log: Log, ending?: string) {

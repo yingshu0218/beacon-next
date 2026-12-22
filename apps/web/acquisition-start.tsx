@@ -36,10 +36,11 @@ function Item({
 
 export function AcquisitionStart() {
   const { s, route, edit, scope, problem } = useApp()
-  const dy = route.tab === 'prepare-dy'
-  const dm = route.tab === 'prepare-dm'
+  const dyDm = route.tab === 'prepare-dy-dm'
+  const dy = route.tab === 'prepare-dy' || dyDm
+  const dm = route.tab === 'prepare-dm' || dyDm
   const site = dy ? '抖音' : '小红书'
-  const kind = dy ? 'dy_comment' : dm ? 'xhs_comment_dm' : 'xhs_leads'
+  const kind = dyDm ? 'dy_comment_dm' : dy ? 'dy_comment' : dm ? 'xhs_comment_dm' : 'xhs_leads'
   const projects = s.projects.filter((p) => p.purpose === 'acquisition')
   const project = projects.find((p) => p.id === route.id)
   const [tid, pickTask] = useState('')
@@ -84,6 +85,7 @@ export function AcquisitionStart() {
           <option value="prepare">小红书</option>
           <option value="prepare-dm">小红书 · 评论区私信</option>
           <option value="prepare-dy">抖音</option>
+          <option value="prepare-dy-dm">抖音 · 评论区私信</option>
         </select>
         <button className="btn" onClick={() => go('projects', project?.id)}>
           <ChevronLeft />
@@ -142,7 +144,7 @@ export function AcquisitionStart() {
               <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。指定任务搜索词时只查该词。'
                 : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
             </Item>
-            {dy ? (
+            {kind === 'dy_comment' ? (
               <Item
                 number={3}
                 title={site + '回复话术'}
@@ -166,7 +168,8 @@ export function AcquisitionStart() {
             ) : (
               <Item number={3} title={dm ? 'AI 现场生成私信' : 'AI 现场生成回复'} done={steps.replies}>
                 <p>AI 根据项目资料、笔记和评论上下文现场生成{dm ? '私信' : '回复'}，不再使用固定话术模板。</p>
-                <p>{dm ? '同行评论不发私信；每篇最多 3 条，同一用户只私信一次。' : '同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。'}</p>
+                <p>{dm ? '同行评论不发私信；' + (dy ? '每个作品最多 ' + dyPerWorkDefault + ' 条' : '每篇最多 3 条') + '，同一用户只私信一次。'
+                  : '同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。'}</p>
               </Item>
             )}
             <Item
@@ -219,7 +222,7 @@ export function AcquisitionStart() {
                     pickDevice('')
                   }}
                 >
-                  <option value="">选择留言任务</option>
+                  <option value="">{dm ? '选择私信任务' : '选择留言任务'}</option>
                   {tasks.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name}
@@ -239,10 +242,10 @@ export function AcquisitionStart() {
                     : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
               )}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
-              {dy ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
+              {kind === 'dy_comment' ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
                 <GuideLinks projectId={project?.id || 'new'} /></p>
                 : dm
-                  ? <p>点击评论区目标用户头像进入主页后发送私信，不发评论、不关注；同一用户只私信一次，跳过已处理笔记。</p>
+                  ? <p>点击评论区目标用户头像进入主页后发送私信，不发评论、不关注；同一用户只私信一次，跳过已处理{dy ? '作品' : '笔记'}。</p>
                   : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>

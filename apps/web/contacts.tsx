@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { Contact } from '../../packages/core/contacts'
-import type { Order } from '../../packages/core/model'
+import { isCommentDmTask, type Order } from '../../packages/core/model'
 import { day, Empty, External, go, Heading, StatusTag, Tabs, useApp } from './ui'
 
 export function DataTabs({ contacts = false }: { contacts?: boolean }) {
@@ -41,7 +41,7 @@ export function OrderContacts({ order }: { order: Order }) {
         <a href={'#data//contacts-' + order.id}>查看全部明细 <ChevronRight /></a>
       </div>
       {rows.length > 0 && <small>{summary(rows)} · 北京时间</small>}
-      {rows.length < order.stats.sent && <p className="warn">另有 {order.stats.sent - rows.length} 条已确认的{order.task.kind === 'xhs_comment_dm' ? '私信' : '回复'}缺少逐条明细。</p>}
+      {rows.length < order.stats.sent && <p className="warn">另有 {order.stats.sent - rows.length} 条已确认的{isCommentDmTask(order.task.kind) ? '私信' : '回复'}缺少逐条明细。</p>}
       {rows.slice(-5).map(c => (
         <div key={c.id} className="contact-line">
           <time>{clock(c.confirmedAt)}</time>

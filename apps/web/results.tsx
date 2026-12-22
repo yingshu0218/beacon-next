@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { externalTender, isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { externalTender, isCommentDmTask, isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -189,7 +189,7 @@ function OrderDetail({ o }: { o: Order }) {
     filtered: '研判后不匹配',
     discarded: '无意向',
     leads: external ? '新增线索' : '有效线索',
-    sent: o.task.kind === 'xhs_comment_dm' ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
+    sent: isCommentDmTask(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : '已读',
     followed: '已关注',

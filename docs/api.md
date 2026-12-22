@@ -153,8 +153,8 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 | `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及评论区获客任务、`revision` 及配置页路径。 |
 | `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`、`dyReplies`。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
-| `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm` 或 `dy_comment`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
-| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm` 或 `dy_comment`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
+| `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
 
 ## 抖音评论区留言获客
 
@@ -163,6 +163,12 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 同项目的抖音留言串行核对。中台按平台隔离作品历史，领取时下发 `processedNotes` 和未完成作品的用户摘要 `dyAnswered`。写入前回报 `dy.pending`（作品 ID）及 `stats.uncertain: 1`，确认未点发送时用 `dy.cancelled` 解除。发送后只接受同一作品的 `dy.contact` 回执，字段同留言联系记录，`noteId` 为数字字符串，保留完整精度。每条回执使 `stats.sent` 增加 1，`stats.uncertain` 归零。处理完的作品用 `dy.completed` 登记。未知结果不得重发，未决作品跨单跳过。公开测试站直接展示联系记录和手动报告原文，联系记录不写入线索库。
 
 详见[操作规范](operations/douyin-comments.md)。原 `dy_leads` 保持只读，不能使用留言动作。
+
+### 抖音评论区私信获客（`dy_comment_dm`）
+
+新模板复用 `dy_comment` 的作品搜索、评论读取、每作品上限和 `dy-comments.js` 组件要求，改为调用 `dm_comment_user`：点击选定评论作者头像打开已核实的抖音主页，再点击「私信」按钮，在右侧会话中核对收件人、空历史、无草稿和全文后发送一条 AI 现场生成的私信。不发评论、不关注；已有历史或草稿、入口缺失或回执不明时不计数且不重发。模板不需要 `dyReplies` 固定话术。`limit` 默认 10，`perNoteLimit` 默认 5，范围均为 1 至 500；不支持 `expandKeywords`。
+
+私信按平台用户 ID 跨作品去重。中台领单时提供独立于留言任务的 `processedNotes`（`dyDmHistory`）和已私信用户 `dyDmAnswered`；执行完成写回 `dy.completed` 和 `dy.contact`。联系记录的 `channel` 自动标为 `"dm"`，`replyId` 为抖音私信消息 ID（`data-message-server-id`），正文仍为 `replyText`。状态和回执接口不变，实发仍按 `stats.sent` 计数。详见[操作规范](operations/douyin-comment-dm.md)。
 
 ## 小红书评论区留言获客
 

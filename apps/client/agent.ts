@@ -9,7 +9,7 @@ import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { externalTender, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
+import { externalTender, isCommentDmTask, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
@@ -453,8 +453,8 @@ export class Agent {
         'done',
         isCommentTask(order.task.kind)
           ? order.write
-            ? '已确认' + (order.task.kind === 'xhs_comment_dm' ? '私信 ' : '留言 ') + stats.sent + ' / ' + order.task.limit + ' 条'
-            : '预演完成，未发送' + (order.task.kind === 'xhs_comment_dm' ? '私信' : '留言')
+            ? '已确认' + (isCommentDmTask(order.task.kind) ? '私信 ' : '留言 ') + stats.sent + ' / ' + order.task.limit + ' 条'
+            : '预演完成，未发送' + (isCommentDmTask(order.task.kind) ? '私信' : '留言')
           : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
       )
     } catch (e) {

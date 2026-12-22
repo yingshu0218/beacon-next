@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { replyPool, type Order } from './model.ts'
+import { isCommentDmTask, isDyCommentTask, replyPool, type Order } from './model.ts'
 
 // 只接收一次已核实的回复。项目、账号、执行批次、话术正文和记录来源均由中台补齐。
 const ref = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
@@ -50,9 +50,9 @@ export function contactFor(order: Order, attemptId: string, ordinal: number, rec
     throw Error('联系记录的目标或话术与执行单不符')
   return {
     ...receipt, id: order.id + '-' + ordinal, ordinal, projectId: order.project.id, taskId: order.task.id,
-    orderId: order.id, attemptId, platform: order.task.kind === 'dy_comment' ? '抖音' : '小红书',
+    orderId: order.id, attemptId, platform: isDyCommentTask(order.task.kind) ? '抖音' : '小红书',
     account: order.account.account, replyText, receivedAt, source,
-    channel: order.task.kind === 'xhs_comment_dm' ? 'dm' : 'comment',
+    channel: isCommentDmTask(order.task.kind) ? 'dm' : 'comment',
   }
 }
 

@@ -11,7 +11,9 @@ import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contac
 import {
   agentNames,
   externalTender,
+  isCommentDmTask,
   isCommentTask,
+  isDyCommentTask,
   isXhsCommentTask,
   dyPerWorkDefault,
   orderGoal,
@@ -222,7 +224,7 @@ function snapshot(
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
     d.profiles.includes(account.profile) && hasExecutor(d, task)
-  const testDevice = !device && task.kind === 'dy_comment'
+  const testDevice = !device && isDyCommentTask(task.kind)
     ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
         !profileTaken(s, account, d.id) && componentFor(s, d)?.files.includes('dy-comments.js') &&
         (s.deliveryOnly ? d.canDeliver : hasExecutor(d, task)))
@@ -252,13 +254,14 @@ function snapshot(
   const deadline = p.start + p.minutes * 60_000
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
-  if (task.kind === 'dy_comment') {
-    need(task.mode !== 'script', '抖音留言任务需要 Agent 判断需求和选择话术编号')
+  if (isDyCommentTask(task.kind)) {
+    const dyDm = task.kind === 'dy_comment_dm'
+    need(task.mode !== 'script', dyDm ? '评论区私信任务需要 Agent 判断意向并生成私信' : '抖音留言任务需要 Agent 判断需求和选择话术编号')
     need(dyProfileId(account.account) === account.account, '请核对抖音个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的抖音 Profile')
-    need(project.dyReplies?.length, '请先在项目中填写抖音评论回复话术')
     need(task.params.keyword || project.keywords.length, '请先填写搜索关键词')
-    need(selected.files.includes('dy-comments.js'), '请更新支持抖音留言的客户端或选择已更新的设备')
+    if (!dyDm) need(project.dyReplies?.length, '请先在项目中填写抖音评论回复话术')
+    need(selected.files.includes('dy-comments.js'), '请更新支持抖音评论区获客的客户端或选择已更新的设备')
   }
   if (isXhsCommentTask(task.kind)) {
     need(task.mode !== 'script', '请为评论区获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
@@ -284,7 +287,7 @@ function snapshot(
     project: tender ? {
       id: project.id, name: project.name, purpose: project.purpose, description: project.description, audience: project.audience,
       keywords: params.keywords as string[], accounts: [],
-    } : task.kind === 'dy_comment'
+    } : isDyCommentTask(task.kind)
       ? { ...project, xhsReplies: undefined, xhsKeywords: undefined, accounts: [account] }
       : { ...project, dyReplies: undefined, accounts: [account] },
     account,
@@ -405,10 +408,10 @@ export function command(s: State, body: unknown, now = Date.now()) {
         t.params.companies = companies.parse(t.params.companies)
       }
       if (isCommentTask(t.kind)) {
-        const dy = t.kind === 'dy_comment'
+        const dy = isDyCommentTask(t.kind)
         need(project.purpose === 'acquisition' || (!dy && !project.purpose),
-          templates[t.kind].platform + '留言任务仅适用于获客类项目')
-        need(t.mode !== 'script', '留言任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
+          templates[t.kind].platform + '评论区任务仅适用于获客类项目')
+        need(t.mode !== 'script', '评论区任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
         t.params = dy ? z.strictObject({
           keyword: key.optional(),
           perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
@@ -604,7 +607,7 @@ export function tick(s: State, now = Date.now()) {
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
-  if (o.task.kind === 'dy_comment' && !componentFor(s, d)?.files.includes('dy-comments.js')) return
+  if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return
   if (!o.component.endsWith('-wintest')) return o.component
   if (!d.windowsTest) return
   if (d.version === o.component) return o.component
@@ -617,6 +620,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   if (o.task.mode === 'folder' && !installed.folderAgent) return
   if (o.task.mode === 'workbuddy' && !installed.files.includes('workbuddy-mcp.cjs')) return
   if (isXhsCommentTask(o.task.kind) && !installed.files.includes('xhs-comments.js')) return
+  if (isDyCommentTask(o.task.kind) && !installed.files.includes('dy-comments.js')) return
   return installed.version
 }
 function eligible(o: Order, d: Device, s: State, now: number) {
@@ -721,11 +725,19 @@ export function forDevice(s: State, o: Order, device: Device) {
     }
     const dyAnswered: Record<string, string[]> = {}
     for (const c of s.contacts) {
-      if (c.platform !== '抖音' || c.projectId !== o.project.id || done.has(c.noteId)) continue
+      if (c.platform !== '抖音' || c.projectId !== o.project.id || (c.channel ?? 'comment') !== 'comment' ||
+          done.has(c.noteId)) continue
       const hash = createHash('sha256').update(c.noteId + '|' + c.userId).digest('hex')
       ;(dyAnswered[c.noteId] ??= []).push(hash)
     }
     return { ...o, component, processedNotes: [...done], dyAnswered }
+  }
+  if (o.task.kind === 'dy_comment_dm') {
+    const dyDmAnswered = [...new Set(s.contacts
+      .filter(c => c.projectId === o.project.id && c.platform === '抖音' && c.channel === 'dm')
+      .map(c => c.userId))]
+    return { ...o, component, processedNotes: s.dyDmHistory?.[o.project.id] || [], ...book,
+      ...(dyDmAnswered.length ? { dyDmAnswered } : {}) }
   }
   return component === o.component ? o : { ...o, component }
 }
@@ -862,7 +874,8 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
     need(count >= goal.completed && count <= goal.target, '累计进度回退或超过目标')
     if (count !== goal.completed) {
       need(r.phase === 'running' && m.started, '只能在执行中提交新增成果')
-      if (isCommentTask(o.task.kind)) need(r.xhs?.contact || r.dy?.contact, '缺少已核实的留言明细')
+      if (isCommentTask(o.task.kind)) need(r.xhs?.contact || r.dy?.contact,
+        isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的留言明细')
     }
     if (goal.metric === 'read' || r.readKeys?.length) {
       const keys = r.readKeys ?? []
@@ -921,22 +934,22 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     need(o.tenderNotices?.length && o.tenderProcessed?.length === o.tenderNotices.length, '还有公告未回传')
   if (isCommentTask(o.task.kind) && r.stats.sent !== undefined) {
     need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0),
-      o.task.kind === 'xhs_comment_dm' ? '私信计数异常' : '留言计数异常')
-    if (o.task.kind === 'dy_comment' && r.stats.sent !== (o.stats.sent || 0))
-      need(r.dy?.contact, '缺少已核实的抖音留言明细')
+      isCommentDmTask(o.task.kind) ? '私信计数异常' : '留言计数异常')
+    if (isDyCommentTask(o.task.kind) && r.stats.sent !== (o.stats.sent || 0))
+      need(r.dy?.contact, isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的抖音留言明细')
     if (o.task.kind === 'xhs_comment_dm' && r.stats.sent !== (o.stats.sent || 0))
       need(r.xhs?.contact, '缺少已核实的私信明细')
   }
   if (r.xhs || r.dy) {
-    const dm = o.task.kind === 'xhs_comment_dm'
-    need(o.write && !(r.dy && r.xhs) && (r.dy ? o.task.kind === 'dy_comment' : isXhsCommentTask(o.task.kind)),
+    const dm = isCommentDmTask(o.task.kind), dyReply = o.task.kind === 'dy_comment'
+    need(o.write && !(r.dy && r.xhs) && (r.dy ? isDyCommentTask(o.task.kind) : isXhsCommentTask(o.task.kind)),
       '只有实发的评论或私信任务可更新处理记录')
     const { completed, contact } = r.dy ?? r.xhs!
     const keywords = r.xhs?.keywords
-    if (r.dy?.cancelled) need(!completed && !contact && !r.dy.pending && r.status === 'running' &&
+    if (r.dy?.cancelled) need(dyReply && !completed && !contact && !r.dy.pending && r.status === 'running' &&
       r.step === 3 && r.stats.uncertain === 0 && o.dyPending === r.dy.cancelled, '未提交的抖音作品不符')
     if (r.dy?.pending) {
-      need(!completed && !contact && r.status === 'running' && r.step === 3 && r.stats.uncertain === 1 &&
+      need(dyReply && !completed && !contact && r.status === 'running' && r.step === 3 && r.stats.uncertain === 1 &&
         !o.dyPending, '抖音留言待核对状态异常')
       o.dyPending = r.dy.pending
     }
@@ -950,10 +963,14 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
           ((r.dy || c.orderId === o.id) && (c.commentId === contact.commentId ||
             (c.noteId === contact.noteId && c.userId === contact.userId))))), '联系记录重复')
       if (r.dy) {
-        need(o.dyPending === contact.noteId, '抖音留言回执与待核对作品不符')
-        need(!s.dyHistory?.[o.project.id]?.includes(contact.noteId), '抖音作品已处理')
+        if (dyReply) {
+          need(o.dyPending === contact.noteId, '抖音留言回执与待核对作品不符')
+          need(!s.dyHistory?.[o.project.id]?.includes(contact.noteId), '抖音作品已处理')
+        }
         need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '抖音' &&
-          c.noteId === contact.noteId).length < Number(o.task.params.perNoteLimit), '超过单个作品留言上限')
+          (c.channel ?? 'comment') === (dm ? 'dm' : 'comment') && c.noteId === contact.noteId).length <
+          Number(o.task.params.perNoteLimit ?? dyPerWorkDefault),
+          dm ? '超过单个作品私信上限' : '超过单个作品留言上限')
       }
       if (r.xhs) {
         const cap = Math.min(3, Number(o.task.params.perNoteLimit ?? 3))
@@ -965,7 +982,9 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     }
     if (completed) {
       if (r.dy) need(!o.dyPending && r.status === 'running' && !r.stats.uncertain, '抖音作品仍有未决提交')
-      const index = r.dy ? (s.dyHistory ??= {}) : dm ? (s.xhsDmHistory ??= {}) : (s.xhsHistory ??= {})
+      const index = dm
+        ? r.dy ? (s.dyDmHistory ??= {}) : (s.xhsDmHistory ??= {})
+        : r.dy ? (s.dyHistory ??= {}) : (s.xhsHistory ??= {})
       const history = (index[o.project.id] ??= [])
       if (!history.includes(completed)) history.push(completed)
     }

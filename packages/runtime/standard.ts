@@ -6,6 +6,7 @@ export const scenarios = [
   'xiaohongshu_comment_dm',
   'douyin_leads',
   'douyin_comment',
+  'douyin_comment_dm',
   'xiaohongshu_dm_reply',
 ] as const
 type Scenario = (typeof scenarios)[number]
@@ -273,6 +274,23 @@ function douyinCommentSteps(): EgoStandard['steps'] {
   ]
 }
 
+function douyinCommentDmSteps(): EgoStandard['steps'] {
+  return [
+    step('核对账号与授权', '核对项目、设备、Profile、登录用户 ID、有效期和执行单授权，确认本单为抖音评论区私信获客。',
+      ['space', 'tabs', 'read'], '确认是当前绑定账号，项目资料可用于现场生成私信。', '预演只读。', '身份、资料或权限不明时停。'),
+    step('搜索并选择作品', '按任务搜索词或项目关键词搜索抖音作品，选择同行、求助和咨询内容，核对作品 ID 与作者。',
+      ['locate', 'type', 'press', 'read', 'scroll'], '核实搜索词、可见作品和作者。', '跳过项目已处理的抖音作品。', '遇到登录、验证或限频时停止。'),
+    step('读取并判断评论', '打开目标作品读取评论与上文，按评论上下文判断是否为真实潜在客户；同行、本人、作者、已有我方回复和无关内容跳过。',
+      ['click', 'read', 'scroll'], '核实作品、原评论、用户 ID 与昵称。', '同一用户已私信或待核对时跳过。', '页面归属不明或目标变化时停。'),
+    step('点击用户头像并发送私信', 'AI 根据项目资料和评论上下文现场生成一条简短私信；只点击选定评论作者头像进入已核实的个人主页，再点击私信入口，核对收件人、会话为空、无草稿和全文一致后只发送一条。',
+      ['dedupe', 'click', 'focus', 'type', 'read'], '仅确认当前会话出现本账号新增、正文一致且刷新后仍在的唯一私信消息 ID。',
+      '预演不输入、不提交；不发评论、不关注、不清理他人草稿。', '会话有历史或草稿、入口缺失、收件人不符或回执未确认时跳过；结果不明禁止重发。'),
+    step('核验数量并返回', '只计已核实并刷新后仍存在的私信，不上传原评论以外的线索；每作品达到上限或读完评论后退出作品。',
+      ['reconcile', 'press', 'reacquire', 'close'], '确认原作品、原关键词和已处理状态，保留未完成记录。',
+      '新作品仍需按用户去重，不重复发私信。', '达到整单目标或风险出现时收尾，无法回到原作品时停止。'),
+  ]
+}
+
 function xhsCommentDmSteps(): EgoStandard['steps'] {
   return [
     step('核对账号', '核对项目、设备、Profile、登录用户 ID、有效期和执行单授权，确认本单为小红书评论区私信获客。',
@@ -492,9 +510,11 @@ export function standardFor(
   const xhsMutual = id === 'xiaohongshu_mutual_follow'
   const commentJob = id === 'xiaohongshu_leads'
   const commentDm = id === 'xiaohongshu_comment_dm'
+  const dyCommentDm = id === 'douyin_comment_dm'
   const dmReply = id === 'xiaohongshu_dm_reply'
   const dyComment = id === 'douyin_comment'
-  const steps = dyComment ? douyinCommentSteps() : dmReply ? xhsDmSteps() : commentDm ? xhsCommentDmSteps() : commentJob ? [
+  const steps = dyComment ? douyinCommentSteps() : dyCommentDm ? douyinCommentDmSteps()
+    : dmReply ? xhsDmSteps() : commentDm ? xhsCommentDmSteps() : commentJob ? [
     step('核对身份和项目资料', '核对项目、设备、Profile、登录用户 ID、有效期和执行单授权。',
       ['space', 'tabs', 'read'], '确认是当前绑定账号，已有可用于现场生成回复的项目资料。', '预演只读。', '身份、资料或权限不明时停。'),
     step('搜索和选择笔记', '综合优先。AI 优先选同行笔记和求助内容，按配置拓展检索词。',
@@ -624,11 +644,13 @@ export function standardFor(
       ? commentDm
         ? '每篇默认最多 3 条且硬上限为 3 条。私信由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板，同行评论不回复。只点击选定评论作者进入主页后发私信，不发评论、不关注，同一用户跨笔记只发一次。按执行单的成功私信目标计量。'
         : '每篇默认最多 3 条且硬上限为 3 条。回复由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板，同行评论不回复。按执行单的成功留言目标计量，同一用户在不同笔记下分别判断。'
-      : '抖音没有经过本机核验的统一节奏参数。只继承单步、观察和回读原则，不套用猎聘或小红书的间隔、坐标、额度及选择器。'
+      : dyCommentDm
+        ? '每个作品默认最多 5 条。私信由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板，同行评论不发私信。只从选定评论作者头像进入主页，从私信入口核对空会话后发送一条，不发评论、不关注，同一用户跨作品只发一次。按执行单的成功私信目标计量。'
+        : '抖音没有经过本机核验的统一节奏参数。只继承单步、观察和回读原则，不套用猎聘或小红书的间隔、坐标、额度及选择器。'
   return {
-    version: xhsMutual ? 4 : commentJob || commentDm ? 2 : 1,
+    version: xhsMutual ? 4 : commentJob || commentDm || dyCommentDm ? 2 : 1,
     status: 'draft',
-    name: site + (dmReply ? '私信巡检与回复' : commentDm ? '评论区私信获客'
+    name: site + (dmReply ? '私信巡检与回复' : commentDm || dyCommentDm ? '评论区私信获客'
       : commentJob || dyComment ? '评论区留言获客' : leads ? '评论线索采集' : '私信互关'),
     ...source,
     steps,
@@ -641,7 +663,7 @@ export function standardFor(
       '登录失效、验证、频率限制即停并交人工。普通加载失败只允许按已批准的恢复预算做只读复查，写入结果不明时不得重发。',
       '找不到适用动作时，报告当前步骤、预期、实际、已检查的实现与证据。未经批准不得新建脚本、复制修补版或修改共用动作。',
     ],
-    actions: (dyComment || commentDm ? actions.filter(a => steps.some(s => s.ops.includes(a.id))) :
+    actions: (dyComment || commentDm || dyCommentDm ? actions.filter(a => steps.some(s => s.ops.includes(a.id))) :
       dmReply ? dmActions(steps) : actions).map((item) => {
       const evidence = observations.find((e) => e.scenario === id && e.op === item.id)
       return evidence ? { ...item, evidence } : item

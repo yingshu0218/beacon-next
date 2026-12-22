@@ -25,7 +25,7 @@ const pack = (entry, out, define = {}) =>
 await Promise.all([
   pack('apps/server/main.ts', 'dist/server.cjs'),
   pack('apps/client/main.ts', 'dist/component/client.cjs', {
-    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md', 'douyin-comments.md']
+    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md', 'douyin-comments.md', 'douyin-comment-dm.md']
       .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
   }),
   pack('apps/client/boot.ts', 'dist/app/main.cjs'),
@@ -34,6 +34,7 @@ await Promise.all([
 if (!process.argv.includes('--client-only')) {
   await vite({ root: 'apps/web', logLevel: 'warn' })
   writeFileSync('dist/web/douyin-comments.md', readFileSync('docs/operations/douyin-comments.md'))
+  writeFileSync('dist/web/douyin-comment-dm.md', readFileSync('docs/operations/douyin-comment-dm.md'))
 }
 const writeJSON = (file, data) => writeFileSync(file, JSON.stringify(data))
 writeJSON('dist/app/package.json', {

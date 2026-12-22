@@ -1,6 +1,7 @@
 import {
   componentFor,
   hasExecutor,
+  isDyCommentTask,
   online,
   replyPool,
   templates,
@@ -29,7 +30,7 @@ export function dyProfileId(input: string) {
   return id && id !== 'self' ? id : undefined
 }
 
-type CommentKind = 'xhs_leads' | 'xhs_comment_dm' | 'dy_comment'
+type CommentKind = 'xhs_leads' | 'xhs_comment_dm' | 'dy_comment' | 'dy_comment_dm'
 function commentAccounts(project: Project | undefined, task: Task | undefined, kind: CommentKind) {
   if (!project) return []
   if (!task) return project.accounts.filter((a) => a.platform === templates[kind].platform)
@@ -48,7 +49,8 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
   return inspectComments(task?.kind === 'xhs_comment_dm' ? 'xhs_comment_dm' : 'xhs_leads', s, project, task, account, device)
 }
 function inspectComments(kind: CommentKind, s: State, project?: Project, task?: Task, account?: Account, device?: Device) {
-  const dy = kind === 'dy_comment'
+  const dy = isDyCommentTask(kind)
+  const dyReply = kind === 'dy_comment'
   const docCount = project
     ? new Set(s.documents.filter((d) => d.projectId === project.id && d.body.trim()).map((d) => d.id)).size
     : 0
@@ -83,7 +85,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
   if (!device) issue = '选择执行电脑'
   else if (!online(device, s.now)) issue = '设备离线'
   else if (device.paused) issue = '设备已暂停接单'
-  else if (dy && !release?.files.includes('dy-comments.js')) issue = '请更新支持抖音留言的客户端'
+  else if (dy && !release?.files.includes('dy-comments.js')) issue = '请更新支持抖音评论区获客的客户端'
   else if (s.deliveryOnly) {
     if (!device.canDeliver || !device.canWorkspace) issue = '请升级至支持仅收单的客户端'
   }
@@ -110,7 +112,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
   const steps = {
     brief: brief || !!docCount,
     keywords: !!keywords.size,
-    replies: dy ? !!replies.length : true,
+    replies: dyReply ? !!replies.length : true,
     account: bound,
     task: !!task && task.mode !== 'script' && !staleTask,
   }

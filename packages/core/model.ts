@@ -30,6 +30,11 @@ export const templates = {
     name: '抖音评论区留言获客',
     steps: ['核对账号与授权', '搜索作品', '读取评论', '确认需求并选话术编号', '核验定向回复'],
   },
+  dy_comment_dm: {
+    platform: '抖音',
+    name: '抖音评论区私信获客',
+    steps: ['核对账号与授权', '搜索作品', '读取评论', '判断意向并生成私信', '核验私信'],
+  },
   dy_mutual: {
     platform: '抖音',
     name: '抖音私信互关',
@@ -58,7 +63,9 @@ export const templates = {
 } as const
 export type Kind = keyof typeof templates
 export const isXhsCommentTask = (kind?: Kind) => kind === 'xhs_leads' || kind === 'xhs_comment_dm'
-export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || kind === 'dy_comment'
+export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
+export const isCommentDmTask = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
+export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
 export const replyPool = (project: Project, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
 export const dyPerWorkDefault = 5
@@ -251,6 +258,8 @@ export type Order = {
   // 领取时读取项目历史，只发给本次领取的客户端。
   processedNotes?: string[]
   dyAnswered?: Record<string, string[]>
+  /** 抖音评论区私信按平台用户 ID 跨作品去重。 */
+  dyDmAnswered?: string[]
   dyPending?: string
   xhsAnswered?: string[]
   tenderNotices?: Notice[]
@@ -306,6 +315,7 @@ export type State = {
   xhsHistory?: Record<string, string[]>
   xhsDmHistory?: Record<string, string[]>
   dyHistory?: Record<string, string[]>
+  dyDmHistory?: Record<string, string[]>
   /** 员工操作手册：草稿可改，发布后不可变；每个版本一条。 */
   runbooks?: Runbook[]
   tasks: Task[]

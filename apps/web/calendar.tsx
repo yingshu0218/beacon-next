@@ -10,7 +10,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { externalTender, isCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { externalTender, isCommentDmTask, isCommentTask, isDyCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import { tenderSummary } from './tender-task'
@@ -281,7 +281,7 @@ export function Metrics({ o }: { o: Order }) {
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
     [
-      o.task.kind === 'xhs_comment_dm' ? '成功私信'
+      isCommentDmTask(o.task.kind) ? '成功私信'
         : isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
       unit(o.task.kind),
@@ -681,7 +681,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const tasks = s.tasks.filter((t) => t.projectId === projectId)
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
-  const dm = task?.kind === 'xhs_comment_dm'
+  const dm = isCommentDmTask(task?.kind)
   const tender = task?.kind === 'tender_research'
   const external = externalTender(task)
   const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && d.canReportUnlimitedTenders && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
@@ -858,7 +858,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                         <br />{task.kind === 'dy_comment'
                           ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`
                           : dm
-                            ? `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 私信由 AI 现场生成，同行评论不发`
+                            ? `${isDyCommentTask(task.kind) ? '每个作品' : '每篇'}最多 ${
+                              isDyCommentTask(task.kind) ? Number(task.params.perNoteLimit ?? 5) : Math.min(3, Number(task.params.perNoteLimit ?? 3))
+                            } 条 · 私信由 AI 现场生成，同行评论不发`
                             : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
                         <br />{dm ? '点击选定评论作者头像进入主页后发送私信，不发评论、不关注，同一用户只私信一次，按确认发送的条数计量。'
                           : `只回复${task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。`}

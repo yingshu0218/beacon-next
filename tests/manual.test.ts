@@ -69,7 +69,7 @@ async function fixture(t: TestContext) {
     }
     agent.manual.makeTool = async order => async (op, args): Promise<Result> => {
       ops.push(op)
-      const work = order.task.kind === 'dy_comment' ? '7321000000000000001' : note_id
+      const work = order.task.kind === 'dy_comment' || order.task.kind === 'dy_comment_dm' ? '7321000000000000001' : note_id
       switch (op) {
         case 'check': return { identity: account, self_user_id: account }
         case 'search': return { notes: [{ href: 'https://www.douyin.com/video/1234' }] }
@@ -639,8 +639,8 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
     assert.equal(local[0].replyId, 'mock')
     assert.equal(local[0].replyText, kind === 'dy_comment' ? '抖音回复' : 'AI 现场生成的回复')
     assert.equal(local[0].platform, templates[kind].platform)
-    if (kind === 'dy_comment') {
-      assert.match(readFileSync(join(dir, '平台操作规范.md'), 'utf8'), /douyin_comment/)
+    if (kind === 'dy_comment' || kind === 'dy_comment_dm') {
+      assert.match(readFileSync(join(dir, '平台操作规范.md'), 'utf8'), kind === 'dy_comment' ? /douyin_comment/ : /douyin_comment_dm/)
       assert.equal(s.contacts[0].noteId, '7321000000000000001')
       assert.equal(s.contacts[0].noteText, undefined)
     } else {

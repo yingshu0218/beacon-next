@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { acquisitionSetup } from '../../packages/core/acquisition.ts'
 import { projectSchema } from '../../packages/core/domain.ts'
-import { isCommentTask, templates, type Project, type State } from '../../packages/core/model.ts'
+import { isCommentTask, isDyCommentTask, templates, type Project, type State } from '../../packages/core/model.ts'
 
 type Save = (command: unknown) => State
 const id = z.string().trim().min(1).max(200)
@@ -10,7 +10,7 @@ const selected = { projectId: id }
 const revision = (p: Project) => createHash('sha256').update(JSON.stringify(p)).digest('hex')
 const edit = { ...selected, revision: id.describe('最近一次读取项目返回的 revision') }
 const fields = projectSchema.shape
-const commentKind = z.enum(['xhs_leads', 'xhs_comment_dm', 'dy_comment'])
+const commentKind = z.enum(['xhs_leads', 'xhs_comment_dm', 'dy_comment', 'dy_comment_dm'])
 // 局部更新不使用项目整表保存时的默认值，未提供的字段必须原样保留。
 const content = {
   name: fields.name,
@@ -127,8 +127,7 @@ export const acquisitionTools = [
     (s, { projectId, kind, taskId, account, deviceId }) => {
       const p = project(s, projectId)
       const requested = s.tasks.find(t => t.id === taskId)
-      const selected = kind ?? (requested?.kind === 'dy_comment' ? 'dy_comment' :
-        requested?.kind === 'xhs_comment_dm' ? 'xhs_comment_dm' : 'xhs_leads')
+      const selected = kind ?? (requested && isCommentTask(requested.kind) ? requested.kind : 'xhs_leads')
       const platform = templates[selected].platform
       const r = acquisitionSetup(s, p, taskId, account, deviceId, selected)
       if ((taskId && !r.task) || (account && !r.account) || (deviceId && r.device?.id !== deviceId))
@@ -159,7 +158,7 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅保存评论区获客任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
+    '仅保存评论区获客任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条，按话术编号回复。抖音 dy_comment_dm 同区间与上限，AI 按评论上下文生成私信，点击评论作者头像进入主页后发送，不发评论。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
     {
       ...edit,
       kind: commentKind,
@@ -180,7 +179,7 @@ export const acquisitionTools = [
       const platform = templates[task.kind].platform
       if (p.accounts.some((a) => a.platform === platform) && !task.accountIds)
         throw Error('请明确选择任务使用的已绑定' + platform + '账号')
-      const dy = task.kind === 'dy_comment'
+      const dy = isDyCommentTask(task.kind)
       if (dy && expandKeywords !== undefined) throw Error('抖音任务不接受 expandKeywords')
       const params = { ...(keyword && { keyword }), perNoteLimit, ...(!dy && { expandKeywords }) }
       const next = save({ op: 'task', task: { ...task, params } })
@@ -188,7 +187,8 @@ export const acquisitionTools = [
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,
       )
       if (!saved) throw Error('未确认任务保存结果，请重新读取并检查幂等键')
-      return { task: saved, path: '/#projects/' + p.id + (dy ? '/prepare-dy' : task.kind === 'xhs_comment_dm' ? '/prepare-dm' : '/prepare') }
+      return { task: saved, path: '/#projects/' + p.id + (task.kind === 'dy_comment' ? '/prepare-dy'
+        : task.kind === 'dy_comment_dm' ? '/prepare-dy-dm' : task.kind === 'xhs_comment_dm' ? '/prepare-dm' : '/prepare') }
     },
   ),
 ]
