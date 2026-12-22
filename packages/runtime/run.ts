@@ -181,7 +181,8 @@ export async function run(opts: RunOptions): Promise<Record<string, number>> {
     opts.progress({ step, message, leads, stats: cumulative(), ...(pendingKeys.length && { readKeys: pendingKeys.splice(0) }) })
   let opened = false
   async function act(op: string, args: Result = {}, authorized = false) {
-    if (!authorized && op !== 'reply_comment' && opts.beforeAction) await opts.beforeAction(op, args)
+    if (!authorized && op !== 'reply_comment' && op !== 'dm_comment_user' && opts.beforeAction)
+      await opts.beforeAction(op, args)
     check()
     opened = kind !== 'post'
     return tool(op, args)

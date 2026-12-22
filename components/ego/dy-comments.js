@@ -256,11 +256,13 @@ export function readDouyinChat({ cfg, control, point }) {
   if (!nickname) return { code: 'chatIdentityUnknown' }
   const messages = all(dialog, '[data-message-server-id]').filter(visible).map(el => {
     const c = typeof el.className === 'string' ? el.className : ''
+    // 消息容器还包含“刚刚/几分钟前”的时间标签；正文只在内部消息项里，回执比对必须先去掉时间。
+    const content = el.querySelector('[data-e2e="msg-item-content"],.messageMessageBoxmessageBody')
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
-      text: clean(el.innerText),
+      text: clean((content || el).innerText),
     }
   }).filter(m => m.id)
   const editor = one(all(dialog, '.messageEditorinputArea[contenteditable="true"]').filter(visible))
@@ -458,7 +460,7 @@ export async function douyinComments(space, cfg) {
     need(cfg.armed === true && !cfg.dryRun && cfg.selfUserId === cfg.accountId && targetUser && commentId &&
       text && text.trim() === text && text.length <= 300 && !/[\r\n]/.test(text) && cfg.expectedAuthor, 'notAuthorized')
     const skip = (reason, extra = {}) => ({ op, ok: true, sent: false, skip: reason, code: reason, beforeSubmit: true, ...extra })
-    const norm = s => String(s || '').replace(/\s+/g, ' ').trim()
+    const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
     const stopped = () => Date.now() >= cfg.deadline || existsSync(cfg.stopFile)
     const checkLive = () => { limits(); if (stopped()) throw Error(Date.now() >= cfg.deadline ? 'expired' : 'stopped') }
     const beforeSkip = new Set(['targetChanged', 'commentUnavailable', 'authorUnknown', 'wrongWork',
@@ -500,12 +502,18 @@ export async function douyinComments(space, cfg) {
       if (!profile) throw Error('profileUnavailable')
       if (norm(profile.nickname) !== norm(cfg.nickname)) throw Error('targetMismatch')
 
+      let headerMismatch = false
       async function waitChat(ms) {
         const end = Date.now() + ms
         for (;;) {
           checkLive()
           const cur = await home.evaluate(readDouyinChat, { cfg: {} })
-          if (cur.ok && cur.editor) return cur
+          if (cur.ok && cur.editor) {
+            if (norm(cur.nickname) === norm(profile.nickname)) return cur
+            // 消息抽屉可能还停留在上一个会话；不要把它当成目标用户，交给下一次入口点击重新打开。
+            headerMismatch = true
+            return null
+          }
           if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
           if (Date.now() >= end) return null
           await sleep(250)
@@ -529,10 +537,14 @@ export async function douyinComments(space, cfg) {
           const state = await waitChat(attempt === 0 ? 10000 : 7000)
           if (state) return state
         }
-        throw Error('chatUnavailable')
+        throw Error(headerMismatch ? 'targetMismatch' : 'chatUnavailable')
       }
 
-      const chat = await openChat()
+      let chat
+      try { chat = await openChat() } catch (error) {
+        if (error instanceof Error && error.message === 'targetMismatch') return skip('targetMismatch')
+        throw error
+      }
       if (norm(chat.nickname) !== norm(profile.nickname)) throw Error('targetMismatch')
       if (chat.messages.some(m => !m.system)) return skip('history')
       if (chat.editor.placeholder !== '发送消息') throw Error('editorUnknown')

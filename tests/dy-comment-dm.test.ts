@@ -89,9 +89,10 @@ function fixture(write = true, limit = 3, perNoteLimit = 3) {
       })),
     }
   }
-  const execute = (action: Tool = tool, model: Decide = decide) => run({
+  const execute = (action: Tool = tool, model: Decide = decide,
+    beforeAction?: (op: string, args: Result) => Promise<void>) => run({
     order, folder, tool: action, decide: model, scripts: folder, signal: AbortSignal.timeout(5000), model: { url: '' },
-    progress: async (event) => { events.push(event) },
+    progress: async (event) => { events.push(event) }, beforeAction,
   })
   return { s, order, folder, events, actions, noteRows, tool, decide, execute }
 }
@@ -206,4 +207,11 @@ test('只读预演不调用私信动作，模板不要求旧固定话术，独�
   assert.match(guide.steps.map(s => s.stop).join(''), /禁止重发/)
   assert.ok(guide.steps.some(s => s.ops.includes('click') && /私信/.test(s.label)))
   assert.ok(guide.rules.some(rule => /私信/.test(rule) && /AI/.test(rule)))
+})
+
+test('手动私信步骤只确认一次，不再由通用写入路径重复请求授权', async () => {
+  const f = fixture(true, 1, 1)
+  const calls: string[] = []
+  assert.deepEqual(await f.execute(f.tool, f.decide, async (op) => { calls.push(op) }), { sent: 1, uncertain: 0 })
+  assert.equal(calls.filter(op => op === 'dm_comment_user').length, 1)
 })
