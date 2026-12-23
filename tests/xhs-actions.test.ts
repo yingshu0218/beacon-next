@@ -257,3 +257,20 @@ test('回复前后在同一笔记读取目标快照，保留原文，只认当�
   replies.push(row('ambiguous',own,'回复 内容','我'));
   assert.equal(newReply(before,snapshot(),'回复 内容'),null);
 });
+
+test('评论区私信先关注并回读确认，已关注则跳过，随后才允许进入私信会话', () => {
+  const start = actionsSource.indexOf('async function dm_comment_user');
+  const end = actionsSource.indexOf('export const ACTIONS');
+  assert.ok(start > 0 && end > start);
+  const fn = actionsSource.slice(start, end);
+  assert.match(fn, /commentDmFollowPolicy\(profile\)/);
+  assert.match(fn, /alreadyFollowed/);
+  assert.match(fn, /action: 'follow'/);
+  assert.match(fn, /humanClickLocator\(home, follow\.loc/);
+  assert.match(fn, /followedState\.relation !== 'followed'/);
+  assert.match(fn, /followUnconfirmed/);
+  assert.match(fn, /commentDmAfterFollowPolicy\(profile\)/);
+  assert.ok(fn.indexOf('commentDmFollowPolicy(profile)') < fn.indexOf('const chatPopup'));
+  assert.ok(fn.indexOf("if (afterFollow !== 'send')") < fn.indexOf('const chatPopup'));
+  assert.ok(fn.indexOf("followed: true") > fn.indexOf('const chatPopup'));
+});

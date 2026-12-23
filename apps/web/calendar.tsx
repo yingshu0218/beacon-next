@@ -862,7 +862,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               isDyCommentTask(task.kind) ? Number(task.params.perNoteLimit ?? 5) : Math.min(3, Number(task.params.perNoteLimit ?? 3))
                             } 条 · 私信由 AI 现场生成，同行评论不发`
                             : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
-                        <br />{dm ? '点击选定评论作者头像进入主页后发送私信，不发评论、不关注，同一用户只私信一次，按确认发送的条数计量。'
+                        <br />{dm ? (isDyCommentTask(task.kind)
+                          ? '点击选定评论作者头像进入主页后发送私信，不发评论、不关注，同一用户只私信一次，按确认发送的条数计量。'
+                          : '点击选定评论作者头像进入主页后先核对关注状态：已关注则跳过，未关注先关注并回读确认再发送私信；不发评论，同一用户只私信一次，按确认发送的条数计量。')
                           : `只回复${task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。`}
                         {task.kind === 'dy_comment' && !!replies.length && <details>
                           <summary>核对抖音话术编号与原文</summary>

@@ -251,6 +251,9 @@ test('readMutualHome 用 title=发消息 的图标按钮也能识别为私信入
   assert.equal(state.relation, 'followed');
   assert.equal(state.entrance, true);
   assert.ok(state.loc);
+  const commentDm = runInPage(actions.readMutualHome, { target: TARGET, action: 'comment_dm' }, world) as any;
+  assert.equal(commentDm.relation, 'followed');
+  assert.equal(actions.commentDmFollowPolicy(commentDm), 'alreadyFollowed');
 });
 
 test('评论区私信的 message 入口不依赖已关注，未关注主页也能定位唯一的发消息按钮', () => {
@@ -284,6 +287,27 @@ test('评论区私信的 message 入口不依赖已关注，未关注主页也�
   assert.equal(state.relation, 'unfollowed');
   assert.equal(state.entrance, true);
   assert.ok(state.loc);
+  assert.equal(actions.commentDmFollowPolicy(state), 'follow');
   // 原互关 chat 动作仍然只允许已关注的主页。
   assert.equal((runInPage(actions.readMutualHome, { target: TARGET, action: 'chat' }, world) as any).loc, undefined);
+});
+
+test('评论区私信先看关注状态：已关注跳过，未关注须关注并回读确认后才允许发送', () => {
+  const base = {
+    ok: true,
+    relation: 'unfollowed',
+    entrance: true,
+    loc: { kind: 'css', value: 'follow-or-message', nth: 0 },
+  };
+  assert.equal(actions.commentDmFollowPolicy(base), 'follow');
+  assert.equal(actions.commentDmFollowPolicy({ ...base, relation: 'followed' }), 'alreadyFollowed');
+  assert.equal(actions.commentDmFollowPolicy({ ...base, relation: 'unknown' }), 'followStateUnknown');
+  assert.equal(actions.commentDmFollowPolicy({ ...base, entrance: false, loc: undefined }), 'no_entry');
+  assert.equal(actions.commentDmFollowPolicy({ ...base, loc: undefined }), 'unverified');
+  assert.equal(actions.commentDmFollowPolicy({ ...base, ok: false }), 'siteChanged');
+
+  assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'followed' }), 'send');
+  assert.equal(actions.commentDmAfterFollowPolicy(base), 'followUnconfirmed');
+  assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'unknown' }), 'followUnconfirmed');
+  assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'followed', loc: undefined }), 'unverified');
 });

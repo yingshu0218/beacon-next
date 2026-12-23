@@ -180,7 +180,7 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 ### 小红书评论区私信获客（`xhs_comment_dm`）
 
-新模板复用 `xhs_leads` 的笔记搜索、评论读取、AI 判断、单篇/整单上限和 `xhs-comments.js` 组件要求，但把发送动作改为 `dm_comment_user`：点击选定评论作者头像进入已核实的个人主页，再从「发消息」入口进入空会话发送一条 AI 现场生成的私信。不发评论、不关注；已有会话、草稿、入口缺失或回执不明不计数且不重发。`limit` 默认 100，`perNoteLimit` 默认 3 且不超过 3，`expandKeywords` 默认 true。模板不需要 `xhsReplies` 固定话术。
+新模板复用 `xhs_leads` 的笔记搜索、评论读取、AI 判断、单篇/整单上限和 `xhs-comments.js` 组件要求，但把发送动作改为 `dm_comment_user`：点击选定评论作者头像进入已核实的个人主页，先核对关注状态：已关注（含互相关注）就跳过当前用户；未关注的先点击关注并回读为已关注，再从「发消息」入口进入空会话发送一条 AI 现场生成的私信。不发评论；已关注、无法确认关注、点击关注失败或回读未确认时不发送，已有会话、草稿、入口缺失或回执不明不计数且不重发。`limit` 默认 100，`perNoteLimit` 默认 3 且不超过 3，`expandKeywords` 默认 true。模板不需要 `xhsReplies` 固定话术。
 
 私信按平台用户 ID 跨笔记去重。中台领单时提供独立于留言任务的 `processedNotes`（`xhsDmHistory`）以及已私信用户 `xhsAnswered`；执行完成写回 `xhs.completed` 和 `xhs.contact`。联系记录由执行单类型自动标记 `channel: "dm"`，`replyId` 为平台私信消息 ID（可含点号），正文仍为 `replyText`；历史没有该字段的联系记录视为评论回复。状态和回执接口不变，实发仍按 `stats.sent` 计数。
 

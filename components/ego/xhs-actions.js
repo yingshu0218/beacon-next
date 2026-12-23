@@ -855,8 +855,8 @@ async function check(page, params, ctx) {
   return { op: 'check', ok: true, loggedIn: true, selfName, self_user_id: self?.id ?? null, risk: null, href: p.href };
 }
 
-// 从评论作者头像进入主页，再从主页的「发消息」入口打开一对一会话。
-// 不发评论、不关注，也不清理任何既有草稿。提交后必须同时回读到新增消息与刷新后的持久回执。
+// 从评论作者头像进入主页；已关注则跳过，未关注先关注并回读确认，再从「发消息」入口打开一对一会话。
+// 不发评论，也不清理任何既有草稿。提交后必须同时回读到新增消息与刷新后的持久回执。
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
@@ -945,10 +945,43 @@ async function dm_comment_user(page, params, ctx) {
     let blocked = await probe(home);
     if (blocked.risk) return failure(riskCode(blocked.risk) || 'blocked', { risk: blocked.risk, toast: blocked.toast });
     if (!(await sameAccount(home))) return failure('accountMismatch');
-    const profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
+    let profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     if (!profile.ok) return failure('SITE_CHANGED');
-    if (!profile.entrance || !profile.loc) return skip(profile.entrance ? 'unverified' : 'no_entry');
+    const followPolicy = commentDmFollowPolicy(profile);
+    if (followPolicy === 'siteChanged') return failure('SITE_CHANGED');
+    if (followPolicy !== 'follow') return skip(followPolicy);
     if (await ctx.stopped()) return failure('stopped', { stop: true });
+
+    const follow = await home.evaluate(readMutualHome, { target: expectedUser, action: 'follow' });
+    if (!follow.ok) return failure('SITE_CHANGED');
+    if (follow.relation === 'followed') return skip('alreadyFollowed');
+    if (follow.relation !== 'unfollowed') return skip('followStateUnknown');
+    if (!follow.loc) return skip('followButtonMissing');
+    const followed = await humanClickLocator(home, follow.loc, {
+      ...profileOf(ctx, 'browse'),
+      beforePress: async point => {
+        if (await ctx.stopped() || !(await sameAccount(home))) return false;
+        const now = await home.evaluate(readMutualHome, { target: expectedUser, action: 'follow', point });
+        return !!now.loc && now.loc.value === follow.loc.value && now.loc.nth === follow.loc.nth;
+      },
+    });
+    if (!followed.ok) return skip('followFailed', { detail: followed.code });
+    let followedState = null;
+    for (let i = 0; i < 20; i++) {
+      if (await ctx.stopped()) return failure('stopped', { stop: true });
+      followedState = await home.evaluate(readMutualHome, { target: expectedUser });
+      if (followedState.relation === 'followed') break;
+      await sleep(300);
+    }
+    if (!followedState?.ok) return failure('SITE_CHANGED');
+    if (followedState.relation !== 'followed') return skip('followUnconfirmed', { detail: followedState.relation || 'unknown' });
+    blocked = await probe(home);
+    if (blocked.risk) return failure(riskCode(blocked.risk) || 'blocked', { risk: blocked.risk, toast: blocked.toast });
+    if (!(await sameAccount(home))) return failure('accountMismatch');
+    profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
+    const afterFollow = commentDmAfterFollowPolicy(profile);
+    if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
+    if (afterFollow !== 'send') return skip(afterFollow);
 
     const chatPopup = home.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
     const opened = await humanClickLocator(home, profile.loc, {
@@ -1024,7 +1057,7 @@ async function dm_comment_user(page, params, ctx) {
     if (!persisted?.confirmed)
       return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
     return {
-      op, ok: true, code: 'ok', sent: true, message_id: persisted.messageId, message_text: text,
+      op, ok: true, code: 'ok', sent: true, followed: true, message_id: persisted.messageId, message_text: text,
       posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.note_title,
       target: { comment_id: commentId, user_id: expectedUser },
     };
@@ -1170,6 +1203,23 @@ export function readMutualHome(input) {
   if (!el || el.disabled || el.getAttribute?.('aria-disabled')==='true'
       || (point && !el.contains(document.elementFromPoint(point.x,point.y)))) return result;
   return {...result,loc:{kind:'css',value,nth:controls.indexOf(el),preventScroll:true}};
+}
+
+// 评论区私信只联系尚未关注的人；已关注（含互相关注）或无法确认状态时都不能先发私信。
+export function commentDmFollowPolicy(profile) {
+  if (!profile?.ok) return 'siteChanged';
+  if (profile.relation === 'followed') return 'alreadyFollowed';
+  if (profile.relation !== 'unfollowed') return 'followStateUnknown';
+  if (!profile.entrance || !profile.loc) return profile.entrance ? 'unverified' : 'no_entry';
+  return 'follow';
+}
+
+// 点击关注后必须回读为已关注；随后才允许重新读取发消息入口继续。
+export function commentDmAfterFollowPolicy(profile) {
+  if (!profile?.ok) return 'siteChanged';
+  if (profile.relation !== 'followed') return 'followUnconfirmed';
+  if (!profile.entrance || !profile.loc) return profile.entrance ? 'unverified' : 'no_entry';
+  return 'send';
 }
 
 // Current XHS opens a private chat in its own tab (/chat?openUid=<uid>).

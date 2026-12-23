@@ -66,7 +66,7 @@ function fixture(write = true, limit = 3, perNoteLimit = 3) {
         return { note_id: p.expectedNoteId, comments: noteRows[ids.indexOf(String(p.expectedNoteId))] }
       case 'dm_comment_user':
         return {
-          ok: true, code: 'ok', sent: true, message_id: 'mock.message.' + p.comment_id, message_text: p.text,
+          ok: true, code: 'ok', sent: true, followed: true, message_id: 'mock.message.' + p.comment_id, message_text: p.text,
           note_id: p.expectedNoteId, note_title: '来源标题', posted_at: new Date().toISOString(),
           target: { comment_id: p.comment_id, user_id: p.expectedUserId },
         }
@@ -121,6 +121,7 @@ test('评论私信模板沿用评论搜索判断，只调用私信动作并在�
   assert.equal(sent.some(a => String(a.text).includes('固定旧话术')), false)
   assert.ok(f.events.some(e => e.xhs?.contact?.replyId === 'mock.message.c1'))
   assert.ok(f.events.some(e => /^AI 私信 \d+$/.test(String(e.xhs?.contact?.replyText))))
+  assert.ok(f.events.some(e => e.message.includes('发送前已先关注')))
 
   const done = sendEvents(f.s, f.order, f.events)
   assert.equal(f.s.contacts.length, 3)
@@ -174,6 +175,21 @@ test('已有会话或草稿的未发送结果不计数，继续下一位；提�
   assert.ok(unknown.events.some(e => e.message.includes('新增私信未核实')))
 })
 
+test('动作层因已关注跳过当前用户时，不计数且继续下一位', async () => {
+  const f = fixture(true, 1, 3)
+  let first = true
+  const stats = await f.execute(async (op, p = {}) => {
+    if (op === 'dm_comment_user' && first) {
+      first = false
+      return { ok: true, sent: false, beforeSubmit: true, skip: 'alreadyFollowed', code: 'alreadyFollowed' }
+    }
+    return f.tool(op, p)
+  })
+  assert.deepEqual(stats, { sent: 1, uncertain: 0 })
+  assert.ok(f.events.some(e => e.message.includes('未发送私信（alreadyFollowed）')))
+  assert.ok(f.events.some(e => e.xhs?.contact?.commentId === 'c3'))
+})
+
 test('只读预演不调用私信动作，模板不要求旧固定话术，独立规范不混入评论动作', async () => {
   const f = fixture(false, 1, 3)
   assert.deepEqual(await f.execute(), { sent: 0, uncertain: 0 })
@@ -204,5 +220,7 @@ test('只读预演不调用私信动作，模板不要求旧固定话术，独�
   const guide = standardFor('xiaohongshu_comment_dm')!
   assert.equal(guide.name, '小红书评论区私信获客')
   assert.match(guide.steps.map(s => s.decision).join(''), /点击.*头像|点击用户/)
+  assert.match(guide.steps.map(s => s.decision).join(''), /已关注.*跳过/)
+  assert.match(guide.steps.map(s => s.decision).join(''), /未关注.*关注.*回读/)
   assert.match(guide.steps.map(s => s.stop).join(''), /禁止重发/)
 })

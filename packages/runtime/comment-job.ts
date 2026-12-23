@@ -464,7 +464,8 @@ export function commentJob(
               stats.sent++
               const postedAt = Date.parse(res.posted_at)
               const now = Date.now()
-              await emit(stepOf('verify'), (dm ? '已确认私信 ' : '已确认留言 ') + stats.sent + ' / ' + limit + ' 条', {
+              await emit(stepOf('verify'), (dm ? '已确认私信 ' : '已确认留言 ') + stats.sent + ' / ' + limit + ' 条' +
+                (dm && res.followed === true ? '（发送前已先关注）' : ''), {
                 contact: {
                   noteId: id, noteTitle: clean(res.note_title || opened.title).slice(0, 500), keyword: keyword.slice(0, 120),
                   ...(noteText && { noteText: noteText.slice(0, 32768) }),

@@ -24,6 +24,8 @@ export function readMutualHome(target:string): unknown;
 export function readSearchControl(input?:{keyword?:string;point?:{x:number;y:number};comments?:boolean}): unknown;
 export { readSearchControl as readMutualSearch };
 export function readMutualChat(input:{target:string;action:string;track?:string;point?:{x:number;y:number}}): unknown;
+export function commentDmFollowPolicy(profile: unknown): string;
+export function commentDmAfterFollowPolicy(profile: unknown): string;
 
 interface ReplySnapshot {
   note_id: string;
