@@ -18,7 +18,7 @@ export const templates = {
   xhs_mutual: {
     platform: '小红书',
     name: '小红书私信互关',
-    steps: ['核对账号', '搜业务相关用户', '核实主页与作品', '关注并回读', '私信并回读'],
+    steps: ['核对账号', '搜索目标用户', '核实主页与近期笔记', '笔记评论区回退', '关注并私信邀请互关'],
   },
   dy_leads: {
     platform: '抖音',
@@ -38,7 +38,7 @@ export const templates = {
   dy_mutual: {
     platform: '抖音',
     name: '抖音私信互关',
-    steps: ['核对账号', '搜业务相关用户', '核实主页与作品', '关注并回读', '私信并回读'],
+    steps: ['核对账号', '搜索用户', '核实主页与作品', '综合页评论区回退', '关注并私信邀请互关'],
   },
   post: {
     platform: '诚猎通',
@@ -62,9 +62,11 @@ export const templates = {
   },
 } as const
 export type Kind = keyof typeof templates
-export const isXhsCommentTask = (kind?: Kind) => kind === 'xhs_leads' || kind === 'xhs_comment_dm'
+export const isXhsCommentTask = (kind?: Kind) =>
+  kind === 'xhs_leads' || kind === 'xhs_comment_dm' || kind === 'xhs_mutual'
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
-export const isCommentDmTask = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
+export const isCommentDmTask = (kind?: Kind) =>
+  kind === 'xhs_comment_dm' || kind === 'dy_comment_dm' || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
 export const replyPool = (project: Project, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []

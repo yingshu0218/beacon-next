@@ -1,0 +1,585 @@
+// 抖音私信互关：公共关键词搜索 → 用户页优先 → 综合页评论回退 → 新标签页主页操作。
+// 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { humanClick, humanMove } from './human.js'
+import { douyinComments, readDouyin, readDouyinChat } from './dy-comments.js'
+import { createDyPacer } from './dy-pacing.js'
+import { readDouyinSearchPage, readDouyinSearchUsers, readDouyinSearchNotes, searchDouyinKeyword } from './dy-search.js'
+
+const BASE = 'https://www.douyin.com'
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
+
+// readDouyin 在非 /user/self 页面用当前登录头像的 https path 核对身份；这里按同样口径取其 path。
+async function ownAvatarPath(page) {
+  return await page.evaluate(() => {
+    const all = (root, sel) => [...root.querySelectorAll(sel)]
+    const visible = el => {
+      if (!el) return false
+      const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+      return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.opacity !== '0' &&
+        r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+    }
+    const uid = a => {
+      try { return a?.origin === location.origin && /^\/user\/([\w-]{1,120})\/?$/.exec(a.pathname)?.[1] } catch { return null }
+    }
+    const mine = all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
+      .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
+    const pictures = mine.filter(a => uid(a) === 'self' && a.closest('header'))
+      .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
+      .map(img => new URL(img.src).pathname)
+    const unique = [...new Set(pictures)]
+    return unique.length === 1 ? unique[0] : ''
+  })
+}
+
+// 在主页新标签里读取：目标 ID、昵称、抖音号、简介、近期作品、我方关注状态和私信入口。
+// 传入 point/on 时只检查指定控件是否仍是该点下的命中对象，供 humanClick.beforePress 使用。
+export function readDyMutualProfile({ target, point, on }) {
+  const all = (root, sel) => [...root.querySelectorAll(sel)]
+  const visible = el => {
+    if (!el) return false
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' &&
+      s.opacity !== '0' && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+  }
+  const one = xs => xs.length === 1 ? xs[0] : null
+  const text = el => (el?.innerText || '').trim()
+  if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
+  const body = document.body?.innerText || ''
+  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(body) ||
+      all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
+    return { code: 'loginOrVerification' }
+  let path = ''
+  try { path = decodeURIComponent(location.pathname).replace(/\/$/, '') } catch { return { code: 'wrongSite' } }
+  if (path !== '/user/' + target) return { code: 'targetMismatch' }
+  const info = one(all(document, '[data-e2e="user-info"]').filter(visible))
+  if (!info) return { code: 'profileUnavailable' }
+  const nickname = text(one(all(info, 'h1').filter(visible)))
+  if (!nickname) return { code: 'profileUnavailable' }
+  const detail = all(document, '[data-e2e="user-detail"]').filter(visible)[0] || document
+  const buttons = all(detail, 'button,[role="button"]').filter(visible)
+  let followBtn = one(buttons.filter(b => b.getAttribute('data-e2e') === 'user-info-follow-btn'))
+  if (!followBtn) followBtn = one(buttons.filter(b => /^(关注|已关注|互相关注|相互关注|朋友|回关|\+关注)$/.test(text(b))))
+  const chatBtn = one(buttons.filter(b => text(b) === '私信'))
+  const followLabel = text(followBtn)
+  const relation = ['已关注', '互相关注', '相互关注', '朋友'].includes(followLabel) ? 'followed'
+    : ['关注', '回关', '+关注'].includes(followLabel) ? 'unfollowed' : 'unknown'
+  const infoText = text(info).replace(/\s+/g, ' ').slice(0, 1600)
+  const handle = /抖音号\s*[:：]\s*([^\s]+)/.exec(infoText)?.[1] || ''
+  const ip = /IP属地\s*[:：]\s*([^\s]+)/.exec(infoText)?.[1] || ''
+  const moreEl = one(all(info, '*').filter(e => e.children.length === 0 && text(e) === '更多' && visible(e)))
+  const list = document.querySelector('[data-e2e="user-post-list"]')
+  const works = []
+  if (list) {
+    const seen = new Set()
+    for (const a of all(list, 'a[href*="/video/"]')) {
+      const href = a.getAttribute('href') || ''
+      if (!href || seen.has(href)) continue
+      const img = a.querySelector('img[alt]')
+      const title = (img?.getAttribute('alt') || text(a)).replace(/\s+/g, ' ').trim().slice(0, 200)
+      if (!title) continue
+      seen.add(href)
+      works.push(title)
+      if (works.length >= 12) break
+    }
+  }
+  const r = (el) => el ? (() => { const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) } })() : null
+  const followPoint = r(followBtn), messagePoint = r(chatBtn), morePoint = r(moreEl)
+  let hit = true
+  if (point && on) {
+    const targetBtn = on === 'follow' ? followBtn : on === 'message' ? chatBtn : on === 'more' ? moreEl : null
+    hit = !!targetBtn && targetBtn.contains(document.elementFromPoint(point.x, point.y))
+  }
+  return {
+    ok: true, target, nickname, handle, ip, infoText, works, relation,
+    followLabel, followPoint, messagePoint, morePoint,
+    ...(point ? { hit } : {}),
+  }
+}
+
+export function readDyCommentEntryPoint() {
+  const visible = el => {
+    if (!el) return false
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' &&
+      s.opacity !== '0' && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+  }
+  if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
+  const icon = [...document.querySelectorAll('[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"]')].find(visible)
+  if (!icon) return { ok: true, point: null }
+  const r = icon.getBoundingClientRect()
+  return { ok: true, point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } }
+}
+
+// 综合页作品详情中，每条评论作者头像的可点击区域。只读取选中评论的作者链接。
+export function readCommentAvatar({ commentId, userId }) {
+  const all = (root, sel) => [...root.querySelectorAll(sel)]
+  const visible = el => {
+    if (!el) return false
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+    return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.opacity !== '0' &&
+      r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+  }
+  const text = el => (el?.innerText || '').trim()
+  if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
+  const itemSelector = '[data-e2e="comment-item"],.comment-item'
+  const items = all(document, itemSelector).filter(visible)
+  const cidOf = el => {
+    if (!el) return ''
+    const tooltip = all(el, '[data-e2e="video-comment-more"] [id^="tooltip_"]')
+      .filter(e => e.closest(itemSelector) === el)
+    const ids = [...new Set([el.dataset.commentId, el.dataset.cid, /^comment-([\w-]+)$/.exec(el.id)?.[1],
+      ...tooltip.map(e => /^tooltip_(\d{18,20})$/.exec(e.id)?.[1])].filter(Boolean))]
+    return ids.length === 1 ? ids[0] : ''
+  }
+  for (const item of items) {
+    if (cidOf(item) !== commentId) continue
+    const anchors = all(item, 'a[href*="/user/"]').filter(a => visible(a) && !a.closest('[data-e2e="reply-to"]') &&
+      a.closest(itemSelector) === item)
+    const a = anchors.find(a => {
+      if (!a.querySelector('img')) return false
+      try { return new URL(a.href).pathname.replace(/\/$/, '') === '/user/' + userId } catch { return false }
+    })
+    if (!a) return { code: 'profileLinkMissing' }
+    const r = a.getBoundingClientRect()
+    return { ok: true, point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }, nickname: text(anchors.find(x => text(x))) }
+  }
+  return { code: 'commentMissing' }
+}
+
+// 详情页正文里常有 @提及，readDouyin 的作者链接集合会把 mention 也算进去；作品作者区仍由 user-info 唯一给出。
+async function readNoteAuthorId(page) {
+  return await page.evaluate(() => {
+    const visible = el => {
+      if (!el) return false
+      const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+      return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.opacity !== '0' &&
+        r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+    }
+    const info = [...document.querySelectorAll('[data-e2e="user-info"]')].find(visible)
+    if (!info) return ''
+    for (const a of info.querySelectorAll('a[href*="/user/"]')) {
+      try {
+        const id = /^\/user\/([\w-]{1,120})\/?$/.exec(new URL(a.href).pathname)?.[1]
+        if (id && id !== 'self') return id
+      } catch { /* ignore malformed link */ }
+    }
+    return ''
+  })
+}
+
+async function pageFor(space, label, target) {
+  if (!label) throw Error('homeLabelMissing')
+  const pages = await space.pages()
+  const page = pages.find(p => p.label === label && p.label !== 'p1')
+  if (!page) throw Error('homeUnavailable')
+  let url
+  try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
+  if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
+  return page
+}
+
+export async function douyinMutual(space, cfg) {
+  const home = space.page('p1')
+  const stopped = () => (typeof cfg.deadline === 'number' && Date.now() >= cfg.deadline) || (cfg.stopFile && existsSync(cfg.stopFile))
+  const checkLive = () => { if (stopped()) throw Error(Date.now() >= Number(cfg.deadline) ? 'expired' : 'stopped') }
+  const pacer = createDyPacer({
+    stateFile: cfg.pacingStateFile || (cfg.workspace?.runDir ? join(cfg.workspace.runDir, 'dy-pacing-last.json') : ''),
+  })
+  const pace = async key => {
+    checkLive()
+    await pacer.wait(key)
+    checkLive()
+  }
+  const readProfile = async (page, target, arg = {}) => {
+    const p = await page.evaluate(readDyMutualProfile, { target, ...arg })
+    if (p.code === 'loginOrVerification' || p.code === 'wrongSite') throw Error(p.code)
+    return p
+  }
+  const op = String(cfg.op || '')
+
+  if (op === 'check') {
+    await pace('account_check')
+    const result = await douyinComments(space, cfg)
+    return { ok: true, identity: result.identity, self_user_id: result.self_user_id,
+      selfName: result.selfName, spaceId: result.spaceId }
+  }
+  if (op === 'search') {
+    const result = await searchDouyinKeyword(home, String(cfg.keyword || ''), { tab: cfg.tab || 'general', pace })
+    return { ok: true, keyword: result.keyword, tab: result.tab, empty: result.empty }
+  }
+  if (op === 'scan') {
+    const state = await home.evaluate(readDouyinSearchPage, cfg.keyword)
+    if (state.code) throw Error(state.code)
+    if (!state.keywordMatch) throw Error('searchChanged')
+    const tab = cfg.tab === 'user' ? 'user' : 'general'
+    if (state.tab !== tab) throw Error('searchChanged')
+    const view = await home.evaluate(tab === 'user' ? readDouyinSearchUsers : readDouyinSearchNotes)
+    if (view.code) throw Error(view.code)
+    return { ok: true, tab, candidates: view.candidates || [], notes: view.notes || [], empty: !!view.empty, end: !!view.end }
+  }
+  if (op === 'scroll_results') {
+    checkLive()
+    const tab = cfg.tab === 'user' ? 'user' : 'general'
+    const read = () => home.evaluate(tab === 'user' ? readDouyinSearchUsers : readDouyinSearchNotes).then(v => {
+      if (v.code) throw Error(v.code)
+      return v
+    })
+    const before = await read()
+    const beforeY = await home.evaluate(() => Math.round(scrollY))
+    await pace('results_scroll')
+    await home.mouse.move(960, 500)
+    await sleep(180)
+    await home.mouse.wheel(0, 800, { label: '浏览下一屏搜索结果' })
+    await sleep(1200)
+    const after = await read()
+    const afterY = await home.evaluate(() => Math.round(scrollY))
+    const sig = v => (v.candidates || v.notes || []).map(x => x.id || x.note_id).join('|')
+    return { ok: true, moved: sig(before) !== sig(after) || beforeY !== afterY, end: !!after.end }
+  }
+  if (op === 'open_home') {
+    checkLive()
+    const target = String(cfg.target || '')
+    if (!/^[A-Za-z0-9_-]{6,200}$/.test(target)) throw Error('invalidTarget')
+    let page = null
+    if (cfg.from === 'search' && (cfg.tab || 'user') === 'user') {
+      const state = await home.evaluate(readDouyinSearchPage, cfg.keyword)
+      if (state.code) throw Error(state.code)
+      if (!state.keywordMatch || state.tab !== 'user') throw Error('searchChanged')
+      const listing = await home.evaluate(readDouyinSearchUsers)
+      if (listing.code) throw Error(listing.code)
+      const c = (listing.candidates || []).find(x => x.id === target)
+      if (!c) throw Error('candidateMissing')
+      await pace('profile_open')
+      const popup = home.waitForEvent('popup', { timeout: 12000 }).catch(() => null)
+      const tap = await humanClick(home, c.point, { beforePress: async point => {
+        if (stopped()) return false
+        const now = await home.evaluate(readDouyinSearchUsers)
+        if (now.code) return false
+        const n = (now.candidates || []).find(x => x.id === target)
+        return !!(n && Math.abs(n.point.x - point.x) < 24 && Math.abs(n.point.y - point.y) < 24)
+      } })
+      page = await popup
+      if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
+      if (!page || page.spaceId !== space.spaceId) { if (page) await page.close().catch(() => {}); throw Error('spaceUnavailable') }
+    } else {
+      await pace('profile_open')
+      page = await space.newPage()
+      await page.goto(BASE + '/user/' + encodeURIComponent(target), { waitUntil: 'load', timeout: 45000 }).catch(() => {})
+    }
+    let p = null
+    for (let i = 0; i < 60 && !p; i++) {
+      if (i) await sleep(250)
+      const cur = await readProfile(page, target)
+      if (cur.code === 'targetMismatch') throw Error(cur.code)
+      if (cur.ok) p = cur
+    }
+    if (!p?.ok) { await page.close().catch(() => {}); throw Error('profileUnavailable') }
+    if (p.morePoint) {
+      await pace('profile_expand')
+      const tap = await humanClick(page, p.morePoint, { beforePress: async point => {
+        if (stopped()) return false
+        const now = await readProfile(page, target, { on: 'more', point })
+        return !!(now.ok && now.hit)
+      } })
+      if (tap.ok) {
+        await sleep(350)
+        const again = await readProfile(page, target)
+        if (again.ok) p = again
+      }
+    }
+    return {
+      ok: true, target, label: page.label, relation: p.relation, nickname: p.nickname,
+      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works,
+      hasMessage: !!p.messagePoint, followPoint: p.followPoint, messagePoint: p.messagePoint,
+    }
+  }
+  if (op === 'open_note') {
+    checkLive()
+    const noteId = String(cfg.note_id || '')
+    const path = String(cfg.path || '/note/' + noteId)
+    if (!/^\d{1,22}$/.test(noteId) || !/^\/(?:video|note)\/\d{1,22}$/.test(path)) throw Error('invalidNote')
+    const search = await home.evaluate(readDouyinSearchPage, cfg.keyword)
+    if (search.code) throw Error(search.code)
+    if (!search.keywordMatch) throw Error('searchChanged')
+    await pace('note_open')
+    const notePage = await space.newPage()
+    await notePage.goto(BASE + path, { waitUntil: 'load', timeout: 45000 }).catch(() => {})
+    let authorId = ''
+    for (let i = 0; i < 40 && !authorId; i++) {
+      if (i) await sleep(250)
+      authorId = await readNoteAuthorId(notePage)
+    }
+    if (!authorId) { await notePage.close().catch(() => {}); throw Error('authorUnknown') }
+    let checkedAvatar = ''
+    for (let i = 0; i < 40 && !checkedAvatar; i++) {
+      if (i) await sleep(250)
+      checkedAvatar = await ownAvatarPath(notePage)
+    }
+    const commentCfg = { accountId: cfg.accountId, expectedNoteId: noteId, expectedAuthor: authorId,
+      keyword: cfg.keyword, checkedAvatar }
+    let detailState = null
+    for (let i = 0; i < 30; i++) {
+      await sleep(i ? 350 : 500)
+      if (stopped()) { await notePage.close().catch(() => {}); throw Error('stopped') }
+      const s = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
+      if (s.code === 'loginOrVerification' || s.code === 'wrongSite') throw Error(s.code)
+      if (s.code === 'authorUnknown') continue
+      if (s.code) throw Error(s.code)
+      detailState = s
+      if (s.ready) break
+      if (s.below && !s.point) {
+        // 评论在首屏下方：和手动阅读一样，先把评论列表滚进视区再继续。
+        await pace('comments_reveal')
+        const moved = await humanMove(notePage, s.below)
+        if (!moved.ok) throw Error('scrollTargetUnknown')
+        await notePage.mouse.move(s.below.x, s.below.y)
+        await notePage.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
+        await sleep(1200)
+      } else if (s.point) {
+        await pace('comments_reveal')
+        await humanClick(notePage, s.point, { beforePress: async point => {
+          if (stopped()) return false
+          const now = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
+          return !!(now.point && Math.abs(now.point.x - point.x) < 20 && Math.abs(now.point.y - point.y) < 20)
+        } })
+        await sleep(1000)
+      }
+    }
+    let state = null
+    let stateCode = ''
+    for (let i = 0; i < 30; i++) {
+      if (i) await sleep(300)
+      state = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'comments' })
+      if (state.comments) break
+      stateCode = state.code || ''
+      if (stateCode === 'loginOrVerification' || stateCode === 'wrongSite') throw Error(stateCode)
+      if (!['accountMismatch', 'authorUnknown', 'commentUnavailable'].includes(stateCode)) throw Error(stateCode || 'commentUnavailable')
+    }
+    if (!state?.comments) {
+      await notePage.close().catch(() => {})
+      throw Error('commentUnavailable')
+    }
+    return {
+      ok: true, label: notePage.label, note_id: noteId,
+      title: state.title || detailState?.title || await notePage.title().catch(() => ''),
+      author_id: state.author_id || authorId, comments: state.comments, checkedAvatar,
+    }
+  }
+  if (op === 'open_comment_home') {
+    checkLive()
+    const target = String(cfg.target || '')
+    const noteLabel = String(cfg.label || '')
+    if (!noteLabel || noteLabel === 'p1') throw Error('noteLabelMissing')
+    const pages = await space.pages()
+    const notePage = pages.find(p => p.label === noteLabel)
+    if (!notePage) throw Error('noteUnavailable')
+    const avatar = await notePage.evaluate(readCommentAvatar, { commentId: cfg.comment_id, userId: target })
+    if (avatar.code === 'loginOrVerification' || avatar.code === 'wrongSite') throw Error(avatar.code)
+    if (!avatar.ok) throw Error(avatar.code || 'profileLinkMissing')
+    await pace('commenter_open')
+    const popup = notePage.waitForEvent('popup', { timeout: 12000 }).catch(() => null)
+    const tap = await humanClick(notePage, avatar.point, { beforePress: async point => {
+      if (stopped()) return false
+      const now = await notePage.evaluate(readCommentAvatar, { commentId: cfg.comment_id, userId: target })
+      return !!(now.ok && Math.abs(now.point.x - point.x) < 24 && Math.abs(now.point.y - point.y) < 24)
+    } })
+    const page = await popup
+    if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
+    if (!page || page.spaceId !== space.spaceId) { if (page) await page.close().catch(() => {}); throw Error('spaceUnavailable') }
+    let p = null
+    for (let i = 0; i < 60 && !p; i++) {
+      if (i) await sleep(250)
+      const cur = await readProfile(page, target)
+      if (cur.code === 'targetMismatch') throw Error(cur.code)
+      if (cur.ok) p = cur
+    }
+    if (!p?.ok) { await page.close().catch(() => {}); throw Error('profileUnavailable') }
+    if (p.morePoint) {
+      await pace('profile_expand')
+      const expand = await humanClick(page, p.morePoint, { beforePress: async point => {
+        if (stopped()) return false
+        const now = await readProfile(page, target, { on: 'more', point })
+        return !!(now.ok && now.hit)
+      } })
+      if (expand.ok) {
+        await sleep(350)
+        const again = await readProfile(page, target)
+        if (again.ok) p = again
+      }
+    }
+    return {
+      ok: true, target, label: page.label, relation: p.relation, nickname: p.nickname,
+      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works,
+      hasMessage: !!p.messagePoint, followPoint: p.followPoint, messagePoint: p.messagePoint, from: 'comment',
+    }
+  }
+  if (op === 'close_note') {
+    const label = String(cfg.label || '')
+    if (!label || label === 'p1') throw Error('noteLabelMissing')
+    const pages = await space.pages()
+    const page = pages.find(p => p.label === label)
+    if (!page) return { ok: true, alreadyClosed: true }
+    let url
+    try { url = new URL(await page.url()) } catch { throw Error('noteUnavailable') }
+    if (url.origin !== BASE || !/^\/(?:video|note)\/\d{1,22}\/?$/.test(url.pathname)) throw Error('noteUnavailable')
+    await pace('note_close')
+    await page.close().catch(() => {})
+    return { ok: true }
+  }
+  if (op === 'leave_home') {
+    const target = String(cfg.target || '')
+    if (!cfg.label || cfg.label === 'p1') throw Error('homeLabelMissing')
+    const pages = await space.pages()
+    const page = pages.find(p => p.label === cfg.label)
+    if (!page) return { ok: true, target, alreadyClosed: true }
+    let url
+    try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
+    if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
+    await pace('profile_close')
+    await page.close().catch(() => {})
+    return { ok: true, target }
+  }
+  if (op === 'follow') {
+    checkLive()
+    const target = String(cfg.target || '')
+    const page = await pageFor(space, cfg.label, target)
+    const p = await readProfile(page, target)
+    if (p.code) return { ok: false, code: p.code }
+    if (p.relation === 'followed') return { ok: false, code: 'alreadyFollowed' }
+    if (p.relation !== 'unfollowed') return { ok: false, code: 'unknownRelation' }
+    if (!p.followPoint) return { ok: false, code: 'followButtonMissing' }
+    await pace('follow')
+    const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
+      if (stopped()) return false
+      const now = await readProfile(page, target, { on: 'follow', point })
+      return !!(now.ok && now.relation === 'unfollowed' && now.hit)
+    } })
+    if (!tap.ok) throw Error('followNotSubmitted')
+    let after = null
+    for (let i = 0; i < 30; i++) {
+      await sleep(500)
+      if (stopped()) throw Error('stopped')
+      after = await readProfile(page, target)
+      if (after.code === 'loginOrVerification' || after.code === 'wrongSite') throw Error(after.code)
+      if (after.ok && after.relation === 'followed') break
+    }
+    if (!after?.ok || after.relation !== 'followed') throw Error('followNotConfirmed')
+    return { ok: true, target, after: 'followed', relation: 'followed' }
+  }
+  if (op === 'message') {
+    checkLive()
+    const target = String(cfg.target || '')
+    const text = String(cfg.track || '')
+    if (!text || text.trim() !== text || /[\r\n]/.test(text)) throw Error('messageInvalid')
+    const page = await pageFor(space, cfg.label, target)
+    const profile = await readProfile(page, target)
+    if (profile.code) return { ok: false, code: profile.code }
+    if (profile.relation !== 'followed') return { ok: false, code: 'messageNotAllowed' }
+    if (!profile.messagePoint) return { ok: true, target, sent: false, skip: 'no_entry' }
+
+    const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
+    const chat = async (point, control) => {
+      const cur = await page.evaluate(readDouyinChat, { cfg: {}, control, point })
+      if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
+      return cur
+    }
+    let headerMismatch = false
+    const waitChat = async ms => {
+      const end = Date.now() + ms
+      for (;;) {
+        if (stopped()) throw Error('stopped')
+        const cur = await chat()
+        if (cur.ok && cur.editor) {
+          if (norm(cur.nickname) === norm(profile.nickname)) return cur
+          headerMismatch = true
+          return null
+        }
+        if (Date.now() >= end) return null
+        await sleep(250)
+      }
+    }
+    let state = null
+    for (let attempt = 0; attempt < 2 && !state; attempt++) {
+      const now = await readProfile(page, target)
+      if (!now.ok) throw Error(now.code || 'profileUnavailable')
+      if (!now.messagePoint) return skip('no_entry')
+      await pace('message_open')
+      const tap = await humanClick(page, now.messagePoint, { beforePress: async point => {
+        if (stopped()) return false
+        const checked = await readProfile(page, target, { on: 'message', point })
+        return !!(checked.ok && checked.relation === 'followed' && checked.hit)
+      } })
+      if (!tap.ok) {
+        state = await waitChat(1000)
+        if (state) break
+        continue
+      }
+      state = await waitChat(attempt === 0 ? 10000 : 7000)
+    }
+    if (!state) return skip(headerMismatch ? 'targetMismatch' : 'chatUnavailable')
+    if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+    if (state.messages.some(m => !m.system)) return skip('history')
+    if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
+
+    await pace('message_focus')
+    const focus = await humanClick(page, state.editorPoint, { beforePress: async point => {
+      if (stopped()) return false
+      const now = await chat(point, 'editor')
+      return !!(now.ok && now.hit && now.editor && !now.editor.text && now.nickname === state.nickname)
+    } })
+    if (!focus.ok) return skip('editorFocusFailed')
+    await sleep(300)
+    state = await chat()
+    if (!state.ok || !state.editor?.focused || state.editor.text) return skip('editorFocusFailed')
+
+    await pace('message_input')
+    await page.keyboard.insertText(text)
+    await sleep(450)
+    state = await chat()
+    if (!state.ok) throw Error(state.code || 'chatUnavailable')
+    if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+    if (!state.editor?.focused) return skip('focusLost')
+    if (state.editor.text !== text) return skip('draftMismatch')
+    if (state.messages.some(m => !m.system)) return skip('history')
+    if (!state.sendPoint) return skip('sendButtonMissing')
+
+    const known = new Set(state.messages.map(m => m.id).filter(Boolean))
+    const beforeSend = state
+    let pressed = false
+    await pace('message_send')
+    const sent = await humanClick(page, state.sendPoint, { beforePress: async point => {
+      if (stopped()) return false
+      const now = await chat(point, 'send')
+      if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
+          now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system)) return false
+      pressed = true
+      return true
+    } })
+    if (!sent.ok) {
+      if (pressed) throw Error('submitUnconfirmed')
+      return skip('sendNotPressed')
+    }
+    let fresh = null
+    for (let i = 0; i < 20 && !fresh; i++) {
+      await sleep(500)
+      const cur = await chat()
+      if (!cur.ok) continue
+      const added = cur.messages.filter(m => m.id && !known.has(m.id))
+      if (added.length > 1) break
+      if (added.length === 1 && added[0].fromMe && !added[0].system && norm(added[0].text) === norm(text)) fresh = added[0]
+      if (added.some(m => !m.fromMe)) break
+    }
+    if (!fresh) throw Error('submitUnconfirmed')
+    return {
+      ok: true, target, sent: true, message_id: fresh.id, message_text: text,
+      nickname: profile.nickname, at: new Date().toISOString(),
+    }
+  }
+  throw Error('unknownMutualOp:' + op)
+}
+
+// 综合页作品详情读取需要的导出（供测试/后续复用）。
+export { readDouyinSearchNotes }

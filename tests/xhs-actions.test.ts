@@ -272,5 +272,6 @@ test('评论区私信先关注并回读确认，已关注则跳过，随后才�
   assert.match(fn, /commentDmAfterFollowPolicy\(profile\)/);
   assert.ok(fn.indexOf('commentDmFollowPolicy(profile)') < fn.indexOf('const chatPopup'));
   assert.ok(fn.indexOf("if (afterFollow !== 'send')") < fn.indexOf('const chatPopup'));
-  assert.ok(fn.indexOf("followed: true") > fn.indexOf('const chatPopup'));
+  assert.match(fn, /if \(afterFollow !== 'send'\) return skip\(afterFollow, \{ followed: true \}\)/);
+  assert.match(fn.slice(fn.indexOf('const chatPopup')), /followed: true/);
 });

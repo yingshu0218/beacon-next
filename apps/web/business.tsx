@@ -841,7 +841,7 @@ const paramNames: Record<string, string> = {
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
-  isCommentTask(k) ? ['keyword'] : isLeads(k)
+  k === 'xhs_mutual' ? ['keyword', 'criteria', 'message', 'followLimit', 'messageLimit'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -849,7 +849,7 @@ const paramsFor = (k: Kind) =>
         ? ['reply']
         : k === 'screen'
           ? ['jobTitle', 'criteria']
-          : k === 'xhs_mutual' || k === 'dy_mutual'
+          : k === 'dy_mutual'
             ? ['keyword', 'criteria', 'target', 'message', 'followLimit', 'messageLimit']
             : ['keyword', 'target', 'message']
 const jobFields = {
@@ -1189,20 +1189,30 @@ export function TaskForm({ editor: e, close }: FormProps) {
               </Field>
             )}
             {fields.map((k) => (
-              <Field key={kind + k} label={k === 'criteria' && (kind === 'xhs_mutual' || kind === 'dy_mutual') ? '业务相关筛选要求' : paramNames[k]}>
+              <Field key={kind + k} label={
+                k === 'criteria' && kind === 'xhs_mutual' ? '业务相关筛选要求'
+                  : k === 'criteria' && kind === 'dy_mutual' ? '业务相关筛选要求'
+                  : k === 'message' && kind === 'xhs_mutual' ? '私信语义参考（非固定原文）'
+                  : k === 'message' && kind === 'dy_mutual' ? '互关邀请话术（固定原文）'
+                  : paramNames[k]
+              }>
                 <input
                   name={k}
-                  required={k === 'criteria'}
+                  required={k === 'criteria' || (k === 'message' && kind === 'xhs_mutual')}
                   defaultValue={String(initial?.params[k] || '')}
                   placeholder={k === 'keyword' ? '留空时使用项目关键词'
-                    : k === 'criteria' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
-                      ? '如：重卡司机、货车车主、货运车队；须看主页简介与作品核实'
-                      : k === 'message' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
-                        ? '首条私信原文，按平台分别填写'
-                        : k === 'target' && (kind === 'xhs_mutual' || kind === 'dy_mutual')
-                          ? '留空则按搜索与筛选要求找人；仅指定名单时填'
-                          : (k === 'followLimit' || k === 'messageLimit') && (kind === 'xhs_mutual' || kind === 'dy_mutual')
-                            ? '留空则按本单目标'
+                    : k === 'criteria' && kind === 'xhs_mutual'
+                      ? '如：正在学尤克里里的兴趣用户；看主页简介、近期笔记和评论上下文判断'
+                      : k === 'message' && kind === 'xhs_mutual'
+                        ? '如：看到你在分享曲谱，希望能互相关注下，以后多交流；AI 会结合主页或评论改写，不照抄'
+                        : k === 'criteria' && kind === 'dy_mutual'
+                          ? '如：重卡司机、货车车主、货运车队；须看主页简介与作品核实'
+                          : k === 'message' && kind === 'dy_mutual'
+                            ? '如：看到您分享的卡车行业内容，想互相关注以后交流；不报价、不引流'
+                            : k === 'target' && kind === 'dy_mutual'
+                              ? '留空则按搜索与筛选要求找人；仅指定名单时填'
+                              : (k === 'followLimit' || k === 'messageLimit') && (kind === 'dy_mutual' || kind === 'xhs_mutual')
+                                ? '留空则按本单目标'
                         : ''}
                 />
               </Field>

@@ -16,7 +16,9 @@
       "id": "open",
       "group": "navigate",
       "summary": "打开指定 URL",
-      "params": ["url"],
+      "params": [
+        "url"
+      ],
       "pass": "页面已导航到目标 URL 且 document 可用",
       "impl": "open"
     },
@@ -32,7 +34,9 @@
       "id": "recover",
       "group": "navigate",
       "summary": "页面疑似临时故障时刷新 1–2 次并重新判断登录/风控",
-      "params": ["attempts?"],
+      "params": [
+        "attempts?"
+      ],
       "pass": "刷新后页面可读、已登录且无验证码；否则返回对应失败码",
       "impl": "recover"
     },
@@ -40,7 +44,10 @@
       "id": "search",
       "group": "navigate",
       "summary": "点击唯一可用的搜索框，核对输入后搜索并等待笔记卡片",
-      "params": ["keyword", "tab?"],
+      "params": [
+        "keyword",
+        "tab?"
+      ],
       "pass": "在 search_result 或 search_result_ai 结果页核对关键词和可见笔记卡片",
       "impl": "search"
     },
@@ -48,7 +55,10 @@
       "id": "list_notes",
       "group": "read",
       "summary": "读取当前结果页的笔记卡片",
-      "params": ["keyword", "max?"],
+      "params": [
+        "keyword",
+        "max?"
+      ],
       "pass": "只返回当前可见的笔记编号、标题及作者",
       "impl": "list_notes"
     },
@@ -56,7 +66,10 @@
       "id": "open_note",
       "group": "navigate",
       "summary": "在搜索页单击唯一匹配卡片，保留当前标签页",
-      "params": ["note_id", "keyword"],
+      "params": [
+        "note_id",
+        "keyword"
+      ],
       "pass": "核对详情层的笔记和作者标识",
       "impl": "open_note"
     },
@@ -72,7 +85,9 @@
       "id": "read_comments",
       "group": "read",
       "summary": "读取评论区（含已展开的子评论）",
-      "params": ["max?"],
+      "params": [
+        "max?"
+      ],
       "pass": "返回评论列表、总数，以及是否有我方回复",
       "impl": "read_comments"
     },
@@ -80,7 +95,9 @@
       "id": "expand_replies",
       "group": "pointer",
       "summary": "点回复数字展开某条评论的子评论",
-      "params": ["comment_id"],
+      "params": [
+        "comment_id"
+      ],
       "pass": "该评论下出现 .comment-item-sub",
       "impl": "expand_replies"
     },
@@ -88,7 +105,18 @@
       "id": "reply_comment",
       "group": "input",
       "summary": "在指定评论下回复留言；armed=false 时只准备并取消",
-      "params": ["comment_id", "nickname", "text", "armed", "expectedNoteId", "expectedUserId", "expectedParent", "expectedText", "selfUserId", "deadline"],
+      "params": [
+        "comment_id",
+        "nickname",
+        "text",
+        "armed",
+        "expectedNoteId",
+        "expectedUserId",
+        "expectedParent",
+        "expectedText",
+        "selfUserId",
+        "deadline"
+      ],
       "pass": "回复条目标/引用一致，输入回读一致；armed 时回读到自己的子评论",
       "impl": "reply_comment"
     },
@@ -96,7 +124,18 @@
       "id": "dm_comment_user",
       "group": "input",
       "summary": "点击指定评论作者头像进入主页；未关注则先关注并确认，已关注则跳过；仅未关注用户继续打开空会话发送一条私信",
-      "params": ["comment_id", "nickname", "text", "armed", "expectedNoteId", "expectedUserId", "expectedParent", "expectedText", "selfUserId", "deadline"],
+      "params": [
+        "comment_id",
+        "nickname",
+        "text",
+        "armed",
+        "expectedNoteId",
+        "expectedUserId",
+        "expectedParent",
+        "expectedText",
+        "selfUserId",
+        "deadline"
+      ],
       "pass": "评论、用户和主页 ID 一致；已关注时跳过；未关注时点击关注并回读为已关注；随后空会话输入回读一致且刷新后仍有自己的唯一新增消息 ID",
       "impl": "dm_comment_user"
     },
@@ -112,7 +151,10 @@
       "id": "scroll",
       "group": "pointer",
       "summary": "用滚轮分段滚动当前页",
-      "params": ["by?", "steps?"],
+      "params": [
+        "by?",
+        "steps?"
+      ],
       "pass": "滚轮事件已下发且页面位置变化",
       "impl": "scroll"
     },
@@ -120,7 +162,10 @@
       "id": "screenshot",
       "group": "read",
       "summary": "截图取证",
-      "params": ["path", "fullPage?"],
+      "params": [
+        "path",
+        "fullPage?"
+      ],
       "pass": "文件已写入指定绝对路径",
       "impl": "screenshot"
     },
@@ -128,14 +173,69 @@
       "id": "check",
       "group": "read",
       "summary": "核对登录状态和账号 ID",
-      "params": ["selfName?"],
+      "params": [
+        "selfName?"
+      ],
       "pass": "返回登录账号的 self_user_id",
       "impl": "check"
     },
-    {"id": "sort_notes", "group": "navigate", "summary": "切换搜索排序", "params": ["keyword", "sort"], "impl": "sort_notes", "pass": "选中指定排序"},
-    {"id": "scroll_results", "group": "navigate", "summary": "滚动搜索列表", "params": ["keyword"], "impl": "scroll_results", "pass": "当前结果下移或到底"},
-    {"id": "scroll_comments", "group": "navigate", "summary": "滚动当前笔记评论", "params": ["expectedNoteId"], "impl": "scroll_comments", "pass": "只滚动评论容器"},
-    {"id": "close_note", "group": "navigate", "summary": "优先 Esc 关闭笔记详情", "params": ["keyword", "expectedNoteId"], "impl": "close_note", "pass": "原关键词和卡片位置一致"}
+    {
+      "id": "sort_notes",
+      "group": "navigate",
+      "summary": "切换搜索排序",
+      "params": [
+        "keyword",
+        "sort"
+      ],
+      "impl": "sort_notes",
+      "pass": "选中指定排序"
+    },
+    {
+      "id": "scroll_results",
+      "group": "navigate",
+      "summary": "滚动搜索列表",
+      "params": [
+        "keyword"
+      ],
+      "impl": "scroll_results",
+      "pass": "当前结果下移或到底"
+    },
+    {
+      "id": "scroll_comments",
+      "group": "navigate",
+      "summary": "滚动当前笔记评论",
+      "params": [
+        "expectedNoteId"
+      ],
+      "impl": "scroll_comments",
+      "pass": "只滚动评论容器"
+    },
+    {
+      "id": "close_note",
+      "group": "navigate",
+      "summary": "优先 Esc 关闭笔记详情",
+      "params": [
+        "keyword",
+        "expectedNoteId"
+      ],
+      "impl": "close_note",
+      "pass": "原关键词和卡片位置一致"
+    },
+    {
+      "id": "mutual_user",
+      "group": "navigate",
+      "summary": "小红书私信互关：先搜用户，再核实主页、关注、发送互关私信并关闭标签页",
+      "params": [
+        "step",
+        "keyword?",
+        "tab?",
+        "target?",
+        "label?",
+        "track?"
+      ],
+      "pass": "step 对应的即时页面状态回读通过：用户搜索命中用户页，主页归属和关注状态明确，关注后状态为 followed，私信只在当前会话出现唯一新增同文消息，结束关闭本次标签页",
+      "impl": "mutual_user"
+    }
   ],
   "notActions": {
     "展开与回复": "数字是展开子评论，图标才是进入回复；动作层已分开绑定",

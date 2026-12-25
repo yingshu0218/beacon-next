@@ -268,6 +268,10 @@ function snapshot(
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
     need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
+    if (task.kind === 'xhs_mutual') {
+      need(typeof task.params.criteria === 'string' && task.params.criteria.trim(), '请填写业务相关筛选要求')
+      need(typeof task.params.message === 'string' && task.params.message.trim(), '请填写私信语义参考')
+    }
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
       '该组件仍为旧版评论采集，请先更新评论区获客组件')
   }
@@ -412,14 +416,23 @@ export function command(s: State, body: unknown, now = Date.now()) {
         need(project.purpose === 'acquisition' || (!dy && !project.purpose),
           templates[t.kind].platform + '评论区任务仅适用于获客类项目')
         need(t.mode !== 'script', '评论区任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
-        t.params = dy ? z.strictObject({
-          keyword: key.optional(),
-          perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
-        }).parse(t.params) : z.object({
+        const xhsCommentParams = {
           keyword: key.optional(),
           perNoteLimit: z.int().min(1).max(3).default(3),
           expandKeywords: z.boolean().default(true),
-        }).parse(t.params)
+        }
+        t.params = dy ? z.strictObject({
+          keyword: key.optional(),
+          perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
+        }).parse(t.params) : z.object(t.kind === 'xhs_mutual' ? {
+          keyword: key.optional(),
+          perNoteLimit: z.int().min(1).max(3).optional(),
+          expandKeywords: z.boolean().default(true),
+          criteria: z.string().max(3000).optional(),
+          message: z.string().max(1000).optional(),
+          followLimit: z.int().min(0).max(500).optional(),
+          messageLimit: z.int().min(0).max(500).optional(),
+        } : xhsCommentParams).parse(t.params)
       }
       need(
         externalTender(t) || (cost(t.nodes) <= 200 && JSON.stringify(t.nodes).includes('"type":"run"')),
@@ -710,7 +723,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   if (runbookRef && !runbook) return
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (isXhsCommentTask(o.task.kind)) {
-    const dm = o.task.kind === 'xhs_comment_dm'
+    const dm = isCommentDmTask(o.task.kind)
     const history = dm ? s.xhsDmHistory?.[o.project.id] : s.xhsHistory?.[o.project.id]
     const xhsAnswered = dm
       ? [...new Set(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' && c.channel === 'dm')
@@ -874,7 +887,7 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
     need(count >= goal.completed && count <= goal.target, '累计进度回退或超过目标')
     if (count !== goal.completed) {
       need(r.phase === 'running' && m.started, '只能在执行中提交新增成果')
-      if (isCommentTask(o.task.kind)) need(r.xhs?.contact || r.dy?.contact,
+      if (isCommentTask(o.task.kind) && o.task.kind !== 'xhs_mutual') need(r.xhs?.contact || r.dy?.contact,
         isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的留言明细')
     }
     if (goal.metric === 'read' || r.readKeys?.length) {
@@ -937,7 +950,8 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
       isCommentDmTask(o.task.kind) ? '私信计数异常' : '留言计数异常')
     if (isDyCommentTask(o.task.kind) && r.stats.sent !== (o.stats.sent || 0))
       need(r.dy?.contact, isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的抖音留言明细')
-    if (o.task.kind === 'xhs_comment_dm' && r.stats.sent !== (o.stats.sent || 0))
+    if (o.task.kind !== 'dy_comment_dm' && o.task.kind !== 'xhs_mutual' && isCommentDmTask(o.task.kind) &&
+        r.stats.sent !== (o.stats.sent || 0))
       need(r.xhs?.contact, '缺少已核实的私信明细')
   }
   if (r.xhs || r.dy) {
@@ -972,7 +986,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
           Number(o.task.params.perNoteLimit ?? dyPerWorkDefault),
           dm ? '超过单个作品私信上限' : '超过单个作品留言上限')
       }
-      if (r.xhs) {
+      if (r.xhs && o.task.kind !== 'xhs_mutual') {
         const cap = Math.min(3, Number(o.task.params.perNoteLimit ?? 3))
         need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' &&
           (c.channel ?? 'comment') === (dm ? 'dm' : 'comment') && c.noteId === contact.noteId).length < cap,

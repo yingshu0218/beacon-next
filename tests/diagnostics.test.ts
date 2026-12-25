@@ -105,9 +105,11 @@ test('已认证账号核验只引用同机绑定，重新绑定、切换公开�
 
 test('诊断等待设备空闲，不与业务并发，过期可恢复派单，迟到回执不覆盖', () => {
   const { s, device, env } = setup()
+  s.projects[0].accounts.push({ deviceId: 'pc', account: 'a'.repeat(24), platform: '抖音', profile: 'A' })
   command(
     s,
-    { op: 'task', task: { name: '只读', kind: 'xhs_mutual', mode: 'script', projectId: s.projects[0].id } },
+    { op: 'task', task: { name: '只读', kind: 'dy_mutual', mode: 'script', projectId: s.projects[0].id,
+      params: { target: 'target-user', message: '诊断用测试' } } },
     s.now,
   )
   command(s, { op: 'run', taskId: s.tasks[0].id }, s.now)

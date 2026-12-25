@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { humanClick, humanMove } from './human.js'
+import { searchDouyinKeyword } from './dy-search.js'
 
 const base = 'https://www.douyin.com'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -63,7 +64,7 @@ export function readDouyin({ cfg, view, control, point }) {
     return { focused: document.activeElement === input, point: locate(control === 'submitSearch' ? submit : input) }
   }
   if (view === 'search') {
-    const term = /^\/(?:jingxuan\/)?search\/([^/]+)\/?$/.exec(location.pathname)
+    const term = /^(?:\/user\/[^/]+)?\/(?:jingxuan\/)?search\/([^/]+)\/?$/.exec(location.pathname)
     if (!term || decodeURIComponent(term[1]) !== cfg.keyword || new URL(location.href).searchParams.has('modal_id'))
       return { code: 'searchChanged' }
     const cards = new Map()
@@ -377,17 +378,7 @@ export async function douyinComments(space, cfg) {
     return { ...state, ok: true, identity: state.self_user_id, spaceId: space.spaceId }
   }
   if (cfg.op === 'search') {
-    if (cfg.profileProof) {
-      await click(home, 'searchForm', 'searchInput')
-      need((await read(home, 'searchForm')).focused, 'searchFocusUnknown')
-      await home.keyboard.press('ControlOrMeta+a')
-      need((await read(home, 'searchForm')).focused, 'searchFocusUnknown')
-      await home.keyboard.insertText(cfg.keyword)
-      await click(home, 'searchForm', 'submitSearch')
-      await home.waitForFunction(term => decodeURIComponent(location.pathname).endsWith('/search/' + term) &&
-        (document.querySelector('.search-result-card,[data-modal-id]') || /暂无相关|未找到相关|没有搜索结果/.test(document.body.innerText)),
-      cfg.keyword, { timeout: 12000 }).catch(() => {})
-    } else await open(home, '/search/' + encodeURIComponent(cfg.keyword))
+    await searchDouyinKeyword(home, cfg.keyword, { tab: 'general' })
     const state = await read(home, 'search')
     need(state.notes.length || state.empty, 'searchUnavailable')
     return { ok: true, empty: state.empty }

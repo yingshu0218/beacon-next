@@ -23,7 +23,7 @@ export class ScrollFailure extends Error {
 // 动作本身没有完成，但结果不会把它当作一次成功的业务提交。调用方可以按错误码决定是否
 // 让手动 Agent 重试；账号、风控、授权或提交未确认等不可逆状态不在此列。
 export class ActionFailure extends Error {
-  constructor(readonly code: string, message = code + '，请人工核对') {
+  constructor(readonly code: string, message = code + '，请人工核对', readonly beforeSubmit = false) {
     super(message)
     this.name = 'ActionFailure'
   }
@@ -122,28 +122,19 @@ const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_re
 const ops: Record<string, string[]> = {
   xhs_leads: [...xhsCommentOps, 'reply_comment'],
   xhs_comment_dm: [...xhsCommentOps, 'dm_comment_user'],
-  xhs_mutual: [
-    'check',
-    'preview',
-    'search_batch',
-    'scan',
-    'open_home',
-    'leave_home',
-    'follow_home',
-    'message',
-    'end',
-  ],
+  xhs_mutual: [...xhsCommentOps, 'dm_comment_user', 'mutual_user'],
   dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
   dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check', 'search', 'read_comments', 'end'],
-  dy_mutual: ['check', 'profile', 'follow', 'message', 'end'],
+  dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
+    'close_note', 'leave_home', 'follow', 'message', 'end'],
   post: ['publish'],
   screen: ['quota', 'scan', 'greetById', 'end'],
   chat: ['list', 'open', 'send', 'end'],
 }
-export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'follow_home', 'message', 'follow', 'greetById', 'send'])
+export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'message', 'follow', 'greetById', 'send'])
 export async function createTool(
   o: Order,
   base: string,
@@ -227,13 +218,22 @@ export async function createTool(
           throw Error('私信不符合本单账号、目标或授权范围')
         cfg.armed = true
       }
+      if (kind === 'xhs_mutual') {
+        cfg.mutual = true
+        cfg.mutualWrite = o.write
+        cfg.pacingStateFile = join(work, 'xhs-pacing-last.json')
+        // 私信互关没有单篇笔记上限；这里放开通用评论链路的单篇保护。
+        cfg.perNoteLimit = Number.MAX_SAFE_INTEGER
+      }
     }
-    if (kind === 'xhs_mutual') {
+    if (kind === 'dy_mutual') {
       Object.assign(cfg, {
         mutualPreview: true,
-        directed: true,
         mutualWrite: o.write,
+        directed: true,
         date: new Date(Date.now() + 28800000).toISOString().slice(0, 10),
+        deadline: o.deadline,
+        pacingStateFile: join(work, 'dy-pacing-last.json'),
       })
     }
     if (kind === 'post' && o.write) {
@@ -249,7 +249,7 @@ export async function createTool(
       executable,
       kind === 'post' ? 600000 : 300000,
     )
-    const result = raw.mutualPreview ? raw.report : raw
+    const result = raw
     if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
       session.previewJobs = [...(session.previewJobs || []), result.job]
       session.previewIds = [...(session.previewIds || []), ...result.cards.map((card: Result) => card.resId)]
@@ -292,7 +292,8 @@ export async function createTool(
       }
       const detail = isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请人工核对')
+      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请人工核对',
+        result.beforeSubmit === true)
     }
     return result
   }

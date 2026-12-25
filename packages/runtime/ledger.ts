@@ -12,7 +12,8 @@ export class Ledger {
     const prefix = dateKey(Date.now()) + '-' + action + '-'
     return readdirSync(this.dir).filter((f) => f.startsWith(prefix) && f.endsWith('.ok')).length
   }
-  async once(action: string, key: string, submit: () => Promise<Result>, confirm: (r: Result) => boolean) {
+  async once(action: string, key: string, submit: () => Promise<Result>, confirm: (r: Result) => boolean,
+    count: (r: Result) => boolean = () => true) {
     const identity = digest(action + '|' + key)
     const entry = join(this.dir, identity)
     if (existsSync(entry)) {
@@ -23,7 +24,8 @@ export class Ledger {
     writeFileSync(entry, 'pending', { flag: 'wx', mode: 0o600, flush: true })
     const reply = await submit()
     if (!confirm(reply)) throw Error('未核实提交结果，请人工核对')
-    writeFileSync(join(this.dir, dateKey(Date.now()) + '-' + action + '-' + identity + '.ok'), '1', {
+    // 已确认的“跳过/不发送”也写入 once 防重，但只有真正确认发送才占当日发送额度。
+    if (count(reply)) writeFileSync(join(this.dir, dateKey(Date.now()) + '-' + action + '-' + identity + '.ok'), '1', {
       mode: 0o600,
     })
     writeFileSync(entry, 'confirmed', { flush: true })

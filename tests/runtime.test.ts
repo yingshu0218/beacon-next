@@ -126,28 +126,28 @@ test('聊天跟进核对未读与回执，重复执行不能重发', async () =>
   await exec(tool)
   assert.deepEqual(sent, ['测试话术'])
 })
-for (const kind of ['xhs_mutual', 'dy_mutual'] as const)
-  test(kind + ' 只对指定用户确认关注后发送，回执未知阻止重发', async () => {
-    const { exec } = harness(kind, { message: '测试', target: 't1', followLimit: 3, messageLimit: 3 }, true)
-    const calls: string[] = []
-    const tool: Tool = async (op) => {
-      calls.push(op)
-      return {
-        identity: 'abc',
-        candidates: ['t1'],
-        relation: 'unfollowed',
-        target: 't1',
-        after: 'followed',
-        sent: true,
-      }
-    }
-    const r = await exec(tool)
-    assert.equal(r.sent, 1)
-    assert.equal(r.followed, 1)
-    assert.ok(calls.indexOf('message') > calls.indexOf(kind === 'xhs_mutual' ? 'follow_home' : 'follow'))
-    await exec(tool)
-    assert.equal(calls.filter((x) => x === 'message').length, 1)
-  })
+test('dy_mutual 指定用户走新标签页：确认关注后发送，回执未知阻止重发', async () => {
+  const { exec } = harness('dy_mutual', { message: '测试互关邀请', target: 'target001', followLimit: 3, messageLimit: 3 }, true)
+  const calls: string[] = []
+  const tool: Tool = async (op, args) => {
+    calls.push(op)
+    const a = args ?? {}
+    if (op === 'check') return { identity: 'abc' }
+    if (op === 'open_home') return { ok: true, target: a.target, label: 'p2', relation: 'unfollowed' }
+    if (op === 'follow') return { ok: true, target: a.target, after: 'followed' }
+    if (op === 'message') return { ok: true, target: a.target, sent: true, message_id: 'm1' }
+    if (op === 'leave_home') return { ok: true }
+    return { ok: true }
+  }
+  const r = await exec(tool)
+  assert.equal(r.sent, 1)
+  assert.equal(r.followed, 1)
+  assert.ok(calls.indexOf('open_home') > -1)
+  assert.ok(calls.indexOf('message') > calls.indexOf('follow'))
+  assert.ok(calls.indexOf('leave_home') > calls.indexOf('message'))
+  await exec(tool)
+  assert.equal(calls.filter((x) => x === 'message').length, 1)
+})
 
 test('Ego 在标准错误流输出多行岗位回执或追加空间提示时仍能解析', async () => {
   const { resultFrom } = await import('../packages/runtime/ego.ts')

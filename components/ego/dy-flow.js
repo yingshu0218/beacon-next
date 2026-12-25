@@ -33,6 +33,10 @@ async function action() {
     const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')
     return douyinComments(space, cfg)
   }
+  if (cfg.mutualPreview === true) {
+    const { douyinMutual } = await import(SCRIPTS + '/dy-mutual.js')
+    return douyinMutual(space, cfg)
+  }
   const page = space.page('p1')
   const inspect = async () => {
     const state = await page.evaluate(() => {
@@ -94,16 +98,16 @@ async function action() {
     return { ok: true, identity: me.id, selfName: me.name, spaceId: space.spaceId }
   }
   if (cfg.op === 'search') {
-    await open(base + '/search/' + encodeURIComponent(cfg.keyword) + '?type=video')
-    const notes = await page.evaluate(() =>
-      Array.from(
-        new Map(
-          [...document.querySelectorAll('a[href*="/video/"]')]
-            .filter((a) => /^\/video\/\d+$/.test(a.pathname) && a.origin === location.origin)
-            .map((a) => [a.pathname, { href: a.origin + a.pathname, title: a.innerText.trim().slice(0, 150) }]),
-        ).values(),
-      ).slice(0, 50),
-    )
+    const { searchDouyinKeyword, readDouyinSearchNotes } = await import(SCRIPTS + '/dy-search.js')
+    await searchDouyinKeyword(page, cfg.keyword, { tab: 'video' })
+    const found = await page.evaluate(readDouyinSearchNotes)
+    need(found && !found.code, (found && found.code) || 'searchUnavailable')
+    const notes = (found.notes || []).map((n) => ({
+      href: n.path ? base + n.path : '',
+      url: n.path ? base + n.path : '',
+      title: n.title || '',
+      note_id: n.note_id,
+    })).filter((n) => n.href)
     return { ok: true, notes }
   }
   if (cfg.op === 'read_comments') {

@@ -6,133 +6,9 @@ import * as actions from '../components/ego/xhs-actions.js';
 const runInPage = (fn: Function, arg: unknown, globals: Record<string, unknown>) =>
   runInNewContext('(' + fn + ')(arg)', { ...globals, arg });
 
-const KW = '卡车女司机';
-const SELF = '65cece15000000000503397d';
-const TARGET = '645b271f000000001002ae6a';
-const TRACK = '师傅您好，看到您分享的卡车生活，想和您互关一下，以后多交流';
-const URL_AT_SEARCH = 'https://www.xiaohongshu.com/search_result_ai?keyword=' + encodeURIComponent(KW);
-
-function searchWorld() {
-  const activeUser = { textContent: '用户' };
-  const userTab = {
-    classList: { contains: () => false },
-    querySelector: (sel: string) => sel === '.channel-content.active' ? activeUser : null,
-  };
-  const field = {
-    value: KW,
-    getBoundingClientRect: () => ({ width: 700 }),
-    closest: () => null,
-  };
-  const channel = { getBoundingClientRect: () => ({ bottom: 160 }) };
-  const document = {
-    title: KW + ' - 小红书搜索',
-    querySelector(sel: string) {
-      if (sel === '#channel-container') return channel;
-      if (sel === '#channel-container #user') return userTab;
-      // Real page: the active class lives on .channel-content inside #user,
-      // not on #user itself.
-      if (sel === '#channel-container #user.active') return null;
-      if (sel === '#noteContainer') return null;
-      return null;
-    },
-    querySelectorAll(sel: string) {
-      if (sel === '.user-list-item') return new Array(15).fill({});
-      if (sel === 'section.note-item') return [];
-      return [];
-    },
-    body: { innerText: '搜索结果 没有更多' },
-    scrollingElement: { scrollHeight: 2000 },
-    elementFromPoint: () => null,
-  };
-  return {
-    document,
-    location: {
-      origin: 'https://www.xiaohongshu.com',
-      href: URL_AT_SEARCH,
-      pathname: '/search_result_ai',
-    },
-    URL,
-    innerWidth: 1920,
-    innerHeight: 956,
-    scrollY: 0,
-  };
-}
-
-test('用户搜索结果：把 .channel-content.active 识别为用户 tab', () => {
-  const world = searchWorld();
-  const page = runInPage(actions.readMutualPage, KW, world) as any;
-  assert.equal(page.tab, 'user');
-  assert.equal(page.route, 'search_result_ai');
-});
-
-test('readMutualList 接受新版用户 tab 结构并产出候选', () => {
-  const kw = KW;
-  const uid = TARGET;
-  const absHref = 'https://www.xiaohongshu.com/user/profile/' + uid + '?xsec_token=tok';
-  const rect = { width: 200, height: 80, left: 10, right: 210, top: 200, bottom: 280 };
-  const region: any = {
-    getBoundingClientRect: () => rect,
-    contains: () => true,
-    closest: () => null,
-  };
-  const button = {};
-  const anchor: any = {
-    target: '_blank',
-    href: absHref,
-    innerText: kw + '～丽姐 关注',
-    getAttribute: (name: string) => name === 'href'
-      ? '/user/profile/' + uid + '?xsec_token=tok' : null,
-    getBoundingClientRect: () => rect,
-    contains: () => true,
-    closest: () => null,
-    querySelector: (sel: string) => sel === '.avatar-container' ? region
-      : sel.includes('button') ? button : null,
-  };
-  const card = {
-    innerText: kw + '～丽姐 关注 小红书号：5509115639 粉丝・2.9万 已关注',
-    querySelector: (sel: string) => sel.includes('a[href*="/user/profile/"]') ? anchor : null,
-  };
-  const field = {
-    value: kw,
-    getBoundingClientRect: () => ({ width: 700 }),
-    closest: () => null,
-  };
-  const userTab = {
-    classList: { contains: () => false },
-    querySelector: (sel: string) => sel === '.channel-content.active' ? { textContent: '用户' } : null,
-  };
-  const channel = { getBoundingClientRect: () => ({ bottom: 160 }) };
-  const document = {
-    title: kw + ' - 小红书搜索',
-    body: { innerText: '搜索结果 没有更多' },
-    scrollingElement: { scrollHeight: 2000 },
-    querySelector(sel: string) {
-      if (sel === '#channel-container') return channel;
-      if (sel === '#channel-container #user') return userTab;
-      if (sel === '#channel-container #user.active') return null;
-      if (sel === '#noteContainer') return null;
-      return null;
-    },
-    querySelectorAll(sel: string) {
-      if (sel.includes('input#search-input')) return [field];
-      if (sel === '.user-list-item') return [card];
-      if (sel.includes('.user-list-item a[href*="/user/profile/"]')) return [region];
-      if (sel === 'section.note-item') return [];
-      return [];
-    },
-    elementFromPoint: () => anchor,
-  };
-  const world = {
-    document,
-    location: { origin: 'https://www.xiaohongshu.com', href: URL_AT_SEARCH, pathname: '/search_result_ai' },
-    URL, innerWidth: 1920, innerHeight: 956, scrollY: 0,
-  };
-  const result = runInPage(actions.readMutualList, { tab: 'user', keyword: kw, self: SELF }, world) as any;
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.candidates?.length, 1);
-  assert.equal(result.candidates[0].id, uid);
-  assert.match(result.candidates[0].value, /\.avatar-container/);
-});
+const TARGET = 'a'.repeat(24);
+const TRACK = '师傅您好，看到您分享的卡车生活，希望能互相关注下，以后多交流';
+const SELF = 'b'.repeat(24);
 
 function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean } = {}) {
   const msgs = opts.messages ?? [];
@@ -156,7 +32,7 @@ function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean }
   };
   const root: any = {
     querySelector(sel: string) {
-      if (sel === '.xhs-im-chat-window__header-name') return { innerText: '卡车女司机～丽姐' };
+      if (sel === '.xhs-im-chat-window__header-name') return { innerText: '模拟用户～甲' };
       if (sel === '.xhs-im-msg-list') return list;
       if (sel === '.xhs-im-input-bar-editor') return editor;
       return null;
@@ -193,7 +69,7 @@ test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () 
   const editor = runInPage(actions.readMutualChat, { target: TARGET, action: 'editor' }, world) as any;
   assert.equal(editor.loc?.value, '.xhs-im-chat-window .xhs-im-input-bar-editor');
   assert.equal(editor.loc?.kind, 'css');
-  assert.equal(editor.peer, '卡车女司机～丽姐');
+  assert.equal(editor.peer, '模拟用户～甲');
   const routed = chatWorld();
   routed.world.location.href = 'https://www.xiaohongshu.com/chat/' + TARGET;
   assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'editor' }, routed.world) as any).loc?.kind, 'css');
@@ -310,4 +186,16 @@ test('评论区私信先看关注状态：已关注跳过，未关注须关注�
   assert.equal(actions.commentDmAfterFollowPolicy(base), 'followUnconfirmed');
   assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'unknown' }), 'followUnconfirmed');
   assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'followed', loc: undefined }), 'unverified');
+});
+
+test('资料页侧栏账号链接延迟渲染时等待，不把加载中误判为 accountMismatch', async () => {
+  let reads = 0;
+  const late = { evaluate: async () => { reads++; return reads >= 3; } };
+  assert.equal(await actions.waitForSameAccount(late, SELF, { attempts: 6, intervalMs: 1 }), true);
+  assert.equal(reads, 3);
+
+  let failedReads = 0;
+  const reader = { evaluate: async () => { failedReads++; if (failedReads === 1) throw Error('navigation'); return false; } };
+  assert.equal(await actions.waitForSameAccount(reader, SELF, { attempts: 2, intervalMs: 1 }), false);
+  assert.equal(failedReads, 2);
 });

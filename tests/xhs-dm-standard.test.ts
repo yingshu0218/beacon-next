@@ -16,7 +16,7 @@ test('私信巡检是独立的规范草案，不增加可派单模板，不改�
   assert.ok(!Object.values(templates).some(t => t.name === guide.name))
   assert.doesNotMatch(guide.rules.join(''), /每篇|单篇|新增关注人数/)
   assert.match(standardFor('xiaohongshu_leads')!.steps.map(s => s.skip).join(''), /禁止一级留言和私信/)
-  assert.match(standardFor('xiaohongshu_mutual_follow')!.steps.map(s => s.skip).join(''), /有历史消息就退出/)
+  assert.match(standardFor('xiaohongshu_mutual_follow')!.steps.map(s => s.skip).join(''), /有历史或草稿/)
 })
 
 test('巡检步骤只引用有回读和停止条件的已有动作，核验与发送分开', () => {

@@ -17,47 +17,7 @@ const SCRIPTS = "__BEACON_SCRIPTS_URL__";
 const cfg = __BEACON_OP__;
 const OP = cfg && cfg.op ? String(cfg.op) : '';
 
-const { ACTIONS, budgetGate, budgetSnapshot, previewMutual } = await import(`${SCRIPTS}/xhs-actions.js`);
-
-// Mutual operations are isolated from comment actions, files and quotas.
-// The parent keeps the space ID and login identity in memory for this claim only.
-if (cfg.mutualPreview === true) {
-  const unavailable = {ok:false,code:'SPACE_UNAVAILABLE',stage:'space'};
-  async function preview() {
-    const mutualOp=['check','preview','end'].includes(OP) ||
-      (cfg.mutualWrite===true && ['follow','message'].includes(OP)) ||
-      (cfg.directed===true && ['observe','search_batch','scan','scroll_results','open_home','leave_home'].includes(OP)) ||
-      (cfg.directed===true && cfg.mutualWrite===true && OP==='follow_home');
-    if (!cfg.profileId || !cfg.spaceName || !mutualOp) return unavailable;
-    const entry = (await listTaskSpaces()).find(s => s.name === cfg.spaceName);
-    if (OP === 'end' && !entry) return {ok:true};
-    if (OP === 'check' ? !!entry : !entry || entry.ownership !== 'agent'
-        || entry.id !== cfg.spaceId || (entry.profileId && entry.profileId !== cfg.profileId)) return unavailable;
-    if (OP === 'end') {
-      const space = await taskSpace(entry.id);
-      await space.finish({keep:[]});
-      return {ok:true};
-    }
-    const stopped = () => fs.access(cfg.stopFile).then(()=>true,error=>error.code !== 'ENOENT');
-    if (await stopped()) return {ok:false,code:'STOPPED',stage:'space'};
-    const human = JSON.parse(await fs.readFile(new URL('xhs-human.json', SCRIPTS + '/'),'utf8'));
-    const space = entry ? await taskSpace(entry.id) : await taskSpace(cfg.spaceName,{profileId:cfg.profileId});
-    try {
-      const page = space.page('p1');
-      const ctx={task:space,human,stopped};
-      if (OP==='preview' && cfg.previewScope && Array.isArray(cfg.previewSeen)) {
-        const {createHash}=await import('node:crypto');
-        ctx.readKey=id=>createHash('sha256').update(cfg.previewScope+'|'+id).digest('hex');
-      }
-      return { ...await previewMutual(page,cfg,ctx), spaceId:space.spaceId };
-    } catch {
-      return {ok:false,code:'EXECUTOR_ERROR',stage:'space',spaceId:space.spaceId};
-    }
-  }
-  const report = await preview().catch(()=>unavailable);
-  emit({mutualPreview:true,op:OP,report});
-  process.exit(0);
-}
+const { ACTIONS, budgetGate, budgetSnapshot } = await import(`${SCRIPTS}/xhs-actions.js`);
 const { usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
 
 const SPACE_DIR = `${STATE}/xhs`;
@@ -130,6 +90,7 @@ if (OP === 'end' && !state.spaceId && !cfg.spaceId) {
 }
 
 if (!cfg.profileId || !cfg.spaceName || !cfg.accountId) throw Error('missing account binding');
+const checkOp = OP === 'check' || (OP === 'mutual_user' && cfg.step === 'check');
 let task;
 if (state.spaceId) {
   const entry = (await listTaskSpaces()).find(s => s.id === state.spaceId);
@@ -139,7 +100,7 @@ if (state.spaceId) {
   }
   task = await taskSpace(state.spaceId);
 } else {
-  if (OP !== 'check') throw Error('missing task space');
+  if (!checkOp) throw Error('missing task space');
   if (cfg.projectSpace && (await listTaskSpaces()).some(space => space.name === cfg.spaceName)) {
     emit({ op: OP, ok: false, code: 'SPACE_UNAVAILABLE' });
     process.exit(0);
@@ -206,24 +167,41 @@ if (!gate.ok) {
   process.exit(0);
 }
 
+let pacing = null;
+if (cfg.mutual === true) {
+  const { createXhsPacer } = await import(`${SCRIPTS}/xhs-pacing.js`);
+  pacing = createXhsPacer({ stateFile: cfg.pacingStateFile || '' });
+}
 const ctx = {
   task,
   page,
   human,
   comments: true,
+  mutual: cfg.mutual === true,
+  mutualWrite: cfg.mutualWrite === true,
   state,
   stopped: () => fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
   selfUserId: state.selfUserId || null,
   spaceId: task.spaceId,
 };
+if (pacing) {
+  ctx.pace = async key => {
+    if (await ctx.stopped()) throw Error('stopped');
+    if (Date.now() >= cfg.deadline) throw Error('expired');
+    const result = await pacing.wait(key);
+    if (await ctx.stopped()) throw Error('stopped');
+    if (Date.now() >= cfg.deadline) throw Error('expired');
+    return result;
+  };
+}
 
 state.ops = (state.ops || 0) + 1;
 
 // 仅保留按账号累计的搜索和打开用量。用户去重和提交回执由客户端按项目、笔记维护。
 const ledger = await loadLedger();
 let skip = null;
-if (OP !== 'check' && state.selfUserId !== ACCOUNT) skip = {code:'accountMismatch'};
-if (OP !== 'check' && await page.evaluate(() => {
+if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:'accountMismatch'};
+if (!checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
   return location.origin !== 'https://www.xiaohongshu.com' ||
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
@@ -282,7 +260,7 @@ if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true &
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }
-if (OP === 'check') state.selfUserId = out?.ok ? out.self_user_id || null : null;
+if (checkOp) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
 
 /* 成功的动作才记账；失败/跳过不占额度，避免一次网络抖动把当天额度吃掉 */
 let ledgerChanged = false;

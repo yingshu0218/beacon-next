@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { claim, command, report } from '../packages/core/domain.ts'
 import { acquisitionSetup } from '../packages/core/acquisition.ts'
-import { emptyState, isCommentTask, isXhsCommentTask, templates } from '../packages/core/model.ts'
+import { emptyState, isCommentTask, isXhsCommentTask, templates, type Kind } from '../packages/core/model.ts'
 import { publicContacts } from '../apps/server/contact-view.ts'
 import { ActionFailure, type Result, type Tool } from '../packages/runtime/ego.ts'
 import type { Decide } from '../packages/runtime/hermes.ts'
@@ -22,7 +22,10 @@ const row = (comment_id: string, user_id: string, extra = {}) => ({
   ...extra,
 })
 
-function fixture(write = true, limit = 3, perNoteLimit = 3) {
+function fixture(
+  write = true, limit = 3, perNoteLimit = 3, kind: Kind = 'xhs_comment_dm',
+  extraParams: Record<string, unknown> = {},
+) {
   const s = emptyState()
   s.components.push({
     version: 'test', active: true, files: ['xhs-comments.js', 'workbuddy-mcp.cjs'], published: s.now,
@@ -41,7 +44,7 @@ function fixture(write = true, limit = 3, perNoteLimit = 3) {
   })
   command(s, {
     op: 'task',
-    task: { kind: 'xhs_comment_dm', projectId: s.projects[0].id, name: '评论区私信', limit, params: { perNoteLimit } },
+    task: { kind, projectId: s.projects[0].id, name: '评论区私信', limit, params: { perNoteLimit, ...extraParams } },
   })
   command(s, { op: 'run', taskId: s.tasks[0].id, write })
   const order = claim(s, 'pc')!
@@ -223,4 +226,28 @@ test('只读预演不调用私信动作，模板不要求旧固定话术，独�
   assert.match(guide.steps.map(s => s.decision).join(''), /已关注.*跳过/)
   assert.match(guide.steps.map(s => s.decision).join(''), /未关注.*关注.*回读/)
   assert.match(guide.steps.map(s => s.stop).join(''), /禁止重发/)
+})
+
+test('小红书私信互关缺少筛选要求或私信语义参考时在动作前拒绝', async () => {
+  for (const params of [
+    { criteria: '  ', message: '语义参考' },
+    { criteria: '符合条件的评论者', message: '  ' },
+  ]) {
+    assert.throws(() => {
+      const s = emptyState()
+      s.components.push({ version: 'test', active: true, files: ['xhs-comments.js'], published: s.now })
+      s.devices.push({
+        id: 'pc', name: '测试', version: 'test', component: 'test', autoUpdate: true, lastSeen: s.now,
+        os: 'win32', group: '', paused: false, bots: ['default'], env: {}, profiles: ['p'],
+      })
+      command(s, { op: 'project', project: {
+        purpose: 'acquisition', name: '缺参数', keywords: ['重卡充电'],
+        accounts: [{ platform: '小红书', profile: 'p', account: selfId }],
+      } })
+      command(s, { op: 'task', task: {
+        kind: 'xhs_mutual', projectId: s.projects[0].id, name: '互关', limit: 1, params,
+      } })
+      command(s, { op: 'run', taskId: s.tasks[0].id, write: true })
+    }, /请填写业务相关筛选要求|请填写私信语义参考/)
+  }
 })

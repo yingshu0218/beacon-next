@@ -315,6 +315,7 @@ async function search(page, params, ctx) {
 
   const before = await page.url();
   if (!ctx?.comments && (!/xiaohongshu\.com\/explore/.test(before) || /search_result/.test(before))) {
+    await ctx?.pace?.('search_open');
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000 });
     await sleep(rint(700, 1400));
   }
@@ -339,6 +340,7 @@ async function search(page, params, ctx) {
     if (p.risk || box.stage==='search_blocked')
       return fail('search',riskCode(p.risk) || 'blocked',{risk:p.risk});
     if (ctx?.mutual && box.kind==='expand') {
+      await ctx.pace?.('search_open');
       const expanded=await measured('expand',()=>click(box.value,box.nth));
       if (!expanded.ok) return fail('search','searchInputMissing',{stage:'expand'});
       await pause(ctx);
@@ -347,12 +349,14 @@ async function search(page, params, ctx) {
     if (box.kind!=='input') return fail('search','searchInputMissing',{stage:box.stage});
   }
 
+  await ctx.pace?.('search_focus');
   const focus = await measured('focus', () => click(box.value,box.nth));
   if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
   await sleep(rint(900, 1500));
 
   // 聚焦时页面可能把首页输入框切换为顶部输入框，只允许当前唯一搜索框接收键盘操作。
   if (!(await control()).focused) return fail('search', 'searchFocusFailed');
+  await ctx.pace?.('search_input');
   const typedInSearch = await measured('type', async () => {
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
     await sleep(rint(250, 450));
@@ -365,6 +369,7 @@ async function search(page, params, ctx) {
   await sleep(rint(1200, 1800));
   const typed=await control({keyword});
   if (!typed.focused || !typed.matches) return fail('search', 'valueNotStuck');
+  await ctx.pace?.('search_submit');
   await measured('enter', () => page.keyboard.press('Enter'));
   const resultsRoute = /^https:\/\/www\.xiaohongshu\.com\/search_result(?:_ai)?\/?(?:[?#]|$)/;
   const arrived = await page.waitForURL(resultsRoute, { timeout: 20_000 }).then(() => true, () => false);
@@ -388,6 +393,7 @@ async function search(page, params, ctx) {
 
   if (params.tab && ['all', 'image', 'video', 'user'].includes(params.tab)) {
     if (ctx?.previewClick) await pause(ctx);
+    await ctx.pace?.('search_tab');
     const tab = await measured('tab', () => click(`#channel-container #${params.tab}`));
     if (ctx?.previewClick && !tab.ok) return fail('search', 'tabMissing');
     if (tab.ok) await sleep(rint(1200, 2000));
@@ -834,6 +840,7 @@ async function screenshot(page, params) {
 }
 
 async function check(page, params, ctx) {
+  await ctx.pace?.('account_check');
   let p = await probe(page);
   // 新空间默认停在 chrome://new-tab-page，先落到发现页再判断登录/风控
   if (!/xiaohongshu\.com/.test(p.href)) {
@@ -857,6 +864,25 @@ async function check(page, params, ctx) {
 
 // 从评论作者头像进入主页；已关注则跳过，未关注先关注并回读确认，再从「发消息」入口打开一对一会话。
 // 不发评论，也不清理任何既有草稿。提交后必须同时回读到新增消息与刷新后的持久回执。
+// The profile tab can expose its header before the shared sidebar has rendered
+// the logged-in “我” link. In a live run 2026-12-24 the first identity read saw
+// no sidebar links, then the same page showed the bound account after ~1.5s.
+// Wait briefly rather than treating that loading state as accountMismatch.
+export async function waitForSameAccount(target, self, { attempts = 48, intervalMs = 250 } = {}) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      if (await target.evaluate((id) => {
+        const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
+        const me = links.find(a => a.closest('.side-bar,.sidebar,nav,.user.side-bar-component'))
+          || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item,.comment-item,#noteContainer'));
+        return me?.pathname?.replace(/\/$/, '') === '/user/profile/' + id;
+      }, self)) return true;
+    } catch { /* the document can be between navigations while the profile loads */ }
+    if (i + 1 < attempts) await sleep(intervalMs);
+  }
+  return false;
+}
+
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
@@ -880,12 +906,7 @@ async function dm_comment_user(page, params, ctx) {
       : now.target.parent_comment_id === params.expectedParent) &&
     norm(now.target.comment_text) === norm(params.expectedText) &&
     norm(now.target.nickname) === norm(params.nickname);
-  const sameAccount = target => target.evaluate((id) => {
-    const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
-    const me = links.find(a => a.closest('.side-bar,.sidebar,nav,.user.side-bar-component'))
-      || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item,.comment-item,#noteContainer'));
-    return me?.pathname?.replace(/\/$/, '') === '/user/profile/' + id;
-  }, self);
+  const sameAccount = target => waitForSameAccount(target, self);
   try {
     if (await ctx.stopped()) return failure('stopped', { stop: true });
     if (Date.now() >= params.deadline) return failure('expired');
@@ -907,6 +928,7 @@ async function dm_comment_user(page, params, ctx) {
     }, { commentId, expectedUser });
     if (!anchor) return skip('profileLinkMissing');
 
+    await ctx.pace?.('commenter_open');
     const profilePopup = page.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
     const clicked = await humanClickLocator(page, {
       kind: 'css', value: `#comment-${commentId} .avatar a[href*="/user/profile/"]`,
@@ -957,6 +979,7 @@ async function dm_comment_user(page, params, ctx) {
     if (follow.relation === 'followed') return skip('alreadyFollowed');
     if (follow.relation !== 'unfollowed') return skip('followStateUnknown');
     if (!follow.loc) return skip('followButtonMissing');
+    await ctx.pace?.('follow');
     const followed = await humanClickLocator(home, follow.loc, {
       ...profileOf(ctx, 'browse'),
       beforePress: async point => {
@@ -981,8 +1004,9 @@ async function dm_comment_user(page, params, ctx) {
     profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     const afterFollow = commentDmAfterFollowPolicy(profile);
     if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
-    if (afterFollow !== 'send') return skip(afterFollow);
+    if (afterFollow !== 'send') return skip(afterFollow, { followed: true });
 
+    await ctx.pace?.('message_open');
     const chatPopup = home.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
     const opened = await humanClickLocator(home, profile.loc, {
       ...profileOf(ctx, 'browse'),
@@ -994,7 +1018,7 @@ async function dm_comment_user(page, params, ctx) {
     });
     if (!opened.ok) {
       await chatPopup;
-      return skip('entryChanged', { detail: opened.code });
+      return skip('entryChanged', { detail: opened.code, followed: true });
     }
     chat = await chatPopup;
     if (!chat || chat.spaceId !== ctx.task.spaceId || chat.openedBy === 'unknown')
@@ -1012,8 +1036,9 @@ async function dm_comment_user(page, params, ctx) {
     const args = action => ({ target: expectedUser, track: text, action });
     const read = action => chat.evaluate(readMutualChat, args(action));
     const editor = await read('editor');
-    if (!editor.loc) return skip(editor.skip === 'history' || editor.skip === 'draft' ? editor.skip : 'unverified');
+    if (!editor.loc) return skip(editor.skip === 'history' || editor.skip === 'draft' ? editor.skip : 'unverified', { followed: true });
     if (params.nickname && norm(editor.peer) !== norm(params.nickname)) return failure('targetMismatch');
+    await ctx.pace?.('message_focus');
     const focus = await humanClickLocator(chat, editor.loc, {
       ...profileOf(ctx, 'act'),
       beforePress: async point => {
@@ -1022,11 +1047,12 @@ async function dm_comment_user(page, params, ctx) {
         return !!now.loc && now.loc.value === editor.loc.value && now.loc.nth === editor.loc.nth;
       },
     });
-    if (!focus.ok) return skip('editorFocusFailed', { detail: focus.code });
+    if (!focus.ok) return skip('editorFocusFailed', { detail: focus.code, followed: true });
     await sleep(rint(300, 600));
     const blank = await read('editor');
-    if (!blank.loc || !blank.focused) return skip(blank.skip || 'editorFocusFailed');
+    if (!blank.loc || !blank.focused) return skip(blank.skip || 'editorFocusFailed', { followed: true });
 
+    await ctx.pace?.('message_input');
     await chat.keyboard.type(text, { delay: rint(50, 110) });
     await sleep(rint(...ctx.human.dwellMs.beforeSend));
     if (await ctx.stopped()) return failure('stopped', { stop: true });
@@ -1034,6 +1060,7 @@ async function dm_comment_user(page, params, ctx) {
     const draft = await read('draft');
     if (!draft.exact || !draft.focused) return failure('draftMismatch');
 
+    await ctx.pace?.('message_send');
     await chat.keyboard.press('Enter');
     let receipt = null;
     for (let i = 0; i < 25; i++) {
@@ -1044,129 +1071,38 @@ async function dm_comment_user(page, params, ctx) {
     if (!receipt?.confirmed)
       return failure('submitUnconfirmed', { needs_check: true, sent: false, entered: true });
 
-    await chat.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-    if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000)))
-      return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
-    await sleep(rint(800, 1300));
-    let persisted = null;
-    for (let i = 0; i < 25; i++) {
-      persisted = await read('receipt');
-      if (persisted.confirmed) break;
-      await sleep(300);
+    let persisted = receipt;
+    if (params.skipReload !== true) {
+      await chat.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000)))
+        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
+      await sleep(rint(800, 1300));
+      persisted = null;
+      for (let i = 0; i < 25; i++) {
+        persisted = await read('receipt');
+        if (persisted.confirmed) break;
+        await sleep(300);
+      }
+      if (!persisted?.confirmed)
+        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
     }
-    if (!persisted?.confirmed)
-      return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
     return {
       op, ok: true, code: 'ok', sent: true, followed: true, message_id: persisted.messageId, message_text: text,
       posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.note_title,
       target: { comment_id: commentId, user_id: expectedUser },
     };
   } finally {
+    if (chat) try { await ctx.pace?.('message_close'); } catch {}
     if (chat) await chat.close().catch(() => {});
+    if (home) try { await ctx.pace?.('profile_close'); } catch {}
     if (home) await home.close().catch(() => {});
   }
 }
 
 export const ACTIONS = {
   open, reload, recover, search, ...navigation, read_note, read_comments,
-  expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user,
+  expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user, mutual_user,
 };
-
-// Only retain the first route segment when it looks like a static page name.
-// Ignore query values, fragments and the rest of the route.
-export function readMutualPage(keyword) {
-  const site=location.origin==='https://www.xiaohongshu.com';
-  const parts=location.pathname.split('/').filter(Boolean);
-  const first=parts[0]??'';
-  const staticName=/^[a-z][a-z_-]{0,27}$/.test(first) && !/^[a-f]{16,}$/.test(first);
-  const route=site&&staticName?first:'~';
-  const param=new URL(location.href).searchParams.get('keyword');
-  let matches=typeof keyword==='string' && param===keyword;
-  if (param && keyword && !matches) {
-    try { matches=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
-  }
-  const tabs=document.querySelector('#channel-container');
-  const userTab=document.querySelector('#channel-container #user');
-  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
-    || Boolean(userTab?.classList?.contains('active'))
-    || Boolean(userTab?.querySelector?.('.channel-content.active'));
-  return {site,route,depth:Math.min(parts.length,32),
-    notes:document.querySelectorAll('section.note-item').length, users:document.querySelectorAll('.user-list-item').length,
-    tab:!tabs?'none':userActive?'user':'note',
-    keyword:!param?'absent':matches?'matched':'mismatch'};
-}
-
-// These page functions are self-contained. Candidate keys stay inside EGO.
-export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
-  const users = tab === 'user';
-  if (location.origin !== 'https://www.xiaohongshu.com') return {ok:false,stage:'list_route'};
-  const fieldSelector='input.search-input, input[placeholder*="搜索"], input[aria-label*="搜索"], header input[type="search"], input[role="searchbox"]';
-  const fields=[...document.querySelectorAll('input#search-input, textarea#search-input-ai, textarea#search-input-in-feeds, '+fieldSelector)];
-  if (!fields.length) fields.push(document.querySelector('#search-input') || document.querySelector(fieldSelector));
-  const values=fields.filter(el=>el && (!el.getBoundingClientRect || el.getBoundingClientRect().width>0)
-    && !el.closest?.('[role="dialog"],.chat-container,.message-list')).map(el=>el.value).filter(Boolean);
-  const param=new URL(location.href).searchParams.get('keyword');
-  let urlMatch=param===keyword;
-  if (param && !urlMatch) {
-    try { urlMatch=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
-  }
-  const path=location.pathname.replace(/\/$/,'');
-  const channel=document.querySelector('#channel-container');
-  // An alternate same-site address must still show the actual results surface
-  // and carry the exact submitted keyword. The discovery feed never qualifies.
-  const alternate=path!=='/explore' && !!channel && urlMatch && !document.querySelector('#noteContainer');
-  if (path!=='/search_result' && !alternate) return {ok:false,stage:'list_route'};
-  // XHS can render a collapsed field. Only a matching query AND title can replace an empty field.
-  if ((param && !urlMatch) || (values.length ? !values.every(v=>v===keyword)
-    : !(confirmedEditor || (urlMatch && document.title?.includes(keyword)))))
-    return {ok:false,stage:'list_keyword'};
-  const userTab=document.querySelector('#channel-container #user');
-  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
-    || Boolean(userTab?.classList?.contains('active'))
-    || Boolean(userTab?.querySelector?.('.channel-content.active'));
-  if (userActive !== users) return {ok:false,stage:'list_tab'};
-  const scope = users ? '.user-list-item' : 'section.note-item';
-  const selector = users ? 'a[href*="/user/profile/"]' : 'a.author[href*="/user/profile/"]';
-  const top = channel?.getBoundingClientRect()?.bottom || 0;
-  const clean = s => (s || '').replace(/\s+/g,'').toLowerCase();
-  const cards = [...document.querySelectorAll(scope)];
-  const candidates = [];
-  const seen = new Set(), skipped = [];
-  for (const card of cards) {
-    const a = card.querySelector(selector);
-    if (!a || a.target !== '_blank') continue;
-    // On the user tab the entire row is an anchor, including the follow button.
-    // Restrict both the locator and the final pointer check to the avatar.
-    const nested=!!a.querySelector('button,[role="button"],.follow-button,.follow-btn');
-    const suffix=users && nested?' .avatar-container':'';
-    const region=suffix?a.querySelector('.avatar-container'):a;
-    if (!region || (nested && !suffix) || region.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
-    const rect = region.getBoundingClientRect();
-    if (rect.width < 5 || rect.height < 5 || rect.left < 0 || rect.right > innerWidth
-      || rect.top < top || rect.bottom > innerHeight) continue;
-    const hit = document.elementFromPoint(rect.left + rect.width/2, rect.top + rect.height/2);
-    if (!hit || !region.contains(hit) || !a.contains(hit) || hit.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
-    const url = new URL(a.href);
-    const id = url.pathname.match(/^\/user\/profile\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
-    if (url.origin !== location.origin || !id || seen.has(id)) continue;
-    seen.add(id);
-    const visible = clean(card.innerText);
-    if (id === self || !visible.includes(clean(keyword)) || /谢绝私信|请勿私信|勿扰/.test(visible)) {
-      skipped.push(id);
-      continue;
-    }
-    // A card can be virtualized between observing it and moving the pointer.
-    // nth disambiguates two notes by the same author. Recheck the href at mouse-down.
-    const href = a.getAttribute('href');
-    const value = scope + ' ' + selector + '[href=' + JSON.stringify(href) + ']'+suffix;
-    const nth = [...document.querySelectorAll(value)].indexOf(region);
-    candidates.push({ id, value, nth });
-  }
-  const end = /没有更多|已经到底|到底了|暂无相关|没有找到相关|(?:^|\n)\s*-?\s*THE END\s*-?\s*(?:$|\n)/i.test(document.body.innerText.slice(-250));
-  const bottom = scrollY + innerHeight >= document.scrollingElement.scrollHeight - 2;
-  if (!cards.length && !end) return {ok:false,stage:'list_cards'};
-  return { ok:cards.length > 0 || end, candidates, skipped, end:end && bottom, y:scrollY };
-}
 
 export function readMutualHome(input) {
   const {target,action,point}=typeof input==='string'?{target:input}:input;
@@ -1279,6 +1215,115 @@ export function readMutualChat({target,action,point,track}) {
   return unknown;
 }
 
+// Only retain the first route segment when it looks like a static page name.
+// Ignore query values, fragments and the rest of the route.
+export function readMutualPage(keyword) {
+  const site=location.origin==='https://www.xiaohongshu.com';
+  const parts=location.pathname.split('/').filter(Boolean);
+  const first=parts[0]??'';
+  const staticName=/^[a-z][a-z_-]{0,27}$/.test(first) && !/^[a-f]{16,}$/.test(first);
+  const route=site&&staticName?first:'~';
+  const param=new URL(location.href).searchParams.get('keyword');
+  let matches=typeof keyword==='string' && param===keyword;
+  if (param && keyword && !matches) {
+    try { matches=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
+  }
+  const tabs=document.querySelector('#channel-container');
+  const userTab=document.querySelector('#channel-container #user');
+  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
+    || Boolean(userTab?.classList?.contains('active'))
+    || Boolean(userTab?.querySelector?.('.channel-content.active'));
+  return {site,route,depth:Math.min(parts.length,32),
+    notes:document.querySelectorAll('section.note-item').length, users:document.querySelectorAll('.user-list-item').length,
+    tab:!tabs?'none':userActive?'user':'note',
+    keyword:!param?'absent':matches?'matched':'mismatch'};
+}
+
+// These page functions are self-contained. Candidate keys stay inside EGO.
+export function readMutualProfile(target) {
+  if (location.origin !== 'https://www.xiaohongshu.com') return {ok:false};
+  if (location.pathname.replace(/\/$/,'') !== '/user/profile/' + target) return {ok:false};
+  const clean = value => String(value || '').replace(/\s+/g,' ').trim();
+  const root = document.querySelector('.user-info') || document.querySelector('.user-page-header') || document.querySelector('.user-page');
+  const info = clean(root?.innerText).slice(0,2000);
+  let nickname = clean((document.title || '').split(/\s*[-–—]\s*小红书/)[0]).slice(0,80);
+  if (!nickname) nickname = clean(root?.querySelector?.('.name,.user-name,.user-nickname')?.innerText).slice(0,80);
+  const notes = [...document.querySelectorAll('section.note-item')].slice(0,8)
+    .map(el => clean(el.innerText).slice(0,240)).filter(Boolean);
+  return {ok:true, nickname, info, notes};
+}
+
+export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
+  const users = tab === 'user';
+  if (location.origin !== 'https://www.xiaohongshu.com') return {ok:false,stage:'list_route'};
+  const fieldSelector='input.search-input, input[placeholder*="搜索"], input[aria-label*="搜索"], header input[type="search"], input[role="searchbox"]';
+  const fields=[...document.querySelectorAll('input#search-input, textarea#search-input-ai, textarea#search-input-in-feeds, '+fieldSelector)];
+  if (!fields.length) fields.push(document.querySelector('#search-input') || document.querySelector(fieldSelector));
+  const values=fields.filter(el=>el && (!el.getBoundingClientRect || el.getBoundingClientRect().width>0)
+    && !el.closest?.('[role="dialog"],.chat-container,.message-list')).map(el=>el.value).filter(Boolean);
+  const param=new URL(location.href).searchParams.get('keyword');
+  let urlMatch=param===keyword;
+  if (param && !urlMatch) {
+    try { urlMatch=decodeURIComponent(param)===keyword; } catch { /* malformed query */ }
+  }
+  const path=location.pathname.replace(/\/$/,'');
+  const channel=document.querySelector('#channel-container');
+  // An alternate same-site address must still show the actual results surface
+  // and carry the exact submitted keyword. The discovery feed never qualifies.
+  const alternate=path!=='/explore' && !!channel && urlMatch && !document.querySelector('#noteContainer');
+  if (path!=='/search_result' && !alternate) return {ok:false,stage:'list_route'};
+  // XHS can render a collapsed field. Only a matching query AND title can replace an empty field.
+  if ((param && !urlMatch) || (values.length ? !values.every(v=>v===keyword)
+    : !(confirmedEditor || (urlMatch && document.title?.includes(keyword)))))
+    return {ok:false,stage:'list_keyword'};
+  const userTab=document.querySelector('#channel-container #user');
+  const userActive=Boolean(document.querySelector('#channel-container #user.active'))
+    || Boolean(userTab?.classList?.contains('active'))
+    || Boolean(userTab?.querySelector?.('.channel-content.active'));
+  if (userActive !== users) return {ok:false,stage:'list_tab'};
+  const scope = users ? '.user-list-item' : 'section.note-item';
+  const selector = users ? 'a[href*="/user/profile/"]' : 'a.author[href*="/user/profile/"]';
+  const top = channel?.getBoundingClientRect()?.bottom || 0;
+  const clean = s => (s || '').replace(/\s+/g,'').toLowerCase();
+  const cards = [...document.querySelectorAll(scope)];
+  const candidates = [];
+  const seen = new Set(), skipped = [];
+  for (const card of cards) {
+    const a = card.querySelector(selector);
+    if (!a || a.target !== '_blank') continue;
+    // On the user tab the entire row is an anchor, including the follow button.
+    // Restrict both the locator and the final pointer check to the avatar.
+    const nested=!!a.querySelector('button,[role="button"],.follow-button,.follow-btn');
+    const suffix=users && nested?' .avatar-container':'';
+    const region=suffix?a.querySelector('.avatar-container'):a;
+    if (!region || (nested && !suffix) || region.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
+    const rect = region.getBoundingClientRect();
+    if (rect.width < 5 || rect.height < 5 || rect.left < 0 || rect.right > innerWidth
+      || rect.top < top || rect.bottom > innerHeight) continue;
+    const hit = document.elementFromPoint(rect.left + rect.width/2, rect.top + rect.height/2);
+    if (!hit || !region.contains(hit) || !a.contains(hit) || hit.closest?.('button,[role="button"],.follow-button,.follow-btn')) continue;
+    const url = new URL(a.href);
+    const id = url.pathname.match(/^\/user\/profile\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
+    if (url.origin !== location.origin || !id || seen.has(id)) continue;
+    seen.add(id);
+    const visible = clean(card.innerText);
+    if (id === self || /谢绝私信|请勿私信|勿扰/.test(visible)) {
+      skipped.push(id);
+      continue;
+    }
+    // A card can be virtualized between observing it and moving the pointer.
+    // nth disambiguates two notes by the same author. Recheck the href at mouse-down.
+    const href = a.getAttribute('href');
+    const value = scope + ' ' + selector + '[href=' + JSON.stringify(href) + ']'+suffix;
+    const nth = [...document.querySelectorAll(value)].indexOf(region);
+    candidates.push({ id, value, nth });
+  }
+  const end = /没有更多|已经到底|到底了|暂无相关|没有找到相关|(?:^|\n)\s*-?\s*THE END\s*-?\s*(?:$|\n)/i.test(document.body.innerText.slice(-250));
+  const bottom = scrollY + innerHeight >= document.scrollingElement.scrollHeight - 2;
+  if (!cards.length && !end) return {ok:false,stage:'list_cards'};
+  return { ok:cards.length > 0 || end, candidates, skipped, end:end && bottom, y:scrollY };
+}
+
 // Mutual actions stay outside ACTIONS, the comment op table.
 export async function previewMutual(page, cfg, ctx) {
   const timing = [];
@@ -1300,7 +1345,12 @@ export async function previewMutual(page, cfg, ctx) {
     const control=await page.evaluate(readSearchControl).catch(()=>null);
     pageEvidence={...view,search:control?.kind??control?.stage};
   };
-  const stop = code => ({ok:false, code, stage, timing,...stats,...(pageEvidence?{page:pageEvidence}:{})});
+  const stop = (code, detail) => ({
+    ok:false, code, stage, timing,...stats,
+    ...(cfg.op==='message' && !['send','send_receipt'].includes(stage) ? {beforeSubmit:true} : {}),
+    ...(detail ? {detail} : {}),
+    ...(pageEvidence?{page:pageEvidence}:{}),
+  });
   const readKeys=[], previousReads=new Set(cfg.previewSeen || []);
   const done = reason => ({ok:true, reason, ...stats, timing, ...(ctx.readKey && {readKeys})});
   const risk = value => ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
@@ -1354,6 +1404,7 @@ export async function previewMutual(page, cfg, ctx) {
     };
     const followConfirmed=async(home,choice,state)=>{
       stage='follow';
+      await ctx.pace?.('follow');
       const pressed=await measured('follow',()=>guardedClick(home,readMutualHome,choice,state.loc));
       if (!pressed.ok) return stop('SITE_CHANGED');
       stage='follow_receipt';
@@ -1377,6 +1428,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (!state.ok) return stop('SITE_CHANGED');
       if (cfg.op==='leave_home') {
         stage='return';
+        try { await ctx.pace?.('profile_close'); } catch {}
         await measured('back',()=>home.close());
         return {ok:true,target:cfg.target,timing};
       }
@@ -1389,16 +1441,21 @@ export async function previewMutual(page, cfg, ctx) {
       if (!target || target===cfg.identity || !label || label==='p1' || !track || /[\r\n]/.test(track))
         return stop('EXECUTOR_ERROR');
       const home=await ownedHome(label);
-      if (!home) return stop('SPACE_UNAVAILABLE');
+      if (!home) return stop('SPACE_UNAVAILABLE', 'message home missing: ' + label);
       let chat=null;
       const closeChat=async()=>{
+        try { await ctx.pace?.('message_close'); } catch {}
         if (chat) await chat.close().catch(()=>{});
         chat=null;
       };
       const skip=async reason=>{
         stage='return';
         await current();
-        await measured('back',async()=>{ await closeChat(); await home.close(); });
+        await measured('back',async()=>{
+          await closeChat();
+          try { await ctx.pace?.('profile_close'); } catch {}
+          await home.close();
+        });
         return {ok:true,target,sent:false,skip:reason,timing};
       };
       await pause(ctx);
@@ -1410,11 +1467,14 @@ export async function previewMutual(page, cfg, ctx) {
       if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
       // Current XHS opens the chat in a fresh tab. Start listening before the
       // click so the popup cannot be missed between the click and our read.
+      await ctx.pace?.('message_open');
       const popup=home.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
       const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,state.loc));
       if (!open.ok) return stop('SITE_CHANGED');
       chat=await popup;
-      if (!chat || chat.spaceId!==ctx.task.spaceId || chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE');
+      if (!chat) return stop('SPACE_UNAVAILABLE', 'message popup missing');
+      if (chat.spaceId!==ctx.task.spaceId) return stop('SPACE_UNAVAILABLE', 'message popup spaceId mismatch');
+      if (chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE', 'message popup openedBy unknown');
       if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000)))
         return stop('SITE_CHANGED');
       await pause(ctx);
@@ -1425,6 +1485,7 @@ export async function previewMutual(page, cfg, ctx) {
       stage='editor';
       const editor=await read('editor');
       if (!editor.loc) return await skip(editor.skip||'unverified');
+      await ctx.pace?.('message_focus');
       const focus=await measured('editor',()=>guardedClick(chat,readMutualChat,chatArg('editor'),editor.loc));
       if (!focus.ok) return stop('SITE_CHANGED');
       await sleep(rint(300,600));
@@ -1433,6 +1494,7 @@ export async function previewMutual(page, cfg, ctx) {
       const blank=await read('editor');
       if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
       stage='compose';
+      await ctx.pace?.('message_input');
       await measured('compose',()=>chat.keyboard.type(track,{delay:rint(50,110)}));
       await sleep(rint(...ctx.human.dwellMs.beforeSend));
       blocked=await verify(chat);
@@ -1440,6 +1502,7 @@ export async function previewMutual(page, cfg, ctx) {
       const draft=await read('draft');
       if (!draft.exact || !draft.focused) return stop('SITE_CHANGED');
       stage='send';
+      await ctx.pace?.('message_send');
       await measured('send',()=>chat.keyboard.press('Enter'));
       stage='send_receipt';
       await sleep(rint(...ctx.human.dwellMs.afterSend));
@@ -1452,21 +1515,14 @@ export async function previewMutual(page, cfg, ctx) {
         await sleep(300);
       }
       if (!receipt?.confirmed) return stop('SITE_CHANGED');
-      stage='receipt_reload';
-      await chat.reload({waitUntil:'domcontentloaded',timeout:30_000}).catch(()=>{});
-      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000)))
-        return stop('SITE_CHANGED');
+      // 互关任务不刷新回读：当前会话里唯一一条本方新增、正文一致的消息就是回执。
       await sleep(rint(800,1300));
-      let persisted=null;
-      for (let i=0;i<25;i++) {
-        persisted=await read('receipt');
-        if (persisted.confirmed) break;
-        await sleep(300);
-      }
-      if (!persisted?.confirmed) return stop('SITE_CHANGED');
+      const finalReceipt=await read('receipt');
+      if (!finalReceipt?.confirmed) return stop('SITE_CHANGED');
       await closeChat();
+      try { await ctx.pace?.('profile_close'); } catch {}
       await measured('back',()=>home.close());
-      return {ok:true,target,sent:true,...persisted,timing};
+      return {ok:true,target,sent:true,...finalReceipt,timing};
     }
     if (!['note','user'].includes(cfg.tab) || (live && !Array.isArray(cfg.seen))) return stop('EXECUTOR_ERROR');
     const click = async (value, nth) => {
@@ -1517,6 +1573,7 @@ export async function previewMutual(page, cfg, ctx) {
     const openCandidate=async next=>{
       stage='link';
       if (next.nth<0) return {issue:stop('SITE_CHANGED')};
+      await ctx.pace?.('profile_open');
       const popup=page.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
       const pressed=await measured('profile',()=>click(next.value,next.nth));
       if (!pressed.ok) return {issue:stop('SITE_CHANGED')};
@@ -1568,6 +1625,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (cfg.op==='scan') return {ok:true,candidates:frame.candidates.filter(c=>c.nth>=0).slice(0,20).map(c=>c.id),end:frame.end,timing,page:pageEvidence};
       if (cfg.op==='scroll_results') {
         stage='scroll';
+        await ctx.pace?.('results_scroll');
         await measured('scroll',()=>scroll(page,{steps:1},ctx));
         await capturePage();
         const after=await readList();
@@ -1583,7 +1641,9 @@ export async function previewMutual(page, cfg, ctx) {
       if (!home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
       const state=await home.evaluate(readMutualHome,{target:next.id,action:'follow'});
       if (!state.ok) return stop('SITE_CHANGED');
-      return {ok:true,target:next.id,label:home.label,relation:state.relation,entrance:state.entrance,timing};
+      const profile=await home.evaluate(readMutualProfile,next.id);
+      return {ok:true,target:next.id,label:home.label,relation:state.relation,entrance:state.entrance,
+        nickname:profile?.nickname||'',info:profile?.info||'',notes:profile?.notes||[],timing};
     }
     let previousY;
     while (live || stats.visited < cfg.limit) {
@@ -1607,6 +1667,7 @@ export async function previewMutual(page, cfg, ctx) {
         previousY = frame.y;
         stage = 'scroll';
         await current();
+        await ctx.pace?.('results_scroll');
         await measured('scroll', () => scroll(page,{steps:1},ctx));
         await pause(ctx);
         continue;
@@ -1633,6 +1694,7 @@ export async function previewMutual(page, cfg, ctx) {
         return {...done('followed'),...result,label:home.label,observed};
       }
       stage = 'return';
+      try { await ctx.pace?.('profile_close'); } catch {}
       await measured('back', () => home.close());
       if (!live && stats.visited >= cfg.limit) break;
       await pause(ctx);
@@ -1643,4 +1705,25 @@ export async function previewMutual(page, cfg, ctx) {
     if (error?.message==='interrupted') return stop(error.code);
     return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');
   }
+}
+
+// 小红书私信互关：用户页优先阶段复用已实测的互关页面动作。
+// 所有步骤都通过同一个入口下发，由运行时按回读结果决定下一步。
+async function mutual_user(page, params, ctx) {
+  const step = String(params.step || '');
+  if (!['check','search_batch','scan','scroll_results','open_home','leave_home','follow_home','message'].includes(step))
+    return fail('mutual_user', 'badParams');
+  const { step: _step, ...rest } = params;
+  if (step === 'search_batch' && rest.tab === 'note') await ctx.pace?.('search_tab');
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const result = await previewMutual(page, {
+    ...rest,
+    op: step,
+    directed: true,
+    mutualWrite: ctx.mutualWrite === true,
+    identity: ctx.selfUserId,
+    date,
+  }, { ...ctx, comments: false });
+  if (step === 'check' && result?.ok) return { ...result, self_user_id: result.identity };
+  return result;
 }

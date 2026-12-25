@@ -26,6 +26,7 @@ const params: Record<string, unknown> = { criteria: '研发', companies: { 岗�
   job, message: '测试', target: 'visitor', followLimit: 3, messageLimit: 3 }
 function answer({ input }: Result) {
   if (input.choices) return { count: 1 }
+  if (input.candidate) return { accept: true, reason: '符合业务方向', message: '希望能互相关注下，以后多交流' }
   if (input.cards && input.job) return { indexes: [0] }
   if (input.cards) return { notes: [0], keywords: [] }
   if (input.comments && input.comments[0]?.index === 0)
@@ -72,6 +73,18 @@ async function fixture(t: TestContext) {
       const work = order.task.kind === 'dy_comment' || order.task.kind === 'dy_comment_dm' ? '7321000000000000001' : note_id
       switch (op) {
         case 'check': return { identity: account, self_user_id: account }
+        case 'mutual_user': {
+          const step = (args as Result)?.step
+          if (step === 'check') return { ok: true, self_user_id: account, identity: account }
+          if (step === 'search_batch') return { ok: true }
+          if (step === 'scan') return { ok: true, candidates: ['visitor'], end: true }
+          if (step === 'open_home') return { ok: true, target: args?.target, label: 'home-visitor', relation: 'unfollowed',
+            entrance: true, nickname: '甲', info: '简介', notes: ['近期笔记'] }
+          if (step === 'follow_home') return { ok: true, target: args?.target, after: 'followed' }
+          if (step === 'message') return { ok: true, target: args?.target, sent: true, message_id: 'mock-mutual',
+            message_text: args?.track }
+          return { ok: true, target: args?.target }
+        }
         case 'search': return { notes: [{ href: 'https://www.douyin.com/video/1234' }] }
         case 'list_notes': return { notes: [{ note_id: work, title: '模拟' }], end: true }
         case 'open_note': return { note_id: work, author_id: 'author', title: '来源标题', desc: '笔记内容\n保留换行' }
@@ -97,7 +110,8 @@ async function fixture(t: TestContext) {
     accounts: ['小红书', '抖音', '诚猎通'].map(platform => ({ platform, account, profile: 'p', deviceId: pair.id })) } })).projects[0].id
   async function deliver(kind: Kind, write = kind !== 'dy_leads', limit = 1, project = projectId) {
     const taskId = (await cmd({ op: 'task', task: { projectId: project, kind, limit, name: templates[kind].name,
-      mode: isCommentTask(kind) ? 'hybrid' : 'script', params: isCommentTask(kind) ? {} : params } })).tasks[0].id
+      mode: isCommentTask(kind) ? 'hybrid' : 'script',
+      params: isCommentTask(kind) ? (kind === 'xhs_mutual' ? { criteria: '研发', message: '测试' } : {}) : params } })).tasks[0].id
     const order = (await cmd({ op: 'run', taskId, write })).orders[0]
     await agent.cycle()
     await agent.cycle()
@@ -631,7 +645,7 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
   const s = await state(), o = s.orders[0]
   assert.equal(s.orders.length, 1)
   assert.equal(o.status, 'done')
-  if (isCommentTask(kind)) {
+  if (isCommentTask(kind) && kind !== 'xhs_mutual') {
     const local = JSON.parse(readFileSync(join(dir, 'contacts.json'), 'utf8'))
     assert.equal(local.length, 1)
     assert.equal(local[0].userId, 'visitor')
@@ -662,7 +676,13 @@ for (const kind of manualKinds) test('手动领原单、逐步操作、核实并
       if (name === 'beacon_order') assert.deepEqual(data.contacts, s.contacts)
       else assert.equal(data.orders[0].message, message)
     }
-  } else assert.equal(o.message, message)
+  } else {
+    assert.equal(o.message, message)
+    if (kind === 'xhs_mutual') {
+      assert.equal(s.contacts.length, 0, '用户搜索来源不伪造笔记评论联系记录')
+      assert.equal(o.stats.followed, 1)
+    }
+  }
   assert.equal(o.attempts.length, 1)
   assert.equal(o.attempts[0].logs.filter(l => l.phase === 'done').length, 1)
   if (kind === 'dy_leads') assert.equal(s.leads.length, 1)

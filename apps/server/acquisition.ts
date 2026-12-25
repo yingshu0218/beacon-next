@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { acquisitionSetup } from '../../packages/core/acquisition.ts'
 import { projectSchema } from '../../packages/core/domain.ts'
-import { isCommentTask, isDyCommentTask, templates, type Project, type State } from '../../packages/core/model.ts'
+import { isDyCommentTask, templates, type Kind, type Project, type State } from '../../packages/core/model.ts'
 
 type Save = (command: unknown) => State
 const id = z.string().trim().min(1).max(200)
@@ -11,6 +11,8 @@ const revision = (p: Project) => createHash('sha256').update(JSON.stringify(p)).
 const edit = { ...selected, revision: id.describe('最近一次读取项目返回的 revision') }
 const fields = projectSchema.shape
 const commentKind = z.enum(['xhs_leads', 'xhs_comment_dm', 'dy_comment', 'dy_comment_dm'])
+const acquisitionCommentKind = (kind: Kind | undefined) =>
+  kind === 'xhs_leads' || kind === 'xhs_comment_dm' || kind === 'dy_comment' || kind === 'dy_comment_dm'
 // 局部更新不使用项目整表保存时的默认值，未提供的字段必须原样保留。
 const content = {
   name: fields.name,
@@ -33,7 +35,7 @@ function describe(s: State, p: Project) {
     project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书' || a.platform === '抖音') },
     revision: revision(p),
     tasks: s.tasks
-      .filter((t) => t.projectId === p.id && isCommentTask(t.kind))
+      .filter((t) => t.projectId === p.id && acquisitionCommentKind(t.kind))
       .map(({ id, name, kind, version, accountIds, mode, limit, params }) => ({
         id,
         kind,
@@ -127,7 +129,7 @@ export const acquisitionTools = [
     (s, { projectId, kind, taskId, account, deviceId }) => {
       const p = project(s, projectId)
       const requested = s.tasks.find(t => t.id === taskId)
-      const selected = kind ?? (requested && isCommentTask(requested.kind) ? requested.kind : 'xhs_leads')
+      const selected = kind ?? (requested && acquisitionCommentKind(requested.kind) ? requested.kind : 'xhs_leads')
       const platform = templates[selected].platform
       const r = acquisitionSetup(s, p, taskId, account, deviceId, selected)
       if ((taskId && !r.task) || (account && !r.account) || (deviceId && r.device?.id !== deviceId))

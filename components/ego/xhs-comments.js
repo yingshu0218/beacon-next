@@ -79,6 +79,7 @@ async function open_note(page, cfg, ctx) {
   const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id });
   const card = await lookup();
   if (!card) return fail('cardChanged');
+  await ctx?.pace?.('note_open');
   const click = await humanClickLocator(
     page,
     { kind: 'css', value: 'section.note-item a.cover', nth: card.nth, preventScroll: true },
@@ -138,6 +139,7 @@ async function close_note(page, cfg, ctx) {
       [...document.querySelectorAll('.engage-bar #content-textarea')].some((el) => el.innerText.trim()));
     if (still) return fail('draftPresent');
   }
+  await ctx?.pace?.('note_close');
   await page.keyboard.press('Escape');
   try {
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 2000 });
@@ -199,12 +201,14 @@ async function sort_notes(page, cfg, ctx) {
   if (!['综合', '最多评论', '最新', '最多点赞', '最多收藏'].includes(cfg.sort)) return fail('badParams');
   const state = await page.evaluate(readResults, { keyword: cfg.keyword, checkOnly: true });
   if (!state.ok) return state;
-  const click = async (target) =>
-    humanClickLocator(
+  const click = async (target) => {
+    await ctx?.pace?.('sort_switch');
+    return humanClickLocator(
       page,
       { kind: 'css', value: 'button,div,span,li', nth: target.nth, preventScroll: true },
       ctx.human.profiles.browse,
     );
+  };
   let target = await page.evaluate(filterTarget, cfg.sort);
   if (!target) {
     const toggle = await page.evaluate(filterTarget, '筛选');
@@ -230,6 +234,7 @@ async function sort_notes(page, cfg, ctx) {
             return outer ? all.indexOf(outer) : -1;
           });
           if (nth >= 0) {
+            await ctx?.pace?.('sort_switch');
             const hit = await humanClickLocator(
               page,
               { kind: 'css', value: 'div.filter, div.ai-chat-filter', nth, preventScroll: true },
@@ -304,6 +309,7 @@ async function move(page, cfg, ctx) {
   if (before.code) return fail(before.code);
   if (before.end) return { ok: true, end: true };
   const { x, y } = before;
+  await ctx?.pace?.(comments ? 'comments_scroll' : 'results_scroll');
   const moved = await humanMove(page, { x, y }, ctx.human.profiles.browse);
   if (!moved.ok) return fail('scrollMoveFailed');
   // humanMove 用 CDP 移动时，EGO 本轮的 page.mouse 仍可能停在 (0, 0)。
