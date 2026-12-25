@@ -184,7 +184,8 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
   const [status, setStatus] = useState('')
   const [lead, select] = useState<TenderLead>()
   const [taskId, byTask] = useState('')
-  const byOrder = new Map(s.orders.filter(o => o.task.kind === 'tender_research').map(o => [o.id, o.task]))
+  const byOrder = new Map<string,{id:string;name:string}>(s.orders.filter(o => o.task.kind === 'tender_research').map(o => [o.id, o.task]))
+  for (const r of s.archivedResults || []) if (r.kind==='tender_research') byOrder.set(r.id,{id:r.taskId,name:r.taskName})
   const projects = new Map(s.projects.map(p => [p.id, p]))
   const sources = new Map<string, string>()
   for (const row of rows) {

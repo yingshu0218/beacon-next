@@ -4,6 +4,10 @@ import type { State } from '../../packages/core/model.ts'
 export function publicContacts(state: State): State {
   return {
     ...state,
+    archivedPlans: undefined,
+    clearedDeliveries: undefined,
+    legacyMutualReceipts: undefined,
+    protectedOrders: undefined,
     xhsHistory: undefined,
     xhsDmHistory: undefined,
     dyHistory: undefined,

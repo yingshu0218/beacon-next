@@ -98,10 +98,12 @@ async function open_note(page, cfg, ctx) {
   );
   if (!click.ok) return fail(click.code);
   await page.waitForSelector('#noteContainer', { state: 'visible', timeout: 15000 });
-  await page.waitForSelector('#noteContainer .author-wrapper a.name', { state: 'visible', timeout: 8000 });
-  const detail = await page.evaluate(() => {
+  await page.waitForSelector('#noteContainer .author-wrapper a.name', { state: 'visible', timeout: 8000 })
+    .catch(error=>{ if (!ctx.mutual) throw error; });
+  const readDetail = () => page.evaluate(() => {
     const root = document.querySelector('#noteContainer');
-    const author = root.querySelector('.author-wrapper a.name');
+    const author = root?.querySelector('.author-wrapper a.name');
+    if (!root) return {};
     return {
       note_id: location.pathname.match(/^\/(?:explore|search_result(?:_ai)?)\/([a-f0-9]{24})\/?$/)?.[1],
       author_id:
@@ -110,6 +112,16 @@ async function open_note(page, cfg, ctx) {
       desc: root.querySelector('.desc')?.innerText,
     };
   });
+  let detail = await readDetail();
+  if (ctx.mutual && !detail.author_id) {
+    await delay(1200);
+    detail = await readDetail();
+    if (!detail.author_id && detail.note_id === cfg.note_id) {
+      ctx.state.opened = {id:cfg.note_id,keyword:cfg.keyword,top:card.top,sent:0};
+      const closed=await close_note(page,{expectedNoteId:cfg.note_id,keyword:cfg.keyword},ctx);
+      return closed.ok ? fail('authorUnknown') : closed;
+    }
+  }
   if (detail.note_id !== cfg.note_id || !detail.author_id) return fail('noteChanged');
   ctx.state.opened = { id: cfg.note_id, keyword: cfg.keyword, top: card.top, author: detail.author_id, sent: 0 };
   return { ok: true, ...detail };

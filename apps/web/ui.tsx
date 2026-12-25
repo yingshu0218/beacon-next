@@ -95,12 +95,16 @@ export const splitList = (v: string) =>
     .map((x) => x.trim())
     .filter(Boolean)
 export const isLeads = (k: Kind) => k === 'dy_leads'
-export const active = (o: Order) => ['running', 'waiting', 'paused'].includes(o.status)
+export const active = (o: Order) => ['running', 'waiting', 'paused', 'recovering'].includes(o.status)
 export const occupying = (o: Order, now: number) => o.status === 'running' && o.start <= now && now < o.deadline
-export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped'].includes(o.status)
+export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped', 'partial', 'expired', 'review'].includes(o.status)
 export const quantity = (o: Order) => o.stats[goalMetric(o)]
 export const progress = (o: Order) => quantity(o) ?? 0
 export const statuses: Record<Status, [string, typeof Check]> = {
+  partial: ['部分完成', CirclePause],
+  expired: ['已过期', Clock3],
+  recovering: ['自动恢复中', Clock3],
+  review: ['待核实', CircleAlert],
   scheduled: ['已安排', CalendarDays],
   queued: ['排队中', Clock3],
   running: ['执行中', Play],
@@ -117,6 +121,7 @@ export function StatusTag({ order: o }: { order: Order }) {
   const delivery = o.attempts.at(-1)?.deliveryOnly
   const manual = o.attempts.at(-1)?.manual
   const text = o.control ? (o.control === 'stop' ? '停止' : '暂停') + '请求待送达'
+    : ['partial','expired','review','recovering'].includes(o.status) ? name
     : manual && o.status === 'done' && o.task.mode !== 'external' && progress(o) >= o.task.limit ? '已达标'
     : manual && o.stats.uncertain && o.status !== 'running' ? '提交待核对'
     : delivery && s.now >= o.deadline && ['waiting', 'skipped'].includes(o.status) ? '已过期'

@@ -6,8 +6,8 @@ import { day, Empty, External, go, Heading, StatusTag, Tabs, useApp } from './ui
 
 export function DataTabs({ contacts = false }: { contacts?: boolean }) {
   const { route } = useApp()
-  return <Tabs items={{ leads: '有效线索', tenders: '招投标线索', contacts: '联系记录' }}
-    value={contacts ? 'contacts' : route.tab?.startsWith('tenders') ? 'tenders' : 'leads'}
+  return <Tabs items={{ leads: '有效线索', tenders: '招投标线索', contacts: '联系记录', mutual: '互关记录' }}
+    value={route.tab==='mutual' ? 'mutual' : contacts ? 'contacts' : route.tab?.startsWith('tenders') ? 'tenders' : 'leads'}
     change={tab => go('data', '', tab === 'leads' ? '' : tab)} />
 }
 
@@ -66,13 +66,14 @@ export function Contacts() {
   const [selected, select] = useState(route.id || '')
   const order = route.tab?.startsWith('contacts-') ? route.tab.slice('contacts-'.length) : ''
   const orders = new Map(s.orders.map(o => [o.id, o]))
+  const archived=new Map((s.archivedResults || []).map(r=>[r.id,r.taskName]))
   const q = query.trim().toLowerCase()
   const rows = (s.contacts || []).filter(c =>
     (!projectId || c.projectId === projectId) && (!order || c.orderId === order) &&
     (!date || day(c.confirmedAt) === date) && (!origin || c.source === origin) &&
     (person ? c.projectId === person.projectId && c.platform === person.platform && c.userId === person.userId :
       !q || [who(c), c.userId, note(c), c.noteId, c.noteText, c.commentId, c.commentText, c.replyId,
-      c.replyText, c.keyword, c.orderId, orders.get(c.orderId)?.task.name].some(v => v?.toLowerCase().includes(q)))
+      c.replyText, c.keyword, c.orderId, orders.get(c.orderId)?.task.name || archived.get(c.orderId)].some(v => v?.toLowerCase().includes(q)))
   ).sort((a, b) => b.confirmedAt - a.confirmedAt || b.ordinal - a.ordinal)
   const c = rows.find(row => row.id === selected) || rows[0]
   const selectedOrder = c && orders.get(c.orderId)
@@ -142,7 +143,8 @@ export function Contacts() {
               </dl>
               <hr />
               <dl className="kv">
-                <dt>所属项目</dt><dd>{selectedOrder?.project.name || c.projectId}</dd>
+                <dt>所属项目</dt><dd>{selectedOrder?.project.name || s.projects.find(p=>p.id===c.projectId)?.name || c.projectId}</dd>
+                <dt>来源任务</dt><dd>{selectedOrder?.task.name || archived.get(c.orderId) || c.taskId}</dd>
                 {selectedOrder && <><dt>执行单状态</dt><dd><StatusTag order={selectedOrder} /></dd></>}
                 <dt>平台</dt><dd>{c.platform}</dd>
                 <dt>执行账号</dt><dd>{c.account}</dd>
@@ -156,7 +158,7 @@ export function Contacts() {
                 <dt>记录来源</dt><dd>{source(c)}</dd>
                 <dt>单内序号</dt><dd>第 {c.ordinal} 条</dd>
               </dl>
-              <a href={'#orders/' + c.orderId}>查看执行单 <ChevronRight /></a>
+              {selectedOrder ? <a href={'#orders/' + c.orderId}>查看执行单 <ChevronRight /></a> : <small>执行过程已清理，联系明细已保留</small>}
             </section>
           </div>}
       </div>

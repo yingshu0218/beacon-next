@@ -1,3 +1,5 @@
+import { clearOrders, expireOrders } from './history.ts'
+import { acceptMutual, isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -135,7 +137,7 @@ const deviceSchema = z.object({
 })
 const docSchema = z.object({ id: str, title: key, body: text, projectId: str, version: z.int().optional() })
 export const dateKey = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 10)
-export const active = (o: Order) => ['running', 'queued', 'scheduled', 'paused'].includes(o.status)
+export const active = (o: Order) => ['running', 'queued', 'scheduled', 'paused', 'recovering'].includes(o.status)
 function need<T>(v: T | undefined | null | false, reason: string): T {
   if (!v) throw Error(reason)
   return v as T
@@ -224,7 +226,9 @@ function snapshot(
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
     d.profiles.includes(account.profile) && hasExecutor(d, task)
-  const testDevice = !device && isDyCommentTask(task.kind)
+  const testDevice = !device && isMutual(task.kind)
+    ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id))
+    : !device && isDyCommentTask(task.kind)
     ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
         !profileTaken(s, account, d.id) && componentFor(s, d)?.files.includes('dy-comments.js') &&
         (s.deliveryOnly ? d.canDeliver : hasExecutor(d, task)))
@@ -262,6 +266,14 @@ function snapshot(
     need(task.params.keyword || project.keywords.length, '请先填写搜索关键词')
     if (!dyDm) need(project.dyReplies?.length, '请先在项目中填写抖音评论回复话术')
     need(selected.files.includes('dy-comments.js'), '请更新支持抖音评论区获客的客户端或选择已更新的设备')
+  }
+  if (isMutual(task.kind)) {
+    paramsForMutual(task.params)
+    task={...task,params:{...task.params}}
+    delete task.params.followLimit
+    delete task.params.messageLimit
+    delete task.params.perNoteLimit
+    need(task.mode !== 'script' && (!device || device.profiles.includes(account.profile)), '请核对互关账号和执行模式')
   }
   if (isXhsCommentTask(task.kind)) {
     need(task.mode !== 'script', '请为评论区获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
@@ -316,11 +328,20 @@ function snapshot(
     documents,
   })
 }
+function paramsForMutual(p:Record<string,unknown>) {
+  need(typeof p.criteria==='string' && p.criteria.trim() && typeof p.message==='string' && p.message.trim(), '请填写业务相关筛选要求和私信语义参考')
+}
 export function command(s: State, body: unknown, now = Date.now()) {
   const input = z.looseObject({ op: key, id: str }).parse(body)
   const { op, id: ref } = input
   let created: Order[] = []
   switch (op) {
+    case 'retention':
+      s.retentionDays = z.union([z.literal(0),z.literal(7),z.literal(15),z.literal(30),z.literal(90)]).parse(input.days)
+      break
+    case 'clearOrders':
+      clearOrders(s,new Set(z.array(ident).min(1).max(10000).parse(input.ids)))
+      break
     case 'tender':
       saveTender(s, input, now)
       break
@@ -408,6 +429,13 @@ export function command(s: State, body: unknown, now = Date.now()) {
         t.dshModel = undefined
         t.accountIds = undefined
       }
+      if (isMutual(t.kind)) {
+        delete t.params.followLimit
+        delete t.params.messageLimit
+        delete t.params.perNoteLimit
+        need(t.mode !== 'script' && typeof t.params.message === 'string' && t.params.message.trim() &&
+          typeof t.params.criteria === 'string' && t.params.criteria.trim(), '互关需要 AI、筛选要求和私信语义参考')
+      }
       if (t.kind === 'screen' && t.params.companies !== undefined) {
         t.params.companies = companies.parse(t.params.companies)
       }
@@ -428,10 +456,10 @@ export function command(s: State, body: unknown, now = Date.now()) {
           keyword: key.optional(),
           perNoteLimit: z.int().min(1).max(3).optional(),
           expandKeywords: z.boolean().default(true),
+          target: key.optional(),
+          targets: z.array(key).max(500).optional(),
           criteria: z.string().max(3000).optional(),
           message: z.string().max(1000).optional(),
-          followLimit: z.int().min(0).max(500).optional(),
-          messageLimit: z.int().min(0).max(500).optional(),
         } : xhsCommentParams).parse(t.params)
       }
       need(
@@ -579,6 +607,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
 }
 export function tick(s: State, now = Date.now()) {
   s.now = now
+  expireOrders(s,now)
   for (const d of s.devices) {
     const current = d.diagnostics?.[0]
     if (current && pendingCheck(current) && now >= current.deadline)
@@ -592,6 +621,7 @@ export function tick(s: State, now = Date.now()) {
     const start =
       p.repeat === 'once' ? p.start : Date.parse(day + 'T00:00:00+08:00') + ((p.start + 8 * 3600_000) % 86400_000)
     if (
+      (s.archivedPlans?.[p.id] && (p.repeat === 'once' || s.archivedPlans[p.id] === day)) ||
       start < p.start ||
       start + p.minutes * 60000 <= now ||
       s.orders.some(
@@ -721,6 +751,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   const runbookRef = o.attempts.at(-1)?.runbook
   const runbook = runbookByRef(s, runbookRef)
   if (runbookRef && !runbook) return
+  if (isMutual(o.task.kind)) return { ...o, component, mutualHistory: mutualHistory(s, o) }
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (isXhsCommentTask(o.task.kind)) {
     const dm = isCommentDmTask(o.task.kind)
@@ -733,6 +764,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   }
   if (o.task.kind === 'dy_comment') {
     const done = new Set(s.dyHistory?.[o.project.id])
+    for (const r of s.protectedOrders || []) if (r.projectId===o.project.id && r.noteId) done.add(r.noteId)
     for (const previous of s.orders) {
       if (previous.project.id === o.project.id && previous.dyPending) done.add(previous.dyPending)
     }
@@ -779,6 +811,8 @@ export const eventSchema = z.object({
   status: z.enum(['running', 'done', 'paused', 'stopped', 'failed', 'waiting']),
   stats: z.record(z.string().regex(/^[a-zA-Z]\w{0,25}$/), z.int().nonnegative()).default({}),
   leads: z.array(leadSchema).max(100).default([]),
+  mutual: mutualReceipt.optional(),
+  recoverable: z.literal(true).optional(),
   tender: tenderReceipt.optional(),
   dy: z.strictObject({
     contact: dyContactReceipt.optional(),
@@ -813,7 +847,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   if (a.manual && !continuing) {
     need(a.manual.owner === owner && a.status === 'running' && o.status === 'running', '该单已有执行对话或已结束')
   } else {
-    need(o.status === 'waiting' && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
+    need((o.status === 'waiting' || o.status === 'recovering') && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
     const external = externalTender(o.task)
     const goal = orderGoal(o)
     need(external || goal.remaining, '任务已达标')
@@ -822,6 +856,12 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     need(eligible(o, d, s, now) && (externalTender(o.task) || d.profiles.includes(o.account.profile)) &&
       (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
     if (continuing) {
+      if (o.status === 'recovering') {
+        need(agent === 'DSH' && owner === a.manual?.owner && (o.recoveries ?? 0) < 3 && (o.recoverUntil || 0) > now,
+          '自动续领仅限原 DSH 对话')
+        o.recoveries = (o.recoveries || 0) + 1
+        delete o.recoverUntil
+      }
       a = { id: attempt, start: now, logs: [], status: 'running', deviceId, deliveryOnly: true }
       o.attempts.push(a)
     }
@@ -911,11 +951,16 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
     const { completed, remaining } = orderGoal(o)
     m.total = completed
     if (r.status === 'done' || r.status === 'failed') {
-      if (o.stats.uncertain) o.status = 'waiting'
+      if (o.stats.uncertain) o.status = 'review'
       else if (!remaining) o.status = 'done'
       else {
         o.status = 'waiting'
         if (now < o.deadline) m.nextAttempt = id()
+        if (r.recoverable && r.phase === 'failed' && m.agent === 'DSH' && m.started && m.nextAttempt &&
+            (o.recoveries ?? 0) < 3 && now + 15000 < o.deadline) {
+          o.status = 'recovering'
+          o.recoverUntil = Math.min(o.deadline, now + 90000)
+        }
       }
     }
   }
@@ -953,6 +998,16 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     if (o.task.kind !== 'dy_comment_dm' && o.task.kind !== 'xhs_mutual' && isCommentDmTask(o.task.kind) &&
         r.stats.sent !== (o.stats.sent || 0))
       need(r.xhs?.contact, '缺少已核实的私信明细')
+  }
+  if (isMutual(o.task.kind) && o.write && /-wintest$/.test(o.component) && o.component.localeCompare('1.0.69-wintest','en',{numeric:true})>=0) {
+    for (const [key,action] of [['followed','follow'],['sent','message']]) {
+      if (r.stats[key]!==undefined && r.stats[key] !== (o.stats[key] || 0))
+        need(r.mutual?.action===action && r.mutual.result==='confirmed','互关进度缺少已核实的回执')
+    }
+  }
+  if (r.mutual) {
+    need(r.status === 'running' && (!phase || phase === 'running'), '仅执行中可提交互关明细')
+    acceptMutual(s, o, a.id, r.mutual, r.stats)
   }
   if (r.xhs || r.dy) {
     const dm = isCommentDmTask(o.task.kind), dyReply = o.task.kind === 'dy_comment'
@@ -1042,12 +1097,17 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     if (r.stats.quotaUnknown === 1) delete o.stats.quota
     else if (r.stats.quota !== undefined) delete o.stats.quotaUnknown
   }
+  const expiredStop = o.control === 'stop' && o.message.includes('执行窗口已结束')
   a.logs.push({ at: now, step: r.step, message: r.message, ...(phase && { phase }), ...(r.issue && { issue: r.issue }) })
   o.step = r.step
   o.message = r.message
   if (r.status !== 'running') {
     a.end = now
     o.status = a.status = r.status
+    if (now >= o.deadline && (expiredStop || r.status==='stopped' && !o.control)) {
+      const goal=orderGoal(o)
+      o.status = o.stats.uncertain ? 'review' : !goal.remaining ? 'done' : goal.completed ? 'partial' : 'expired'
+    }
     o.control = undefined
   }
 }

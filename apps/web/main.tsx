@@ -292,7 +292,7 @@ function App() {
                   value={projectId}
                   set={(id) => {
                     scope(id)
-                    const dataTab = route.tab?.startsWith('tenders') ? 'tenders' : route.tab?.startsWith('contacts') ? 'contacts' : ''
+                    const dataTab = route.tab?.startsWith('tenders') ? 'tenders' : route.tab?.startsWith('contacts') ? 'contacts' : route.tab === 'mutual' ? 'mutual' : ''
                     go(route.page, '', route.page === 'data' ? dataTab : '')
                   }}
                 />

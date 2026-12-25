@@ -198,13 +198,17 @@ export async function douyinMutual(space, cfg) {
     if (p.code === 'loginOrVerification' || p.code === 'wrongSite') throw Error(p.code)
     return p
   }
+  const verifyAccount = async page => {
+    const result=await page.evaluate(readDouyin,{view:'identity',cfg:{accountId:cfg.accountId,checkedAvatar:cfg.profileProof?.avatar}})
+    if (result.code || result.self_user_id!==cfg.accountId) throw Error(result.code || 'accountMismatch')
+  }
   const op = String(cfg.op || '')
 
   if (op === 'check') {
     await pace('account_check')
     const result = await douyinComments(space, cfg)
     return { ok: true, identity: result.identity, self_user_id: result.self_user_id,
-      selfName: result.selfName, spaceId: result.spaceId }
+      selfName: result.selfName, profileProof: result.profileProof, spaceId: result.spaceId }
   }
   if (op === 'search') {
     const result = await searchDouyinKeyword(home, String(cfg.keyword || ''), { tab: cfg.tab || 'general', pace })
@@ -263,17 +267,19 @@ export async function douyinMutual(space, cfg) {
       } })
       page = await popup
       if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
-      if (!page || page.spaceId !== space.spaceId) { if (page) await page.close().catch(() => {}); throw Error('spaceUnavailable') }
+      if (!page) throw Error('profilePopupMissing')
+      if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     } else {
       await pace('profile_open')
       page = await space.newPage()
+      if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
       await page.goto(BASE + '/user/' + encodeURIComponent(target), { waitUntil: 'load', timeout: 45000 }).catch(() => {})
     }
     let p = null
     for (let i = 0; i < 60 && !p; i++) {
       if (i) await sleep(250)
       const cur = await readProfile(page, target)
-      if (cur.code === 'targetMismatch') throw Error(cur.code)
+      if (cur.code === 'targetMismatch') { await page.close().catch(() => {}); throw Error(cur.code) }
       if (cur.ok) p = cur
     }
     if (!p?.ok) { await page.close().catch(() => {}); throw Error('profileUnavailable') }
@@ -306,12 +312,14 @@ export async function douyinMutual(space, cfg) {
     if (!search.keywordMatch) throw Error('searchChanged')
     await pace('note_open')
     const notePage = await space.newPage()
+    if (notePage.spaceId !== space.spaceId || notePage.openedBy === 'unknown') throw Error('spaceUnavailable')
     await notePage.goto(BASE + path, { waitUntil: 'load', timeout: 45000 }).catch(() => {})
     let authorId = ''
     for (let i = 0; i < 40 && !authorId; i++) {
       if (i) await sleep(250)
       authorId = await readNoteAuthorId(notePage)
     }
+    await verifyAccount(notePage)
     if (!authorId) { await notePage.close().catch(() => {}); throw Error('authorUnknown') }
     let checkedAvatar = ''
     for (let i = 0; i < 40 && !checkedAvatar; i++) {
@@ -359,8 +367,11 @@ export async function douyinMutual(space, cfg) {
       if (!['accountMismatch', 'authorUnknown', 'commentUnavailable'].includes(stateCode)) throw Error(stateCode || 'commentUnavailable')
     }
     if (!state?.comments) {
-      await notePage.close().catch(() => {})
-      throw Error('commentUnavailable')
+      if (stateCode === 'accountMismatch' || stateCode === 'authorUnknown') {
+        await notePage.close().catch(() => {})
+        throw Error(stateCode)
+      }
+      state = {comments:[], author_id:authorId}
     }
     return {
       ok: true, label: notePage.label, note_id: noteId,
@@ -388,12 +399,13 @@ export async function douyinMutual(space, cfg) {
     } })
     const page = await popup
     if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
-    if (!page || page.spaceId !== space.spaceId) { if (page) await page.close().catch(() => {}); throw Error('spaceUnavailable') }
+    if (!page) throw Error('profilePopupMissing')
+    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     let p = null
     for (let i = 0; i < 60 && !p; i++) {
       if (i) await sleep(250)
       const cur = await readProfile(page, target)
-      if (cur.code === 'targetMismatch') throw Error(cur.code)
+      if (cur.code === 'targetMismatch') { await page.close().catch(() => {}); throw Error(cur.code) }
       if (cur.ok) p = cur
     }
     if (!p?.ok) { await page.close().catch(() => {}); throw Error('profileUnavailable') }
@@ -442,10 +454,19 @@ export async function douyinMutual(space, cfg) {
     await page.close().catch(() => {})
     return { ok: true, target }
   }
+  if (op === 'verify_follow') {
+    const target=String(cfg.target || '')
+    const page=await pageFor(space,cfg.label,target)
+    await verifyAccount(page)
+    await sleep(1300)
+    const state=await readProfile(page,target)
+    return {ok:true,target,after:state.ok?state.relation:'unknown'}
+  }
   if (op === 'follow') {
     checkLive()
     const target = String(cfg.target || '')
     const page = await pageFor(space, cfg.label, target)
+    await verifyAccount(page)
     const p = await readProfile(page, target)
     if (p.code) return { ok: false, code: p.code }
     if (p.relation === 'followed') return { ok: false, code: 'alreadyFollowed' }
@@ -454,6 +475,7 @@ export async function douyinMutual(space, cfg) {
     await pace('follow')
     const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
       if (stopped()) return false
+      await verifyAccount(page)
       const now = await readProfile(page, target, { on: 'follow', point })
       return !!(now.ok && now.relation === 'unfollowed' && now.hit)
     } })
@@ -466,6 +488,7 @@ export async function douyinMutual(space, cfg) {
       if (after.code === 'loginOrVerification' || after.code === 'wrongSite') throw Error(after.code)
       if (after.ok && after.relation === 'followed') break
     }
+    await verifyAccount(page)
     if (!after?.ok || after.relation !== 'followed') throw Error('followNotConfirmed')
     return { ok: true, target, after: 'followed', relation: 'followed' }
   }
@@ -475,6 +498,7 @@ export async function douyinMutual(space, cfg) {
     const text = String(cfg.track || '')
     if (!text || text.trim() !== text || /[\r\n]/.test(text)) throw Error('messageInvalid')
     const page = await pageFor(space, cfg.label, target)
+    await verifyAccount(page)
     const profile = await readProfile(page, target)
     if (profile.code) return { ok: false, code: profile.code }
     if (profile.relation !== 'followed') return { ok: false, code: 'messageNotAllowed' }
@@ -552,6 +576,7 @@ export async function douyinMutual(space, cfg) {
     await pace('message_send')
     const sent = await humanClick(page, state.sendPoint, { beforePress: async point => {
       if (stopped()) return false
+      await verifyAccount(page)
       const now = await chat(point, 'send')
       if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
           now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system)) return false

@@ -81,6 +81,7 @@ export function validDshModel(value: string) {
   return value.length <= 200 && dshModelPattern.test(value) && !Object.hasOwn(Object.prototype, value.split('/')[0])
 }
 export type Status =
+  | 'partial' | 'expired' | 'review' | 'recovering'
   | 'scheduled'
   | 'queued'
   | 'running'
@@ -258,6 +259,9 @@ export type Order = {
   runbookContent?: RunbookContent
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
+  mutualHistory?: { follow: string[]; message: string[]; receipts?: string[] }
+  recoveries?: number
+  recoverUntil?: number
   processedNotes?: string[]
   dyAnswered?: Record<string, string[]>
   /** 抖音评论区私信按平台用户 ID 跨作品去重。 */
@@ -285,6 +289,7 @@ export type Lead = {
 // 与执行中心的业务进度一致。累计值只取核验回执，不相加各轮的累计快照。
 export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
   if (!o.write || o.task.kind === 'dy_leads') return 'read'
+  if (o.task.kind === 'xhs_mutual' || o.task.kind === 'dy_mutual') return 'followed'
   return o.task.kind === 'post' ? 'posted' : 'sent'
 }
 export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
@@ -293,7 +298,7 @@ export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
 export function nextManualAttempt(o: Order, now: number) {
-  if (externalTender(o.task) || o.status !== 'waiting' || o.control || o.stats.uncertain || now >= o.deadline ||
+  if (externalTender(o.task) || !['waiting','recovering'].includes(o.status) || o.control || o.stats.uncertain || now >= o.deadline ||
     now < o.start || !orderGoal(o).remaining) return
   return o.attempts.at(-1)?.manual?.nextAttempt
 }
@@ -327,6 +332,13 @@ export type State = {
   pending: Pending[]
   leads: Lead[]
   tenders?: TenderLead[]
+  mutualRecords?: import('./mutual.ts').MutualRecord[]
+  retentionDays?: number
+  legacyMutualReceipts?: Record<string,string[]>
+  clearedDeliveries?: Record<string,string[]>
+  archivedPlans?: Record<string,string>
+  protectedOrders?: {id:string; platform:string; account:string; kind:Kind; projectId:string; noteId?:string; at:number}[]
+  archivedResults?: {id:string;projectId:string;account:string;platform:Platform;taskId:string;taskName:string;kind:Kind;stats:Record<string,number>;created:number;write:boolean}[]
   contacts: Contact[]
   documents: Doc[]
   components: Component[]

@@ -1,3 +1,6 @@
+import { currentOrder } from '../../packages/core/history'
+import { isMutual } from '../../packages/core/mutual'
+import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
 import { externalTender, isCommentDmTask, isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
@@ -29,7 +32,7 @@ import { TenderData } from './tenders'
 import { TenderFields, tenderSummary } from './tender-task'
 
 export function Orders() {
-  const { s, projectId, route, edit } = useApp()
+  const { s, projectId, route, edit, command } = useApp()
   const batch = route.tab?.startsWith('batch-') ? route.tab.slice(6) : ''
   const [filter, status] = (batch ? '' : route.tab || '').split('~')
   const initialDate = /^\d{4}-\d\d-\d\d$/.test(filter) ? filter : ''
@@ -37,27 +40,57 @@ export function Orders() {
   const [device, setDevice] = useState('')
   const [date, setDate] = useState(initialDate)
   const [q, search] = useState('')
+  const [today,showToday]=useState(!batch && !route.tab)
+  const [manage,setManage]=useState(false)
+  const [chosen,choose]=useState<string[]>([])
+  const [days,changeDays]=useState(s.retentionDays ?? 30)
   const list = s.orders.filter(
     (o) =>
+      (!today || day(o.start) === day(s.now) || currentOrder(o)) &&
       (!projectId || o.project.id === projectId) &&
       (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
-      (!state || state === o.status || (state === 'other' && orderGroup(o.status) === 'other') ||
+      (!state || state === o.status || (state==='waiting' && o.status==='review') || (state === 'other' && orderGroup(o.status) === 'other') ||
         (state === 'resume' && nextManualAttempt(o, s.now))) &&
       [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
+  const referenced = new Set([...s.plans.map(p=>p.dependsOn), ...s.orders.map(o=>o.dependsOn)])
+  const removable = list.filter(o=>!currentOrder(o) && !referenced.has(o.id) && !o.control && o.attempts.at(-1)?.status!=='running').map(o=>o.id)
+  const selected = removable.filter(id=>chosen.includes(id))
   const order = s.orders.find((o) => o.id === route.id)
   if (order) return <OrderDetail key={order.id} o={order} />
   return (
     <>
       <Heading title="执行中心" sub={'共 ' + list.length + ' 张执行单'}>
+        <button onClick={()=>{setManage(!manage);choose([])}}>{manage?'退出管理':'清理记录'}</button>
         <button className="primary" onClick={() => edit({ type: 'order' })}>
           <Plus />
           新建执行单
         </button>
       </Heading>
       <div className="stack">
+        {manage && <section className="box pad stack">
+          <div className="tools">
+            <button onClick={()=>choose(removable)}>全选符合条件的历史单（{removable.length}）</button>
+            <button className="link" onClick={()=>choose([])}>取消选择</button>
+            <Confirm title={'清理所选 '+selected.length+' 张执行单'} danger disabled={!selected.length}
+              action={async()=>{if(await command({op:'clearOrders',ids:selected},'执行记录已清理')) choose([])}}>
+              只删除所选执行单及过程日志，保留联系记录、互关记录、线索、成果统计和去重依据。清理后无法在中台恢复。
+            </Confirm>
+          </div>
+          <div className="tools">
+            <label>全站历史记录保留期限 </label>
+            <select aria-label="历史记录保留期限" value={days} onChange={e=>changeDays(Number(e.target.value))}>
+              {[7,15,30,90,0].map(n=><option value={n} key={n}>{n?n+' 天':'永久保留'}</option>)}
+            </select>
+            <Confirm title="保存保留期限" disabled={days===(s.retentionDays??30)}
+              action={()=>command({op:'retention',days},'记录保留期限已更新')}>
+              {days?'将清理全站已结束超过 '+days+' 天的执行过程记录，业务成果保留。':'关闭全站自动清理。'}
+            </Confirm>
+          </div>
+          <small>进行中、待领取、待核实及被其他任务依赖的单据不会清理。可先选择全部日期，再按项目、日期和状态筛选。</small>
+        </section>}
         {batch && (
           <div className="bar banner info">
             <span>同批执行单 · <code>{batch.slice(0, 8)}</code> · 每个账号独立执行</span>
@@ -65,6 +98,9 @@ export function Orders() {
           </div>
         )}
         <div className="tools">
+          <select aria-label="执行单范围" value={today?'today':'all'} onChange={e=>{showToday(e.target.value==='today'); setDate('')}}>
+            <option value="today">今天及仍需处理</option><option value="all">全部日期</option>
+          </select>
           <input
             type="search"
             aria-label="搜索执行单"
@@ -90,10 +126,11 @@ export function Orders() {
             ))}
             {state === 'other' && <option value="other">其他（已安排、排队、暂停、停止、跳过）</option>}
           </select>
-          <input type="date" aria-label="执行日期" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input type="date" aria-label="执行日期" value={date} onChange={(e) => {setDate(e.target.value);showToday(false)}} />
           <button
             className="link"
             onClick={() => {
+              showToday(true)
               setDate('')
               setState('')
               setDevice('')
@@ -108,6 +145,7 @@ export function Orders() {
           <table>
             <thead>
               <tr>
+                {manage && <th>选择</th>}
                 <th>任务 / 项目 / 账号</th>
                 <th>设备</th>
                 <th>计划时间</th>
@@ -120,6 +158,8 @@ export function Orders() {
             <tbody>
               {list.map((o) => (
                 <tr key={o.id}>
+                  {manage && <td><input type="checkbox" aria-label={'选择 '+o.task.name} disabled={!removable.includes(o.id)}
+                    checked={selected.includes(o.id)} onChange={e=>choose(e.target.checked?[...chosen,o.id]:chosen.filter(id=>id!==o.id))}/></td>}
                   <td>
                     <a href={'#orders/' + o.id}>{o.task.name}</a>
                     <small>{o.project.name} · {o.account.platform}{!externalTender(o.task) && ' · ' + accountLabel(s.devices, o.account)}</small>
@@ -171,7 +211,7 @@ function OrderDetail({ o }: { o: Order }) {
   const goal = orderGoal(o)
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
-  const canStop = waiting || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
+  const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
   const retry = !resume && (external || !latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
   const rounds = o.attempts.filter(a => a.manual?.number)
   const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
@@ -189,7 +229,7 @@ function OrderDetail({ o }: { o: Order }) {
     filtered: '研判后不匹配',
     discarded: '无意向',
     leads: external ? '新增线索' : '有效线索',
-    sent: isCommentDmTask(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
+    sent: isMutual(o.task.kind) || isCommentDmTask(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : '已读',
     followed: '已关注',
@@ -267,8 +307,9 @@ function OrderDetail({ o }: { o: Order }) {
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
-              resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
+              o.status==='recovering' ? <>原 DSH 对话正在恢复，已自动续领 {o.recoveries || 0} / 3 次。</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
               o.status === 'waiting' && o.deadline <= s.now ? external ? '授权已到期。' : <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
+              latest?.manual && latest.end && isMutual(o.task.kind) ? <>已核实 {goal.completed} / {goal.target} 人 · 私信成功 {o.stats.sent || 0} 条</> :
               latest?.manual && latest.end && isCommentTask(o.task.kind)
                 ? <>累计已核实 {goal.completed} / {goal.target} 条 · 各轮详情见执行记录</>
                 : o.message || '等待回报'}
@@ -392,7 +433,8 @@ function OrderDetail({ o }: { o: Order }) {
               <p>尚未开始执行</p>
             )}
           </section>
-          {isCommentTask(o.task.kind) && <OrderContacts order={o} />}
+          {isMutual(o.task.kind) ? <a href={'#data/'+o.id+'/mutual'}>查看互关记录 · 关注 {o.stats.followed || 0} 人，私信 {o.stats.sent || 0} 条</a> :
+            isCommentTask(o.task.kind) && <OrderContacts order={o} />}
         </div>
         <aside className="stack">
           <div className="box pad stack">
@@ -451,7 +493,7 @@ function OrderDetail({ o }: { o: Order }) {
           <div className="box pad stack">
             <h3>业务结果</h3>
             {Object.entries(o.stats)
-              .filter(([k, v]) => isCommentTask(o.task.kind) ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
+              .filter(([k, v]) => isMutual(o.task.kind) ? ['followed','sent'].includes(k) || v>0 : isCommentTask(o.task.kind) ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
               .map(([k, n]) => (
                 <div className="bar" key={k}>
                   {counts[k] || k}
@@ -474,6 +516,7 @@ const syncNames = { pending: '待同步', synced: '已同步', failed: '同步�
 export function Data() {
   const { route } = useApp()
   if (route.tab?.startsWith('tenders')) return <TenderData />
+  if (route.tab === 'mutual') return <MutualRecords />
   return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts key={route.id} /> : <Leads />
 }
 function Leads() {

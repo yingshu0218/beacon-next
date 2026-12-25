@@ -298,6 +298,7 @@ export class Agent {
       status,
       stats: { ...job.stats },
       leads: data?.leads || [],
+      mutual: data?.mutual,
       xhs: data?.xhs,
       dy: data?.dy,
       tender: data?.tender,
@@ -688,7 +689,7 @@ export class Agent {
       }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
-      this.manual.sync(result.delivered, result.continuations)
+      this.manual.sync(result.delivered, result.continuations, result.clearedDeliveries)
       this.name = result.name
       this.paused = result.paused
       this.message =

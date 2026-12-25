@@ -582,6 +582,7 @@ export function makeServer(opts: Options) {
       return {
         order,
         tenderProjects: env.canCollectTenders ? s.projects.map(({ id, name }) => ({ id, name })) : undefined,
+        clearedDeliveries: s.clearedDeliveries?.[id],
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||

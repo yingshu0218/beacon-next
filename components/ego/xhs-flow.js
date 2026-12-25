@@ -42,6 +42,7 @@ try {
 // 发送数、时长和单篇上限来自本次冻结的执行单。收起详情不消耗下一次提交的预算。
 const budgetConfig = { ...human.runBudget,
   maxDurationMs: Math.max(1, cfg.deadline - (state.startedAt || Date.now())),
+  ...(cfg.mutual && {maxConsecutiveFailures:0}),
   maxOps: Math.max(2000, cfg.maxReplies * 20),
   maxWrites: OP === 'reply_comment' || OP === 'dm_comment_user' ? cfg.maxReplies : 0,
 };
@@ -180,7 +181,7 @@ const ctx = {
   mutual: cfg.mutual === true,
   mutualWrite: cfg.mutualWrite === true,
   state,
-  stopped: () => fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
+  stopped: async () => Date.now() >= cfg.deadline || fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
   selfUserId: state.selfUserId || null,
   spaceId: task.spaceId,
 };

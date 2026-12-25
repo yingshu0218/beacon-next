@@ -122,14 +122,14 @@ const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_re
 const ops: Record<string, string[]> = {
   xhs_leads: [...xhsCommentOps, 'reply_comment'],
   xhs_comment_dm: [...xhsCommentOps, 'dm_comment_user'],
-  xhs_mutual: [...xhsCommentOps, 'dm_comment_user', 'mutual_user'],
+  xhs_mutual: [...xhsCommentOps, 'mutual_user'],
   dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
   dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check', 'search', 'read_comments', 'end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
-    'close_note', 'leave_home', 'follow', 'message', 'end'],
+    'close_note', 'leave_home', 'follow', 'verify_follow', 'message', 'end'],
   post: ['publish'],
   screen: ['quota', 'scan', 'greetById', 'end'],
   chat: ['list', 'open', 'send', 'end'],
@@ -168,7 +168,7 @@ export async function createTool(
   const runState = isCommentTask(kind) ? work : state
   const session: Result = {}
   return async (op, params = {}) => {
-    if (!ops[kind].includes(op) || (!o.write && writeOps.has(op))) throw Error('动作未在执行单中授权')
+    if (!ops[kind].includes(op) || (!o.write && (writeOps.has(op) || (op === 'mutual_user' && ['follow_home','message'].includes(String(params.step)))))) throw Error('动作未在执行单中授权')
     const closing = op === 'end'
     if (!closing) signal.throwIfAborted()
     const cfg: Result = {
@@ -256,7 +256,7 @@ export async function createTool(
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
-    if (isDyCommentTask(kind)) {
+    if (isDyCommentTask(kind) || kind === 'dy_mutual') {
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof

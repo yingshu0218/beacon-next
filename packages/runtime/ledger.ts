@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { unlinkSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest } from './ego.ts'
 import { dateKey } from '../core/domain.ts'
@@ -7,6 +7,17 @@ import type { Result } from './ego.ts'
 export class Ledger {
   constructor(private dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
+  }
+  known(action: string, key: string) {
+    return existsSync(join(this.dir, digest(action + '|' + key)))
+  }
+  reserve(action: string, key: string) {
+    const file = join(this.dir, digest(action + '|' + key))
+    writeFileSync(file, 'pending', { flag: 'wx', mode: 0o600, flush: true })
+    return (status: 'failed' | 'confirmed' | 'unknown') => {
+      if (status === 'failed') unlinkSync(file)
+      else writeFileSync(file, status, { flush: true })
+    }
   }
   today(action: string) {
     const prefix = dateKey(Date.now()) + '-' + action + '-'

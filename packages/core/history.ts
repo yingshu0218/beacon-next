@@ -1,0 +1,59 @@
+import { orderGoal, type Order, type State } from './model.ts'
+import { isMutual } from './mutual.ts'
+
+export const closed = (o:Order) => ['done','stopped','failed','expired','partial','skipped'].includes(o.status)
+export const needsReview = (o:Order) => !!o.stats.uncertain || !!o.dyPending || o.status === 'review'
+export const currentOrder = (o:Order) => !closed(o) || needsReview(o)
+export const dayKey = (ms:number) => new Date(ms + 28800000).toISOString().slice(0,10)
+export const completedAt = (o:Order) => ['expired','partial'].includes(o.status) ? o.deadline :
+  o.attempts.at(-1)?.end || o.created
+
+// 只清理过程数据。每张历史单保留最小成果索引，联系、互关、线索和去重数据独立保存。
+export function clearOrders(s:State, ids:Set<string>, historical=false) {
+  const selected=s.orders.filter(o=>ids.has(o.id))
+  const blocked=new Set([...s.plans.map(p=>p.dependsOn),...s.orders.filter(o=>!ids.has(o.id)).map(o=>o.dependsOn)])
+  if (selected.length!==ids.size || selected.some(o=>blocked.has(o.id) || o.control ||
+    (!closed(o) && !(historical && o.status==='review')) || (!historical && needsReview(o)) ||
+    o.attempts.at(-1)?.status==='running')) throw Error('仅可清理已结束、没有待核实操作和前置依赖的执行单')
+  for (const o of selected) {
+    for (const device of new Set(o.attempts.filter(a=>a.deliveryOnly).map(a=>a.deviceId))) {
+      const removed=(s.clearedDeliveries ??= {})
+      ;(removed[device] ??= []).push(o.id)
+    }
+    if (o.planId) (s.archivedPlans ??= {})[o.planId]=[s.archivedPlans?.[o.planId] || '',dayKey(o.start)].sort().at(-1)!
+    if (needsReview(o)) (s.protectedOrders ??= []).push({id:o.id,kind:o.task.kind,account:o.account.account,
+      platform:o.account.platform,projectId:o.project.id,noteId:o.dyPending,at:completedAt(o)})
+    if (Object.values(o.stats).some(Boolean) || s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id))
+      (s.archivedResults ??= []).push({id:o.id,projectId:o.project.id,account:o.account.account,platform:o.account.platform,
+        taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,stats:o.stats,created:o.created,write:o.write})
+    if (isMutual(o.task.kind)) for (const c of s.contacts) {
+      if (c.orderId!==o.id || c.channel!=='dm' || s.mutualRecords?.some(r=>r.orderId===o.id && r.userId===c.userId)) continue
+      // 仅已验证先关注再发送的评论来源回执可补录。时间未知时不猜测关注时间。
+      if (o.task.kind==='xhs_mutual' && o.stats.followed >= o.stats.sent)
+        (s.mutualRecords ??= []).push({id:c.attemptId+'-'+c.userId,projectId:c.projectId,taskId:c.taskId,taskName:o.task.name,
+          orderId:o.id,attemptId:c.attemptId,account:c.account,platform:c.platform,userId:c.userId,nickname:c.nickname,
+          source:'作品评论',keyword:c.keyword,noteId:c.noteId,reason:'历史评论来源回执',at:c.confirmedAt,
+          follow:'confirmed',followAt:0,followDetail:'历史回执，关注时间未知',message:'confirmed',messageAt:c.confirmedAt,
+          messageDetail:'已确认',messageId:c.replyId,text:c.replyText,reciprocal:'pending'})
+    }
+  }
+  s.orders=s.orders.filter(o=>!ids.has(o.id))
+}
+
+export function expireOrders(s:State,now:number) {
+  const days=s.retentionDays ?? 30
+  const referenced=new Set([...s.plans.map(p=>p.dependsOn),...s.orders.map(o=>o.dependsOn)])
+  const remove=new Set<string>()
+  for (const o of s.orders) {
+    if (o.status==='recovering' && (o.recoverUntil ?? 0)<=now) o.status='waiting'
+    if (o.status!=='running' && o.stats.uncertain && o.status!=='stopped') o.status='review'
+    if (['waiting','paused','scheduled','queued','recovering'].includes(o.status) && now>=o.deadline) {
+      const goal=orderGoal(o)
+      o.status=goal.completed ? (goal.remaining?'partial':'done') : 'expired'
+      o.message='执行窗口已结束，保留已有成果'
+    }
+    if (days && closed(o) && !needsReview(o) && !referenced.has(o.id) && !o.control &&
+        o.attempts.at(-1)?.status!=='running' && completedAt(o)<=now-days*86400000) remove.add(o.id)
+  }
+  if (remove.size) clearOrders(s,remove)
+}

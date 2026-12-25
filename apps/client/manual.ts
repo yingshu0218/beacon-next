@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { manualEvent, type ManualEvent } from '../../packages/core/domain.ts'
 import { agentTenders, reportedSources, type AgentTenders } from '../../packages/core/tender-task.ts'
 import { agentNames, manualLabels, orderGoal, templates, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
-import { createTool, digest, type Result } from '../../packages/runtime/ego.ts'
+import { ActionFailure, createTool, digest, type Result } from '../../packages/runtime/ego.ts'
 import { run, type Progress } from '../../packages/runtime/run.ts'
 import type { Agent } from './agent.ts'
 import { deliveryDirectory, manualFiles, saveDelivery, type Delivery } from './delivery.ts'
@@ -84,8 +84,17 @@ export class ManualDesk {
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
   get busy() { return !!(this.active.length || this.pending.size) }
-  sync(ids?: string[], continuations: { previous: string; next: string }[] = []) {
+  sync(ids?: string[], continuations: { previous: string; next: string }[] = [], cleared?: string[]) {
     this.delivered = ids && new Set(ids)
+    if (cleared?.length && this.agent.state.inbox?.length) {
+      const ids=new Set(cleared)
+      const keep=this.agent.state.inbox.filter(item=>!ids.has(item.workspace.orderId) || ongoing(item) ||
+        this.agent.state.outbox.some(e=>e.id===item.workspace.orderId))
+      if (keep.length !== this.agent.state.inbox.length) {
+        this.agent.state.inbox=keep
+        this.agent.save()
+      }
+    }
     const inbox = this.agent.state.inbox || []
     const known = new Set(inbox.map(item => item.workspace.attemptId))
     const offers = new Map(continuations.filter(c => !known.has(c.next)).map(c => [c.previous, c.next]))
@@ -134,7 +143,7 @@ export class ManualDesk {
       ...binding(item, m.owner), phase, seq: m.seq + 1, message, step: p?.step ?? m.step,
       stats: item.collection ? {} : p?.stats ?? m.stats, leads: p?.leads, xhs: p?.xhs, dy: p?.dy, tenders,
       status: phase === 'blocked' || phase === 'ready' ? 'running' : phase === 'finished' ? 'done' : phase,
-      readKeys: p?.readKeys, issue: p?.issue,
+      readKeys: p?.readKeys, issue: p?.issue, mutual: p?.mutual, recoverable: p?.recoverable,
     })
     Object.assign(m, { phase, message, step: event.step, seq: event.seq, stats: item.collection ? m.stats : event.stats, updated: Date.now() })
     if (!item.collection && item.goal) {
@@ -187,7 +196,11 @@ export class ManualDesk {
     } catch (e) {
       if (!signal.aborted) {
         session.ctrl.abort()
-        this.emit(item, 'failed', (e as Error).message || '操作未完成，请核对最后回执')
+        const recoverable = item.manual.agent === 'DSH' && !item.manual.stats.uncertain &&
+          e instanceof ActionFailure && ['profilesUnavailable','authorsUnavailable','NETWORK_ERROR','networkError',
+            'scrollRegionChanged','scrollMoveFailed','browserDisconnected','pageClosed'].includes(e.code)
+        this.emit(item, 'failed', ((e as Error).message || '操作未完成，请核对最后回执').slice(0,580),
+          recoverable ? { step:item.manual.step, stats:item.manual.stats, message:'', recoverable:true } : undefined)
       }
     } finally { session.wake() }
   }
@@ -345,7 +358,7 @@ export class ManualDesk {
     if (!attemptId && ((row.round || 1) > 1 || row.nextAttempt)) throw Error('请先查单并指定最新轮次 attemptId')
     if (name === 'beacon_manual_claim') row = await this.claim(row, owner, agent, attemptId || row.workspace.attemptId)
     if (row.manual?.owner !== owner) throw Error('请在领取本单的项目对话中操作')
-    const item = row as Bound
+    let item = row as Bound
     if (name === 'beacon_manual_report') {
       this.report(item, data)
       if (!ongoing(item) || item.collection) await this.agent.cycle()
@@ -358,9 +371,18 @@ export class ManualDesk {
       } catch { /* 离线可读本机进度，动作仍逐次向中台核验。 */ }
     } else if (!['beacon_manual_claim', 'beacon_manual_status'].includes(name)) throw Error('未知工具')
     if (name === 'beacon_manual_ego' && (!ongoing(item) || item.collection)) await this.agent.cycle()
+    // 只在原 DSH 对话主动推进或查询本单时接续。心跳和查单不领取，不替换正在执行的动作。
+    if (!generic && agent === 'DSH' && (name === 'beacon_manual_ego' || name === 'beacon_manual_status') &&
+        item.manual.phase === 'failed' && !item.manual.stats.uncertain && item.deadline > Date.now()) {
+      if (this.agent.state.outbox.some(e => e.attempt === item.workspace.attemptId)) await this.agent.cycle()
+      if (item.manual.orderStatus === 'recovering' && item.nextAttempt && this.available(item)) {
+        const resumed = await this.claim(item, owner, agent, item.nextAttempt)
+        item = resumed as Bound
+      }
+    }
     const m = item.manual, runner = this.sessions.get(item.workspace.attemptId)
     return { orderId, attemptId: item.workspace.attemptId, project: item.project, write: item.write, deadline: item.deadline,
-      ...(name === 'beacon_manual_claim' && manualFiles(item)), phase: m.phase, message: m.message, stats: m.stats,
+      ...((name === 'beacon_manual_claim' || item.workspace.attemptId !== attemptId && m.phase==='claimed') && manualFiles(item)), phase: m.phase, message: m.message, stats: m.stats,
       ...(!item.collection && { goal: item.goal, round: item.round, added: (item.goal?.completed ?? 0) - (m.base ?? 0),
         step: m.step, last: runner?.last, next: runner && !runner.started ? { id: 'start', op: 'start' } : runner?.next }),
       orderStatus: m.orderStatus, requiresReview: !!m.stats.uncertain,

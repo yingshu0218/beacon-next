@@ -1,3 +1,4 @@
+import { isMutual } from '../../packages/core/mutual'
 import { normalizeWorkDir } from '../../packages/core/workspace'
 import { dyProfileId, xhsProfileId } from '../../packages/core/acquisition'
 import { AcquisitionStart } from './acquisition-start'
@@ -835,13 +836,11 @@ const paramNames: Record<string, string> = {
   target: '指定用户 ID（可选 · 仅指定名单时填）',
   jobTitle: '指定岗位',
   message: '首条私信原文',
-  followLimit: '最多新增关注（人）',
-  messageLimit: '最多首信（人）',
   reply: '回复话术',
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
-  k === 'xhs_mutual' ? ['keyword', 'criteria', 'message', 'followLimit', 'messageLimit'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
+  k === 'xhs_mutual' ? ['keyword', 'criteria', 'target', 'message'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -850,7 +849,7 @@ const paramsFor = (k: Kind) =>
         : k === 'screen'
           ? ['jobTitle', 'criteria']
           : k === 'dy_mutual'
-            ? ['keyword', 'criteria', 'target', 'message', 'followLimit', 'messageLimit']
+            ? ['keyword', 'criteria', 'target', 'message']
             : ['keyword', 'target', 'message']
 const jobFields = {
   id: '岗位 ID',
@@ -900,13 +899,14 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const target = s.projects.find(p => p.id === projectId)
   const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
   const canUseReplies = target?.purpose === 'acquisition'
-  const comment = isCommentTask(kind)
+  const mutual = isMutual(kind)
+  const comment = isCommentTask(kind) && !mutual
   const dy = isDyCommentTask(kind)
   const dyReply = kind === 'dy_comment'
   const dm = isCommentDmTask(kind)
-  const needsTemplate = comment && !canUseReplies
+  const needsTemplate = (comment || mutual) && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
-  const [mode, setMode] = useState<Mode>(comment && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
+  const [mode, setMode] = useState<Mode>((comment || mutual) && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
   const [nodes, setNodes] = useState<NodeSpec[]>(initial?.nodes || [{ type: 'run', label: nodeNames.run }])
   const t = templates[kind]
   const accountsFor = (id: string, k: Kind) =>
@@ -932,7 +932,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [error, setError] = useState('')
   const extra = Object.fromEntries(
     Object.entries(initial?.params || {}).filter(
-      ([k]) => !comment && !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
+      ([k]) => !comment && !['followLimit','messageLimit','perNoteLimit'].includes(k) && !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
     ),
   )
   async function save(ev: FormEvent<HTMLFormElement>) {
@@ -1017,11 +1017,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
           const k = event.target.value as Kind
           setKind(k)
           choose(defaultIds(projectId, k))
-          if (isCommentTask(k) && mode === 'script') setMode('hybrid')
+          if ((isCommentTask(k) || isMutual(k)) && mode === 'script') setMode('hybrid')
           rename(templates[k].name)
         }}>
         {needsTemplate && <option value="" disabled>选择任务模板</option>}
-        {kinds.filter(k => !isCommentTask(k) || canUseReplies).map(k =>
+        {kinds.filter(k => !(isCommentTask(k) || isMutual(k)) || canUseReplies).map(k =>
           <option key={k} value={k}>{templates[k].name}</option>)}
       </select>
     </Field>
@@ -1101,14 +1101,14 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   setMode(next)
                   if (next === 'dsh' && !dshModel && dsh.preferred) selectDsh(dsh.preferred)
                 }}>
-                  {Object.entries(modeNames).filter(([k]) => k !== 'external' && (!comment || k !== 'script')).map(([k, name]) => (
+                  {Object.entries(modeNames).filter(([k]) => k !== 'external' && (!(comment || mutual) || k !== 'script')).map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
                     </option>
                   ))}
                 </select>}
               </Field>
-              <Field label={comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
+              <Field label={mutual ? '每账号互关目标人数' : comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
                 <input
                   key={kind}
                   name="limit"
@@ -1137,6 +1137,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 )}
               </Field>
             )}
+            {mutual && <div className="banner info">每确认新增关注一人，进度增加一人。用户、作品作者和评论者共用一个目标。私信由 AI 结合主页资料生成，失败或未确认不重发，不影响关注进度。</div>}
             {comment && (
               <>
                 <Field label={dy ? (dm ? '每个作品私信上限（条）' : '每个作品留言上限（条）')
@@ -1193,26 +1194,24 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 k === 'criteria' && kind === 'xhs_mutual' ? '业务相关筛选要求'
                   : k === 'criteria' && kind === 'dy_mutual' ? '业务相关筛选要求'
                   : k === 'message' && kind === 'xhs_mutual' ? '私信语义参考（非固定原文）'
-                  : k === 'message' && kind === 'dy_mutual' ? '互关邀请话术（固定原文）'
+                  : k === 'message' && kind === 'dy_mutual' ? '私信语义参考（非固定原文）'
                   : paramNames[k]
               }>
                 <input
                   name={k}
-                  required={k === 'criteria' || (k === 'message' && kind === 'xhs_mutual')}
+                  required={k === 'criteria' || (k === 'message' && mutual)}
                   defaultValue={String(initial?.params[k] || '')}
                   placeholder={k === 'keyword' ? '留空时使用项目关键词'
                     : k === 'criteria' && kind === 'xhs_mutual'
-                      ? '如：正在学尤克里里的兴趣用户；看主页简介、近期笔记和评论上下文判断'
+                      ? '如：尤克里里爱好者、老师、培训机构、乐器厂家及相关博主'
                       : k === 'message' && kind === 'xhs_mutual'
                         ? '如：看到你在分享曲谱，希望能互相关注下，以后多交流；AI 会结合主页或评论改写，不照抄'
                         : k === 'criteria' && kind === 'dy_mutual'
-                          ? '如：重卡司机、货车车主、货运车队；须看主页简介与作品核实'
+                          ? '如：重卡司机、车队、同行、上下游供应商及行业博主'
                           : k === 'message' && kind === 'dy_mutual'
                             ? '如：看到您分享的卡车行业内容，想互相关注以后交流；不报价、不引流'
-                            : k === 'target' && kind === 'dy_mutual'
+                            : k === 'target' && mutual
                               ? '留空则按搜索与筛选要求找人；仅指定名单时填'
-                              : (k === 'followLimit' || k === 'messageLimit') && (kind === 'dy_mutual' || kind === 'xhs_mutual')
-                                ? '留空则按本单目标'
                         : ''}
                 />
               </Field>

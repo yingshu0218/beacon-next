@@ -281,7 +281,7 @@ export function Metrics({ o }: { o: Order }) {
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
     [
-      isCommentDmTask(o.task.kind) ? '成功私信'
+      o.task.kind.endsWith('_mutual') ? (o.write?'新增关注':'已读主页') : isCommentDmTask(o.task.kind) ? '成功私信'
         : isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
       quantity(o),
       unit(o.task.kind),
@@ -748,10 +748,10 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
-    if (needsConsent) return notify(dm ? '请先明确授权本次私信' : '请先明确授权本次留言')
+    if (needsConsent) return notify(task.kind.endsWith('_mutual')?'请先明确授权本次关注和私信':dm ? '请先明确授权本次私信' : '请先明确授权本次留言')
     if (task.kind === 'dy_comment' && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
-      return notify('请先编辑任务，填写已批准的私信内容')
+      return notify('请先编辑任务，填写私信语义参考')
     if (write && task.kind.endsWith('mutual') && !task.params.criteria)
       return notify('请先编辑任务，填写业务相关筛选要求')
     if (write && task.kind === 'chat' && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
@@ -853,7 +853,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
                     <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
-                    {isCommentTask(task.kind) && (
+                    {task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
+                    {isCommentTask(task.kind) && !task.kind.endsWith('_mutual') && (
                       <>
                         <br />{task.kind === 'dy_comment'
                           ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`

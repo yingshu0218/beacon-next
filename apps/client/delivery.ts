@@ -51,7 +51,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
       keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods] || '不限',
       requirements: task.params.requirements, resultFields: tenderResultFields(collection.stage), previousSources: collection.sources,
     } }),
-    processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
+    mutualHistory: o.mutualHistory, processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({
       attemptId: a.id, round: a.manual!.number, agent: a.manual!.agent, phase: a.manual!.phase,
       started: a.manual!.started, ended: a.end, completed: a.manual!.total, message: a.logs.at(-1)?.message,
@@ -111,7 +111,7 @@ export function manualPrompt(item: Delivery, bridge?: { path: string; folder: st
   const prefix = [
     '在项目工作空间 ' + item.projectDir + ' 中，只领取指定的这一轮。每次调用使用 ' + JSON.stringify(target) + '。',
     '核对领取返回的 goal 和本轮目录，阅读 task.json、runbook.json（本轮固定的操作手册快照）、执行手册.md、ego-operation-guide.md 和平台操作规范.md。',
-    '按原单授权和剩余数量执行，禁止自行更换账号、绕过客户端操作或自动续领。本轮结束后向我汇报。',
+    '按原单授权和剩余数量执行，禁止更换账号、绕过客户端操作或另领新单。仅当客户端因临时技术故障自动返回同一单的新 attemptId 时，更新轮次编号，核对剩余量并从 start 继续，最多自动恢复 3 次。本轮结束后向我汇报。',
   ]
   if (bridge) return [...prefix,
     '从该项目目录运行 node "' + bridge.path + '" "' + bridge.folder + '" Agent ' + randomUUID() +

@@ -56,7 +56,7 @@ export function readDouyin({ cfg, view, control, point }) {
   const self = direct.length ? uniqueId(direct) :
     avatar && avatar === cfg.checkedAvatar ? cfg.accountId : null
   if (!self || self !== cfg.accountId) return { code: 'accountMismatch' }
-  if (view === 'account') return { self_user_id: self }
+  if (view === 'account' || view === 'identity') return { self_user_id: self }
   if (view === 'searchForm') {
     const input = one(all(document, 'header input[data-e2e="searchbar-input"]').filter(visible))
     const submit = one(all(document, 'header button[data-e2e="searchbar-button"]').filter(visible))

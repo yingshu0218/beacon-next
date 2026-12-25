@@ -11,7 +11,7 @@ const target = {
 }
 const tools = [
   ['list', '查询本机待领取、待续领和进行中的任务，包含项目路径、累计进度和剩余量。查单不会领取。', {}, []],
-  ['claim', '仅在用户明确要求时领取指定单的一轮。使用最新 attemptId，在对应项目对话中读取返回目录中的手册。续领可用原对话或新对话。严禁自动续领。', target, ['orderId', 'attemptId']],
+  ['claim', '仅在用户明确要求时领取指定单的一轮。使用最新 attemptId，在对应项目对话中读取返回目录中的手册。续领可用原对话或新对话。仅当客户端在临时故障后自动返回同单新 attemptId 时，核对剩余量并按新编号继续，禁止另领。', target, ['orderId', 'attemptId']],
   ['status', '查询本次手动执行的进度、最新回读、停止状态和下一步。没有 next 时请等待或处理受阻原因。', target, ['orderId']],
   ['ego', '按手册推进唯一的 next。原样传 next.id 和 next.op，decision 时根据 next.args.goal 判断并提供 answer，其他动作不传 answer。操作后核对 last。禁止重复提交。', {
     ...target, id: { type: 'string' }, op: { type: 'string' }, answer: { type: 'object', additionalProperties: true },

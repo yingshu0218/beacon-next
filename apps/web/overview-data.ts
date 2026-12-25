@@ -28,7 +28,7 @@ export function summarize(s: State) {
   for (const o of s.orders) {
     const row = byId.get(o.project.id)
     // Outstanding handoffs can predate midnight. Pre-downloaded orders can start tomorrow.
-    if (o.status === 'waiting') {
+    if (o.status === 'waiting' || o.status === 'review') {
       waiting++
       if (row) row.waiting++
     }
