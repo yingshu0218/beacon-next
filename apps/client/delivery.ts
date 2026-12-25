@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { externalTender, orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
-import { periods, provinces, tenderResultFields } from '../../packages/core/tenders.ts'
+import { collectionFields, periods, provinces, tenderResultFields, type TenderKind } from '../../packages/core/tenders.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { runbookSha, runbookSnapshotText, type RunbookRef } from '../../packages/core/runbook.ts'
 import { atomic } from './updates.ts'
@@ -27,7 +27,7 @@ export type Delivery = {
   goal?: OrderGoal
   round?: number
   nextAttempt?: string
-  collection?: { taskId: string; projectId: string; stage: string; sources: string[]; requireParties?: boolean }
+  collection?: { taskId: string; projectId: string; stage: string; stages?: TenderKind[]; sources: string[]; requireParties?: boolean }
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
@@ -35,7 +35,8 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
   const collection = externalTender(task) ? { taskId: task.id, projectId: project.id,
-    stage: String(task.params.stage), sources: o.tenderProcessed || [], requireParties: task.limit === 0 } : undefined
+    stage: String(task.params.stage), stages: task.params.stages as TenderKind[] | undefined,
+    sources: o.tenderProcessed || [], requireParties: !task.params.stages && task.limit === 0 } : undefined
   const goal = collection ? undefined : orderGoal(o)
   const round = o.attempts.at(-1)?.manual?.number ?? 1 + o.attempts.filter(a => a.manual).length
   const data = {
@@ -46,10 +47,13 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
     ...(o.runbook && { runbook: o.runbook }),
     ...(collection && { collection: {
       customer: project.name, description: project.description, audience: project.audience,
-      sector: task.params.sector === '01' ? '工程建设' : task.params.sector === '02' ? '政府采购' : '不限', stage: collection.stage,
+      sector: task.params.sector === '01' ? '工程建设' : task.params.sector === '02' ? '政府采购' : '不限',
+      ...(collection.stages ? { stages: collection.stages,
+        resultFields: collectionFields(collection.stages, task.params.extraFields as string[] | undefined) } :
+        { stage: collection.stage, resultFields: tenderResultFields(collection.stage) }),
       province: provinces[String(task.params.province)] || '全国', industry: task.params.industry,
       keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods] || '不限',
-      requirements: task.params.requirements, resultFields: tenderResultFields(collection.stage), previousSources: collection.sources,
+      requirements: task.params.requirements, previousSources: collection.sources,
     } }),
     mutualHistory: o.mutualHistory, processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({

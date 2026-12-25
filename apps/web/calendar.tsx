@@ -835,7 +835,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   {tender ? <>
                     <div className="banner">{tenderSummary(task)}</div>
                     <Field label={external ? '收件客户端' : '研判客户端'} hint={external ?
-                      '请选择外部 Agent 所在的电脑。需要支持不定额回传的 Windows 测试版，首次收单后在收件箱复制本任务 MCP 配置。' :
+                      (task.params.stages ? '请选择支持多阶段采集的 Windows 测试客户端。' : '请选择支持不定额回传的 Windows 测试客户端。') +
+                      '首次收单后在收件箱复制本任务 MCP 配置。' :
                       '旧版任务请在客户端运行设置中勾选本项目并保存研判模型。'}>
                       <select value={deviceId} required={enabled} onChange={e => pickDevice(e.target.value)}>
                         <option value="">{external ? (authorized.length ? '选择收件电脑' : '暂无支持外部回传的电脑') :

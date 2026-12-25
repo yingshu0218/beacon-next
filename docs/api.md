@@ -102,7 +102,16 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户。`task.params` 中的 `industry`、`keywords`、`requirements` 至少填一项，另可填 `sector, stage, province, period`，见 [collectionBrief](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供背景，项目关键词只用于预填。外部任务无需传目标数、检索页数或执行节点。通用任务记录用 `limit: 0` 表示不定额，不向 Agent 下发目标或步骤。
 
-新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportUnlimitedTenders, canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，自行搜索和深挖。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
+新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportUnlimitedTenders, canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，按模板采集公开事实。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
+
+新版网页创建的任务使用 `params.stages`，客户端还要声明 `canReportTenderStages`。API 创建时传非空数组，例如 `{"keywords":["护栏"],"stages":["intent","notice","award"],"extraFields":["长度","材质"]}`。支持最多 20 个补充字段名，每个最多 40 字。全选时传下表全部类型。未指定 `stages` 的旧表单仍按 `stage` 执行，旧版 `all` 只表示采购公告和正式中标结果。
+
+| 范围 | 线索类型 |
+| --- | --- |
+| 前期 | `approval` 立项批复、`intent` 采购意向、`plan` 招标计划 |
+| 招采 | `notice` 采购招标、`change` 更正澄清、`candidate` 候选公示、`award` 正式中标成交 |
+| 履约 | `contract` 合同、`progress` 施工动态、`subcontract` 二次采购或分包、`acceptance` 验收完工 |
+| 其他 | `failed` 流标废标或终止、`other` 其他或待核实 |
 
 | 工具 | 操作 |
 | --- | --- |
@@ -115,18 +124,25 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 使用上次响应的 `reportNo`，重传同一份报告须沿用原序号。客户端暂存待传报告，`pending` 归零并且 `orderStatus` 为 `done` 表示中台已确认完成。中台按执行单确定归属，按公告、标包和项目去重，返回 `stats.read`（不同来源数）、`stats.leads`（新增线索）、`stats.duplicates`（重复数）。不接受手填计数或更改项目。
 
-每个标包一条，必填 `kind`（采购公告用 `notice`，中标结果用 `award`）、公告标题 `title`、原文链接 `url`、采购方 `buyer`。正式中标结果另填中标或成交方 `supplier`。可传 `code, lot, buyerInfo, supplierInfo, region, amount, published, deadline, scope, qualification, opportunity, nextStep, channel, evidence, references`。只使用可公开核实的资料，不上传凭据、截图或私人联系方式。以下为领取后直接完成的示例。
+多阶段模板每份公告每个标包一条，必填 `title`（公告标题或可辨认的线索名称）。优先提供 `kind, url, source, published, projectName, code, lot, region, buyer, agency, amount, scope`。可补充 `expected`（预计采购时间或工期）、`deadline`（北京时间 YYYY-MM-DDTHH:mm）、`qualification, summary, channel, evidence, references`。候选单位填 `candidates`，仅正式结果填 `supplier`。参与单位、公告公开工作联系人、补充字段分别用 `parties, contacts, extras`。不得上传凭据、截图、私人联系方式或非公开资料。
+
+缺项、日期不完整、发现阶段与模板不符时保留发现并提示核实，`stats.incomplete` 统计有提示的回报条数。只要授权、结构和链接安全校验通过，每次发现都在原始回报存档。同一客户下同阶段、同标包的重复发现关联到已收录线索，不覆盖人工内容。已下发的旧表单仍需 `kind, title, url, buyer`，正式结果另填 `supplier`。以下为多阶段模板的模拟回报。
 
 ```json
 {
   "name": "beacon_task_finish",
   "arguments": {
     "orderId": "原单编号", "attemptId": "本次批次编号", "reportNo": 1,
-    "message": "已核对公告原文和供应商名称",
+    "message": "已采集采购意向及正式结果",
     "tenders": [{
-      "kind": "award", "title": "示例设备中标公告", "url": "https://example.org/award",
-      "buyer": "示例学校", "supplier": "示例设备公司", "lot": "第一包",
-      "opportunity": "可进一步核实本地运维需求"
+      "kind": "intent", "title": "示例护栏更新采购意向", "expected": "明年3月"
+    }, {
+      "kind": "award", "title": "示例公路工程中标公告", "url": "https://example.org/award",
+      "projectName": "示例公路工程", "published": "2026-12-20", "lot": "一标段",
+      "buyer": "示例建设单位", "supplier": "示例路桥公司",
+      "parties": [{"name":"示例设计院","role":"设计单位"}],
+      "contacts": [{"company":"示例建设单位","role":"项目办公室","channel":"公开业务总机"}],
+      "extras": [{"name":"长度","value":"护栏1200米"}]
     }]
   }
 }
@@ -136,9 +152,10 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 | 请求 | 行为 |
 | --- | --- |
-| `POST /api/tenders/search` | 传 `projectId, sector, stage, province, industry, keyword, period, page`。政府采购、工程建设对应 02、01。阶段为 all、notice 或 award。近三天、十天、一月、三月对应 02 至 05。页码从 1 开始。返回当页 `rows, scanned, hasMore`。同时传关键词和行业时，行业仅过滤当页标题及行业标签。 |
+| `POST /api/tenders/search` | 传 `projectId, sector, stage, province, industry, keyword, period, page`。政府采购、工程建设对应 02、01。阶段为 all 或上表任意一种。notice 和 award 使用平台过滤，其他类型按当页标题识别。近三天、十天、一月、三月对应 02 至 05。页码从 1 开始。返回当页 `rows, scanned, hasMore`。同时传关键词和行业时，行业仅过滤当页标题及行业标签。 |
+| `POST /api/tenders/reports` | 传 `projectId`，另传 `leadId` 或 `orderId` 其中一个。按最新入库顺序返回最多 30 条原始回报 `rows`。有下一页时将返回的 `before` 传入下一次请求。上线前未留存的历史回报不补造。 |
 | `POST /api/tenders/detail` | 传 `projectId, url`。仅访问交易平台固定公告路径，返回纯文本 `text` 和截断标记 `truncated`，不保存原文。其他来源由操作者粘贴正文。 |
-| `POST /api/command` | 传 `{op:"tender", projectId, tender}`，对象字段见 [TenderDraft](../packages/core/tenders.ts)。更新还需顶层 `id, version`，版本冲突后重新核对。公告类型 notice、award、candidate、other，跟进状态 new、follow、archived。截止时间用北京时间 YYYY-MM-DDTHH:mm。 |
+| `POST /api/command` | 传 `{op:"tender", projectId, tender}`，对象字段见 [TenderDraft](../packages/core/tenders.ts)。更新还需顶层 `id, version`，版本冲突后重新核对。公告类型见上表，跟进状态 new、follow、archived。截止时间用北京时间 YYYY-MM-DDTHH:mm。 |
 
 线索保存在 `State.tenders`，旧库缺省为空。按项目和标包去重，关联时核对采购人、编号与标包。手动保存不触发派单。查询受限时转到原站核对。
 

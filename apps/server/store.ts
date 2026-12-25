@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { emptyState, type State } from '../../packages/core/model.ts'
+import type { TenderReport } from '../../packages/core/tenders.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
 import { legacyContacts } from '../../packages/core/contacts.ts'
@@ -28,6 +29,20 @@ export function openStore(folder: string, deliveryOnly = false) {
     'PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, data TEXT NOT NULL)',
   )
   const save = db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)')
+  // 原始回报按需分页读取，避免每次心跳克隆、序列化全部历史。
+  db.exec(`CREATE TABLE IF NOT EXISTS tender_reports(
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL, lead TEXT NOT NULL, source_order TEXT NOT NULL,
+    attempt TEXT NOT NULL, seq INTEGER NOT NULL, item INTEGER NOT NULL, data TEXT NOT NULL,
+    UNIQUE(source_order,attempt,seq,item));
+    CREATE INDEX IF NOT EXISTS tender_by_lead ON tender_reports(project,lead,id);
+    CREATE INDEX IF NOT EXISTS tender_by_order ON tender_reports(project,source_order,id);`)
+  const insertReport = db.prepare('INSERT INTO tender_reports(project,lead,source_order,attempt,seq,item,data) VALUES(?,?,?,?,?,?,?)')
+  function tenderReports(query: { projectId: string; leadId?: string; orderId?: string; before?: number }) {
+    const rows = db.prepare(`SELECT id,data FROM tender_reports WHERE project=? AND ${query.leadId ? 'lead' : 'source_order'}=?
+      AND id < ? ORDER BY id DESC LIMIT 31`).all(query.projectId, query.leadId || query.orderId!, query.before || Number.MAX_SAFE_INTEGER)
+    return { rows: rows.slice(0, 30).map(r => JSON.parse(String(r.data)) as TenderReport),
+      before: rows.length > 30 ? Number(rows[29].id) : undefined }
+  }
   const row = db.prepare('SELECT data FROM workspace WHERE id=1').get()
   let live: Store = row
     ? JSON.parse(row.data as string)
@@ -52,21 +67,33 @@ export function openStore(folder: string, deliveryOnly = false) {
     if (matches.length === 1) plan.accountIds = [matches[0].account]
     else plan.enabled = false
   }
-  function tx<T>(fn: (s: Store) => T): T {
+  function tx<T>(fn: (s: Store, archive: (reports?: TenderReport[]) => void) => T): T {
     const next = structuredClone(live)
     const now = Date.now()
     tick(next.state, now)
     for (const [k, v] of Object.entries(next.pairs)) if (v.expires <= now) delete next.pairs[k]
     for (const [k, v] of Object.entries(next.seen))
       if ((typeof v === 'number' ? v : v.at) < now - 86400000) delete next.seen[k]
-    const result = fn(next)
+    const reports: TenderReport[] = []
+    const result = fn(next, batch => { if (batch) reports.push(...batch) })
     if (result instanceof Promise) throw Error('异步操作不允许占用数据库事务')
-    save.run(JSON.stringify(next))
+    if (!reports.length) save.run(JSON.stringify(next))
+    else {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const r of reports) insertReport.run(r.projectId, r.leadId, r.orderId, r.attemptId, r.seq, r.row, JSON.stringify(r))
+        save.run(JSON.stringify(next))
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    }
     live = next
     return result
   }
   return {
-    tx,
+    tx, tenderReports,
     get data() {
       return live
     },

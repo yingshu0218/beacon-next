@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { command } from '../packages/core/domain.ts'
 import { emptyState } from '../packages/core/model.ts'
-import { emptyTender, noticeKind, tenderSignal, tradeParams, tradeSite, type TenderQuery } from '../packages/core/tenders.ts'
+import { duplicateTender, emptyTender, noticeKind, tenderSignal, tradeParams, tradeSite, type TenderQuery } from '../packages/core/tenders.ts'
 import { extractNotice } from '../packages/core/tender-extract.ts'
 import { makeServer } from '../apps/server/api.ts'
 import { readNotice, searchTenders } from '../packages/runtime/tender-search.ts'
@@ -73,22 +73,52 @@ test('粘贴采购公告提取截止时间与资格，区分报名时间、预�
     '资格要求：详见清单\n采购需求：教学设备\n采购代理机构：示例代理\n原文链接：https://example.org/n'
   assert.deepEqual(extractNotice(input).fields, {
     kind: 'notice', code: 'GS-1', title: notice.title, buyer: notice.buyer, url: 'https://example.org/n',
-    scope: '教学设备', qualification: '详见清单', deadline: notice.deadline, amount: '28万元',
+    scope: '教学设备', qualification: '详见清单', deadline: notice.deadline, amount: '28万元', agency: '示例代理',
   })
   const t = extractNotice('示例设备成交公告\n供应商名称：示例单位\n中标（成交）金额：人民币30万元\n预算：44万元')
   assert.equal(t.fields.supplier, '示例单位')
   assert.equal(t.fields.amount, '人民币30万元')
   assert.equal(extractNotice('示例项目\n中标单位：示例公司').fields.kind, 'award')
-  assert.equal(extractNotice('示例项目终止公告\n原投标截止时间：2026-12-21 10:00').fields.kind, 'other')
+  assert.equal(extractNotice('示例项目终止公告\n原投标截止时间：2026-12-21 10:00').fields.kind, 'failed')
   assert.equal(extractNotice('示例设备项目\n四、提交投标文件截止时间、开标时间和地点\n时间：2026年12月21日9时30分').fields.deadline, notice.deadline)
   assert.equal(extractNotice('示例设备采购公告\n获取文件截止时间：2026-12-20 18:00').fields.deadline, undefined)
   assert.equal(noticeKind('甲项目中标候选人公示', '0104'), 'candidate')
-  assert.equal(noticeKind('中标结果更正公告', '0202'), 'other')
-  assert.equal(noticeKind('废标公告', '0202'), 'other')
+  assert.equal(noticeKind('中标结果更正公告', '0202'), 'change')
+  assert.equal(noticeKind('废标公告', '0202'), 'failed')
   assert.equal(tenderSignal(notice, Date.parse('2026-12-21T01:30Z')), '已截止，追踪中标结果')
   assert.equal(tenderSignal(notice, Date.parse('2026-12-21T01:29Z')), '三天内截止')
   assert.equal(tenderSignal(notice, 1, [{ ...award, lot: '包2' }]), '直接采购机会')
   assert.equal(tenderSignal(notice, 1, [award]), '已有结果，核对标包')
+})
+
+test('公开公告涵盖各阶段，候选、合同、流标单独识别，手动检索不误用中标过滤', async () => {
+  const titles = ['项目立项批复','采购意向','招标计划','采购公告','中标结果更正公告','中标候选人公示','中标公告',
+    '合同公告','施工动态','护栏专业分包招标','竣工验收公告','项目流标公告','其他信息']
+  assert.deepEqual(titles.map(v => noticeKind(v)), ['approval','intent','plan','notice','change','candidate','award',
+    'contract','progress','subcontract','acceptance','failed','other'])
+  const result = await searchTenders({ ...query, stage: 'intent', industry: '' }, async (_, opts) => {
+    assert.equal((opts!.body as URLSearchParams).has('DEAL_STAGE'), false)
+    return Response.json({ code: 200, data: { pages: 1, current: 1, records: titles.map((title, i) => ({
+      url: path.replace('sample', 'case' + i), title,
+    })) } })
+  })
+  assert.deepEqual(result.rows.map(row => row.kind), ['intent'])
+  const intent = extractNotice('示例公路采购意向\n项目名称：护栏项目\n预算金额：35万元\n预计采购时间：明年三月')
+  assert.deepEqual(intent.fields, { title: '示例公路采购意向', kind: 'intent', projectName: '护栏项目',
+    amount: '35万元', expected: '明年三月' })
+  const candidate = extractNotice('护栏中标候选人公示\n第一中标候选人：乙公司\n中标单位：甲公司')
+  assert.equal(candidate.fields.supplier, undefined)
+  assert.equal(candidate.fields.candidates, '乙公司')
+})
+
+test('公告阶段、同页不同项目、不同日期和标段不误合并，缺失来源时不只凭通用标题去重', () => {
+  assert.equal(duplicateTender(award, { ...award, kind: 'candidate' }), false)
+  assert.equal(duplicateTender(award, { ...award, code: 'GS-2' }), false)
+  assert.equal(duplicateTender({ ...award, published: '2026-12-01' }, { ...award, published: '2026-12-02' }), false)
+  assert.equal(duplicateTender(award, { ...award, lot: '包2' }), false)
+  assert.equal(duplicateTender(award, { ...award, url: award.url + '?from=share' }), true)
+  const unknown = { ...emptyTender, title: '采购信息' }
+  assert.equal(duplicateTender(unknown, { ...unknown, region: '江苏' }), false)
 })
 
 test('分项目、分标包去重并保留阶段，兼容旧库，版本冲突不覆盖跟进，保存不派单', () => {

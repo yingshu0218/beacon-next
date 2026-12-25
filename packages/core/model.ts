@@ -141,6 +141,7 @@ export type Device = {
   tenderAccess?: { model: string; projects: string[] }
   canReportTenders?: boolean
   canReportUnlimitedTenders?: boolean
+  canReportTenderStages?: boolean
   diagnostics?: Diagnostic[]
   paused: boolean
   group: string
@@ -392,9 +393,10 @@ export function dshOptions(state: Pick<State, 'devices' | 'components'>, account
   const defaults = new Set(groups.flat().map(d => d.dshDefault).filter(id => id && models.includes(id)))
   return { models, preferred: defaults.size === 1 ? [...defaults][0] : undefined }
 }
-export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir' | 'dshModel'> & { limit?: number }) {
+export function hasExecutor(device: Device, task: Pick<Task, 'mode' | 'bot' | 'workDir' | 'dshModel'> & Partial<Pick<Task, 'limit' | 'params'>>) {
   if (task.workDir && !device.canWorkspace) return false
   if (task.mode === 'external') return !!(device.canDeliver && device.canWorkspace && device.canReportTenders &&
+    (!task.params?.stages || device.canReportTenderStages) &&
     (device.canReportUnlimitedTenders || task.limit)) // 旧设备仍可领取原有定额快照。
   if (task.mode === 'dsh') return !!device.dshAgent && !!device.canWorkspace &&
     (task.dshModel ? !!device.dshModels?.includes(task.dshModel) : device.env.DSH === '已运行')

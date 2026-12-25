@@ -21,6 +21,20 @@
 .tenders .tools input.grow { min-width: min(100%, 16rem) }
 .tenders .tools select { max-width: 100% }
 .tender-pages { justify-content: center }
+.tender-stages { margin: 0; padding: 0; border: 0; min-width: 0 }
+.tender-stages legend { font-weight: 550; padding: 0; margin-bottom: .35rem }
+.tender-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .65rem .5rem; margin: .8rem 0 }
+.tender-checks .check { margin: 0; font-size: .93rem }
+.tender-fields dd, .tender-report { overflow-wrap: anywhere }
+.tender-report { padding: .85rem 0; border-top: 1px solid var(--rule) }
+.tender-report + .tender-report { margin-top: .2rem }
+.tender-report h3 { margin: .35rem 0 }
+.tender-report summary { color: var(--primary); cursor: pointer; margin-top: .45rem }
+.tender-report pre { margin: .65rem 0 0; white-space: pre-wrap; font-size: .85rem; max-height: 26rem; overflow-y: auto }
+.tender-report .warn { display: block; margin: .25rem 0 }
+.tender-editor .tender-party { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65rem }
+.tender-editor .tender-party .bar { grid-column: 1 / -1 }
+.tenders .list-line { content-visibility: auto; contain-intrinsic-size: auto 10rem }
 .tender-fields { border-top: 1px solid var(--rule); padding-top: 1rem }
 .tender-fields dl {
   display: grid;

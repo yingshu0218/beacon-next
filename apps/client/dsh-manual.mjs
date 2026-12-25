@@ -27,25 +27,32 @@ export const manualTools = tools.map(([suffix, description, properties, required
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
 }))
 const { phase: _phase, ...reportFields } = tools[4][2]
+const rowsOf = (names, maxItems, required = []) => ({
+  type: 'array', maxItems, items: { type: 'object', additionalProperties: false, required,
+    properties: Object.fromEntries(names.map(name => [name, { type: 'string' }])) },
+})
 const tenders = {
   type: 'array',
-  description: '仅限招投标收集。按 collection.resultFields 每标包一条。只报本批新增，无新增传 []。禁止凭据、私人联系方式和候选公示。',
-  items: { type: 'object', additionalProperties: false, required: ['kind', 'title', 'url', 'buyer'],
-    anyOf: [{ properties: { kind: { const: 'notice' } } }, { properties: { kind: { const: 'award' } }, required: ['supplier'] }],
+  description: '仅限招投标采集。以领取时 collection.resultFields 为准，旧单仍要求原文链接、采购方和正式结果的中标方。每公告每标包一条，只报本批发现，无新增传 []。禁止凭据、私人联系方式和非公开资料。',
+  items: { type: 'object', additionalProperties: false, required: ['title'],
     properties: {
-    kind: { type: 'string', enum: ['notice', 'award'], description: 'notice 采购公告，award 正式中标结果' },
-    title: { type: 'string', minLength: 1, description: '公告标题' },
-    url: { type: 'string', minLength: 1, description: '公告原文链接' },
-    buyer: { type: 'string', minLength: 1, description: '采购方' },
-    supplier: { type: 'string', description: '中标或成交方，award 必填' },
+    kind: { type: 'string', enum: ['approval','intent','plan','notice','change','candidate','award','contract',
+      'progress','subcontract','acceptance','failed','other'], description: '按 resultFields.kinds 选择。候选人填 candidate，正式中标结果填 award。' },
+    title: { type: 'string', minLength: 1, maxLength: 400, description: '公告标题或可辨认的线索名称' },
+    url: { type: 'string', description: '公告原文链接' },
+    buyer: { type: 'string', description: '采购方' },
+    supplier: { type: 'string', description: '仅限正式中标或成交方' },
+    parties: rowsOf(['name','role'], 50), contacts: rowsOf(['name','company','role','channel'], 50),
+    extras: rowsOf(['name','value'], 20, ['name','value']),
     ...Object.fromEntries(['code','lot','region','amount','published','deadline','scope',
+      'source','projectName','agency','candidates','expected','summary',
       'qualification','buyerInfo','supplierInfo','channel','opportunity','nextStep','evidence'].map(key => [key, { type: 'string' }])),
     references: { type: 'array', maxItems: 6, items: { type: 'string' } },
   } },
 }
 const rounds = [
   ['list', tools[0][1], {}, []],
-  ['claim', '在授权范围内领取指定单。招投标收集读取返回的 collection，自行搜索和深挖公开资料，全程只读。其他任务使用项目目录内的执行手册。', target],
+  ['claim', '在授权范围内领取指定单。招投标收集读取返回的 collection，自行搜索并回报公开事实，全程只读。其他任务使用项目目录内的执行手册。', target],
   ['status', '查询进度、停止状态和最新 reportNo。招投标由 Agent 自主执行，其他任务按 next 推进。', target],
   ['start', '招投标领取即开始，无需调用。其他任务领取后声明开始一次，按 next 推进。', target],
   ['ego', tools[3][1], tools[3][2], ['orderId','attemptId','id','op']],

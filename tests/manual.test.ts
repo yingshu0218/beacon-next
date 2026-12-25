@@ -15,6 +15,7 @@ import { configureManual } from '../apps/client/dsh-setup.ts'
 import { startLocal } from '../apps/client/local.ts'
 import { makeServer } from '../apps/server/api.ts'
 import { manualClaim } from '../packages/core/domain.ts'
+import { allTenderKinds, type TenderReport } from '../packages/core/tenders.ts'
 import { isCommentTask, templates, type Kind, type State } from '../packages/core/model.ts'
 import type { Result } from '../packages/runtime/ego.ts'
 
@@ -511,7 +512,9 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   const schema = (await invoke({ method: 'tools/list', id: 1 })).result.tools
   const fields = schema.find((v: Result) => v.name === 'beacon_task_finish').inputSchema.properties.tenders
   assert.equal(fields.maxItems, undefined)
-  assert.ok(fields.items.required.includes('buyer'))
+  assert.deepEqual(fields.items.required, ['title'])
+  assert.deepEqual(fields.items.properties.kind.enum, allTenderKinds)
+  assert.ok(fields.items.properties.contacts.items.properties.company)
   assert.ok(!schema.some((v: Result) => ['beacon_task_ego', 'beacon_task_start'].includes(v.name)))
   const other = await dispatch((await make('另一区域')).id)
   assert.deepEqual((await call('list')).tasks.map((v: Result) => v.orderId), [payload.orderId])
@@ -560,6 +563,97 @@ test('外部收集单无需 Profile 或 DSH，限定 MCP 可连续领取原任�
   assert.deepEqual(final.stats, { read: 32, leads: 32, duplicates: 31 })
   assert.equal(final.orderStatus, 'done')
   assert.equal((await state()).tenders?.length, 35)
+  assert.deepEqual(ops, [])
+})
+
+test('多阶段回报全量存档，断线重传幂等，缺项不丢批次，跨任务重复不覆盖人工修改', async t => {
+  const { agent, state, cmd, pair, disconnect, post, ops, dir } = await fixture(t)
+  const projectId = (await state()).projects[0].id
+  const dispatch = async (name: string, stages: string[]) => {
+    const task = (await cmd({ op: 'task', task: { projectId, kind: 'tender_research', name,
+      params: { stages, keywords: ['护栏'], extraFields: ['护栏长度'] } } })).tasks[0]
+    const order = (await cmd({ op: 'run', taskId: task.id, deviceId: pair.id })).orders[0]
+    await agent.cycle()
+    await agent.cycle()
+    const item = agent.state.inbox![0]
+    const call = taskCall(agent, { cwd: item.projectDir!, agent: 'Agent', session: name },
+      { orderId: order.id, attemptId: item.workspace.attemptId })
+    const { collection } = await call('claim')
+    assert.deepEqual(collection.stages, stages)
+    assert.deepEqual(collection.resultFields.extraFields, ['护栏长度'])
+    assert.equal(collection.resultFields.required.buyer, undefined)
+    assert.equal(collection.resultFields.kinds.award, '中标 / 成交结果')
+    return { orderId: order.id, call, task }
+  }
+  const get = async (query: object) => (await post('tenders/reports', { projectId, ...query }))
+    .json<{ rows: TenderReport[]; before?: number }>()
+  const { orderId, call, task } = await dispatch('多阶段', allTenderKinds)
+  const award = { title: '护栏中标公告', kind: 'award', url: 'https://example.org/bids/1', buyer: '业主',
+    supplier: '甲路桥', published: '2026-12-25', lot: 'A', extras: [{ name: '护栏长度', value: '1公里' }],
+    contacts: [{ name: '示例', role: '项目联系人', company: '甲路桥' }], parties: [{ name: '乙', role: '设计单位' }] }
+  const report = { reportNo: 1, message: '分批回报', tenders: [
+    award, { ...award, lot: 'B' }, { ...award, title: '护栏中标候选人公示' },
+    { title: '交通采购意向', kind: 'intent', published: '2027年1月', expected: '明年3月' },
+    { title: '仅标题' }, { title: '公路成交公告', kind: 'award' },
+  ] }
+  for (const extra of [{ projectId: 'elsewhere' }, { status: 'follow' }, { url: 'javascript:void(0)' },
+    { contacts: [{ name: pair.token }] }, { extras: [{ name: '字段', value: 'password=SECRET' }] }])
+    await assert.rejects(call('progress', { ...report, tenders: [{ ...award, ...extra }] }))
+  disconnect(true)
+  assert.equal((await call('progress', report)).pending, 1)
+  disconnect(false)
+  await agent.cycle()
+  await call('progress', report)
+  const done = { reportNo: 2, message: '完成', tenders: [{ ...award, summary: '同一公告再次发现' }] }
+  assert.equal((await call('finish', done)).orderStatus, 'done')
+  await call('finish', done)
+  const s = await state()
+  assert.equal(s.tenders!.length, 6)
+  assert.equal(s.orders[0].stats.duplicates, 1)
+  assert.equal(s.orders[0].stats.incomplete, 4)
+  assert.equal(s.tenders!.find(v => v.kind === 'intent')?.published, '')
+  const candidate = s.tenders!.find(v => v.kind === 'candidate')!
+  assert.equal(candidate.candidates, '甲路桥')
+  assert.equal(candidate.supplier, '')
+  const raw = await get({ orderId })
+  assert.equal(raw.rows.length, 7)
+  assert.equal(raw.rows.filter(v => v.duplicate).length, 1)
+  assert.equal(raw.rows.find(v => v.data.kind === 'intent')!.data.published, '2027年1月')
+  const lead = s.tenders!.find(t => t.kind === 'award' && t.lot === 'A')!
+  assert.deepEqual(lead.contacts, award.contacts)
+  assert.deepEqual(lead.extras, award.extras)
+  await cmd({ op: 'tender', projectId, id: lead.id, version: lead.version,
+    tender: { ...award, nextStep: '人工记录', status: 'follow' } })
+  const second = await dispatch('仅中标', ['award'])
+  const batch = Array.from({ length: 31 }, (_, i) => ({ ...award, summary: '第' + i + '条' }))
+  await second.call('finish', { reportNo: 1, message: '补充', tenders: batch })
+  const after = (await state()).tenders!.find(t => t.id === lead.id)!
+  assert.equal(after.nextStep, '人工记录')
+  assert.equal(after.status, 'follow')
+  assert.equal(after.reportCount, 33)
+  assert.deepEqual(after.sourceTasks, [task.id, second.task.id])
+  const { rows, before } = await get({ leadId: lead.id })
+  assert.equal(rows.length, 30)
+  const rest = await get({ leadId: lead.id, before })
+  assert.equal(rest.rows.length, 3)
+  assert.equal(rest.rows.at(-1)?.data.nextStep, '')
+  const other = (await cmd({ op: 'project', project: { name: '其他客户' } })).projects[0].id
+  assert.equal((await get({ projectId: other, leadId: lead.id })).rows.length, 0)
+  const cleaned = await cmd({ op: 'clearOrders', ids: [orderId, second.orderId] })
+  assert.ok(!cleaned.orders.some(o => o.id === orderId))
+  assert.deepEqual(cleaned.tenders!.find(t => t.id === lead.id)?.sourceTasks, [task.id, second.task.id])
+  assert.deepEqual((await get({ orderId })).rows, raw.rows)
+  const { openStore } = await import('../apps/server/store.ts')
+  const persisted = openStore(dir, true)
+  try {
+    const fromDisk = persisted.tenderReports({ projectId, orderId })
+    assert.deepEqual(fromDisk.rows, raw.rows)
+    assert.throws(() => persisted.tx(({ state }, archive) => {
+      state.tenders = []
+      archive([raw.rows[0]])
+    }), /UNIQUE/)
+    assert.equal(persisted.data.state.tenders?.length, 6)
+  } finally { persisted.close() }
   assert.deepEqual(ops, [])
 })
 

@@ -1,4 +1,4 @@
-import { isOtherNotice, noticeKind, safeTenderLink, type TenderDraft } from './tenders.ts'
+import { hasDeadline, isOtherNotice, noticeKind, safeTenderLink, type TenderDraft } from './tenders.ts'
 
 // 只从明确标注的字段提取草稿。正文只在编辑器内显示，不把联系人段落或整篇公告存进项目。
 const field = (s: string, pattern: RegExp) => s.match(pattern)?.[1]?.trim().slice(0, 240) || ''
@@ -58,17 +58,21 @@ export function extractNotice(raw: string, hint?: TenderDraft['kind']) {
     else if (deadline) stage = 'notice'
   }
   const price = stage === 'award' ? field(text, /(?:中标(?:（成交）|\(成交\))?|成交)(?:总?金额|价)\s*[:：]\s*([^\n\t。；]+)/) :
-    stage === 'notice' ? field(text, /(?:预算(?:金额|总额|价)?|最高限价)\s*[:：]\s*([^\n\t。；]+)/) : ''
+    ['notice', 'intent', 'plan', 'subcontract'].includes(stage) ? field(text, /(?:预算(?:金额|总额|价)?|最高限价)\s*[:：]\s*([^\n\t。；]+)/) : ''
   const url = text.match(/(?:原文链接|公告链接|来源网址|来源|原文|^)[ \t]*[:：]?[ \t]*(https?:\/\/[^\s，。；]{1,1990})/im)?.[1] || ''
   const values: Partial<TenderDraft> = {
     title: (kind !== 'other' || isOtherNotice(heading)) && heading.length <= 240 ? heading : title,
     kind: stage, code: field(text, /(?:项目|招标|采购)(?:编号|代码)\s*[:：]\s*([^\n\t，,。；;]+)/),
     url: safeTenderLink(url) ? url : '', buyer,
+    projectName: field(text, /项目名称\s*[:：]\s*([^\n\t。；]+)/),
+    agency: field(text, /(?:采购|招标)?代理机构(?:名称)?\s*[:：]\s*([^\n\t。；]+)/),
+    candidates: stage === 'candidate' ? field(text, /(?:中标|成交)候选人(?:名称)?\s*[:：]\s*([^\n\t。；]+)/) : '',
+    expected: field(text, /(?:预计采购时间|计划招标时间|工期|履约期限)\s*[:：]\s*([^\n\t。；]+)/),
     published: iso(field(text, /(?:发布日期|发布时间|公告日期)\s*[:：]\s*([^\n]+)/)),
     region: field(text, /(?:所属地区|项目地区|行政区域|项目所在地)\s*[:：]\s*([^\n\t；。]+)/),
     scope: field(text, /(?:采购需求|采购内容|招标范围|采购范围|服务范围|主要标的名称|项目简介)\s*[:：]\s*([^\n\t]+)/),
     qualification: field(text, /(?:特定资格要求|资格条件|资格要求|资质要求)\s*[:：]\s*([^\n\t]+)/),
-    deadline: stage === 'notice' ? iso(deadline, true) : '',
+    deadline: hasDeadline(stage) ? iso(deadline, true) : '',
     supplier: stage === 'award' && awards.length < 2 ? supplier : '', amount: money(price),
     lot: field(text, /(?:标段|包号|标包|分包)(?:名称|编号)?\s*[:：]\s*([^\n\t。；;]+)/),
   }

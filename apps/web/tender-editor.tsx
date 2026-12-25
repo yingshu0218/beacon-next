@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Copy } from 'lucide-react'
 import { extractNotice } from '../../packages/core/tender-extract'
 import {
-  emptyTender, followStates, safeTenderLink, sameTender, tenderKinds, tenderSignal,
+  emptyTender, followStates, hasDeadline, safeTenderLink, sameTender, tenderKinds, tenderSignal,
   type Notice, type TenderDraft, type TenderLead, type TenderResults,
 } from '../../packages/core/tenders'
 import type { Project } from '../../packages/core/model'
@@ -25,7 +25,7 @@ export async function loadTenderEntry(projectId: string, notice: Notice): Promis
 
 function initial(entry: TenderEntry, fields: Partial<TenderDraft>): TenderDraft {
   if (entry.lead) {
-    const { id, projectId, updated, version, orderId, found, ...data } = entry.lead
+    const { id, projectId, updated, version, orderId, found, reportCount, sourceTasks, ...data } = entry.lead
     return data
   }
   return { ...emptyTender, ...fields, ...entry.notice }
@@ -36,7 +36,7 @@ export function TenderEditor({ project, entry, close }: {
 }) {
   const { s, command, notify } = useApp()
   const { lead } = entry
-  const [tab, show] = useState(lead ? 'research' : 'facts')
+  const [tab, show] = useState('facts')
   const [extracted] = useState(() => extractNotice(entry.text || '', entry.notice?.kind))
   const [t, set] = useState(() => initial(entry, extracted.fields))
   const [raw, paste] = useState(entry.text || '')
@@ -52,12 +52,13 @@ export function TenderEditor({ project, entry, close }: {
   const related = (s.tenders || []).filter(r => r.projectId === project.id && r.id !== lead?.id && sameTender(t, r))
   const signal = tenderSignal(t, s.now, related)
   const change = (patch: Partial<TenderDraft>) => { set(prev => ({ ...prev, ...patch })); fail('') }
-  const field = (name: keyof TenderDraft, label: string, placeholder = '', type = 'text') =>
+  type TextField = Exclude<keyof TenderDraft, 'contacts' | 'parties' | 'extras' | 'references'>
+  const field = (name: TextField, label: string, placeholder = '', type = 'text') =>
     <Field label={label}>
-      <input name={name} value={t[name]} type={type} placeholder={placeholder} maxLength={type === 'url' ? 2000 : name === 'title' ? 400 : 240}
+      <input name={name} value={t[name] ?? ''} type={type} placeholder={placeholder} maxLength={type === 'url' ? 2000 : name === 'title' ? 400 : 240}
         onChange={e => change({ [name]: e.target.value })} />
     </Field>
-  const notes = (name: keyof TenderDraft, label: string, placeholder: string) =>
+  const notes = (name: TextField, label: string, placeholder: string) =>
     <Field label={label}>
       <textarea name={name} value={t[name] ?? ''} placeholder={placeholder} maxLength={1600}
         onChange={e => change({ [name]: e.target.value })} />
@@ -106,6 +107,7 @@ export function TenderEditor({ project, entry, close }: {
   async function save(e: FormEvent) {
     e.preventDefault()
     if (!t.title.trim()) { show('facts'); return fail('请填写公告标题') }
+    if (t.extras?.some(f => !f.name.trim())) { show('facts'); return fail('请填写补充字段名称，或移除空行') }
     if (t.url && !safeTenderLink(t.url.trim())) { show('facts'); return fail('请核对公告原文链接') }
     if (t.evidence && !safeTenderLink(t.evidence.trim())) { show('research'); return fail('请核对佐证链接') }
     if (await command({
@@ -114,7 +116,7 @@ export function TenderEditor({ project, entry, close }: {
   }
   if (compare) return <TenderEditor project={project} entry={compare} close={() => setCompare(undefined)} />
   return (
-    <Sheet title={entry.compare ? '对照关联公告' : lead ? '深挖线索' : entry.notice ? '提取线索' : '粘贴公告'} close={close}>
+    <Sheet title={entry.compare ? '对照关联公告' : lead ? '线索详情' : entry.notice ? '提取线索' : '粘贴公告'} close={close}>
       <form onSubmit={save} noValidate onKeyDown={e => {
         if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {
           e.preventDefault()
@@ -150,7 +152,7 @@ export function TenderEditor({ project, entry, close }: {
               <Field label="公告类型">
                 <select value={t.kind} onChange={e => {
                   const kind = e.target.value as TenderDraft['kind']
-                  change({ kind, amount: '', supplier: '', deadline: '' })
+                  change({ kind, supplier: kind === 'award' ? t.supplier : '', deadline: hasDeadline(kind) ? t.deadline : '' })
                 }}>
                   {Object.entries(tenderKinds).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                 </select>
@@ -167,24 +169,39 @@ export function TenderEditor({ project, entry, close }: {
               </select>
             </Field>}
             <div className="cols">
+              {field('source', '来源平台')}
+              {field('projectName', '工程 / 采购项目名称')}
               {field('code', '项目编号')}
               {field('lot', '标段 / 标包', '多标包请分别保存')}
               {field('region', '项目地区')}
               {field('amount', t.kind === 'award' ? '中标金额' : t.kind === 'notice' ? '预算 / 最高限价' : '公告金额', '含单位，如 120 万元')}
             </div>
             {field('buyer', '采购人 / 招标人', '采购单位全称，不填代理机构')}
+            {field('agency', '代理机构')}
+            {(t.kind === 'candidate' || t.candidates) && notes('candidates', '候选单位', '保留排名，候选公示不能当作中标结果')}
             {t.kind === 'award' && field('supplier', '中标 / 成交单位', '正式结果中的企业全称')}
-            {t.kind === 'notice' && field('deadline', '投标 / 响应截止时间（北京时间）', '', 'datetime-local')}
+            {hasDeadline(t.kind) && field('deadline', '投标 / 响应截止时间（北京时间）', '', 'datetime-local')}
+            {field('expected', '预计采购时间 / 工期 / 履约期限')}
             {notes('scope', t.kind === 'award' ? '中标方承接内容' : '采购需求与范围', '标的、交付内容和服务周期')}
             {notes('qualification', '资格与合作限制', '资质条件、联合体和分包限制，未核实可留空')}
-            <button type="button" className="btn" onClick={() => show('research')}>继续深挖</button>
+            {notes('summary', '公告摘要', '原文披露的事实及待核实事项')}
+            {field('channel', '公开商务渠道', '公司官网、供应商登记入口等，不填私人信息')}
+            {t.references?.map((url, i) => <External key={i} href={url}>公告或附件 {i + 1}</External>)}
+            <small>只记录公告公开的工作信息，请勿填写私人联系方式。</small>
+            <DetailRows label="其他参与单位" rows={t.parties} fields={{ name: '单位名称', role: '参与角色' }}
+              update={parties => change({ parties })} />
+            <DetailRows label="公开工作联系人" rows={t.contacts} fields={{ name: '姓名', company: '所属单位', role: '项目角色', channel: '公开工作渠道' }}
+              update={contacts => change({ contacts })} />
+            <DetailRows label="补充字段" rows={t.extras} fields={{ name: '字段名称', value: '原文内容' }}
+              update={extras => change({ extras })} />
           </> : <>
             <div className="stack tender-brief">
               <h3>{t.title || '请先填写公告信息'}{t.lot && ' · ' + t.lot}</h3>
               <p>{[t.code, t.buyer, t.supplier, t.amount, t.deadline && t.deadline.replace('T', ' ') + ' 截止'].filter(Boolean).join(' · ')}</p>
               {t.scope && <p>{t.scope}</p>}
               {t.qualification && <p>{t.qualification}</p>}
-              {lead?.orderId && <small>由客户端 Agent 回传，请核对原文后跟进。 <a href={'#orders/' + lead.orderId} onClick={close}>查看执行单</a></small>}
+              {lead?.orderId && <small>由客户端 Agent 回传，请核对原文后跟进。{s.orders.some(o => o.id === lead.orderId)
+                ? <a href={'#orders/' + lead.orderId} onClick={close}>查看执行单</a> : '执行记录已清理。'}</small>}
               {t.references?.map((url, i) => <External key={url} href={url}>关联公告 {i + 1}</External>)}
               {related.map(r => <div key={r.id}>
                 同编号与标包 · {tenderKinds[r.kind]}　{r.supplier || r.title} {r.url && <External href={r.url}>原文</External>}
@@ -244,8 +261,28 @@ export function TenderEditor({ project, entry, close }: {
           {s.publicDebug && <small>测试站公开，请勿保存私人联系方式或内部资料。保存不会联系任何人。</small>}
         </div>
         {error && <div role="alert" className="banner warn tender-error">{error}</div>}
-        <Submit cancel={close} disabled={!!loading}>{lead ? '保存跟进' : '保存线索'}</Submit>
+        <Submit cancel={close} disabled={!!loading}>{lead ? '保存修改' : '保存线索'}</Submit>
       </form>
     </Sheet>
   )
+}
+
+function DetailRows<T extends Record<string, string | undefined>>({ label, rows = [], fields, update }: {
+  label: string; rows?: T[]; fields: Record<keyof T, string>; update: (rows: T[]) => void
+}) {
+  const keys = Object.keys(fields) as (keyof T)[]
+  const extra = 'value' in fields
+  return <div className="stack">
+    <div className="bar"><b>{label}</b>
+      <button type="button" className="link" disabled={rows.length >= (extra ? 20 : 50)}
+        onClick={() => update([...rows, Object.fromEntries(keys.map(k => [k, ''])) as T])}>添加{label}</button>
+    </div>
+    {rows.map((row, i) => <div className="tender-party" key={i}>
+      {keys.map(k => <Field key={String(k)} label={fields[k]}>
+        <input value={row[k] ?? ''} maxLength={extra ? k === 'name' ? 40 : 1600 : 240}
+          onChange={e => update(rows.map((v, j) => j === i ? { ...v, [k]: e.target.value } : v))} />
+      </Field>)}
+      <div className="bar"><button className="link" type="button" onClick={() => update(rows.filter((_, j) => j !== i))}>移除此行</button></div>
+    </div>)}
+  </div>
 }

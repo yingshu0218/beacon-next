@@ -22,7 +22,8 @@ function progressText(item) {
 function goalText(item) {
   const { goal, manual: m } = item
   if (item.collection) return (m ? m.agent + ' · ' : '') + '回传 ' + (m?.stats.read || 0) +
-    ' 份公告 · 新增 ' + (m?.stats.leads || 0) + ' 条线索'
+    ' 份来源 · 新增 ' + (m?.stats.leads || 0) + ' 条 · 重复发现 ' + (m?.stats.duplicates || 0) +
+    ' 条 · 待核实 ' + (m?.stats.incomplete || 0) + ' 条'
   if (!goal) return ''
   return '第 ' + item.round + ' 轮' + (m ? ' · ' + (m.agent || 'DSH') + ' · 本轮新增 ' + (goal.completed - m.base) : '') +
     ' · 累计 ' + goal.completed + '/' + goal.target + ' · 剩余 ' + goal.remaining

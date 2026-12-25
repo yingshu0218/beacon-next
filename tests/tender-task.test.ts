@@ -228,6 +228,31 @@ test('新收集任务排期仅下发条件。中台不搜公告，不调用模�
   assert.equal(state().tenders![0].orderId, o.id)
 })
 
+test('多阶段仅派给支持新版表单的客户端，旧任务和已下发单的模板保持不变', t => {
+  const { projectId, state, pick } = setup(t)
+  const s = state(), d = s.devices[0]
+  d.canReportTenders = d.canReportUnlimitedTenders = true
+  const task = { name: '护栏收集', kind: 'tender_research', projectId }
+  const params = { keywords: ['护栏'], stages: ['intent','candidate','award'], extraFields: ['规格','长度'] }
+  for (const stages of [[], ['unknown']])
+    assert.throws(() => command(s, { op: 'task', task: { ...task, params: { ...params, stages } } }))
+  command(s, { op: 'task', task: { ...task, params: { keywords: ['护栏'], stage: 'all' } } })
+  const original = s.tasks[0]
+  const run = { op: 'run', taskId: original.id, deviceId }
+  const [old] = command(s, run)
+  command(s, { op: 'task', task: { ...original, params } })
+  assert.equal(old.task.params.stages, undefined)
+  assert.equal(old.task.params.stage, 'all')
+  assert.throws(() => command(s, run), /多阶段/)
+  d.canReportTenderStages = true
+  const [latest] = command(s, run)
+  assert.deepEqual(latest.task.params.stages, params.stages)
+  assert.deepEqual(latest.task.params.extraFields, params.extraFields)
+  d.canReportTenderStages = false
+  assert.equal(pick()!.id, old.id)
+  assert.equal(pick(), undefined)
+})
+
 test('每天只生成一次，窗口内离线可等候，自动过滤公示、历史来源和重复公告，空结果不派单', async t => {
   const { db, taskId, projectId, state, pick } = setup(t)
   const now = Date.now()

@@ -30,6 +30,8 @@ import { Contacts, DataTabs, NoteLink, OrderContacts } from './contacts'
 import { attemptIssues, issueMeaning } from './order-issues'
 import { TenderData } from './tenders'
 import { TenderFields, tenderSummary } from './tender-task'
+import { TenderReports } from './tender-reports'
+import { tenderKinds, type TenderKind } from '../../packages/core/tenders'
 
 export function Orders() {
   const { s, projectId, route, edit, command } = useApp()
@@ -224,6 +226,7 @@ function OrderDetail({ o }: { o: Order }) {
   const counts: Record<string, string> = {
     comments: '读取评论',
     duplicates: '重复',
+    incomplete: '回报待核实',
     scanned: '已检索公告',
     matched: '待研判总数',
     filtered: '研判后不匹配',
@@ -356,11 +359,15 @@ function OrderDetail({ o }: { o: Order }) {
           </section>}
           {external && <section className="box pad stack">
             <div className="bar"><h2>Agent 回传线索</h2><a href={'#projects/' + o.project.id + '/tenders'}>项目线索库</a></div>
-            <small>已收录 {o.stats.leads || 0} 条 · 重复 {o.stats.duplicates || 0} 条</small>
-            {o.status === 'done' && !o.stats.leads && <p>本次采集已完成，没有新增线索。</p>}
+            <div className="bar">
+              <small>新增 {o.stats.leads || 0} 条 · 重复发现 {o.stats.duplicates || 0} 条 · 待核实 {o.stats.incomplete || 0} 条</small>
+              {!!(o.stats.leads || o.stats.duplicates) && <TenderReports key={o.id} projectId={o.project.id} orderId={o.id} />}
+            </div>
+            {o.status === 'done' && !o.stats.leads && <p>{o.stats.duplicates ? '本次均为重复发现，可查看原始回报。' : '本次采集已完成，没有新增线索。'}</p>}
             {(s.tenders || []).filter(t => t.orderId === o.id).map(t => <div key={t.id}>
               {t.url ? <a href={t.url} target="_blank" rel="noopener noreferrer">{t.title}</a> : <b>{t.title}</b>}
-              <p>{[t.lot, t.buyer && '采购方 ' + t.buyer, t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>
+              <p>{[tenderKinds[t.kind], t.lot, t.buyer && '采购方 ' + t.buyer, t.candidates && '候选 ' + t.candidates,
+                t.supplier && '中标方 ' + t.supplier, t.amount].filter(Boolean).join(' · ')}</p>
               {t.opportunity && <small>{t.opportunity}</small>}
             </div>)}
           </section>}
@@ -474,7 +481,8 @@ function OrderDetail({ o }: { o: Order }) {
               <h3>收集需求</h3>
               <p>{tenderSummary(o.task)}</p>
               {!!o.task.params.requirements && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{String(o.task.params.requirements)}</p>}
-              <TenderFields stage={String(o.task.params.stage)} />
+              <TenderFields stage={String(o.task.params.stage)} stages={o.task.params.stages as TenderKind[] | undefined}
+                extraFields={o.task.params.extraFields as string[] | undefined} />
             </> : <details className="advanced">
               <summary>流程与输入</summary>
               <pre>

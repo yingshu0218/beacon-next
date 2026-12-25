@@ -2,11 +2,11 @@ import { Parser } from 'htmlparser2'
 import { z } from 'zod'
 import { province } from '../core/tender-save.ts'
 import { noticePath } from '../core/tender-task.ts'
-import { noticeKind, tradeParams, tradeSite, type Notice, type TenderQuery, type TenderResults } from '../core/tenders.ts'
+import { allTenderKinds, noticeKind, tradeParams, tradeSite, type Notice, type TenderQuery, type TenderResults } from '../core/tenders.ts'
 
 const term = z.string().trim().max(120)
 export const searchInput = z.strictObject({
-  projectId: z.string().min(1), sector: z.enum(['01', '02']), stage: z.enum(['notice', 'award', 'all']),
+  projectId: z.string().min(1), sector: z.enum(['01', '02']), stage: z.enum(['all', ...allTenderKinds]),
   province, industry: term.max(60), keyword: term, period: z.enum(['02', '03', '04', '05']), page: z.int().min(1).max(100),
 })
 // 只读取交易平台固定目录里的公告。手填链接、公告内的原文地址均不由中台访问。
@@ -68,8 +68,10 @@ export async function searchTenders(q: TenderQuery, fetcher = fetch): Promise<Te
     const title = r.title.trim()
     if (industry && q.keyword.trim() && !(title + ' ' + (r.industryTypeText || '')).toLowerCase().includes(industry)) continue
     const url = tradeSite + path
+    const kind = noticeKind(title, r.informationType ?? '')
+    if (q.stage !== 'all' && q.stage !== kind) continue
     if (!rows.some(row => row.url === url)) rows.push({
-      title, url, kind: noticeKind(title, r.informationType ?? ''), region: r.provinceText || '',
+      title, url, kind, region: r.provinceText || '',
       published: r.publishTime?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] || '',
     })
   }

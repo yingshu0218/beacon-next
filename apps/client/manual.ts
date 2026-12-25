@@ -294,7 +294,7 @@ export class ManualDesk {
       if (phase === 'done' && !r.tenders) throw Error('请在 tenders 中交回线索，无新增传空数组')
       if (r.tenders && !['running', 'done'].includes(phase)) throw Error('当前状态不能回传公告')
       const scope = item.collection
-      scope.sources = reportedSources(scope.sources, r.tenders || [], scope.stage, !!scope.requireParties)
+      scope.sources = reportedSources(scope.sources, r.tenders || [], scope.stage, !!scope.requireParties, scope.stages)
       m.reportNo = r.reportNo
       m.lastReport = key
       this.emit(item, phase, r.message, undefined, r.tenders)

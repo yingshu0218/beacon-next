@@ -217,7 +217,8 @@ function snapshot(
     if (externalTender(task)) {
       // 只规范新快照，不改已派发的执行单。已有计划可在窗口内等待设备升级。
       task = { ...task, limit: 0, nodes: [], params: collectionBrief.parse(task.params) }
-      need(s.deliveryOnly && device && (planId || hasExecutor(device, task)), '请选择支持外部 Agent 不定额回传的收件客户端')
+      need(s.deliveryOnly && device && (planId || hasExecutor(device, task)), task.params.stages ?
+        '请选择支持外部 Agent 多阶段采集的收件客户端' : '请选择支持外部 Agent 不定额回传的收件客户端')
     } else if (!planId) need(device?.tenderAccess?.projects.includes(project.id), '请在客户端运行设置中授权本项目的招投标研判')
   }
   need(profileReady(account, device), '请在绑定的客户端重新核验猎聘 Profile')
@@ -910,12 +911,12 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
     if (r.tenders) need(r.phase === 'running' || r.phase === 'done', '当前阶段不接受公告')
     if (r.phase === 'done') need(r.tenders, '完成时请提交公告明细，无新增请传空数组')
     if (o.control && r.status !== 'running') r.phase = r.status = o.control === 'pause' ? 'paused' : 'stopped'
-    applyReport(s, deviceId, r, now, r.phase)
+    const reports = applyReport(s, deviceId, r, now, r.phase)
     m.started ??= m.claimed
     m.phase = r.phase
     m.updated = now
     m.total = o.stats.read || 0
-    return
+    return reports
   }
   need(r.step < templates[o.task.kind].steps.length, '步骤超出本单范围')
   need(!r.tenders, '此任务不接受招投标线索')
@@ -983,7 +984,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     '批次已结束或回传顺序不正确',
   )
   need(!r.leads.length || o.task.kind === 'dy_leads', '此模板不接受线索')
-  if (r.tenders) acceptAgentTenders(s, o, r.tenders, now)
+  const reports = r.tenders && acceptAgentTenders(s, o, r.tenders, now, r.seq)
   if (r.tender) {
     need(!a.deliveryOnly && o.task.kind === 'tender_research' && r.status === 'running', '此批次不接受公告')
     acceptTender(s, o, r.tender, now)
@@ -1110,4 +1111,5 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     }
     o.control = undefined
   }
+  return reports
 }

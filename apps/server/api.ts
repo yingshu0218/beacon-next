@@ -51,6 +51,7 @@ const environment = z.object({
   canCollectTenders: z.boolean().optional(),
   canReportTenders: z.boolean().optional(),
   canReportUnlimitedTenders: z.boolean().optional(),
+  canReportTenderStages: z.boolean().optional(),
   acceptTenders: z.boolean().optional(),
   tenderAccess: tenderAccess.extend({ model: z.string().refine(validDshModel) }).optional(),
   diagnosticReady: z.boolean().optional(),
@@ -211,6 +212,14 @@ export function makeServer(opts: Options) {
   api.get('/api/state', async (r) => {
     webAccess(r)
     return webState(r, db.data.state)
+  })
+  const reportQuery = z.strictObject({ projectId: clean, leadId: clean.optional(), orderId: clean.optional(),
+    before: z.int().positive().optional() }).refine(q => !!q.leadId !== !!q.orderId, '请指定线索或执行单')
+  api.post('/api/tenders/reports', async r => {
+    webAccess(r)
+    const query = reportQuery.parse(r.body)
+    tenderProject(db.data.state, query.projectId)
+    return db.tenderReports(query)
   })
   api.post('/api/tenders/search', async r => {
     webAccess(r)
@@ -526,6 +535,7 @@ export function makeServer(opts: Options) {
         canDeliver: env.canDeliver === true,
         canReportTenders: !!(env.canReportTenders && env.canDeliver && env.canWorkspace),
         canReportUnlimitedTenders: !!(env.canReportUnlimitedTenders && env.canReportTenders && env.canDeliver && env.canWorkspace),
+        canReportTenderStages: !!(env.canReportTenderStages && env.canReportUnlimitedTenders),
         folderAgent: env.folderAgent,
         windowsTest: !!(debugOrigin && env.os === 'Windows' && env.windowsTest && env.version === env.component &&
           s.components.some(c => c.windowsTest && c.version === env.version)),
@@ -619,8 +629,8 @@ export function makeServer(opts: Options) {
   api.post('/api/device/manual/status', async r => manualPermit(db.data.state, device(r), r.body))
   api.post('/api/device/manual/report', async r => {
     const id = device(r)
-    return db.tx(({ state }) => {
-      manualReport(state, id, r.body)
+    return db.tx(({ state }, archive) => {
+      archive(manualReport(state, id, r.body))
       const o = state.orders.find(o => o.id === (r.body as { id: string }).id)!
       return { ok: true, phase: o.attempts.at(-1)?.manual?.phase, status: o.status, nextAttempt: nextManualAttempt(o, state.now),
         tenderStats: externalTender(o.task) ? o.stats : undefined }
