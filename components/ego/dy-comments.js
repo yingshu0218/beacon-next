@@ -264,15 +264,21 @@ export function readDouyinChat({ cfg, control, point }) {
     const c = typeof el.className === 'string' ? el.className : ''
     // 消息容器还包含“刚刚/几分钟前”的时间标签；正文只在内部消息项里，回执比对必须先去掉时间。
     const content = el.querySelector('[data-e2e="msg-item-content"],.messageMessageBoxmessageBody')
+    const body = cfg.mutual && one(all(el, '.MessageItemTextbubbleTextContent'))
+    const rejected = cfg.mutual && !!el.querySelector('.ContentSideSendStatusretry')
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
-      text: clean((content || el).innerText),
+      text: clean((body || content || el).innerText),
+      ...(rejected && { rejected: /对方设置了仅和他互关的人可发消息|对方仅接收互关/.test(text(el))
+        ? '对方仅接收互关用户的私信' : '平台提示发送失败' }),
     }
   }).filter(m => m.id)
   const editor = one(all(dialog, '.messageEditorinputArea[contenteditable="true"]').filter(visible))
-  const send = one(all(dialog, 'svg.e2e-send-msg-btn').filter(visible))
+  const sendButtons = all(dialog, 'svg.e2e-send-msg-btn')
+  const send = one(sendButtons.filter(visible))
+  const sendRect = one(sendButtons)?.getBoundingClientRect()
   const center = el => {
     const r = el.getBoundingClientRect()
     return { x: (Math.max(0, r.left) + Math.min(innerWidth, document.documentElement.clientWidth, r.right)) / 2,
@@ -291,6 +297,7 @@ export function readDouyinChat({ cfg, control, point }) {
     } : null,
     editorPoint: editor ? center(editor) : null,
     sendPoint: send ? center(send) : null,
+    sendOffscreen: !!sendRect && sendRect.width > 0 && (sendRect.left >= innerWidth || sendRect.top >= innerHeight),
     ...(point && control && { hit }),
   }
 }
@@ -372,6 +379,16 @@ export async function douyinComments(space, cfg) {
     await open(home, '/')
     await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
       document.querySelector('header a[href*="/user/self"] img')?.naturalWidth, undefined, { timeout: 5000 }).catch(() => {})
+    // 空导航栏没有提供可核实的身份，等待渲染。已出现的身份仍走原有严格比对。
+    if (cfg.mutualPreview && cfg.op === 'check') {
+      const end = Date.now() + 6000
+      while (Date.now() < end) {
+        limits()
+        const ready = await home.evaluate(readDouyin, { cfg: { accountId: cfg.accountId }, view: 'identity' })
+        if (ready.code !== 'identityNotReady') break
+        await sleep(250)
+      }
+    }
     const state = await read(home, 'account')
     if (state.needsProfile) {
       need(/^[\w-]{1,120}$/.test(cfg.accountId) && cfg.accountId !== 'self', 'accountMismatch')

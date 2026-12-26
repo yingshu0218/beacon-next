@@ -141,7 +141,7 @@ export function mutualJob(o: Order, ledger: Ledger, act: (op:string, args?:Resul
         await record('message','confirmed','首信已确认',text,String(result.message_id || result.messageId || ''))
       } else {
         const skip=!!result.skip
-        settle(skip?'failed':'unknown')
+        settle(skip && !result.rejected?'failed':'unknown')
         await record('message',skip?'failed':'unknown',skip?'私信未发送 · '+result.skip:'私信结果不明，禁止重发',text)
       }
       return false

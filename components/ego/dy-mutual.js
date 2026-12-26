@@ -33,7 +33,15 @@ export function readDyMutualProfile({ target, point, on }) {
   if (path !== '/user/' + target) return { code: 'targetMismatch' }
   const info = one(all(document, '[data-e2e="user-info"]').filter(visible))
   if (!info) return { code: 'profileUnavailable' }
-  const nickname = text(one(all(info, 'h1').filter(visible)))
+  const heading = one(all(info, 'h1').filter(visible))
+  let nickname = text(heading)
+  // 抖音把昵称中的表情渲染成 img，私信标题仍是 Unicode。仅当完整昵称与当前个人页标题一致才采用。
+  if (heading?.querySelector('img[alt]')) {
+    const copy = heading.cloneNode(true)
+    for (const img of copy.querySelectorAll('img[alt]')) img.replaceWith(img.alt)
+    const full = copy.textContent.trim()
+    if (full && document.title.replace(/的抖音\s*-\s*抖音$/, '').trim() === full) nickname = full
+  }
   if (!nickname) return { code: 'profileUnavailable' }
   const detail = all(document, '[data-e2e="user-detail"]').filter(visible)[0] || document
   const buttons = all(detail, 'button,[role="button"]').filter(visible)
@@ -230,6 +238,19 @@ export async function douyinMutual(space, cfg) {
   if (op === 'check') {
     await pace('account_check')
     const result = await douyinComments(space, cfg)
+    // 详情页最小宽度为 1024。仅在本轮账号通过核验后调整普通窗口，新建主页才能显示完整的发送按钮。
+    if (home.spaceId === space.spaceId && home.openedBy !== 'unknown' && home.cdp) {
+      const view = await home.evaluate(() => ({ width: innerWidth, available: screen.availWidth, left: screen.availLeft || 0 }))
+      if (view.width < 1024 && view.available >= 1100) {
+        const current = await home.cdp('Browser.getWindowForTarget', { targetId: home.targetId }).catch(() => null)
+        const b = current?.bounds, width = Math.min(1270, view.available)
+        if (b?.windowState === 'normal' && b.width < width && b.left >= view.left) {
+          checkLive()
+          await home.cdp('Browser.setWindowBounds', { windowId: current.windowId,
+            bounds: { width, left: Math.min(b.left, view.left + view.available - width) } }).catch(() => {})
+        }
+      }
+    }
     return { ok: true, identity: result.identity, self_user_id: result.self_user_id,
       selfName: result.selfName, profileProof: result.profileProof, spaceId: result.spaceId }
   }
@@ -558,23 +579,26 @@ export async function douyinMutual(space, cfg) {
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
     const chat = async (point, control) => {
-      const cur = await page.evaluate(readDouyinChat, { cfg: {}, control, point })
+      const cur = await page.evaluate(readDouyinChat, { cfg: { mutual: true }, control, point })
       if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
       return cur
     }
     let reason = 'chatUnavailable'
     const waitChat = async ms => {
       const end = Date.now() + ms
+      let matchedSince = 0
       for (;;) {
         if (stopped()) throw Error('stopped')
         const cur = await chat()
-        if (cur.ok && cur.editor) {
-          if (norm(cur.nickname) === norm(profile.nickname)) return cur
-          reason = 'targetMismatch'
-          return null
+        // 抽屉先挂载编辑器，异步替换上一个会话的标题。只等待，不操作未匹配的会话。
+        if (cur.ok && cur.editor && norm(cur.nickname) === norm(profile.nickname)) {
+          if (!matchedSince) matchedSince = Date.now()
+          if (Date.now() - matchedSince >= 1000) return cur
+        } else {
+          matchedSince = 0
+          if (cur.ok) reason = cur.editor ? 'targetMismatch' : 'editorUnavailable'
+          else if (cur.code === 'chatIdentityUnknown') reason = cur.code
         }
-        if (cur.ok) reason = 'editorUnavailable'
-        else if (cur.code === 'chatIdentityUnknown') reason = cur.code
         if (Date.now() >= end) return null
         await sleep(250)
       }
@@ -604,17 +628,18 @@ export async function douyinMutual(space, cfg) {
       } })
       if (!tap.ok) {
         reason = 'messageEntryClickFailed_' + tap.code
-        state = await waitChat(1000)
+        state = await waitChat(2500)
         if (state) break
         continue
       }
       reason = 'chatUnavailable'
-      state = await waitChat(attempt === 0 ? 10000 : 7000)
+      state = await waitChat(attempt === 0 ? 16000 : 10000)
       if (reason === 'targetMismatch') break
     }
     if (!state) return skip(reason)
     if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
     if (state.messages.some(m => !m.system)) return skip('history')
+    if (!state.sendPoint && state.sendOffscreen) return skip('sendButtonOutsideViewport')
     if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
 
     await pace('message_focus')
@@ -675,10 +700,15 @@ export async function douyinMutual(space, cfg) {
       await sleep(500)
       const cur = await chat()
       if (!cur.ok) continue
-      const added = cur.messages.filter(m => m.id && !known.has(m.id))
+      if (norm(cur.nickname) !== norm(profile.nickname)) break
+      const added = cur.messages.filter(m => m.id && !known.has(m.id) && !m.system)
       if (added.length > 1) break
-      if (added.length === 1 && added[0].fromMe && !added[0].system && norm(added[0].text) === norm(text)) fresh = added[0]
-      if (added.some(m => !m.fromMe)) break
+      const msg = added[0]
+      if (!msg) continue
+      if (!msg.fromMe || norm(msg.text) !== norm(text)) break
+      if (msg.rejected) return skip(msg.rejected, { rejected: true })
+      // 本地占位 ID（如 -1）不是平台回执。
+      if (/^[1-9]\d+$/.test(msg.id)) fresh = msg
     }
     if (!fresh) throw Error('submitUnconfirmed')
     return {
