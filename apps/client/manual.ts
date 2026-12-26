@@ -198,7 +198,7 @@ export class ManualDesk {
         session.ctrl.abort()
         const recoverable = item.manual.agent === 'DSH' && !item.manual.stats.uncertain &&
           e instanceof ActionFailure && ['profilesUnavailable','authorsUnavailable','NETWORK_ERROR','networkError',
-            'scrollRegionChanged','scrollMoveFailed','browserDisconnected','pageClosed'].includes(e.code)
+            'scrollRegionChanged','scrollMoveFailed','browserDisconnected','pageClosed','noteReadInterrupted'].includes(e.code)
         this.emit(item, 'failed', ((e as Error).message || '操作未完成，请核对最后回执').slice(0,580),
           recoverable ? { step:item.manual.step, stats:item.manual.stats, message:'', recoverable:true } : undefined)
       }
@@ -374,6 +374,11 @@ export class ManualDesk {
     // 只在原 DSH 对话主动推进或查询本单时接续。心跳和查单不领取，不替换正在执行的动作。
     if (!generic && agent === 'DSH' && (name === 'beacon_manual_ego' || name === 'beacon_manual_status') &&
         item.manual.phase === 'failed' && !item.manual.stats.uncertain && item.deadline > Date.now()) {
+      // 心跳可能已取走本轮回执快照，此时 cycle 会直接返回。只等原对话这张可恢复的失败回执。
+      const recovering = () => this.agent.state.outbox.some(e => e.attempt === item.workspace.attemptId &&
+        'owner' in e && e.recoverable && e.owner === owner)
+      const until = Math.min(item.deadline, Date.now() + 8000)
+      while (this.agent.busy && recovering() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100))
       if (this.agent.state.outbox.some(e => e.attempt === item.workspace.attemptId)) await this.agent.cycle()
       if (item.manual.orderStatus === 'recovering' && item.nextAttempt && this.available(item)) {
         const resumed = await this.claim(item, owner, agent, item.nextAttempt)

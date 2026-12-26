@@ -204,5 +204,6 @@ async function action() {
 try {
   console.log(JSON.stringify(await action()))
 } catch (error) {
-  console.log(JSON.stringify({ ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'siteChanged' }))
+  const fallback = cfg.mutualPreview && cfg.op === 'open_note' ? 'noteSetupFailed' : 'siteChanged'
+  console.log(JSON.stringify({ ok: false, code: /^[\w]+$/.test(error.message) ? error.message : fallback }))
 }

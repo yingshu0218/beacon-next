@@ -11,29 +11,6 @@ const BASE = 'https://www.douyin.com'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
 
-// readDouyin 在非 /user/self 页面用当前登录头像的 https path 核对身份；这里按同样口径取其 path。
-async function ownAvatarPath(page) {
-  return await page.evaluate(() => {
-    const all = (root, sel) => [...root.querySelectorAll(sel)]
-    const visible = el => {
-      if (!el) return false
-      const r = el.getBoundingClientRect(), s = getComputedStyle(el)
-      return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.opacity !== '0' &&
-        r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
-    }
-    const uid = a => {
-      try { return a?.origin === location.origin && /^\/user\/([\w-]{1,120})\/?$/.exec(a.pathname)?.[1] } catch { return null }
-    }
-    const mine = all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
-      .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
-    const pictures = mine.filter(a => uid(a) === 'self' && a.closest('header'))
-      .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
-      .map(img => new URL(img.src).pathname)
-    const unique = [...new Set(pictures)]
-    return unique.length === 1 ? unique[0] : ''
-  })
-}
-
 // 在主页新标签里读取：目标 ID、昵称、抖音号、简介、近期作品、我方关注状态和私信入口。
 // 传入 point/on 时只检查指定控件是否仍是该点下的命中对象，供 humanClick.beforePress 使用。
 export function readDyMutualProfile({ target, point, on }) {
@@ -189,6 +166,7 @@ async function pageFor(space, label, target) {
   const pages = await space.pages()
   const page = pages.find(p => p.label === label && p.label !== 'p1')
   if (!page) throw Error('homeUnavailable')
+  if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
   let url
   try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
   if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
@@ -213,8 +191,38 @@ export async function douyinMutual(space, cfg) {
     return p
   }
   const verifyAccount = async page => {
-    const result=await page.evaluate(readDouyin,{view:'identity',cfg:{accountId:cfg.accountId,checkedAvatar:cfg.profileProof?.avatar}})
-    if (result.code || result.self_user_id!==cfg.accountId) throw Error(result.code || 'accountMismatch')
+    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
+    const end = Date.now() + 5000
+    for (;;) {
+      checkLive()
+      const result = await page.evaluate(readDouyin, {
+        view: 'identity', cfg: { accountId: cfg.accountId, checkedAvatar: cfg.profileProof?.avatar },
+      })
+      if (result.code === 'identityNotReady' && Date.now() < end) { await sleep(250); continue }
+      if (result.code || result.self_user_id !== cfg.accountId) throw Error(result.code || 'accountMismatch')
+      return
+    }
+  }
+  const stableRelation = async (page, target, confirming) => {
+    const end = Date.now() + (confirming ? 15000 : 9000)
+    let previous = '', since = 0
+    while (Date.now() < end) {
+      checkLive()
+      const cur = await readProfile(page, target)
+      if (cur.code === 'targetMismatch') throw Error('profileChanged')
+      const relation = cur.ok ? cur.relation : 'unknown'
+      if (previous !== relation) { previous = relation; since = Date.now() }
+      if ((relation === 'followed' || (!confirming && relation === 'unfollowed')) &&
+          Date.now() - since >= 2000) {
+        await verifyAccount(page)
+        const latest = await readProfile(page, target)
+        if (latest.ok && latest.relation === relation) return relation
+        previous = ''
+      }
+      await sleep(400)
+    }
+    await verifyAccount(page)
+    return 'unknown'
   }
   const op = String(cfg.op || '')
 
@@ -248,7 +256,8 @@ export async function douyinMutual(space, cfg) {
     const before = await read()
     const beforeY = await home.evaluate(() => Math.round(scrollY))
     await pace('results_scroll')
-    await home.mouse.move(960, 500)
+    const center = await home.evaluate(() => ({ x: Math.floor(innerWidth / 2), y: Math.floor(innerHeight / 2) }))
+    await home.mouse.move(center.x, center.y)
     await sleep(180)
     await home.mouse.wheel(0, 800, { label: '浏览下一屏搜索结果' })
     await sleep(1200)
@@ -280,9 +289,9 @@ export async function douyinMutual(space, cfg) {
         return !!(n && Math.abs(n.point.x - point.x) < 24 && Math.abs(n.point.y - point.y) < 24)
       } })
       page = await popup
+      if (page && (page.spaceId !== space.spaceId || page.openedBy === 'unknown')) throw Error('spaceUnavailable')
       if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
       if (!page) throw Error('profilePopupMissing')
-      if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     } else {
       await pace('profile_open')
       page = await space.newPage()
@@ -320,77 +329,100 @@ export async function douyinMutual(space, cfg) {
     checkLive()
     const noteId = String(cfg.note_id || '')
     const path = String(cfg.path || '/note/' + noteId)
-    if (!/^\d{1,22}$/.test(noteId) || !/^\/(?:video|note)\/\d{1,22}$/.test(path)) throw Error('invalidNote')
+    if (!/^\d{1,22}$/.test(noteId) || !['/video/' + noteId, '/note/' + noteId].includes(path)) throw Error('invalidNote')
     const search = await home.evaluate(readDouyinSearchPage, cfg.keyword)
     if (search.code) throw Error(search.code)
     if (!search.keywordMatch) throw Error('searchChanged')
     await pace('note_open')
     const notePage = await space.newPage()
     if (notePage.spaceId !== space.spaceId || notePage.openedBy === 'unknown') throw Error('spaceUnavailable')
-    await notePage.goto(BASE + path, { waitUntil: 'load', timeout: 45000 }).catch(() => {})
-    let authorId = ''
-    for (let i = 0; i < 40 && !authorId; i++) {
-      if (i) await sleep(250)
-      authorId = await readNoteAuthorId(notePage)
-    }
-    await verifyAccount(notePage)
-    if (!authorId) { await notePage.close().catch(() => {}); throw Error('authorUnknown') }
-    let checkedAvatar = ''
-    for (let i = 0; i < 40 && !checkedAvatar; i++) {
-      if (i) await sleep(250)
-      checkedAvatar = await ownAvatarPath(notePage)
-    }
-    const commentCfg = { accountId: cfg.accountId, expectedNoteId: noteId, expectedAuthor: authorId,
-      keyword: cfg.keyword, checkedAvatar }
-    let detailState = null
-    for (let i = 0; i < 30; i++) {
-      await sleep(i ? 350 : 500)
-      if (stopped()) { await notePage.close().catch(() => {}); throw Error('stopped') }
-      const s = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
-      if (s.code === 'loginOrVerification' || s.code === 'wrongSite') throw Error(s.code)
-      if (s.code === 'authorUnknown') continue
-      if (s.code) throw Error(s.code)
-      detailState = s
-      if (s.ready) break
-      if (s.below && !s.point) {
-        // 评论在首屏下方：和手动阅读一样，先把评论列表滚进视区再继续。
-        await pace('comments_reveal')
-        const moved = await humanMove(notePage, s.below)
-        if (!moved.ok) throw Error('scrollTargetUnknown')
-        await notePage.mouse.move(s.below.x, s.below.y)
-        await notePage.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
-        await sleep(1200)
-      } else if (s.point) {
-        await pace('comments_reveal')
-        await humanClick(notePage, s.point, { beforePress: async point => {
-          if (stopped()) return false
-          const now = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
-          return !!(now.point && Math.abs(now.point.x - point.x) < 20 && Math.abs(now.point.y - point.y) < 20)
-        } })
-        await sleep(1000)
+    let stage = 'noteNavigation'
+    try {
+      await notePage.goto(BASE + path, { waitUntil: 'load', timeout: 45000 })
+      const dest = new URL(await notePage.url())
+      if (dest.origin !== BASE) throw Error('wrongSite')
+      await verifyAccount(notePage)
+      if (dest.pathname.replace(/\/$/, '') !== '/video/' + noteId && dest.pathname.replace(/\/$/, '') !== '/note/' + noteId)
+        throw Error('wrongWork')
+      stage = 'noteAuthor'
+      let authorId = ''
+      for (let i = 0; i < 40 && !authorId; i++) {
+        if (i) await sleep(250)
+        checkLive()
+        authorId = await readNoteAuthorId(notePage)
       }
-    }
-    let state = null
-    let stateCode = ''
-    for (let i = 0; i < 30; i++) {
-      if (i) await sleep(300)
-      state = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'comments' })
-      if (state.comments) break
-      stateCode = state.code || ''
-      if (stateCode === 'loginOrVerification' || stateCode === 'wrongSite') throw Error(stateCode)
-      if (!['accountMismatch', 'authorUnknown', 'commentUnavailable'].includes(stateCode)) throw Error(stateCode || 'commentUnavailable')
-    }
-    if (!state?.comments) {
-      if (stateCode === 'accountMismatch' || stateCode === 'authorUnknown') {
-        await notePage.close().catch(() => {})
-        throw Error(stateCode)
+      await verifyAccount(notePage)
+      if (!authorId) throw Error('authorUnknown')
+      const checkedAvatar = cfg.profileProof?.avatar
+      const commentCfg = { accountId: cfg.accountId, expectedNoteId: noteId, expectedAuthor: authorId,
+        keyword: cfg.keyword, checkedAvatar }
+      stage = 'noteDetail'
+      let detailState = null, reveals = 0
+      for (let i = 0; i < 30; i++) {
+        await sleep(i ? 350 : 500)
+        checkLive()
+        const s = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
+        if (s.code === 'loginOrVerification' || s.code === 'wrongSite') throw Error(s.code)
+        if (s.code === 'authorUnknown') continue
+        if (s.code) throw Error(s.code)
+        detailState = s
+        if (s.ready || reveals >= 5) break
+        if (s.below || s.point) reveals++
+        if (s.below && !s.point) {
+          // 评论在首屏下方：和手动阅读一样，先把评论列表滚进视区再继续。
+          await pace('comments_reveal')
+          const moved = await humanMove(notePage, s.below)
+          if (!moved.ok) throw Error('scrollTargetUnknown')
+          await verifyAccount(notePage)
+          await notePage.mouse.move(s.below.x, s.below.y)
+          await notePage.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
+          await sleep(1200)
+        } else if (s.point) {
+          await pace('comments_reveal')
+          await humanClick(notePage, s.point, { beforePress: async point => {
+            if (stopped()) return false
+            const now = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'detail' })
+            if (now.code) throw Error(now.code)
+            return !!(now.point && Math.abs(now.point.x - point.x) < 20 && Math.abs(now.point.y - point.y) < 20)
+          } })
+          await sleep(1000)
+        }
       }
-      state = {comments:[], author_id:authorId}
-    }
-    return {
-      ok: true, label: notePage.label, note_id: noteId,
-      title: state.title || detailState?.title || await notePage.title().catch(() => ''),
-      author_id: state.author_id || authorId, comments: state.comments, checkedAvatar,
+      stage = 'noteComments'
+      let state = null
+      let stateCode = ''
+      for (let i = 0; i < 30; i++) {
+        if (i) await sleep(300)
+        checkLive()
+        state = await notePage.evaluate(readDouyin, { cfg: commentCfg, view: 'comments' })
+        if (state.comments) break
+        stateCode = state.code || ''
+        if (!['authorUnknown', 'commentUnavailable'].includes(stateCode)) throw Error(stateCode || 'commentUnavailable')
+      }
+      if (!state?.comments) {
+        if (stateCode === 'authorUnknown') throw Error(stateCode)
+        state = {comments:[], author_id:authorId}
+      }
+      return {
+        ok: true, label: notePage.label, note_id: noteId,
+        title: state.title || detailState?.title || await notePage.title().catch(() => ''),
+        author_id: state.author_id || authorId, comments: state.comments,
+      }
+    } catch (error) {
+      checkLive()
+      const reason = String(error?.message || '')
+      // 仅将作品读取阶段明确的网络或文档切换异常交给 DSH 恢复。保留账号、归属和验证类停止信号。
+      if (/task.?space|spaceUnavailable|ownership|takeover|hand.?off|closed by user|user.?control/i.test(reason)) throw Error('spaceUnavailable')
+      if (/login|captcha|verif|risk|accountMismatch|identityNotReady/i.test(reason)) {
+        if (/^[\w]+$/.test(reason)) throw error
+        throw Error('loginOrVerification')
+      }
+      if (/^[\w]+$/.test(reason) && !/^TimeoutError$/i.test(reason)) {
+        if (['authorUnknown','commentUnavailable','noteUnavailable'].includes(reason)) await notePage.close().catch(() => {})
+        throw error
+      }
+      const interrupted = /net::ERR_(?:CONNECTION|NETWORK|TIMED_OUT|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED)|execution context was destroyed|cannot find context with specified id|frame was detached|navigation timeout|timed?\s*out|TimeoutError/i.test(reason)
+      return { ok: false, code: interrupted ? 'noteReadInterrupted' : stage + 'Failed', message: stage }
     }
   }
   if (op === 'open_comment_home') {
@@ -401,6 +433,7 @@ export async function douyinMutual(space, cfg) {
     const pages = await space.pages()
     const notePage = pages.find(p => p.label === noteLabel)
     if (!notePage) throw Error('noteUnavailable')
+    await verifyAccount(notePage)
     const avatar = await notePage.evaluate(readCommentAvatar, { commentId: cfg.comment_id, userId: target })
     if (avatar.code === 'loginOrVerification' || avatar.code === 'wrongSite') throw Error(avatar.code)
     if (!avatar.ok) throw Error(avatar.code || 'profileLinkMissing')
@@ -412,9 +445,9 @@ export async function douyinMutual(space, cfg) {
       return !!(now.ok && Math.abs(now.point.x - point.x) < 24 && Math.abs(now.point.y - point.y) < 24)
     } })
     const page = await popup
+    if (page && (page.spaceId !== space.spaceId || page.openedBy === 'unknown')) throw Error('spaceUnavailable')
     if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
     if (!page) throw Error('profilePopupMissing')
-    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     let p = null
     for (let i = 0; i < 60 && !p; i++) {
       if (i) await sleep(250)
@@ -448,6 +481,7 @@ export async function douyinMutual(space, cfg) {
     const pages = await space.pages()
     const page = pages.find(p => p.label === label)
     if (!page) return { ok: true, alreadyClosed: true }
+    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     let url
     try { url = new URL(await page.url()) } catch { throw Error('noteUnavailable') }
     if (url.origin !== BASE || !/^\/(?:video|note)\/\d{1,22}\/?$/.test(url.pathname)) throw Error('noteUnavailable')
@@ -461,6 +495,7 @@ export async function douyinMutual(space, cfg) {
     const pages = await space.pages()
     const page = pages.find(p => p.label === cfg.label)
     if (!page) return { ok: true, target, alreadyClosed: true }
+    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     let url
     try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
     if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
@@ -469,42 +504,44 @@ export async function douyinMutual(space, cfg) {
     return { ok: true, target }
   }
   if (op === 'verify_follow') {
-    const target=String(cfg.target || '')
-    const page=await pageFor(space,cfg.label,target)
+    const target = String(cfg.target || '')
+    const page = await pageFor(space, cfg.label, target)
     await verifyAccount(page)
-    await sleep(1300)
-    const state=await readProfile(page,target)
-    return {ok:true,target,after:state.ok?state.relation:'unknown'}
+    // 只刷新同一目标的主页一次。不能在这一步补点关注。
+    await page.reload({ waitUntil: 'load', timeout: 30000 })
+    await pageFor(space, cfg.label, target)
+    await verifyAccount(page)
+    return { ok: true, target, after: await stableRelation(page, target, false) }
   }
   if (op === 'follow') {
     checkLive()
     const target = String(cfg.target || '')
-    const page = await pageFor(space, cfg.label, target)
-    await verifyAccount(page)
-    const p = await readProfile(page, target)
-    if (p.code) return { ok: false, code: p.code }
-    if (p.relation === 'followed') return { ok: false, code: 'alreadyFollowed' }
-    if (p.relation !== 'unfollowed') return { ok: false, code: 'unknownRelation' }
-    if (!p.followPoint) return { ok: false, code: 'followButtonMissing' }
-    await pace('follow')
-    const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
-      if (stopped()) return false
+    let mayHaveClicked = false
+    try {
+      const page = await pageFor(space, cfg.label, target)
       await verifyAccount(page)
-      const now = await readProfile(page, target, { on: 'follow', point })
-      return !!(now.ok && now.relation === 'unfollowed' && now.hit)
-    } })
-    if (!tap.ok) throw Error('followNotSubmitted')
-    let after = null
-    for (let i = 0; i < 30; i++) {
-      await sleep(500)
-      if (stopped()) throw Error('stopped')
-      after = await readProfile(page, target)
-      if (after.code === 'loginOrVerification' || after.code === 'wrongSite') throw Error(after.code)
-      if (after.ok && after.relation === 'followed') break
+      await pace('follow')
+      await verifyAccount(page)
+      const p = await readProfile(page, target)
+      if (p.code) throw Error(p.code)
+      if (p.relation === 'followed') throw Error('alreadyFollowed')
+      if (p.relation !== 'unfollowed') throw Error('unknownRelation')
+      if (!p.followPoint) throw Error('followButtonMissing')
+      const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
+        await verifyAccount(page)
+        const now = await readProfile(page, target, { on: 'follow', point })
+        if (!now.ok || now.relation !== 'unfollowed' || !now.hit) return false
+        checkLive()
+        mayHaveClicked = true
+        return true
+      } })
+      if (!tap.ok && !mayHaveClicked) throw Error('followNotSubmitted')
+      if (await stableRelation(page, target, true) !== 'followed') throw Error('followNotConfirmed')
+      return { ok: true, target, after: 'followed', relation: 'followed' }
+    } catch (error) {
+      if (mayHaveClicked) throw error
+      return { ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'followNotSubmitted', beforeSubmit: true }
     }
-    await verifyAccount(page)
-    if (!after?.ok || after.relation !== 'followed') throw Error('followNotConfirmed')
-    return { ok: true, target, after: 'followed', relation: 'followed' }
   }
   if (op === 'message') {
     checkLive()
@@ -548,6 +585,7 @@ export async function douyinMutual(space, cfg) {
       // 首次点击可能延迟打开。已出现会话时绝不再点击其下方的主页。
       const existing = await chat()
       if (existing.ok || existing.code === 'chatIdentityUnknown') {
+        if (!attempt) return skip('existingChat')
         state = await waitChat(3000)
         break
       }
@@ -579,6 +617,10 @@ export async function douyinMutual(space, cfg) {
     if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
 
     await pace('message_focus')
+    await verifyAccount(page)
+    state = await chat()
+    if (!state.ok || !state.editorPoint || state.editor.text || norm(state.nickname) !== norm(profile.nickname) ||
+        state.messages.some(m => !m.system)) return skip('chatChangedBeforeFocus')
     const focus = await humanClick(page, state.editorPoint, { beforePress: async point => {
       if (stopped()) return false
       const now = await chat(point, 'editor')
@@ -594,6 +636,7 @@ export async function douyinMutual(space, cfg) {
     state = await chat()
     if (!state.ok || !state.editor?.focused || state.editor.text || norm(state.nickname) !== norm(profile.nickname) ||
         state.messages.some(m => !m.system)) return skip('chatChangedBeforeInput')
+    checkLive()
     await page.keyboard.insertText(text)
     await sleep(450)
     state = await chat()
@@ -608,12 +651,17 @@ export async function douyinMutual(space, cfg) {
     const beforeSend = state
     let pressed = false
     await pace('message_send')
-    const sent = await humanClick(page, state.sendPoint, { beforePress: async point => {
+    await verifyAccount(page)
+    const ready = await chat()
+    if (!ready.ok || !ready.sendPoint || ready.editor?.text !== text || !ready.editor.focused ||
+        ready.nickname !== beforeSend.nickname || ready.messages.some(m => !m.system)) return skip('chatChangedBeforeSend')
+    const sent = await humanClick(page, ready.sendPoint, { beforePress: async point => {
       if (stopped()) return false
       await verifyAccount(page)
       const now = await chat(point, 'send')
       if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
           now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system)) return false
+      checkLive()
       pressed = true
       return true
     } })

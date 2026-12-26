@@ -53,6 +53,8 @@ export function readDouyin({ cfg, view, control, point }) {
     return { avatar, handle }
   }
   if (view === 'account' && !direct.length && avatar) return { needsProfile: true }
+  // 未渲染、头像未加载与已读到不同账号分别处理。只有完全没有身份信息时允许短暂等待读取。
+  if (view === 'identity' && !direct.length && !pictures.length) return { code: 'identityNotReady' }
   const self = direct.length ? uniqueId(direct) :
     avatar && avatar === cfg.checkedAvatar ? cfg.accountId : null
   if (!self || self !== cfg.accountId) return { code: 'accountMismatch' }
@@ -230,7 +232,10 @@ export function readDouyinProfile({ cfg, point }) {
   const button = one(buttons)
   if (!button) return { code: buttons.length > 1 ? 'ambiguousEntry' : 'no_entry' }
   const r = button.getBoundingClientRect()
-  const center = { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
+  const left = Math.max(0, r.left), right = Math.min(innerWidth, document.documentElement.clientWidth, r.right)
+  const top = Math.max(0, r.top), bottom = Math.min(innerHeight, document.documentElement.clientHeight, r.bottom)
+  if (right - left < 6 || bottom - top < 6) return { code: 'messageEntryObstructed' }
+  const center = { x: (left + right) / 2, y: (top + bottom) / 2 }
   const hit = point ? button.contains(document.elementFromPoint(point.x, point.y)) : true
   return { ok: true, nickname, point: center, ...(point && { hit }) }
 }
@@ -270,7 +275,8 @@ export function readDouyinChat({ cfg, control, point }) {
   const send = one(all(dialog, 'svg.e2e-send-msg-btn').filter(visible))
   const center = el => {
     const r = el.getBoundingClientRect()
-    return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
+    return { x: (Math.max(0, r.left) + Math.min(innerWidth, document.documentElement.clientWidth, r.right)) / 2,
+      y: (Math.max(0, r.top) + Math.min(innerHeight, document.documentElement.clientHeight, r.bottom)) / 2 }
   }
   const hit = !point || !control ? null : control === 'editor' ? !!editor && editor.contains(document.elementFromPoint(point.x, point.y))
     : control === 'send' ? !!send && send.contains(document.elementFromPoint(point.x, point.y)) : null
