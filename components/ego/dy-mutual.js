@@ -85,7 +85,21 @@ export function readDyMutualProfile({ target, point, on }) {
       if (works.length >= 12) break
     }
   }
-  const r = (el) => el ? (() => { const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) } })() : null
+  // 窄窗口中按钮可能只露出一部分。只在视口内、仍命中原按钮的区域选点，留出鼠标落点偏移。
+  const r = el => {
+    if (!el) return null
+    const b = el.getBoundingClientRect()
+    const left = Math.max(0, b.left), top = Math.max(0, b.top)
+    const right = Math.min(innerWidth, document.documentElement.clientWidth, b.right)
+    const bottom = Math.min(innerHeight, document.documentElement.clientHeight, b.bottom)
+    if (right - left < 6 || bottom - top < 6) return null
+    for (const u of [0.5, 0.25, 0.75]) {
+      const x = Math.round(left + (right - left) * u), y = Math.round((top + bottom) / 2)
+      if ([[0,0],[-2,0],[2,0],[0,-2],[0,2]].every(([dx,dy]) =>
+        el.contains(document.elementFromPoint(x + dx, y + dy)))) return { x, y }
+    }
+    return null
+  }
   const followPoint = r(followBtn), messagePoint = r(chatBtn), morePoint = r(moreEl)
   let hit = true
   if (point && on) {
@@ -94,7 +108,7 @@ export function readDyMutualProfile({ target, point, on }) {
   }
   return {
     ok: true, target, nickname, handle, ip, infoText, works, relation,
-    followLabel, followPoint, messagePoint, morePoint,
+    followLabel, followPoint, messagePoint, morePoint, hasMessageEntry: !!chatBtn,
     ...(point ? { hit } : {}),
   }
 }
@@ -502,7 +516,7 @@ export async function douyinMutual(space, cfg) {
     const profile = await readProfile(page, target)
     if (profile.code) return { ok: false, code: profile.code }
     if (profile.relation !== 'followed') return { ok: false, code: 'messageNotAllowed' }
-    if (!profile.messagePoint) return { ok: true, target, sent: false, skip: 'no_entry' }
+    if (!profile.hasMessageEntry) return { ok: true, target, sent: false, skip: 'no_entry' }
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
     const chat = async (point, control) => {
@@ -510,7 +524,7 @@ export async function douyinMutual(space, cfg) {
       if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
       return cur
     }
-    let headerMismatch = false
+    let reason = 'chatUnavailable'
     const waitChat = async ms => {
       const end = Date.now() + ms
       for (;;) {
@@ -518,32 +532,48 @@ export async function douyinMutual(space, cfg) {
         const cur = await chat()
         if (cur.ok && cur.editor) {
           if (norm(cur.nickname) === norm(profile.nickname)) return cur
-          headerMismatch = true
+          reason = 'targetMismatch'
           return null
         }
+        if (cur.ok) reason = 'editorUnavailable'
+        else if (cur.code === 'chatIdentityUnknown') reason = cur.code
         if (Date.now() >= end) return null
         await sleep(250)
       }
     }
     let state = null
     for (let attempt = 0; attempt < 2 && !state; attempt++) {
+      await pace('message_open')
+      await verifyAccount(page)
+      // 首次点击可能延迟打开。已出现会话时绝不再点击其下方的主页。
+      const existing = await chat()
+      if (existing.ok || existing.code === 'chatIdentityUnknown') {
+        state = await waitChat(3000)
+        break
+      }
       const now = await readProfile(page, target)
       if (!now.ok) throw Error(now.code || 'profileUnavailable')
-      if (!now.messagePoint) return skip('no_entry')
-      await pace('message_open')
+      if (now.relation !== 'followed') return skip('followStateChanged')
+      if (norm(now.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+      if (!now.messagePoint) return skip(now.hasMessageEntry ? 'messageEntryObstructed' : 'no_entry')
       const tap = await humanClick(page, now.messagePoint, { beforePress: async point => {
         if (stopped()) return false
+        await verifyAccount(page)
         const checked = await readProfile(page, target, { on: 'message', point })
-        return !!(checked.ok && checked.relation === 'followed' && checked.hit)
+        return !!(checked.ok && checked.relation === 'followed' && checked.hit &&
+          norm(checked.nickname) === norm(profile.nickname))
       } })
       if (!tap.ok) {
+        reason = 'messageEntryClickFailed_' + tap.code
         state = await waitChat(1000)
         if (state) break
         continue
       }
+      reason = 'chatUnavailable'
       state = await waitChat(attempt === 0 ? 10000 : 7000)
+      if (reason === 'targetMismatch') break
     }
-    if (!state) return skip(headerMismatch ? 'targetMismatch' : 'chatUnavailable')
+    if (!state) return skip(reason)
     if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
     if (state.messages.some(m => !m.system)) return skip('history')
     if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
@@ -560,6 +590,10 @@ export async function douyinMutual(space, cfg) {
     if (!state.ok || !state.editor?.focused || state.editor.text) return skip('editorFocusFailed')
 
     await pace('message_input')
+    await verifyAccount(page)
+    state = await chat()
+    if (!state.ok || !state.editor?.focused || state.editor.text || norm(state.nickname) !== norm(profile.nickname) ||
+        state.messages.some(m => !m.system)) return skip('chatChangedBeforeInput')
     await page.keyboard.insertText(text)
     await sleep(450)
     state = await chat()
