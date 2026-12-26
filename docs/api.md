@@ -2,7 +2,7 @@
 
 ## 2.0 任务协议
 
-设备上报 `taskProtocol: 2` 和安装版本，领单权由中台复核。收件箱确认保存资料只产生送达回执。普通单需在项目目录手动领取，详见[运行架构](Beacon2运行架构.md)。
+设备上报 `taskProtocol: 2` 和安装版本，领单权由中台复核。收件箱确认保存资料只产生送达回执。普通单需在任务目录手动领取，详见[运行架构](Beacon2运行架构.md)。
 
 设备请求使用原有设备凭据，下面的相对路径都使用 POST，前缀为 `/api/device/task/`。
 
@@ -21,25 +21,33 @@
 
 - `Project.accounts[]` 按平台和 `account` 唯一，同一平台账号仅归属一个项目。同一设备的同一 Profile 每个平台只能绑定一个账号。不同设备可使用相同 Profile ID。自动分配时会跳过该 Profile 已绑定其他同平台账号的设备。
 - `Task.accountIds`、`run.accountIds` 和 `plan.accountIds` 取值为非空且无重复的账号标识数组（例如 `["user8","user4"]`），或字符串 `"all"`。标识取自平台账号 `account`，平台由任务模板决定。任务选择项目中的账号，运行和计划只能在任务范围内再选。省略时沿用任务的选择。两处都省略且平台有多个账号时，须明确选择。多账号真实提交还需在 run 或 plan 中显式传入 accountIds，页面应提交用户核对过的具体数组。
-- 诚猎通账号可配置 `companies`，键为下拉中的完整岗位名（含城市，忽略空白），值为企业名。生成 screen 执行单时，账号映射整表覆盖 `task.params.companies`，没有账号映射则沿用任务映射。生成执行单前逐账号检查非空映射与筛选条件 `criteria`。显式指定 `jobTitle` 时，目标必须在对应映射和下拉中，且当天未筛过。目标不满足时停止。留空则按页面顺序选取当天未筛的映射岗位。
-- 1.0.9 起，猎聘筛选滚动核对下拉列表，单个运行节点仍只筛一个岗位，最多读取 20 张且受本单剩余读取量限制。只读执行继承当天正式去重记录，新增记录仅在本次执行内有效。进度中 `stats.discoveredJobs` 是下拉岗位总数，`mappedJobs` 是匹配当前映射的岗位数，`remainingJobs` 是排除已筛和本次选中岗位后可供轮换的数量。已确认开聊但剩余额度读不到时，保留 `sent`、回报 `quotaUnknown: 1`、清除旧额度并停止后续操作。
+- 诚猎通账号可配置 companies，键为完整岗位名，值为企业名。生成筛选单时逐账号核对映射、筛选条件及指定岗位。已确认开聊但无法读取剩余额度时保留成功明细并停止新增开聊。
 - 选择多个账号会生成多张单，整批验证后一次入队。每张单的 `task.limit` 都是该账号的目标量，设备、Profile、组件、回执和重试相互独立。多单共享 `batchId`，快照的 `project.accounts` 和 `task.accountIds` 只含本单账号。跨设备下发时不要指定统一的 deviceId。run 响应在 State 上附加 `orderIds: string[]`，重放同一幂等键仍返回原单号。
 - 启用计划时将账号选择固定为数组。新增绑定不扩展已启用计划。账号移除或移出任务范围后，下次无法生成完整批次时计划停用。变更任务所属项目或模板也会停用关联计划。已生成的单保留原快照。
 - 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。多账号时 `beacon_request` 必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口均只允许申请只读任务。
 
 ## 任务运行目录
 
-1.0.6 起，`task.workDir` 是可选相对路径，接受斜杠和反斜杠，规范化后最多 100 个字符。保存任务时省略此字段会沿用旧值，显式传空字符串恢复默认路径。1.0.13 起，新任务留空时中台固定 `autoWorkDir` 为安全的「项目名/任务名」，同名加序号，重命名不移动目录。旧任务保留 `tasks/<任务 ID>` 或指定路径。自定义路径不允许绝对地址、盘符、空段、隐藏目录、上级路径、Windows 保留名或占用自动目录 `tasks`。不同任务的路径不能相同或互相包含。
+`task.workDir` 是可选相对路径，接受斜杠和反斜杠，规范化后最多 100 个字符。保存任务时省略此字段会沿用旧值，显式传空字符串恢复默认路径。新任务留空时中台固定 `autoWorkDir` 为安全的「项目名/任务名」，同名加序号，重命名不移动目录。旧任务保留 `tasks/<任务 ID>` 或指定路径。自定义路径不允许绝对地址、盘符、空段、隐藏目录、上级路径、Windows 保留名或占用自动目录 `tasks`。不同任务的路径不能相同或互相包含。
 
-组件通过签名字段 `taskWorkspace` 声明支持，设备在轮询时上报 `canWorkspace`。中台生成单时将相对路径写入 `order.workDir`，重试复用原单。旧组件无目录能力时拒绝指定路径的任务，旧单继续按原有方式执行。设备不得把本机根目录作为轮询字段上传。
-
-客户端统一生成 `workspace`，包含 `cwd`、`runDir`、`taskId`、`orderId`、`attemptId`。Ego 子进程使用 `cwd`，每个动作的配置含同一对象。Hermes 请求、WorkBuddy 判断上下文和已授权本机 MCP 队列可获得该对象。两个判断接口仍只返回结构化结果，不会更改外部服务的进程目录，也不会授予文件读写权限。每次尝试在 `runDir` 中写入只含三个 ID 的 `run.json`，浏览器会话等中间文件按尝试隔离。账号去重记录与凭据仍由客户端独立管理。
+组件以 taskWorkspace 声明目录能力，设备轮询上报 canWorkspace。中台保存相对路径。实际 cwd 由本机校验，DSH 使用任务目录，运行资料按 runs/<attemptId> 分开。账号去重记录、意图与连接凭据由客户端独立管理。目录权限不等于业务权限。
 
 ### 本机智能体接入
 
-通过收件箱复制的通用连接指令在对应项目目录领取。工具定义见 `apps/client/dsh-manual.mjs`。历史文件仅供查阅。
+本机 [工具定义](../apps/client/dsh-manual.mjs)与[通用连接器](../apps/client/beacon-task-mcp.cjs)使用相同协议。每轮绑定同一会话和工作目录。除查单外每次都传 orderId 和 attemptId。不同任务不得复用领取上下文。
 
-## 猎聘本机绑定（1.0.11）
+| 工具后缀 | 用途 |
+| --- | --- |
+| list、claim、status | 查单、领取或重连、核对控制信号与未决。领取即开始 |
+| context、history | 核对项目、参数、手册与历史。documentId 仅用于关联文档。guidance 包含手册和 Skill |
+| ego | 只调用领取返回的 op 与 args。写入由本机和中台共同登记、验收 |
+| record | 跳过待发首信、异常或经验，字段见 [eventBody](../packages/core/task-protocol.ts) 及客户端允许范围 |
+| evidence | 原操作补证或附理由纠正。禁止以人工声明解除未提交保护 |
+| progress、finish、interrupt | 过程说明、结束本轮或中断。技术恢复仅按返回的本单轮次号继续 |
+
+提交任务用 POST /api/command。保存 task 可附 previewHash 核对适用规则。run 下发单次任务，plan 保存排期，control 操作原单，clearOrders 接受可清理的 ids。创建请求可带 Idempotency-Key，网络异常须先核对原单。禁止通过过程文字、客户端累计值或修改模板增加已授权额度。
+
+## 猎聘本机绑定
 
 - Windows 客户端在「运行环境 → 管理猎聘账号与 Profile」中核验本机选定的 Profile。只读猎聘首页的账号入口和岗位下拉，读取岗位前后核对同一个完整身份。优先使用可见平台 ID，取不到时以页头完整显示名核验。姓名不是全局唯一值，重名或识别不清时请在本机核对。
 - 完整身份由客户端保存在本机设置中。公开心跳的 `liepinProfiles[]` 仅含 `profile`、不透明的 `account` 编号、`status`、`checkedAt` 和 `jobs`。状态为 `verified`、`changed` 或 `unavailable`。核验时间表示上次检查时间，不保证登录持续有效。旧版本缺少该列表时不派发需要本机绑定的新单。
@@ -49,7 +57,7 @@
 
 ## 设备诊断
 
-从 1.0.5 开始，设备轮询保留 `profiles: string[]` 编号列表，并可附带 `profileNames: Record<string, string>`。中台仅保留当前设备本次上报的编号所对应的名称，缺失时按编号展示。公开测试站的设备页、状态接口和管理 MCP 都可见这些名称。名称可重复、可更改，绑定和诊断请求仍使用设备 ID 和 Profile ID。
+设备轮询保留 `profiles: string[]` 编号列表，并可附带 `profileNames: Record<string, string>`。中台仅保留当前设备本次上报的编号所对应的名称，缺失时按编号展示。公开测试站的设备页、状态接口和管理 MCP 都可见这些名称。名称可重复、可更改，绑定和诊断请求仍使用设备 ID 和 Profile ID。
 
 命令走 POST /api/command，支持 Idempotency-Key。三种命令都需要在线、未暂停且上报 canDiagnose 的设备。参数严格校验。公开站只允许前两种，每台设备每分钟限一次手动请求。
 
@@ -61,24 +69,13 @@
 
 客户端 POST /api/device/poll 增加 canDiagnose、diagnosticReady 以及可选的 diagnosticReceipt（仅含 id、passed 和可选 error 枚举）。中台按持有设备凭据的原设备下发 diagnostic。领取响应丢失时重发原 ID，客户端持久化进度，收不到确认时补报。诊断中重启转 interrupted，过期、切换组件或变更相关项目时终止，终态保持不变。旧客户端无需提交这些字段。
 
-`mode: "dsh"` 有两种执行方式。
-
-- 任务或 `beacon_task_create` 提供 `dshModel` 时，按 `服务商/模型标识` 自动调用。设备在本机启用后通过轮询上报 `dshModels` 和 `dshDefault`。后者仅用于新任务预选。关闭或默认模型不可用时撤销模型清单。设备必须有 `canWorkspace`、`dshAgent` 及对应模型，签名组件须有 `taskWorkspace`、`dshAgent`、`dshAuto`。下发、领取和本机执行分别核对，重试仍用原单快照。
-- 不提供 `dshModel` 的存量任务和执行单继续使用手动文件通道。设备和组件需支持 `dshAgent`，执行电脑需打开 DSH，再复制队列指令给 DSH。
-
-自动调用从本机 DSH 的 desktop、headless 配置读取显式模型列表，优先使用桌面配置。中台不接收命令路径、服务地址、密钥或额外参数。客户端使用 [DSH 无界面模式](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials) 的临时覆盖文件和本机凭据插件，通过标准输入传递项目摘要、相关知识和待判断内容。禁用外部工具和 MCP。每步最多等待 5 分钟，取消或到期时结束子进程。只接收完成事件内符合当前步骤的 JSON，异常或请求人工处理时停止，不换模型。
-
-Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客户端在本机 `dsh-projects.json` 中按运行根目录和项目 ID 绑定首次使用的任务父目录，单层路径使用该目录。旧版 `tasks/<id>` 或已由其他项目绑定的目录会改用按项目名生成的独立目录。DSH 按规范路径复用已有工作区并保留原名称。
-
-开始业务操作前，客户端串行调用 [DSH 工作区接口](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/workspace.md) 新建、命名并关联会话，不发起推理。每步从项目目录使用 `--session-id` 续接，核对会话和路径。工作区登记或续接失败时停止，不切换到临时对话。DSH 历史保存在本机，`runs/<尝试 ID>/dsh.json` 只记录 `workspaceId`、`sessionId` 和 `title`，不用于恢复会话，不上传中台。重试会分配新尝试和新会话。
-
 只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
 
 ## 招投标线索
 
-任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户。`task.params` 中的 `industry`、`keywords`、`requirements` 至少填一项，另可填 `sector, stage, province, period`，见 [collectionBrief](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供背景，项目关键词只用于预填。外部任务无需传目标数、检索页数或执行节点。通用任务记录用 `limit: 0` 表示不定额，不向 Agent 下发目标或步骤。
+任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户。`task.params` 中的 `industry`、`keywords`、`requirements` 至少填一项，另可填 `sector, stage, province, period`，见 [collectionBrief](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供背景，项目关键词只用于预填。外部任务无需传目标数、检索页数或执行节点。外部任务的 limit 为 0，按调查范围验收。params.maxReports 可设为 1 至 500 的整数，限定每单跨批次累计回传行数，含重复发现。留空不限。
 
-新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportUnlimitedTenders, canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，按模板采集公开事实。配置按 `projectId, taskId` 限定，只交给受信 Agent。旧版显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
+新任务默认使用 `mode: "external"`。在仅下发模式指定声明 `canReportUnlimitedTenders, canReportTenders, canWorkspace, canDeliver` 的收件设备。排期到点只下发任务。外部 Agent 使用客户端「复制本任务 MCP 配置」提供的本地 stdio 连接器，按模板采集公开事实。配置按 `projectId, taskId` 限定，只交给受信 Agent。显式 `mode: "dsh"` 保留中台筛选和设备授权流程。
 
 新版网页创建的任务使用 `params.stages`，客户端还要声明 `canReportTenderStages`。API 创建时传非空数组，例如 `{"keywords":["护栏"],"stages":["intent","notice","award"],"extraFields":["长度","材质"]}`。支持最多 20 个补充字段名，每个最多 40 字。全选时传下表全部类型。未指定 `stages` 的旧表单仍按 `stage` 执行，旧版 `all` 只表示采购公告和正式中标结果。
 
@@ -91,38 +88,18 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 
 | 工具 | 操作 |
 | --- | --- |
-| `beacon_task_list` | 在外部 Agent 中定期调用。选择授权窗口内的待领取任务，后续调用都传同一组 `orderId, attemptId`。 |
+| `beacon_task_list` | 按授权查单。选择授权窗口内的待领取任务，后续调用都传同一组 `orderId, attemptId`。 |
 | `beacon_task_claim` | 领取即进入执行中。获取 `collection` 中的客户需求、条件和 `resultFields` 表单。自主选择公开来源和调查方式，只读执行，可直接完成。 |
-| `beacon_task_status` | 定期核对停止指令、截止时间、进度和下一个 `reportNo`。收到 `stopped` 后停止操作。 |
-| `beacon_task_progress` | 按需提交 `reportNo, message`。内容较大时可分批提交 `tenders`。受阻时单独传 `blocked: true`，恢复后再报告进展。 |
-| `beacon_task_finish` | 提交 `reportNo, message, tenders`。只传最后一批，没有新增传 `[]`。成功后整单结束。 |
-| `beacon_task_interrupt` | 异常中断时提交 `reportNo, message` 和原因。保留此前回传的有效线索。 |
+| `beacon_task_status` | 核对停止指令、截止时间、进度和已接收明细数量 |
+| `beacon_task_progress` | 传 message，可附本批 tenders。请核对回执再决定是否继续 |
+| `beacon_task_finish` | 传 message、coverage 调查覆盖依据和最后一批 tenders。无新增传空数组。技术受阻未调查不能声称完成 |
+| `beacon_task_interrupt` | 传 cause 和 message，保留已验收明细 |
 
-使用上次响应的 `reportNo`，重传同一份报告须沿用原序号。客户端暂存待传报告，`pending` 归零并且 `orderStatus` 为 `done` 表示中台已确认完成。中台按执行单确定归属，按公告、标包和项目去重，返回 `stats.read`（不同来源数）、`stats.leads`（新增线索）、`stats.duplicates`（重复数）。不接受手填计数或更改项目。
+客户端负责分配递增 seq 并重传原始事件。重新组织同一批内容再提交属于新报告，可能计入上限。
 
 多阶段模板每份公告每个标包一条，必填 `title`（公告标题或可辨认的线索名称）。优先提供 `kind, url, source, published, projectName, code, lot, region, buyer, agency, amount, scope`。可补充 `expected`（预计采购时间或工期）、`deadline`（北京时间 YYYY-MM-DDTHH:mm）、`qualification, summary, channel, evidence, references`。候选单位填 `candidates`，仅正式结果填 `supplier`。参与单位、公告公开工作联系人、补充字段分别用 `parties, contacts, extras`。不得上传凭据、截图、私人联系方式或非公开资料。
 
-缺项、日期不完整、发现阶段与模板不符时保留发现并提示核实，`stats.incomplete` 统计有提示的回报条数。只要授权、结构和链接安全校验通过，每次发现都在原始回报存档。同一客户下同阶段、同标包的重复发现关联到已收录线索，不覆盖人工内容。已下发的旧表单仍需 `kind, title, url, buyer`，正式结果另填 `supplier`。以下为多阶段模板的模拟回报。
-
-```json
-{
-  "name": "beacon_task_finish",
-  "arguments": {
-    "orderId": "原单编号", "attemptId": "本次批次编号", "reportNo": 1,
-    "message": "已采集采购意向及正式结果",
-    "tenders": [{
-      "kind": "intent", "title": "示例护栏更新采购意向", "expected": "明年3月"
-    }, {
-      "kind": "award", "title": "示例公路工程中标公告", "url": "https://example.org/award",
-      "projectName": "示例公路工程", "published": "2026-12-20", "lot": "一标段",
-      "buyer": "示例建设单位", "supplier": "示例路桥公司",
-      "parties": [{"name":"示例设计院","role":"设计单位"}],
-      "contacts": [{"company":"示例建设单位","role":"项目办公室","channel":"公开业务总机"}],
-      "extras": [{"name":"长度","value":"护栏1200米"}]
-    }]
-  }
-}
-```
+缺项、日期不完整、发现阶段与模板不符时保留发现并提示核实，`stats.incomplete` 统计有提示的回报条数。只要授权、结构和链接安全校验通过，每次发现都在原始回报存档。同一客户下同阶段、同标包的重复发现关联到已收录线索，不覆盖人工内容。已下发的旧表单仍需 `kind, title, url, buyer`，正式结果另填 `supplier`。
 
 以下手动操作使用中台 Web 会话并校验项目是否存在。
 
@@ -149,49 +126,9 @@ Windows 测试版 `1.0.15-wintest` 起，自动调用按尝试创建会话。客
 | `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
 | `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
 
-## 抖音评论区留言获客
+## 社交和招聘成果
 
-`dy_comment` 限获客项目，使用 `accounts[].account` 中的抖音主页用户 ID（sec_uid）和项目 `dyReplies`。话术每行一条，按数组位置从 1 编号。执行单只带抖音话术快照。指定 `params.keyword` 时只查该词，否则依次用项目 `keywords`。每账号 `limit` 默认 10，每作品 `params.perNoteLimit` 默认 5，范围均为 1 至 500。不支持固定脚本模式。保存配置与执行授权分开，管理 MCP 不下发留言单。
-
-同项目的抖音留言串行核对。中台按平台隔离作品历史，领取时下发 `processedNotes` 和未完成作品的用户摘要 `dyAnswered`。写入前回报 `dy.pending`（作品 ID）及 `stats.uncertain: 1`，确认未点发送时用 `dy.cancelled` 解除。发送后只接受同一作品的 `dy.contact` 回执，字段同留言联系记录，`noteId` 为数字字符串，保留完整精度。每条回执使 `stats.sent` 增加 1，`stats.uncertain` 归零。处理完的作品用 `dy.completed` 登记。未知结果不得重发，未决作品跨单跳过。公开测试站直接展示联系记录和手动报告原文，联系记录不写入线索库。
-
-详见[操作规范](operations/douyin-comments.md)。原 `dy_leads` 保持只读，不能使用留言动作。
-
-### 抖音评论区私信获客（`dy_comment_dm`）
-
-新模板复用 `dy_comment` 的作品搜索、评论读取、每作品上限和 `dy-comments.js` 组件要求，改为调用 `dm_comment_user`：点击选定评论作者头像打开已核实的抖音主页，再点击「私信」按钮，在右侧会话中核对收件人、空历史、无草稿和全文后发送一条 AI 现场生成的私信。不发评论、不关注；已有历史或草稿、入口缺失或回执不明时不计数且不重发。模板不需要 `dyReplies` 固定话术。`limit` 默认 10，`perNoteLimit` 默认 5，范围均为 1 至 500；不支持 `expandKeywords`。
-
-私信按平台用户 ID 跨作品去重。中台领单时提供独立于留言任务的 `processedNotes`（`dyDmHistory`）和已私信用户 `dyDmAnswered`；执行完成写回 `dy.completed` 和 `dy.contact`。联系记录的 `channel` 自动标为 `"dm"`，`replyId` 为抖音私信消息 ID（`data-message-server-id`），正文仍为 `replyText`。状态和回执接口不变，实发仍按 `stats.sent` 计数。详见[操作规范](operations/douyin-comment-dm.md)。
-
-## 小红书评论区留言获客
-
-获客项目的 `accounts[].account` 保存个人主页路径 `/user/profile/<ID>` 中的用户 ID。中台表单会从网页版主页链接中提取 ID，调用 `op: 'project'` 时只传 ID。新绑定指定设备时，Profile 必须在该设备上报的列表中。配置匹配只说明绑定与上报信息一致，实际执行仍要核对登录身份。原任务指定的账号被移除或更名时，`beacon_project_check` 会提示重新选择，不会把任务转给其他账号。
-
-原任务类型 `xhs_leads` 继续使用。回复由 AI 根据项目资料、笔记和评论上下文现场生成，不再使用项目固定话术数组；同行评论不回复。历史 `xhsReplies` 仅保留为旧单兼容数据。项目搜索词由 `keywords` 与 `xhsKeywords`（拓展词）组成。任务的 `limit` 表示每账号成功留言目标，默认 100，`params.perNoteLimit` 默认 3 且不超过 3，`params.expandKeywords` 默认为 true，`params.keyword` 可指定首个搜索词。支持 hybrid、hermes、workbuddy、dsh 和 folder。旧固定脚本任务需要先改选判断引擎。
-
-下发需要包含 `xhs-comments.js` 的新版组件。`write:false` 可下发只读预演，真实提交仍须 `write:true` 授权。管理 MCP 和设备请求入口只可下发只读预演单。实发按 `stats.sent` 计数。设备可回传 `xhs.completed`（已处理笔记 ID）和 `xhs.keywords`（拓展词），不能回传客户线索。中台在领单时按项目提供 `processedNotes`。历史采集数据保留，不转成回复任务。
-
-### 小红书评论区私信获客（`xhs_comment_dm`）
-
-新模板复用 `xhs_leads` 的笔记搜索、评论读取、AI 判断、单篇/整单上限和 `xhs-comments.js` 组件要求，但把发送动作改为 `dm_comment_user`：点击选定评论作者头像进入已核实的个人主页，先核对关注状态：已关注（含互相关注）就跳过当前用户；未关注的先点击关注并回读为已关注，再从「发消息」入口进入空会话发送一条 AI 现场生成的私信。不发评论；已关注、无法确认关注、点击关注失败或回读未确认时不发送，已有会话、草稿、入口缺失或回执不明不计数且不重发。`limit` 默认 100，`perNoteLimit` 默认 3 且不超过 3，`expandKeywords` 默认 true。模板不需要 `xhsReplies` 固定话术。
-
-私信按平台用户 ID 跨笔记去重。中台领单时提供独立于留言任务的 `processedNotes`（`xhsDmHistory`）以及已私信用户 `xhsAnswered`；执行完成写回 `xhs.completed` 和 `xhs.contact`。联系记录由执行单类型自动标记 `channel: "dm"`，`replyId` 为平台私信消息 ID（可含点号），正文仍为 `replyText`；历史没有该字段的联系记录视为评论回复。状态和回执接口不变，实发仍按 `stats.sent` 计数。
-
-### 已确认的联系记录
-
-从 Windows `1.0.21-wintest` 起，客户端回读确认新增回复后，在同一条第 4 步 `running` 事件中提交 `xhs.contact`。要求 `stats.sent` 增加 1 且 `stats.uncertain` 为 0。DSH 只需按原有本机工具流程操作。重放同一序号不会重复计数。失败或中止仍保留此前确认的记录，结果不明的留言不计入。旧版的纯统计事件继续兼容。
-
-| 数据 | 字段 |
-| --- | --- |
-| 来源笔记 | `noteId`、`noteTitle`、`keyword`，小红书可附 `noteText` 和 `noteTextTruncated` |
-| 联系对象 | `userId`、`nickname`、`commentId`、可选的 `parentCommentId`、`commentText` |
-| 回复核验 | `template`（从 1 开始）、`replyId`、`confirmedAt`（毫秒） |
-| 自动补齐 | `id`、`ordinal`、`projectId`、`taskId`、`orderId`、`attemptId`、`platform`、`account`、`replyText`（AI 生成原文）、`receivedAt`（接收端时间，毫秒）、`source`、`channel`（`comment` 或 `dm`） |
-
-`GET /api/state` 返回 `contacts`，MCP `beacon_order` 返回该单的 `order`、`contacts` 和 `leads`。联系记录不进入有效线索、线索导出或线索推送。以 `order.status` 和 `order.stats` 判断任务状态及达标情况。新版逐条回执标为 `receipt`。旧库升级时，仅对数量、顺序、话术和确认时间均能对应的单批次完整 DSH 终稿补录一次，标为 `report`。其他历史单可能缺少明细。
-
-**公开测试站免登录显示原文。** 网页、命令响应和管理 MCP 直接返回历次回执、异常、DSH 报告、真实编号、昵称、笔记标题与评论原文。执行器内部的去重历史和未决索引仍不对外提供。执行电脑在本次任务目录写入 `contacts.json`。请勿在报告里提交凭据、连接配置和截图。
-
-Windows `1.0.36-wintest` 起，小红书确认留言时随 `xhs.contact` 回传本轮已读取的笔记正文 `noteText`，保留换行。超过 32768 个字符时标记 `noteTextTruncated: true`。没有读取到正文时省略，历史记录不自动回访平台。先升级中台再升级客户端。
-
-动作失败时，普通和手动回执均可附带 `issue`，包含 `op`、`code`、`detail` 和可选的 `noteId`、`commentId`。明细按原回执序号去重，存到 `attempt.logs`。恢复成功不删除此前的异常，中断记录保留末次错误。异常不增加成功计数。
+- 按[运行架构](Beacon2运行架构.md)区分模板、写入权限和验收指标。查阅[互关](私信互关任务方案.md)、[抖音留言](operations/douyin-comments.md)、[抖音评论私信](operations/douyin-comment-dm.md)与[小红书](operations/xiaohongshu-human-ops.md)。
+- 本机工具在写入前向中台登记 intent。按原操作追加 proof 后，[evidence](../packages/core/evidence.ts) 核验账号、对象、正文、归属和有效回执。明确拒收不计成功。结果未知保留保护，实际提交与技术异常分别记录。
+- GET /api/state 返回业务摘要 businessRecords、已确认联系 contacts、独立互关记录 mutualRecords、线索和执行单。网页展示摘要，不下发本机连接凭据。公开测试站仍可查看业务资料，禁止写入密钥和非必要个人信息。
+- 公告原始回报、已处理作品、已确认成果、去重与未决保护独立于过程清理。默认保留执行单 30 天，未决、仍需处理和被依赖的单据受保护。
