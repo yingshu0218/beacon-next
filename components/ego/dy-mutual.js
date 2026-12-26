@@ -1,4 +1,4 @@
-// 抖音私信互关：公共关键词搜索 → 用户页优先 → 综合页评论回退 → 新标签页主页操作。
+// 抖音互关单项工具。来自搜索、作品或名单的目标都须核实本轮空间及主页。
 // 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -343,7 +343,7 @@ export async function douyinMutual(space, cfg) {
     }
     return {
       ok: true, target, label: page.label, relation: p.relation, nickname: p.nickname,
-      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works,
+      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works, followLabel:p.followLabel,
       hasMessage: !!p.messagePoint, followPoint: p.followPoint, messagePoint: p.messagePoint,
     }
   }
@@ -493,7 +493,7 @@ export async function douyinMutual(space, cfg) {
     }
     return {
       ok: true, target, label: page.label, relation: p.relation, nickname: p.nickname,
-      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works,
+      handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works, followLabel:p.followLabel,
       hasMessage: !!p.messagePoint, followPoint: p.followPoint, messagePoint: p.messagePoint, from: 'comment',
     }
   }
@@ -565,17 +565,18 @@ export async function douyinMutual(space, cfg) {
       return { ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'followNotSubmitted', beforeSubmit: true }
     }
   }
-  if (op === 'message') {
+  if (['open_chat','read_chat','message'].includes(op)) {
     checkLive()
     const target = String(cfg.target || '')
     const text = String(cfg.track || '')
-    if (!text || text.trim() !== text || /[\r\n]/.test(text)) throw Error('messageInvalid')
+    if (op==='message' && (!text || text.trim() !== text || /[\r\n]/.test(text))) throw Error('messageInvalid')
+    let pressed = false
+    try {
     const page = await pageFor(space, cfg.label, target)
     await verifyAccount(page)
     const profile = await readProfile(page, target)
-    if (profile.code) return { ok: false, code: profile.code }
-    if (profile.relation !== 'followed') return { ok: false, code: 'messageNotAllowed' }
-    if (!profile.hasMessageEntry) return { ok: true, target, sent: false, skip: 'no_entry' }
+    if (profile.code) return { ok: false, code: profile.code,beforeSubmit:true }
+    if (profile.relation !== 'followed' && op!=='read_chat') return { ok: false, code: 'messageNotAllowed',beforeSubmit:true }
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
     const chat = async (point, control) => {
@@ -604,13 +605,18 @@ export async function douyinMutual(space, cfg) {
       }
     }
     let state = null
+    if(op==='read_chat') {
+      const cur=await chat()
+      if(!cur.ok || norm(cur.nickname)!==norm(profile.nickname)) return skip('chatIdentityUnknown')
+      return {ok:true,target,messages:cur.messages,draft:cur.editor?.text,sendVisible:!!cur.sendPoint}
+    }
     for (let attempt = 0; attempt < 2 && !state; attempt++) {
       await pace('message_open')
       await verifyAccount(page)
       // 首次点击可能延迟打开。已出现会话时绝不再点击其下方的主页。
       const existing = await chat()
       if (existing.ok || existing.code === 'chatIdentityUnknown') {
-        if (!attempt) return skip('existingChat')
+        if (!attempt && !cfg.prepared && op==='message') return skip('existingChat')
         state = await waitChat(3000)
         break
       }
@@ -638,6 +644,8 @@ export async function douyinMutual(space, cfg) {
     }
     if (!state) return skip(reason)
     if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+    if(op==='open_chat') return {ok:true,target,opened:true,history:state.messages.some(m=>!m.system),
+      draft:state.editor?.text,sendVisible:!!state.sendPoint}
     if (state.messages.some(m => !m.system)) return skip('history')
     if (!state.sendPoint && state.sendOffscreen) return skip('sendButtonOutsideViewport')
     if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
@@ -675,7 +683,6 @@ export async function douyinMutual(space, cfg) {
 
     const known = new Set(state.messages.map(m => m.id).filter(Boolean))
     const beforeSend = state
-    let pressed = false
     await pace('message_send')
     await verifyAccount(page)
     const ready = await chat()
@@ -714,6 +721,10 @@ export async function douyinMutual(space, cfg) {
     return {
       ok: true, target, sent: true, message_id: fresh.id, message_text: text,
       nickname: profile.nickname, at: new Date().toISOString(),
+    }
+    } catch(error) {
+      return {ok:false,code:/^[\w]+$/.test(error.message)?error.message:'chatUnavailable',beforeSubmit:!pressed,
+        mayHaveSubmitted:pressed}
     }
   }
   throw Error('unknownMutualOp:' + op)

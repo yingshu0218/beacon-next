@@ -1,0 +1,257 @@
+import { z } from 'zod'
+import { digestKey, requireFact } from '../core/operations.ts'
+import type { Order } from '../core/model.ts'
+import { ActionFailure, type Result } from './ego.ts'
+import { action, type Actions, type ActionContext, type Observation } from './task-tools.ts'
+
+const uid=z.string().regex(/^[\w-]{1,200}$/)
+const keyword=z.string().trim().min(1).max(120)
+const reason=z.string().trim().min(1).max(400)
+const clean=(v:unknown,n=200)=>String(v??'').replace(/\s+/g,' ').trim().slice(0,n)
+const homeKey=(target:string)=>'home:'+target
+const identity=({order,memory}:ActionContext)=>{
+  requireFact(memory.get('self')===order.account.account,'请先核实本轮登录身份')
+}
+export function searchScope(o:Order,word:string) {
+  const limits=o.policy!.limits
+  requireFact(!limits.targets && (!limits.keywords || limits.keywords.includes(word)),'不在本单搜索范围')
+}
+const closed=(e:unknown)=>e instanceof ActionFailure &&
+  /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|login|captcha|risk|rate_?limit|platformBlocked|stopped|expired|wrongSite|verification/i.test(e.code)
+
+function relationLabel(home:Result) {
+  if(['互相关注','相互关注','朋友'].includes(home.followLabel)) return 'yes'
+  if(home.followLabel==='已关注') return 'no'
+  if(home.relation==='unfollowed') return 'lost'
+}
+export async function followProof(target:string,r:Result,verify:()=>Promise<Result>):Promise<Observation> {
+  if(r.target!==target || !['followed','requested','unfollowed'].includes(r.after)) r=await verify()
+  if(r.target===target && r.after==='followed') return {result:'confirmed',relation:'followed',detail:'核实本次新增关注'}
+  if(r.target===target && r.after==='requested') return {result:'requested',relation:'requested',detail:'已申请，等待批准'}
+  if(r.target===target && r.after==='unfollowed') return {result:'failed',relation:'unfollowed',detail:'复核仍未关注'}
+  return {result:'unknown',detail:'复核后仍无法确认关注结果'}
+}
+export function messageProof(r:Result,target:string,text:string):Observation {
+  if(r.target!==target) return {result:'unknown',detail:'回执对象不一致'}
+  if(r.rejected) return {result:'failed',observed:'rejected',detail:'平台拒收 · '+clean(r.skip)}
+  if(r.skip && !r.sent && !r.uncertain && !r.mayHaveSubmitted && !r.needs_check)
+    return {result:'notSubmitted',detail:'未发送 · '+clean(r.skip)}
+  if(r.sent===true && !r.uncertain && !r.needs_check && r.message_text===text && (r.message_id||r.messageId))
+    return {result:'confirmed',outgoing:true,text,receiptId:String(r.message_id||r.messageId),detail:'已核实本方新增消息和正文'}
+  return {result:'unknown',detail:'未核实真实消息回执，禁止重发'}
+}
+type Advanced=(ctx:ActionContext,op:string,args:Result)=>Promise<Result>
+const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
+const dyOpen:Advanced=(ctx,op,args)=>ctx.read(op,args)
+function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
+  const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',h.args)
+  function home(ctx:ActionContext,target:string) {
+    identity(ctx)
+    const h=ctx.memory.get(homeKey(target))
+    requireFact(h && h.target===target && h.label,'请先打开并核对目标主页')
+    return h
+  }
+  const primary=(h:Result)=>({target:h.target,recipient:clean(h.nickname),keyword:h.args.keyword,
+    source:h.source,noteId:h.noteId,reason:h.reason})
+  const search=(ctx:ActionContext)=>{
+    identity(ctx)
+    const last=ctx.memory.get('search')
+    requireFact(last,'请先选择搜索方向')
+    return last
+  }
+  const query:Advanced=(ctx,op,args)=>xhs && args.tab==='user'?
+    user(ctx,op==='search'?'search_batch':op,args):xhs?
+      ctx.read(op==='scan'?'list_notes':op,{keyword:args.keyword,...(op==='scan' && {max:50})}):ctx.read(op,args)
+  const note=(ctx:ActionContext)=>{
+    identity(ctx)
+    const row=ctx.memory.get('note')
+    requireFact(row,'请核实当前作品')
+    return row
+  }
+  return {
+    check:action('核实授权账号、Profile 和空间',{},async ctx=>{
+      const r=await user(ctx,'check',{})
+      const self=r.self_user_id||r.identity
+      if(self!==ctx.order.account.account) {
+        await ctx.report({type:'incident',kind:'identity',message:'登录身份不匹配或无法核实'})
+        throw Error('账号身份异常')
+      }
+      ctx.memory.set('self',self)
+      return r
+    }),
+    search:action('搜索用户或综合作品',{keyword,tab:z.enum(['user','general'])},async(ctx,args)=>{
+      identity(ctx)
+      searchScope(ctx.order,args.keyword)
+      ctx.memory.delete('search')
+      ctx.memory.delete('results')
+      const r=await query(ctx,'search',args)
+      ctx.memory.set('search',args)
+      return r
+    }),
+    scan:action('读取当前搜索结果',{},async ctx=>{
+      const args=search(ctx)
+      const r=await query(ctx,'scan',args)
+      ctx.memory.set('results',r)
+      return r
+    }),
+    scroll_results:action('滚动当前结果页',{},ctx=>query(ctx,'scroll_results',search(ctx))),
+    open_note:action('打开已观察作品，读取并复核作者',{noteId:uid},async(ctx,{noteId})=>{
+      const {keyword,tab}=search(ctx)
+      const row=ctx.memory.get('results')?.notes?.find((r:Result)=>r.note_id===noteId)
+      requireFact(tab==='general' && row && !ctx.memory.has('unavailable:'+noteId) &&
+        !ctx.order.attempts.at(-1)?.unavailable?.includes(digestKey(ctx.order.attempts.at(-1)!.id+'|author|'+noteId)),
+        '作品不在已核实结果中或已跳过')
+      let r:Result
+      try {
+        r=await ctx.read('open_note',{keyword,note_id:noteId,...(!xhs && {path:row.path})})
+        requireFact(r.note_id===noteId,'作品归属发生变化')
+        if(!r.author_id) throw new ActionFailure('authorUnknown')
+      } catch(e) {
+        if(!(e instanceof ActionFailure) || e.code!=='authorUnknown') throw e
+        ctx.memory.set('unavailable:'+noteId,true)
+        await ctx.report({type:'incident',kind:'author',key:noteId,message:'作者重读后仍不明，跳过本作品'})
+        return {skipped:true,code:e.code}
+      }
+      ctx.memory.set('note',{...r,keyword})
+      await ctx.report({type:'verified',kind:'author'})
+      return r
+    }),
+    close_note:action('关闭已核实的作品',{},async ctx=>{
+      const n=note(ctx)
+      const r=await ctx.read('close_note',xhs?{expectedNoteId:n.note_id,keyword:n.keyword}:{label:n.label})
+      ctx.memory.delete('note')
+      return r
+    }),
+    open_home:action('核实来源并打开主页，允许恢复一次',{target:uid,source:z.enum(['用户搜索','指定名单','作品作者','作品评论']),
+      commentId:uid.optional()},async(ctx,{target,source,commentId})=>{
+      identity(ctx)
+      const {order:o,memory:m}=ctx
+      const limits=o.policy!.limits
+      requireFact(target!==o.account.account && !limits.denyTargets?.includes(target) &&
+        !m.has('failed:'+target) && !o.attempts.at(-1)?.unavailable?.includes(digestKey(o.attempts.at(-1)!.id+'|home|'+target)),
+        '该用户不符合范围或已跳过')
+      const direct=source==='指定名单'
+      requireFact(direct?limits.targets?.includes(target):!limits.targets,'名单与来源不一致')
+      const n=source.startsWith('作品')?note(ctx):undefined
+      const word=direct?String(o.task.params.keyword||'指定名单'):n?.keyword??search(ctx).keyword
+      if(source==='用户搜索') requireFact(search(ctx).tab==='user' && m.get('results')?.candidates?.some((r:any)=>(r.id??r)===target),'用户未在结果中核实')
+      if(source==='作品作者') requireFact(n.author_id===target,'作品作者不符')
+      const comment=source==='作品评论'
+      if(comment) requireFact(commentId && n.comments?.some((r:Result)=>r.user_id===target && r.comment_id===commentId),'原评论与用户不符')
+      const input=xhs?{target,direct,keyword:word,fromNote:n?.note_id}:comment?
+        {target,keyword:word,note_id:n.note_id,label:n.label,comment_id:commentId}:
+        {target,keyword:word,tab:'user',from:source==='用户搜索'?'search':'direct'}
+      const attempt=()=>open(ctx,!xhs && comment?'open_comment_home':'open_home',input)
+      let profile:Result|undefined
+      for(let i=0;i<2;i++) {
+        try {
+          const r=await attempt()
+          if(r.target!==target || !r.label) throw new ActionFailure('targetMismatch')
+          profile=r
+          break
+        } catch(e) {
+          if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
+          if(i===1) {
+            m.set('failed:'+target,true)
+            await ctx.report({type:'incident',kind:'home',key:target,message:'主页恢复失败，跳过 · '+clean(e.code)})
+            return {skipped:true,code:e.code}
+          }
+        }
+      }
+      requireFact(profile,'主页无法核实')
+      await ctx.report({type:'verified',kind:'home'})
+      const state=relationLabel(profile)
+      if(state && o.mutualHistory?.follow.includes(target)) await ctx.report({type:'relation',target,state,at:Date.now()})
+      await ctx.report({type:'read',key:target,summary:'已核实目标主页'})
+      m.set(homeKey(target),{...profile,args:{target,label:profile.label,keyword:word},source,noteId:n?.note_id})
+      return profile
+    }),
+    leave_home:action('关闭本轮指定主页',{target:uid},async(ctx,{target})=>{
+      const h=home(ctx,target)
+      const r=await user(ctx,'leave_home',h.args)
+      ctx.memory.delete(homeKey(target))
+      return r
+    }),
+    verify_follow:action('仅复核，不点击关注',{target:uid},async(ctx,{target})=>{
+      const h=home(ctx,target)
+      const r=await verify(ctx,h)
+      requireFact(r.target===target,'回读归属不符')
+      h.relation=r.after
+      return r
+    }),
+    follow:action('按行业相关性自主判断后，单独新增关注并核实',{target:uid,reason},async(ctx,{target,reason})=>{
+      const h=home(ctx,target)
+      const profile=clean(h.info??h.infoText,1000),region=clean(h.ip,100)
+      requireFact(h.relation==='unfollowed' && !/谢绝私信|拒绝私信|请勿私信|勿扰|不互关/.test(h.nickname+profile),'非可新增关注对象')
+      h.reason=reason
+      const result=await ctx.write({...primary(h),relation:'unfollowed',action:'follow'},xhs?'mutual_user':'follow',
+        xhs?{...h.args,step:'follow_home',tab:'user'}:h.args,async r=>({
+          ...await followProof(target,r,()=>verify(ctx,h)),profile,region}))
+      if(result.result==='confirmed') h.relation='followed'
+      return result
+    }),
+    open_chat:action('在已关注的主页准备会话，只检查历史、草稿及编辑器',{target:uid},async(ctx,{target})=>{
+      const h=home(ctx,target)
+      requireFact((await ctx.status()).invitations.some(r=>r.target===target),'本单无待发首信')
+      const r=await user(ctx,'open_chat',h.args)
+      if(r.opened && r.target===target) {h.prepared=true;h.chatLabel=r.chatLabel}
+      return r
+    }),
+    read_chat:action('回读会话及本方消息，不触发发送',{target:uid},async(ctx,{target})=>{
+      const h=home(ctx,target)
+      return user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel})
+    }),
+    message:action('按资料生成并自审首信。内容不合格传 rejected，允许重写一次',{target:uid,
+      text:z.string().max(4000).optional(),rejected:reason.optional()},async(ctx,{target,text,rejected})=>{
+      const h=home(ctx,target)
+      const pending=(await ctx.status()).invitations.find(r=>r.target===target)
+      requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
+      const lim=ctx.order.policy!.limits
+      const draft=text?.trim()
+      if(rejected || !draft || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
+        clean(draft,400)===clean(ctx.order.task.params.message,400) ||
+        /https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(draft) || lim.prohibited?.some(w=>draft.includes(w))) {
+        await ctx.report({type:'draftRejected',followId:pending.operationId,reason:rejected||'首信未通过内容限制'})
+        return {regenerate:!pending.rejectedDrafts,skipped:!!pending.rejectedDrafts}
+      }
+      const data={...h.args,track:draft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
+      const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
+        xhs?'mutual_user':'message',data,r=>messageProof(r,target,draft))
+      if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
+      if(result.result==='notSubmitted' && (await ctx.status()).status==='running')
+        await ctx.report({type:'skip',followId:pending.operationId,reason:result.detail})
+      return result
+    }),
+  }
+}
+export const dyMutualActions=mutual(false,dyRead,dyOpen)
+const xhsUser:Advanced=(ctx,step,args)=>ctx.read('mutual_user',{...args,tab:'user',step})
+export const xhsMutualActions:Actions={
+  ...mutual(true,xhsUser,xhsUser),
+  read_comments:action('读取已核实笔记的评论',{max:z.int().min(1).max(100).optional()},async(ctx,{max})=>{
+    const n=ctx.memory.get('note')
+    requireFact(n,'请先核实笔记')
+    const r=await ctx.read('read_comments',{expectedNoteId:n.note_id,max:max??100})
+    requireFact(r.note_id===n.note_id,'笔记已变化')
+    n.comments=r.comments
+    return r
+  }),
+  scroll_comments:action('滚动当前笔记的评论区',{},async ctx=>{
+    const n=ctx.memory.get('note')
+    requireFact(n,'请先核实笔记')
+    return ctx.read('scroll_comments',{expectedNoteId:n.note_id})
+  }),
+  expand_replies:action('展开当前笔记已读取的回复',{commentId:uid},async(ctx,{commentId})=>{
+    const n=ctx.memory.get('note')
+    requireFact(n?.comments?.some((r:Result)=>r.comment_id===commentId),'请先核实评论')
+    return ctx.read('expand_replies',{expectedNoteId:n.note_id,comment_id:commentId})
+  }),
+  close_chat:action('核实并关闭独立聊天页，保留主页',{target:uid},async(ctx,{target})=>{
+    const h=ctx.memory.get(homeKey(target))
+    requireFact(h?.chatLabel,'没有可关闭的已核实聊天页')
+    const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})
+    delete h.chatLabel
+    delete h.prepared
+    return r
+  }),
+}

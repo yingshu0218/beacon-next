@@ -21,7 +21,9 @@ const readLead=z.strictObject({commentId:ref,nickname:ref,text:z.string().min(1)
 export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('progress'),message:detail}),
   z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
-  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail}),
+  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional()}),
+  z.strictObject({type:z.literal('draftRejected'),followId:z.uuid(),reason:detail}),
+  z.strictObject({type:z.literal('relation'),target:ref,state:z.enum(['yes','no','lost']),at:z.int().positive()}),
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
   z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
@@ -63,7 +65,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
   const control=live?currentPermit(s,o,now):'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
-  const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status})
+  const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
+    rejectedDrafts:r.rejectedDrafts})
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
     allowed:control || !o.write || o.stats.uncertain?[]:o.policy?.allowed??[],pending:ops.filter(openOperation).map(summary),
     invitations:unfinishedInvitations(ops).map(summary),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
@@ -181,7 +184,31 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       skipInvitation(s,o,event.followId,event.reason,now)
       log('首信跳过 · '+event.reason)
       break
+    case 'draftRejected': {
+      const parent=unfinishedInvitations((s.operations||[]).filter(r=>r.orderId===o.id)).find(r=>r.id===event.followId)
+      requireFact(parent,'没有相应首信')
+      parent.rejectedDrafts=(parent.rejectedDrafts??0)+1
+      if(parent.rejectedDrafts>=2) skipInvitation(s,o,parent.id,'两次生成不合格 · '+event.reason,now)
+      log('首信内容未通过 · '+event.reason)
+      break
+    }
+    case 'relation': {
+      requireFact(isMutual(o.task.kind) && event.at>=a.start-60000 && event.at<=now+60000,'无法核实关系采集时间')
+      for(const row of s.mutualRecords??[]) {
+        if(row.account!==o.account.account || row.platform!==o.account.platform || row.userId!==event.target ||
+          (row.checkedAt??row.followAt)>event.at) continue
+        if(event.state==='yes') row.firstReciprocalAt??=event.at
+        row.reciprocal=event.state
+        row.checkedAt=event.at
+      }
+      break
+    }
     case 'incident':
+      if((event.kind==='home' || event.kind==='author') && event.key) {
+        const digest=digestKey(a.id+'|'+event.kind+'|'+event.key)
+        if(a.unavailable?.includes(digest)) break
+        ;(a.unavailable??=[]).push(digest)
+      }
       log(event.message)
       handleIncident(o,event.kind,event.message,now)
       break

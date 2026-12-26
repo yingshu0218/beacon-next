@@ -129,7 +129,7 @@ const ops: Record<string, string[]> = {
     'expand_replies', 'scroll_comments', 'dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check', 'search', 'read_comments', 'end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
-    'close_note', 'leave_home', 'follow', 'verify_follow', 'message', 'end'],
+    'close_note', 'leave_home', 'follow', 'verify_follow','open_chat','read_chat', 'message', 'end'],
   post: ['publish'],
   screen: ['quota', 'scan', 'greetById', 'end'],
   chat: ['list', 'open', 'send', 'end'],
@@ -298,7 +298,7 @@ export async function createTool(
       }
       const detail = isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      if(o.protocol===2 && (result.risk || result.stop)) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
+      if(o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
       throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result))
     }
     return result

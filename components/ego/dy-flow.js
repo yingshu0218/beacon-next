@@ -13,7 +13,7 @@ async function action() {
   const spaces = (await listTaskSpaces()).filter((s) => s.name === cfg.spaceName)
   if (cfg.op === 'end' && !spaces.length) return { ok: true }
   const existing = spaces[0]
-  if (cfg.op === 'check') need(!existing, 'spaceBusy')
+  if (cfg.op === 'check' && !cfg.spaceId) need(!existing, 'spaceBusy')
   else
     need(
       spaces.length === 1 &&

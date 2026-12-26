@@ -237,6 +237,7 @@ export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound
   readKeys?: string[]
+  unavailable?: string[]
   /** 领取时固定下来的操作手册版本与 sha256；后续发布新版不影响本轮。 */
   runbook?: RunbookRef
 }

@@ -50,6 +50,7 @@ export type Operation = {
   kind:Kind; projectId:string; platform:Platform; account:string; at:number; deadline:number
   intent:Intent; keys:string[]; status:Outcome; evidence:Evidence[]
   metric?:string; primary:boolean; linked?:string; policy?:string
+  rejectedDrafts?:number
 }
 export const digestKey = (value:string) => createHash('sha256').update(value).digest('hex')
 export function requireFact(ok:unknown, message:string):asserts ok {

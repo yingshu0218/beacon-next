@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Order } from '../core/model.ts'
 import { intentSchema, proofSchema, requireFact, type Intent, type Proof } from '../core/operations.ts'
@@ -9,7 +10,7 @@ import { ActionFailure, notSubmitted, type Result, type Tool } from './ego.ts'
 type Status=ReturnType<typeof taskStatus> & {accepted?:string}
 type Permission={operationId:string;keys:string[];deadline:number}
 type Spec=Omit<Intent,'operationId'|'account'|'profile'>
-type Observation=Omit<Proof,'eventId'|'operationId'|'account'|'target'|'at'>
+export type Observation=Omit<Proof,'eventId'|'operationId'|'account'|'target'|'at'>
 export type Port={
   binding:TaskBinding
   order:Order
@@ -26,6 +27,7 @@ export type ActionContext={
   memory:Map<string,any>
   read:Tool
   report:Port['report']
+  status:Port['check']
   write:(spec:Spec,op:string,args:Result,observe:(r:Result)=>Promise<Observation>|Observation)=>Promise<Result>
 }
 export type Actions=Record<string,{description:string;schema:z.ZodType;run:(ctx:ActionContext,args:any)=>Promise<Result>}>
@@ -45,21 +47,28 @@ const generic:Actions={
     return {waited:ms}
   }),
 }
-const adapters:Partial<Record<Order['task']['kind'],Actions>>={}
+function adapters():Partial<Record<Order['task']['kind'],Actions>> {
+  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions}
+}
 export function actionCatalog(order:Order) {
-  const actions=adapters[order.task.kind]
+  const actions=adapters()[order.task.kind]
   if(!actions) return {}
-  return Object.fromEntries(Object.entries({...generic,...actions}).map(([key,value])=>
+  return Object.fromEntries(Object.entries({...generic,...actions}).filter(([name])=>permitted(order,name)).map(([key,value])=>
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
+}
+function permitted(order:Order,name:string) {
+  const guarded:Record<string,Intent['action']>={follow:'follow',message:'message',open_chat:'message',
+    comment:'comment',greet:'greet',followUp:'followUp',company:'company',publish:'publish',send:'send'}
+  return !Object.hasOwn(guarded,name) || !!(order.write && order.policy?.allowed.includes(guarded[name]))
 }
 
 function stopKind(result:Result) {
   const code=String(result.code||'')
   if(/spaceBusy|spaceUnavailable|spaceMismatch|profileMismatch|wrongSpace|wrongSite|ownership/i.test(code.replaceAll('_',''))) return 'workspace'
-  if(/accountMismatch|wrongAccount|identityMismatch|accountChanged|identityChanged/i.test(code)) return 'identity'
+  if(/accountMismatch|wrongAccount|identityMismatch|accountChanged|identityChanged|SESSION_UNAVAILABLE/i.test(code)) return 'identity'
   if(/captcha|verification/i.test(code)) return 'captcha'
   if(/login|loggedOut/i.test(code)) return 'login'
-  if(result.risk || result.stop || /riskControl|rateLimit|platformBlocked/i.test(code)) return 'platform'
+  if(result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^stopped$|takeover/i.test(code)) return 'platform'
 }
 const reason=(e:unknown)=>String(e instanceof Error?e.message:e).slice(0,300)||'技术异常'
 const blockedRead=new Set(['end','publish','company','send','greetById','followUp','follow','message','reply_comment','dm_comment_user'])
@@ -90,7 +99,7 @@ export class TaskTools {
     }
   }
   private read:Tool=async(op,args={})=>{
-    requireFact(!blockedRead.has(op) && (op!=='mutual_user'||['open_home','verify_follow','leave_home','profile','inspect'].includes(String(args.step))),'读取工具不能写入')
+    requireFact(!blockedRead.has(op) && (op!=='mutual_user'||['check','search_batch','scan','scroll_results','open_home','verify_follow','leave_home','open_chat','read_chat','close_chat'].includes(String(args.step))),'读取工具不能写入')
     await this.guard()
     return this.invoke(op,args)
   }
@@ -109,7 +118,11 @@ export class TaskTools {
       row.arm(permit)
       local()
       invoked=true
-      raw=await this.invoke(op,args)
+      try { raw=await this.invoke(op,args) }
+      catch(e) {
+        if(spec.action!=='follow' || this.stopping || (e instanceof ActionFailure && e.beforeSubmit)) throw e
+        raw={code:reason(e),target:intent.target}
+      }
       observation=notSubmitted(raw)?{result:'notSubmitted',detail:reason(raw.diagnostic||raw.code||'提交前取消')}:
         await observe(raw)
     } catch(e) {
@@ -124,13 +137,13 @@ export class TaskTools {
   }
   async execute(name:string,input:unknown) {
     const {order,report}=this.port
-    const actions:Actions={...generic,...adapters[order.task.kind]}
-    requireFact(Object.hasOwn(actions,name),'本单没有此工具')
+    const actions:Actions={...generic,...adapters()[order.task.kind]}
+    requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
     const tool=actions[name]
     const data=tool.schema.parse(input)
     await this.guard()
     try {
-      return await tool.run({order,memory:this.memory,read:this.read,write:this.write,report},data)
+      return await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+this.stopping})
     }
