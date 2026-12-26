@@ -10,6 +10,7 @@ import { acceptAgentTenders, acceptTender, agentTenders, collectionBrief, tender
 import { pickRunbookForClaim, runbookByRef, type RunbookRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
+import { currentPermit } from './task-protocol.ts'
 import {
   agentNames,
   externalTender,
@@ -297,6 +298,7 @@ function snapshot(
   }
   return structuredClone({
     id: id(),
+    protocol: 2 as const,
     batchId,
     task: { ...task, accountIds: [account.account], params,
       ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
@@ -545,6 +547,20 @@ export function command(s: State, body: unknown, now = Date.now()) {
           o.message = action === 'stop' ? '已停止' : '已暂停'
         }
       } else {
+        if (o.protocol===2 && o.attempts.length) {
+          need(now<o.deadline && !o.control && !o.hold && !o.stats.uncertain && !o.dyPending,
+            '执行窗口已结束，或仍需核对停止原因与未决操作')
+          const a=o.attempts.at(-1)!
+          need(a.end && !externalTender(o.task) && (orderGoal(o).remaining || o.stats.invitations),
+            '原单当前无法恢复或已经达标')
+          need(action==='resume'?o.status==='paused':['review','waiting','failed'].includes(o.status),'当前状态不能接续')
+          if (a.manual) {
+            a.manual.nextAttempt ??= id()
+            o.status='waiting'
+          } else o.status=a.status==='waiting'?'waiting':'queued'
+          o.message='原授权窗口内恢复，保留已核实成果'
+          break
+        }
         need(
           action === 'resume'
             ? o.status === 'paused'
@@ -668,6 +684,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   return installed.version
 }
 function eligible(o: Order, d: Device, s: State, now: number) {
+  if (o.hold || (o.protocol===2 && d.taskProtocol!==2)) return false
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
@@ -727,7 +744,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     }
     o.status = 'running'
     o.deviceId = deviceId
-    const deliveryOnly = s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))
+    const deliveryOnly = (s.deliveryOnly || o.protocol===2) && (o.task.kind !== 'tender_research' || externalTender(o.task))
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
       ...(deliveryOnly && { deliveryOnly: true }), ...(runbook && { runbook }) })
@@ -735,6 +752,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
   }
 }
 export function forDevice(s: State, o: Order, device: Device) {
+  if (o.protocol===2 && device.taskProtocol!==2) return
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
   const deliveryOnly = (s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))) || o.attempts.at(-1)?.deliveryOnly
   if (deliveryOnly && (!device.canDeliver || !device.canWorkspace)) return
@@ -844,14 +862,18 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
   need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
     (a.id === attempt || continuing), '非本机最新收单批次')
-  need(s.deliveryOnly && !o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
+  need((s.deliveryOnly || o.protocol===2) && !o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
+  if(o.protocol===2) {
+    need(agent && !currentPermit(s,o,now) && !o.dyPending,'接入能力、账号或授权状态不符合要求')
+    need(!a.manual || continuing || agent===a.manual.agent,'执行智能体与本轮归属不符')
+  }
   if (a.manual && !continuing) {
     need(a.manual.owner === owner && a.status === 'running' && o.status === 'running', '该单已有执行对话或已结束')
   } else {
     need((o.status === 'waiting' || o.status === 'recovering') && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
     const external = externalTender(o.task)
     const goal = orderGoal(o)
-    need(external || goal.remaining, '任务已达标')
+    need(external || goal.remaining || o.stats.invitations, '任务已达标')
     need(!s.orders.some(row => row !== o && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
       '每单请使用独立的项目新对话')
     need(eligible(o, d, s, now) && (externalTender(o.task) || d.profiles.includes(o.account.profile)) &&
@@ -871,6 +893,14 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     const number = 1 + o.attempts.filter(t => t.manual).length
     a.manual = { owner, phase: external ? 'running' : 'claimed', claimed: now, updated: now, ...(external && { started: now }),
       ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }
+    if(o.protocol===2) {
+      a.manual.phase='running'
+      a.manual.started=now
+      a.executorVersion=d.version
+      a.receipts=[]
+      o.carried??={...o.stats}
+      o.failures={home:0,author:0}
+    }
     delete a.end
     o.step = 0
     o.status = a.status = 'running'
@@ -898,6 +928,7 @@ export type ManualEvent = z.infer<typeof manualEvent>
 export function manualReport(s: State, deviceId: string, data: unknown, now = Date.now()) {
   const r = manualEvent.parse(data)
   const { o, a } = manualTarget(s, deviceId, r)
+  need(!a.receipts,'本轮须按独立操作及证据协议汇报')
   const m = need(a.manual, '尚未领取')
   need(m.owner === r.owner, '对话不匹配')
   if (r.seq <= a.logs.length) return
@@ -973,6 +1004,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
   const o = find(s.orders, r.id),
     a = find(o.attempts, r.attempt)
   need(a.deviceId === deviceId, '无权回传')
+  need(!a.receipts,'本轮须按独立操作及证据协议汇报')
   if (r.seq <= a.logs.length) return
   if (a.deliveryOnly && !phase) {
     need(!a.manual, '手动领取后请使用专用回传接口')

@@ -23,6 +23,7 @@ import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
+import { lookupIntent, reportTask, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -41,6 +42,7 @@ const environment = z.object({
   canCheckXhs: z.boolean().optional(),
   canWorkspace: z.boolean().optional(),
   canDeliver: z.boolean().optional(),
+  taskProtocol: z.literal(2).optional(),
   folderAgent: z.boolean().optional(),
   dshAgent: z.boolean().optional(),
   windowsTest: z.boolean().optional(),
@@ -533,6 +535,7 @@ export function makeServer(opts: Options) {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
         canDeliver: env.canDeliver === true,
+        taskProtocol: env.taskProtocol,
         canReportTenders: !!(env.canReportTenders && env.canDeliver && env.canWorkspace),
         canReportUnlimitedTenders: !!(env.canReportUnlimitedTenders && env.canReportTenders && env.canDeliver && env.canWorkspace),
         canReportTenderStages: !!(env.canReportTenderStages && env.canReportUnlimitedTenders),
@@ -622,9 +625,34 @@ export function makeServer(opts: Options) {
       }
     })
   })
+  api.post('/api/device/task/status', async r => taskStatus(db.data.state,device(r),r.body))
+  api.post('/api/device/task/lookup', async r => lookupIntent(db.data.state,device(r),r.body))
+  api.post('/api/device/task/intent', async r => {
+    const id=device(r)
+    return db.tx(({state})=>taskIntent(state,id,r.body))
+  })
+  api.post('/api/device/task/report', async r => {
+    const id=device(r)
+    return db.tx(({state},archive)=>{
+      const {result,reports}=reportTask(state,id,r.body)
+      archive(reports)
+      return result
+    })
+  })
+  api.post('/api/device/task/claim', async r => {
+    const id=device(r)
+    const input=z.object({id:clean,protocol:z.literal(2)}).parse(r.body)
+    return db.tx(({ state }) => {
+      if (!state.orders.some(o=>o.id===input.id && o.protocol===2)) throw Error('请核对任务协议')
+      return manualClaim(state,id,r.body)
+    })
+  })
   api.post('/api/device/manual/claim', async r => {
     const id = device(r)
-    return db.tx(({ state }) => manualClaim(state, id, r.body))
+    return db.tx(({ state }) => {
+      if (state.orders.some(o=>o.id===(r.body as {id:string}).id && o.protocol===2)) throw Error('请升级到统一任务协议')
+      return manualClaim(state, id, r.body)
+    })
   })
   api.post('/api/device/manual/status', async r => manualPermit(db.data.state, device(r), r.body))
   api.post('/api/device/manual/report', async r => {

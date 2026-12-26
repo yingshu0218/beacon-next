@@ -68,7 +68,7 @@ export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind ==
 export const isCommentDmTask = (kind?: Kind) =>
   kind === 'xhs_comment_dm' || kind === 'dy_comment_dm' || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
-export const replyPool = (project: Project, kind: Kind) =>
+export const replyPool = (project: Pick<Project,'dyReplies'|'xhsReplies'>, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
 export const dyPerWorkDefault = 5
 export type Platform = (typeof templates)[Kind]['platform']
@@ -122,6 +122,7 @@ export type Project = {
   accounts: Account[]
 }
 export type Device = {
+  taskProtocol?: 2
   id: string
   name: string
   os: string
@@ -224,6 +225,10 @@ export type ActionIssue = {
 }
 export type Log = { at: number; step: number; message: string; phase?: ManualPhase; issue?: ActionIssue }
 export type Attempt = {
+  /** V2 业务回传序列不依赖日志数量。重传只接受相同内容。 */
+  receipts?: string[]
+  accepted?: number
+  executorVersion?: string
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound
   readKeys?: string[]
@@ -231,6 +236,13 @@ export type Attempt = {
   runbook?: RunbookRef
 }
 export type Order = {
+  protocol?: 2
+  /** 切换前已核实的累计数量，只初始化一次。后续仅从操作事实累计。 */
+  carried?: Record<string, number>
+  hold?: string
+  windowClosed?: boolean
+  failures?: { home: number; author: number }
+  coverage?: string
   workDir?: string
   id: string
   planId?: string
@@ -299,8 +311,8 @@ export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
 export function nextManualAttempt(o: Order, now: number) {
-  if (externalTender(o.task) || !['waiting','recovering'].includes(o.status) || o.control || o.stats.uncertain || now >= o.deadline ||
-    now < o.start || !orderGoal(o).remaining) return
+  if (externalTender(o.task) || !['waiting','recovering'].includes(o.status) || o.control || o.hold || o.stats.uncertain || now >= o.deadline ||
+    now < o.start || (!orderGoal(o).remaining && !o.stats.invitations)) return
   return o.attempts.at(-1)?.manual?.nextAttempt
 }
 export type Doc = { id: string; projectId: string; title: string; body: string; version: number; updated: number }
@@ -318,6 +330,7 @@ export type Component = {
   active: boolean
 }
 export type State = {
+  operations?: import('./operations.ts').Operation[]
   deliveryOnly?: boolean
   projects: Project[]
   xhsHistory?: Record<string, string[]>

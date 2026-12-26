@@ -1,0 +1,118 @@
+import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
+import { isDyCommentTask, type Order, type State } from './model.ts'
+import { isMutual } from './mutual.ts'
+import { openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
+
+/** 对不完整的成功声明一律保留未决，不能让异常回执重新开放写入。 */
+function verdict(s:State,r:Operation,p:Proof):Outcome {
+  const i=r.intent
+  if(p.target!==i.target || p.account!==r.account) return 'unknown'
+  if(p.result==='notSubmitted') return r.status==='pending' && !p.receiptId && !p.outgoing ? 'notSubmitted':'unknown'
+  if(p.observed==='rejected') return 'failed'
+  if(p.result==='failed') return (p.relation==='unfollowed' && i.action==='follow')?'failed':'unknown'
+  if(i.action==='follow') {
+    if(p.result==='requested' && p.relation==='requested' && r.platform==='抖音') return 'requested'
+    return p.result==='confirmed' && p.relation==='followed'?'confirmed':'unknown'
+  }
+  if(i.job && i.job!==p.job) return 'unknown'
+  if(i.action==='publish' && p.observed==='postReview') return 'submitted'
+  if(p.result!=='confirmed') return 'unknown'
+  if(i.action==='publish') return p.observed==='listed'?'confirmed':'unknown'
+  if(i.action==='company') return p.observed==='created'?'confirmed':'unknown'
+  if(i.action==='greet') return p.observed==='greeted'?'confirmed':'unknown'
+  if(!p.outgoing || p.text!==i.text || p.noteId!==i.noteId || p.commentId!==i.commentId) return 'unknown'
+  if(!p.receiptId) {
+    if(!['send','followUp'].includes(i.action) || p.observed!=='persisted') return 'unknown'
+  } else {
+    if(/^(-|0+$)/.test(p.receiptId) || p.receiptId===i.commentId ||
+      (r.platform==='抖音' && i.action==='message' && !/^[1-9]\d*$/.test(p.receiptId))) return 'unknown'
+    if(s.operations?.some(x=>x.id!==r.id && x.platform===r.platform && x.account===r.account &&
+      x.evidence.some(ev=>ev.accepted==='confirmed' && ev.receiptId===p.receiptId)) ||
+      s.contacts.some(c=>c.platform===r.platform && c.account===r.account && c.id!==r.id && c.replyId===p.receiptId)) return 'unknown'
+  }
+  if(!isMutual(r.kind) && ['message','comment'].includes(i.action) && !p.comment) return 'unknown'
+  return 'confirmed'
+}
+
+function updateMutual(s:State,r:Operation,p:Proof) {
+  const i=r.intent, id=r.linked??r.id
+  const rows=s.mutualRecords??=[]
+  const row=rows.find(x=>x.id===id)
+  const result=r.status==='submitted'?'unknown':r.status==='notSubmitted'?'failed':r.status
+  if(i.action==='message') {
+    if(row) Object.assign(row,{message:result,messageDetail:p.detail,messageAt:p.at,text:i.text,messageId:p.receiptId})
+    return
+  }
+  if(r.status==='notSubmitted') return
+  if(row) Object.assign(row,{follow:result,followDetail:p.detail})
+  else rows.unshift({id,projectId:r.projectId,taskId:r.taskId,taskName:r.taskName,orderId:r.orderId,
+    attemptId:r.attemptId,account:r.account,platform:r.platform,userId:i.target,nickname:i.recipient!,
+    profile:p.profile,region:p.region,source:i.source!,keyword:i.keyword||'',noteId:i.noteId,reason:i.reason,
+    at:p.at,followAt:p.at,follow:result,followDetail:p.detail,reciprocal:'pending'})
+}
+
+function projectContact(s:State,r:Operation,p:Proof,now:number) {
+  const i=r.intent
+  if(!['message','comment'].includes(i.action)) return
+  const previous=s.contacts.find(c=>c.id===r.id)
+  if(r.status!=='confirmed') {
+    if(previous) previous.corrected=true
+    return
+  }
+  const raw={...p.comment,noteId:i.noteId,commentId:i.commentId,keyword:i.keyword||'',userId:i.target,
+    replyId:p.receiptId,replyText:i.text,confirmedAt:p.at}
+  const receipt=(isDyCommentTask(r.kind)?dyContactReceipt:contactReceipt).parse(raw)
+  // 已按原单快照验证过话术，补证时不能依赖可能已经改版的项目。
+  const row=contactFor({id:r.orderId,project:{id:r.projectId},task:{id:r.taskId,kind:r.kind},
+    account:{account:r.account}},r.attemptId,previous?.ordinal??1+s.contacts.filter(c=>c.orderId===r.orderId).length,
+    receipt,now)
+  row.id=r.id
+  if(i.template) row.template=i.template
+  if(previous) Object.assign(previous,row,{corrected:false})
+  else s.contacts.unshift(row)
+}
+
+export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:string) {
+  const r=s.operations?.find(x=>x.id===p.operationId)
+  const a=source.attempts.at(-1)
+  requireFact(r && a?.manual?.agent && r.projectId===source.project.id && r.platform===source.account.platform &&
+    r.account===source.account.account && p.account===r.account && p.target===r.intent.target,'无法核实证据归属')
+  const duplicate=r.evidence.find(x=>x.eventId===p.eventId)
+  if(duplicate) {
+    requireFact(Object.entries(p).every(([key,value])=>JSON.stringify(duplicate[key as keyof Proof])===JSON.stringify(value)) &&
+      duplicate.correction===correction,'同一证据编号内容不同')
+    return r
+  }
+  requireFact(r.status!=='skipped' && r.status!=='notSubmitted','没有实际提交的操作不能补记成功')
+  requireFact(p.at>=r.at-60000 && p.at<=now+60000,'证据时间异常')
+  const origin=s.orders.find(x=>x.id===r.orderId)
+  const archived=s.archivedResults?.find(x=>x.id===r.orderId)
+  requireFact(origin || archived,'找不到原成果索引')
+  const prior=r.status
+  const decision=verdict(s,r,p)
+  if(correction) {
+    requireFact(r.status!=='pending' && decision!=='notSubmitted' && decision!=='unknown','纠正需要明确证据')
+    if(prior==='confirmed' && decision!=='confirmed')
+      requireFact(p.observed==='rejected','后续关系变化不能推翻历史成果，需原操作错误的明确证据')
+  } else if(!openOperation(r)) {
+    requireFact(decision===prior,'原操作已验收。变更历史结果须提供纠正理由和证据')
+  }
+  if(p.result==='notSubmitted') requireFact(a.id===r.attemptId && a.deviceId===r.deviceId && !correction,'仅原执行端可证明未提交')
+  r.status=decision
+  r.evidence.push({...p,recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
+    agent:a.manual.agent,accepted:decision,correction})
+  if(isMutual(r.kind)) updateMutual(s,r,p)
+  else projectContact(s,r,p,now)
+  if(origin) {
+    if(r.intent.action==='greet' && prior!=='confirmed' && decision==='confirmed') {
+      if(p.quotaAfter===undefined) {
+        delete origin.stats.quota
+        origin.stats.quotaUnknown=1
+      } else origin.stats.quota=p.quotaAfter
+    }
+    recalculate(s,origin)
+  } else if(archived && r.metric) {
+    archived.stats[r.metric]=Math.max(0,(archived.stats[r.metric]||0)+Number(decision==='confirmed')-Number(prior==='confirmed'))
+  }
+  return r
+}

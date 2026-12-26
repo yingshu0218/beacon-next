@@ -1,0 +1,218 @@
+import { z } from 'zod'
+import { createHash } from 'node:crypto'
+import { contactReceipt } from './contacts.ts'
+import { isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
+import { dyPerWorkDefault, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
+  type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
+
+export const writes = {
+  dy_mutual: ['follow','message'], xhs_mutual: ['follow','message'],
+  dy_comment: ['comment'], xhs_leads: ['comment'],
+  dy_comment_dm: ['message'], xhs_comment_dm: ['follow','message'],
+  dy_leads: [], tender_research: [],
+  screen: ['greet','followUp'], chat: ['send'], post: ['publish','company'],
+} as const satisfies Record<Kind,readonly string[]>
+export type Action = (typeof writes)[Kind][number]
+const ref = z.string().trim().min(1).max(256).regex(/^[\w.:-]+$/)
+const plain = z.string().trim().min(1).max(400).refine(s => !/data:image\//i.test(s))
+const source = mutualReceipt.shape.source
+const commentInfo = contactReceipt.pick({noteTitle:true,nickname:true,commentText:true,noteText:true,
+  noteTextTruncated:true,parentCommentId:true})
+export const intentSchema = z.strictObject({
+  operationId:z.uuid(), action:z.enum(['follow','message','comment','greet','followUp','send','publish','company']),
+  target:ref, account:z.string().min(1).max(200), profile:z.string().min(1).max(200),
+  reason:plain, keyword:z.string().max(120).optional(), source:source.optional(),
+  noteId:ref.optional(), commentId:ref.optional(), template:z.int().positive().optional(),
+  text:z.string().trim().min(1).max(4000).optional(), job:plain.optional(), quota:z.int().nonnegative().optional(),
+  recipient:plain.optional(), relation:z.enum(['followed','unfollowed']).optional(),
+})
+export type Intent = z.infer<typeof intentSchema>
+export const proofSchema = z.strictObject({
+  eventId:z.uuid(), operationId:z.uuid(), account:z.string().min(1).max(200), target:ref,
+  result:z.enum(['confirmed','failed','unknown','requested','submitted','notSubmitted']),
+  detail:plain, at:z.int().positive(), code:ref.optional(),
+  receiptId:ref.optional(), text:z.string().max(4000).optional(), outgoing:z.boolean().optional(),
+  noteId:ref.optional(), commentId:ref.optional(), comment:commentInfo.optional(),
+  relation:z.enum(['followed','unfollowed','requested']).optional(),
+  job:plain.optional(), quotaAfter:z.int().nonnegative().optional(),
+  observed:z.enum(['listed','created','greeted','rejected','persisted','postReview','unchanged']).optional(),
+  // 仅在已发生的动作上保留业务资料
+  profile:z.string().max(1000).optional(), region:z.string().max(128).optional(),
+})
+export type Proof = z.infer<typeof proofSchema>
+export type Outcome = Proof['result'] | 'pending' | 'skipped'
+type Evidence = Proof & {
+  recorded:number; deviceId:string; orderId:string; attemptId:string; agent:AgentName
+  accepted:Outcome; correction?:string
+}
+export type Operation = {
+  id:string; orderId:string; taskId:string; taskName:string; attemptId:string; deviceId:string; agent:AgentName
+  kind:Kind; projectId:string; platform:Platform; account:string; at:number; deadline:number
+  intent:Intent; keys:string[]; status:Outcome; evidence:Evidence[]
+  metric?:string; primary:boolean; linked?:string; policy?:string
+}
+export const digestKey = (value:string) => createHash('sha256').update(value).digest('hex')
+export function requireFact(ok:unknown, message:string):asserts ok {
+  if (!ok) throw Error(message)
+}
+export function openOperation(op:Operation) {
+  return ['pending','unknown','submitted'].includes(op.status)
+}
+export function blocksOrder(op:Operation) {
+  return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
+}
+export function outcomeMetric(kind:Kind,action:Action) {
+  if (action==='follow') return 'followed'
+  if (action==='publish') return 'posted'
+  if (action==='company') return 'companies'
+  if (action==='followUp') return 'followUps'
+  return 'sent'
+}
+
+// 互关按执行账号永久去重。项目获客的作品、用户和渠道另有作用域。
+export function protectionKeys(o:Order,i:Intent) {
+  const {action,target,noteId,commentId,text}=i
+  const platform=o.account.platform
+  const user=[platform,o.account.account]
+  const project=[platform,o.project.id]
+  const keys:unknown[][]=[]
+  if (action==='follow' || (action==='message' && isMutual(o.task.kind))) keys.push([...user,action,target])
+  else if (action==='message') keys.push([...project,'dm',target])
+  else if (action==='send') keys.push([...user,action,target,text])
+  else if (action!=='comment') keys.push([...user,action,target])
+  if (!isMutual(o.task.kind) && isCommentTask(o.task.kind) && action!=='follow') {
+    const base=isDyCommentTask(o.task.kind) ? project : [...project,o.id]
+    keys.push([...base,'user',noteId,target],[...base,'reply',commentId])
+  }
+  return keys.map(k=>digestKey(JSON.stringify(k)))
+}
+function checkLegacy(o:Order,s:State,i:Intent) {
+  const {action,target,noteId,commentId}=i
+  const kind=o.task.kind
+  const platform=o.account.platform
+  if (isMutual(kind) || action==='follow') {
+    const history=mutualHistory(s,o)
+    const key=digestKey(action+'|'+target)
+    requireFact(!history.receipts?.includes(key) &&
+      !(action==='follow'?history.follow:history.message).includes(target),'目标已有历史或未决操作')
+    if (action==='message') requireFact(!s.operations?.some(r=>r.account===i.account && r.platform===platform &&
+      r.intent.action==='message' && r.intent.target===target && !['skipped','notSubmitted'].includes(r.status)),
+      '当前执行账号已有私信历史')
+    if (isMutual(kind)) return
+  }
+  if (!isCommentTask(kind)) return
+  requireFact(noteId && commentId,'缺少目标作品或原评论')
+  const p=o.project.id, dy=isDyCommentTask(kind), dm=action!=='comment'
+  const processed=dm ? dy?s.dyDmHistory:s.xhsDmHistory : dy?s.dyHistory:s.xhsHistory
+  requireFact(!processed?.[p]?.includes(noteId),'该作品已经处理')
+  if (kind==='dy_comment') requireFact(!s.orders.some(x=>x.project.id===p && x.dyPending===noteId) &&
+    !s.protectedOrders?.some(x=>x.projectId===p && x.noteId===noteId),'作品存在历史未决操作')
+  const contacts=s.contacts.filter(c=>c.projectId===p && c.platform===platform)
+  requireFact(!contacts.some(c=>(dm && c.channel==='dm' && c.userId===target) ||
+    ((dy || c.orderId===o.id) && (c.commentId===commentId || (c.noteId===noteId && c.userId===target)))),'评论或用户已联系')
+  const count=contacts.filter(c=>(c.channel??'comment')===(dm?'dm':'comment') && c.noteId===noteId).length
+  const held=s.operations?.filter(r=>r.projectId===p && r.kind===kind && r.intent.noteId===noteId &&
+    r.intent.action===(dm?'message':'comment') && openOperation(r)).length ?? 0
+  const cap=Number(o.task.params.perNoteLimit??(dy?dyPerWorkDefault:3))
+  requireFact(Number.isSafeInteger(cap) && count+held<(dy?cap:Math.min(cap,3)),'已达单篇上限或仍有未决占用')
+}
+function validateIntent(o:Order,i:Intent) {
+  const k=o.task.kind,p=o.task.params
+  requireFact(o.write && (writes[k] as readonly Action[]).includes(i.action),'本单没有此业务写入权限')
+  requireFact(o.account.account===i.account && o.account.profile===i.profile && i.target!==i.account,'账号、Profile 或目标不符')
+  if (isMutual(k) || isCommentTask(k)) {
+    requireFact(/^[\w-]{1,200}$/.test(i.target),'目标用户编号无效')
+    const targets=Array.isArray(p.targets)&&p.targets.length?p.targets:p.target?[p.target]:[]
+    if (targets.length) requireFact(targets.includes(i.target),'目标不在授权名单')
+    if (isMutual(k)) requireFact(i.source && i.recipient,'缺少互关来源或对象')
+    else requireFact(i.noteId && i.commentId && (isDyCommentTask(k)?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(i.noteId),'作品标识无效')
+    if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
+    if (i.action==='message' || i.action==='comment') {
+      requireFact(i.text && !/[\r\n]/.test(i.text),'正文为空或不是单行')
+      if(k==='dy_comment') requireFact(i.template && replyPool(o.project,k)[i.template-1]===i.text,'须使用获批话术原文')
+      else requireFact(!i.template && i.text.length<=300,'请选择符合本单要求的生成内容')
+      if (isMutual(k)) requireFact(i.text!==String(p.message).trim() &&
+        !/https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(i.text),'互关内容违反客观限制')
+    }
+  }
+  if (k==='post') {
+    const job=p.job as {id?:string;title?:string;company?:string}
+    requireFact(job?.id===i.target && job.title===i.job && job.company===i.recipient,'企业或岗位与快照不符')
+    if (i.action==='company') requireFact(p.allowNewCompany===true,'未授权新增企业')
+  }
+  if (k==='screen') {
+    requireFact(i.job && p.companies && Object.hasOwn(p.companies,i.job) && (!p.jobTitle || i.job===String(p.jobTitle).replace(/\s+/g,'')) && i.recipient,'岗位或候选人不符')
+    if (i.action==='greet') requireFact(i.quota && i.quota>0,'主动沟通额度未知或耗尽')
+    if(i.action==='followUp') requireFact(i.text && p.allowFollowUp===true,'未授权后续消息')
+  }
+  if (k==='chat') requireFact(i.job && i.recipient && i.text && i.text===p.reply,'会话或跟进话术不符')
+}
+
+// 只能在 Store.tx 内调用。意图与证据共用全局编号，外部工具不获得重复执行许可。
+export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
+  const a=o.attempts.at(-1), m=a?.manual
+  requireFact(a && m?.agent && o.status==='running' && a.status==='running' && !o.control && !o.hold &&
+    now>=o.start && now<o.deadline,'当前轮次不可写入')
+  validateIntent(o,i)
+  const rows=s.operations??=[]
+  requireFact(!rows.some(r=>r.id===i.operationId),'操作编号已登记，只能查询原操作')
+  const mine=rows.filter(r=>r.orderId===o.id)
+  requireFact(!mine.some(blocksOrder) && !o.stats.uncertain && !o.dyPending,'存在未决操作，先核实')
+  const keySet=protectionKeys(o,i)
+  requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
+    '操作已经占用、提交或尚待核实')
+  checkLegacy(o,s,i)
+  const metric=outcomeMetric(o.task.kind,i.action)
+  const primary=metric===goalMetric(o)
+  const parent=i.action==='followUp'?'greet':
+    i.action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')?'follow':undefined
+  const linked=parent ? mine.find(r=>r.intent.action===parent && r.intent.target===i.target && r.status==='confirmed' &&
+    (parent==='greet'?r.intent.job===i.job:isMutual(o.task.kind) ||
+      (r.intent.noteId===i.noteId && r.intent.commentId===i.commentId))) : undefined
+  if(parent) {
+    requireFact(linked && !mine.some(r=>r.linked===linked.id && r.status!=='notSubmitted'),'缺少本单已核实的前置操作或已经处理')
+    if(parent==='follow') requireFact(i.relation==='followed','需要重新核对当前关注关系')
+  }
+  if(primary || !parent) requireFact(orderGoal(o).remaining>0,'目标已达成')
+  if (o.task.kind==='screen' && i.action==='greet') requireFact(!o.stats.quotaUnknown && o.stats.quota!==0,'沟通额度耗尽或待核实')
+  const op:Operation={id:i.operationId,orderId:o.id,taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,
+    projectId:o.project.id,attemptId:a.id,agent:m.agent,deviceId:a.deviceId,platform:o.account.platform,account:i.account,
+    at:now,deadline:o.deadline,intent:i,keys:keySet,status:'pending',evidence:[],metric,primary,linked:linked?.id}
+  rows.push(op)
+  recalculate(s,o)
+  return op
+}
+export function unfinishedInvitations(rows:Operation[]) {
+  return rows.filter(r=>isMutual(r.kind) && r.intent.action==='follow' && r.status==='confirmed' &&
+    !rows.some(x=>x.linked===r.id && x.status!=='notSubmitted'))
+}
+export function skipInvitation(s:State,o:Order,id:string,reason:string,now:number) {
+  const a=o.attempts.at(-1)!
+  const parent=unfinishedInvitations((s.operations||[]).filter(r=>r.orderId===o.id)).find(r=>r.id===id)
+  requireFact(parent && a.manual?.agent,'本单没有待处置的首信')
+  const operationId=crypto.randomUUID()
+  const op:Operation={...parent,id:operationId,at:now,primary:false,keys:[],linked:parent.id,
+    agent:a.manual.agent,attemptId:a.id,deviceId:a.deviceId,status:'skipped',metric:'sent',evidence:[],
+    intent:{...parent.intent,operationId,action:'message',reason}}
+  s.operations!.push(op)
+  const row=s.mutualRecords?.find(r=>r.id===parent.id)
+  if(row) Object.assign(row,{message:'skipped',messageDetail:reason,messageAt:now})
+  recalculate(s,o)
+}
+export function recalculate(s:State,o:Order) {
+  const rows=(s.operations||[]).filter(r=>r.orderId===o.id)
+  const carried=o.carried??={}
+  for(const k of ['sent','followed','posted','companies','followUps']) {
+    o.stats[k]=(carried[k]||0)+rows.filter(r=>r.metric===k && r.status==='confirmed').length
+  }
+  o.stats.uncertain=Number(rows.some(blocksOrder))
+  o.stats.unresolved=rows.filter(openOperation).length
+  o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='skipped').length
+  o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='failed').length
+  o.stats.invitations=unfinishedInvitations(rows).length
+  for(const a of o.attempts) if(a.manual) {
+    a.accepted=rows.filter(r=>r.attemptId===a.id && r.primary && r.status==='confirmed').length
+  }
+  const current=o.attempts.at(-1)?.manual
+  if(current) current.total=orderGoal(o).completed
+}

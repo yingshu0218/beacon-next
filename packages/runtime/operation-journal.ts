@@ -1,0 +1,106 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { digestKey, intentSchema, proofSchema, protectionKeys, requireFact, type Intent, type Proof } from '../core/operations.ts'
+import { taskBinding, type TaskBinding } from '../core/task-protocol.ts'
+import type { Order } from '../core/model.ts'
+import { isDyCommentTask } from '../core/model.ts'
+import { isMutual } from '../core/mutual.ts'
+
+const journalRow=z.strictObject({
+  binding:taskBinding,intent:intentSchema,keys:z.array(z.string().regex(/^[0-9a-f]{64}$/)),
+  stage:z.enum(['local','registering','armed','result']),proof:proofSchema.optional(),
+})
+type Row=z.infer<typeof journalRow>
+function readRow(path:string) {
+  return journalRow.parse(JSON.parse(readFileSync(path,'utf8')))
+}
+function replace(path:string,row:Row) {
+  const tmp=path+'.'+crypto.randomUUID()+'.tmp'
+  writeFileSync(tmp,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
+  renameSync(tmp,path)
+}
+
+/** 本机只允许从新建的独占意图开始写入。崩溃后只允许查询和补传，绝不重新执行。 */
+export class OperationJournal {
+  private dir:string
+  private locks:string
+  constructor(private folder:string) {
+    this.dir=join(folder,'receipts','operations')
+    this.locks=join(this.dir,'locks')
+    mkdirSync(this.locks,{recursive:true,mode:0o700})
+  }
+  private path(id:string) { return join(this.dir,z.uuid().parse(id)+'.json') }
+  private checkLegacy(o:Order,i:Intent) {
+    const receipts=join(this.folder,'receipts')
+    const account=join(receipts,digestKey(o.account.platform+'|'+o.account.account))
+    const action=i.action==='greet'?'greetById':i.action
+    const key=i.action==='send'?i.target+'|'+i.text:i.target
+    if(['follow','message','publish','send','greetById'].includes(action))
+      requireFact(!existsSync(join(account,digestKey(action+'|'+key))),'本机存在历史或未决操作')
+    if(i.noteId && !isMutual(o.task.kind)) {
+      requireFact(/^[\w-]+$/.test(i.noteId),'作品标识无效')
+      const file=join(receipts,isDyCommentTask(o.task.kind)?'dy':'xhs',digestKey(o.project.id),i.noteId+'.json')
+      if(existsSync(file)) {
+        const row=JSON.parse(readFileSync(file,'utf8'))
+        const known=[...row.users,...(row.skipped??[])]
+        requireFact(!row.done && !row.pending && !known.includes(i.target) &&
+          !known.includes(digestKey(i.noteId+'|'+i.target)),'本机作品或评论存在历史保护')
+      }
+    }
+  }
+  begin(o:Order,binding:TaskBinding,input:Intent) {
+    const intent=intentSchema.parse(input)
+    const id=intent.operationId
+    requireFact(o.id===binding.id && o.attempts.at(-1)?.id===binding.attempt &&
+      o.account.account===intent.account && o.account.profile===intent.profile,'本机意图归属不一致')
+    this.checkLegacy(o,intent)
+    const row:Row={intent,binding,keys:protectionKeys(o,intent),stage:'local'}
+    const path=this.path(id)
+    writeFileSync(path,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
+    try {
+      for(const key of row.keys)
+        writeFileSync(join(this.locks,key),id,{flag:'wx',mode:0o600,flush:true})
+      row.stage='registering'
+      replace(path,row)
+    } catch(e) {
+      this.release(row)
+      throw Error('本机操作保护冲突或登记失败，未执行写入',{cause:e})
+    }
+    return {
+      arm:(permit:{operationId:string;keys:string[];deadline:number})=>{
+        requireFact(row.stage==='registering' && permit.operationId===id &&
+          JSON.stringify(permit.keys)===JSON.stringify(row.keys) && permit.deadline===o.deadline &&
+          Date.now()>=o.start && Date.now()<o.deadline,'本机与中台许可不一致或授权失效')
+        row.stage='armed'
+        replace(path,row)
+      },
+      result:(input:Proof)=>{
+        const proof=proofSchema.parse(input)
+        requireFact(proof.operationId===id && proof.target===intent.target && proof.account===intent.account &&
+          (row.stage==='armed' || (row.stage==='registering' && proof.result==='notSubmitted')),'操作结果与本机意图不一致')
+        row.stage='result'
+        row.proof=proof
+        replace(path,row)
+      },
+    }
+  }
+  private release(row:Row) {
+    for(const key of row.keys) {
+      const lock=join(this.locks,key)
+      if(existsSync(lock) && readFileSync(lock,'utf8')===row.intent.operationId) unlinkSync(lock)
+    }
+    unlinkSync(this.path(row.intent.operationId))
+  }
+  acknowledge(operationId:string,accepted:string) {
+    const path=this.path(operationId)
+    if(!existsSync(path)) return
+    const row=readRow(path)
+    // 只有双方都能证明未提交才解除本机占用。已提交失败、待核实和已确认均永久保护。
+    if(accepted==='notSubmitted' && (row.stage==='registering' || row.proof?.result==='notSubmitted')) this.release(row)
+    else if(row.stage==='result') unlinkSync(path)
+  }
+  pending() {
+    return readdirSync(this.dir).filter(f=>f.endsWith('.json')).map(f=>readRow(join(this.dir,f)))
+  }
+}

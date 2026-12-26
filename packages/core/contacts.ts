@@ -26,6 +26,7 @@ export const dyWorkId = /^\d{1,22}$/
 export const dyContactReceipt = contactReceipt.extend({ noteId: z.string().regex(dyWorkId) })
 export type ContactReceipt = z.infer<typeof contactReceipt>
 export type Contact = ContactReceipt & {
+  corrected?: boolean
   id: string
   ordinal: number
   projectId: string
@@ -41,7 +42,12 @@ export type Contact = ContactReceipt & {
   channel?: 'comment' | 'dm'
 }
 
-export function contactFor(order: Order, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,
+type ContactSource = Pick<Order,'id'> & {
+  project: Pick<Order['project'],'id'|'dyReplies'|'xhsReplies'>
+  task: Pick<Order['task'],'id'|'kind'>
+  account: Pick<Order['account'],'account'>
+}
+export function contactFor(order: ContactSource, attemptId: string, ordinal: number, receipt: ContactReceipt, receivedAt: number,
   source: Contact['source'] = 'receipt'): Contact {
   if ((receipt.template === undefined) === (receipt.replyText === undefined))
     throw Error('联系记录必须且只能包含话术编号或 AI 生成回复之一')

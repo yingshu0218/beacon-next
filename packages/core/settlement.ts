@@ -1,0 +1,95 @@
+import { externalTender, orderGoal, type Order, type Status } from './model.ts'
+
+export const stopReasons=['identity','workspace','platform','login','captcha','takeover','user'] as const
+export type RoundEnd = 'finish'|'temporary'|'failure'|'pause'|'stop'|'limit'|'review'
+const labels:Record<RoundEnd,string>={
+  finish:'结束本轮',temporary:'临时技术异常',failure:'不可恢复的异常',pause:'暂停',stop:'强制停止',
+  limit:'达到本轮恢复上限',review:'关键操作待核实',
+}
+export function achieved(o:Order) {
+  if(externalTender(o.task)) return !!o.coverage
+  if(o.task.kind==='tender_research') return !!o.tenderNotices?.length && o.tenderNotices.every(n=>o.tenderProcessed?.includes(n.url))
+  return !orderGoal(o).remaining && !o.stats.invitations
+}
+
+function expired(o:Order):Status {
+  if(o.stats.uncertain || o.dyPending) return 'review'
+  if(achieved(o)) return 'done'
+  return orderGoal(o).completed ? 'partial' : 'expired'
+}
+
+/** 必须在收到本轮收尾（包括排队的回执）后才解除资源占用。 */
+export function endRound(o:Order,requested:RoundEnd,message:string,now:number) {
+  const a=o.attempts.at(-1), m=a?.manual
+  if(!a || !m || a.status!=='running' || o.status!=='running') throw Error('本轮已结束')
+  const atDeadline=now>=o.deadline
+  const cause=o.control==='stop' && !o.windowClosed?'stop':o.control==='pause'?'pause':requested
+  const summary=orderGoal(o)
+  const met=achieved(o)
+  if(cause==='finish' && !atDeadline && !o.control && o.stats.invitations && !o.stats.uncertain)
+    throw Error('请先核对已关注对象的首信处置')
+  m.phase=cause==='pause'?'paused':cause==='stop'?'stopped':cause==='finish'?'finished':'failed'
+  m.total=summary.completed
+  m.updated=a.end=now
+  a.status=cause==='pause'?'paused':cause==='stop'?'stopped':cause==='finish'?'done':'failed'
+  delete o.control
+  delete m.nextAttempt
+  delete o.recoverUntil
+  if(cause==='stop' && !o.windowClosed) o.status='stopped'
+  else if(o.stats.uncertain || o.dyPending || cause==='review') o.status='review'
+  else if(atDeadline) o.status=expired(o)
+  else if(met) o.status='done'
+  else if(cause==='failure') o.status='failed'
+  else if(externalTender(o.task)) o.status=cause==='pause'?'paused':'failed'
+  else {
+    m.nextAttempt=crypto.randomUUID()
+    o.status=cause==='pause'?'paused':'waiting'
+    if(cause==='temporary' && m.agent==='DSH' && (o.recoveries??0)<3 &&
+      now+15000<o.deadline && !o.hold && !o.stats.quotaUnknown) {
+      o.status='recovering'
+      o.recoverUntil=Math.min(o.deadline,now+90000)
+    }
+  }
+  const manual=cause==='temporary' && o.status==='waiting' && (o.recoveries??0)>=3
+  o.message=(manual?'自动续领已达 3 次，转人工处理':labels[cause])+' · '+message
+  a.logs.push({at:now,step:0,message:o.message,phase:m.phase})
+}
+
+export function settleWindow(o:Order,now:number) {
+  if(o.status==='recovering' && now>=(o.recoverUntil??0)) {
+    o.status='waiting'
+    o.message='自动恢复窗口已结束，待人工续领'
+  }
+  if(now<o.deadline) return
+  if(o.status==='running' && !o.control) {
+    o.windowClosed=true
+    o.control='stop'
+    o.message='执行窗口已结束，等待设备对账'
+  } else if(['scheduled','queued','paused','waiting','recovering'].includes(o.status)) {
+    o.status=expired(o)
+    o.message='执行窗口已结束，已保留实际成果'
+  }
+}
+
+// 纠正只重新核算已有事实。不得因补证恢复写入、自动派发或延长窗口。
+export function afterEvidence(o:Order,now:number) {
+  if (o.status==='running' || o.status==='stopped' || o.status==='paused') return
+  if(o.stats.uncertain || o.dyPending) o.status='review'
+  else if(achieved(o)) o.status='done'
+  else if(now>=o.deadline) o.status=expired(o)
+  else if(['done','review'].includes(o.status)) {
+    o.status='review'
+    o.message='成果已核对，仍有余量，等待人工处理'
+  }
+}
+
+export function handleIncident(o:Order,kind:'home'|'author'|typeof stopReasons[number],detail:string,now:number) {
+  if(kind==='home' || kind==='author') {
+    const counters=o.failures??={home:0,author:0}
+    if(++counters[kind]<3) return
+    endRound(o,'limit','连续 3 个'+(kind==='home'?'用户主页':'作品作者')+'核实失败 · '+detail,now)
+  } else {
+    o.hold=detail
+    endRound(o,'stop',detail,now)
+  }
+}

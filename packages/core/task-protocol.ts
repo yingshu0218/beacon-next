@@ -1,0 +1,193 @@
+import { z } from 'zod'
+import { taskAccounts } from './accounts.ts'
+import { applyProof } from './evidence.ts'
+import { externalTender, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, type Order, type State } from './model.ts'
+import { isMutual } from './mutual.ts'
+import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
+  unfinishedInvitations, writes } from './operations.ts'
+import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
+import { acceptAgentTenders, agentTenders } from './tender-task.ts'
+import type { TenderReport } from './tenders.ts'
+
+const id=z.string().regex(/^[\w-]{1,80}$/)
+export const taskBinding=z.strictObject({id,attempt:id,owner:z.string().regex(/^[a-f0-9]{64}$/)})
+export type TaskBinding=z.infer<typeof taskBinding>
+const detail=z.string().trim().min(1).max(600).refine(s=>!/data:image\//i.test(s))
+const ref=z.string().trim().min(1).max(250)
+const readLead=z.strictObject({commentId:ref,nickname:ref,text:z.string().min(1).max(4000),
+  url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
+
+export const eventBody=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('progress'),message:detail}),
+  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail}),
+  z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
+  z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
+  z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
+  z.strictObject({type:z.literal('read'),key:ref,summary:detail,leads:z.array(readLead).max(100).optional()}),
+  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail}),
+  z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
+  z.strictObject({type:z.literal('end'),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
+    message:detail,coverage:detail.optional()}),
+])
+export type TaskEventBody=z.infer<typeof eventBody>
+export const taskEvent=taskBinding.extend({seq:z.int().positive(),event:eventBody})
+export type TaskEvent=z.infer<typeof taskEvent>
+export const taskReserve=taskBinding.extend({intent:intentSchema})
+
+function session(s:State,deviceId:string,b:TaskBinding) {
+  const o=s.orders.find(x=>x.id===b.id)
+  const a=o?.attempts.find(x=>x.id===b.attempt)
+  const d=s.devices.find(x=>x.id===deviceId)
+  requireFact(d && o?.protocol===2 && a?.manual?.owner===b.owner && a.deviceId===deviceId &&
+    a.receipts,'执行单、设备或会话归属不一致')
+  return {o,a,d}
+}
+export function currentPermit(s:State,o:Order,now:number) {
+  const d=s.devices.find(x=>x.id===o.deviceId)
+  const project=s.projects.find(x=>x.id===o.project.id)
+  if(o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
+  if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) || d.paused ||
+    d.diagnostics?.[0]?.status==='running' || (o.group && d.group!==o.group)) return 'pause'
+  if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
+  if(!d.profiles.includes(o.account.profile)) return 'stop'
+  const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
+  if(!account || account.profile!==o.account.profile || (account.deviceId && account.deviceId!==d.id)) return 'stop'
+  if(o.account.platform==='诚猎通' && o.account.account.startsWith('lp_') &&
+    !d.liepinProfiles?.some(x=>x.profile===account.profile && x.account===account.account && x.status==='verified')) return 'stop'
+}
+export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now()) {
+  const b=taskBinding.parse(input)
+  const {o,a}=session(s,deviceId,b)
+  const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
+  const control=live?currentPermit(s,o,now):'stop'
+  const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
+  const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status})
+  return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
+    allowed:control || !o.write || o.stats.uncertain?[]:writes[o.task.kind],pending:ops.filter(openOperation).map(summary),
+    invitations:unfinishedInvitations(ops).map(summary),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
+    recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
+}
+
+export function taskIntent(s:State,deviceId:string,input:unknown,now=Date.now()) {
+  const {intent,...b}=taskReserve.parse(input)
+  const {o,a}=session(s,deviceId,b)
+  requireFact(a===o.attempts.at(-1) && !currentPermit(s,o,now),'写入权限已失效或暂停')
+  const op=reserveOperation(s,o,intent,now)
+  return {operationId:op.id,keys:op.keys,at:op.at,deadline:o.deadline}
+}
+
+// 客户端掉线后，查询登记状态不再次发放执行许可。原机持有本地意图时可对账。
+export function lookupIntent(s:State,deviceId:string,input:unknown) {
+  const {operationId,...b}=taskBinding.extend({operationId:z.uuid()}).parse(input)
+  const {o,a}=session(s,deviceId,b)
+  const row=s.operations?.find(r=>r.id===operationId)
+  if (!row) return {status:'absent'}
+  requireFact(row.orderId===o.id && row.attemptId===a.id && row.deviceId===deviceId,'非本轮操作')
+  return {status:row.status,operationId:row.id,at:row.at}
+}
+
+function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,now:number) {
+  requireFact(o.task.kind!=='tender_research','公告必须使用专用回报')
+  const a=o.attempts.at(-1)!
+  const key=digestKey(o.id+'|'+event.key)
+  if(!o.attempts.some(t=>t.readKeys?.includes(key))) {
+    requireFact(o.write || orderGoal(o).remaining,'阅读目标已完成')
+    ;(a.readKeys??=[]).push(key)
+    o.stats.read=(o.stats.read||0)+1
+    if(!o.write) a.accepted=(a.accepted||0)+1
+  }
+  for(const lead of event.leads??[]) {
+    const u=new URL(lead.url)
+    requireFact(o.task.kind==='dy_leads' && !o.write && /(^|\.)douyin\.com$/.test(u.hostname) &&
+      !u.username && !u.password && u.origin+u.pathname===event.key,'线索来源与授权阅读对象不符')
+    if(s.leads.some(l=>l.platform==='抖音' && l.projectId===o.project.id && l.commentId===lead.commentId)) {
+      o.stats.duplicates=(o.stats.duplicates||0)+1
+      continue
+    }
+    s.leads.unshift({...lead,id:crypto.randomUUID(),orderId:o.id,projectId:o.project.id,platform:'抖音',found:now,sync:'pending'})
+    o.stats.leads=(o.stats.leads||0)+1
+  }
+}
+function processed(s:State,o:Order,note:string) {
+  const k=o.task.kind,dm=isCommentDmTask(k),dy=isDyCommentTask(k)
+  requireFact(o.write && isCommentTask(k) && !isMutual(k) && (dy?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(note),'本单无权登记该作品')
+  requireFact(!s.operations?.some(r=>r.projectId===o.project.id && r.kind===k &&
+    r.intent.noteId===note && openOperation(r)),'未决联系不能将作品标为完成')
+  const index=dy?(dm?s.dyDmHistory??={}:s.dyHistory??={}):(dm?s.xhsDmHistory??={}:s.xhsHistory??={})
+  const notes=index[o.project.id]??=[]
+  if(!notes.includes(note)) notes.push(note)
+}
+
+export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now()) {
+  const {event,seq,...b}=taskEvent.parse(input)
+  const {o,a}=session(s,deviceId,b)
+  const receipts=a.receipts!
+  const fingerprint=digestKey(JSON.stringify(event))
+  const reports:TenderReport[]=[]
+  const ack=()=>({result:{...taskStatus(s,deviceId,b,now),
+    accepted:event.type==='proof'?s.operations?.find(x=>x.id===event.proof.operationId)?.status:undefined},reports})
+  if(seq<=receipts.length) {
+    requireFact(receipts[seq-1]===fingerprint,'相同回传序号的内容不一致')
+    return ack()
+  }
+  requireFact(seq===receipts.length+1,'回传序号不连续')
+  const live=a===o.attempts.at(-1) && a.status==='running' && o.status==='running'
+  requireFact(live || event.type==='proof','本轮已经结束，只能补证')
+  const log=(message:string)=>{
+    o.message=message
+    a.logs.push({at:now,step:0,message,phase:'running'})
+  }
+  if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
+  switch(event.type) {
+    case 'progress': log(event.message); break
+    case 'proof': {
+      const original=s.operations?.find(r=>r.id===event.proof.operationId)
+      requireFact(original && (a.id===original.attemptId ||
+        (live && !currentPermit(s,o,now) && original.kind===o.task.kind)),'补证需要同一授权范围内的执行会话')
+      const op=applyProof(s,o,event.proof,now,event.correction)
+      const origin=s.orders.find(x=>x.id===op.orderId)
+      if(origin) afterEvidence(origin,now)
+      if(live) {
+        log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
+        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow')
+          endRound(o,'review','关注重新核实后结果仍不明',now)
+        else if(o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
+      }
+      break
+    }
+    case 'skip':
+      skipInvitation(s,o,event.followId,event.reason,now)
+      log('首信跳过 · '+event.reason)
+      break
+    case 'incident':
+      log(event.message)
+      handleIncident(o,event.kind,event.message,now)
+      break
+    case 'verified':
+      if(o.failures) o.failures[event.kind]=0
+      break
+    case 'processed':
+      processed(s,o,event.noteId)
+      log(event.reason)
+      break
+    case 'read':
+      recordRead(s,o,event,now)
+      log(event.summary)
+      break
+    case 'tenders':
+      requireFact(externalTender(o.task) && !o.write,'不接受外部公告')
+      reports.push(...acceptAgentTenders(s,o,event.rows,now,seq))
+      log('本批公告回报 '+event.rows.length+' 条')
+      break
+    case 'end':
+      if(externalTender(o.task) && event.cause==='finish') {
+        requireFact(event.coverage && o.tenderProcessed,'请提交公告明细（无新增传空数组）及调查覆盖依据')
+        o.coverage=event.coverage
+      }
+      endRound(o,event.cause,event.message,now)
+      break
+  }
+  receipts.push(fingerprint)
+  a.manual!.updated=now
+  return ack()
+}

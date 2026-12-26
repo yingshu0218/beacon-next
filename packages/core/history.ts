@@ -1,8 +1,9 @@
 import { orderGoal, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
+import { settleWindow } from './settlement.ts'
 
 export const closed = (o:Order) => ['done','stopped','failed','expired','partial','skipped'].includes(o.status)
-export const needsReview = (o:Order) => !!o.stats.uncertain || !!o.dyPending || o.status === 'review'
+export const needsReview = (o:Order) => !!o.stats.uncertain || !!o.stats.unresolved || !!o.dyPending || o.status === 'review'
 export const currentOrder = (o:Order) => !closed(o) || needsReview(o)
 export const dayKey = (ms:number) => new Date(ms + 28800000).toISOString().slice(0,10)
 export const completedAt = (o:Order) => ['expired','partial'].includes(o.status) ? o.deadline :
@@ -23,7 +24,8 @@ export function clearOrders(s:State, ids:Set<string>, historical=false) {
     if (o.planId) (s.archivedPlans ??= {})[o.planId]=[s.archivedPlans?.[o.planId] || '',dayKey(o.start)].sort().at(-1)!
     if (needsReview(o)) (s.protectedOrders ??= []).push({id:o.id,kind:o.task.kind,account:o.account.account,
       platform:o.account.platform,projectId:o.project.id,noteId:o.dyPending,at:completedAt(o)})
-    if (Object.values(o.stats).some(Boolean) || s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id))
+    if (Object.values(o.stats).some(Boolean) || s.operations?.some(r=>r.orderId===o.id) ||
+        s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id))
       (s.archivedResults ??= []).push({id:o.id,projectId:o.project.id,account:o.account.account,platform:o.account.platform,
         taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,stats:o.stats,created:o.created,write:o.write})
     if (isMutual(o.task.kind)) for (const c of s.contacts) {
@@ -45,9 +47,10 @@ export function expireOrders(s:State,now:number) {
   const referenced=new Set([...s.plans.map(p=>p.dependsOn),...s.orders.map(o=>o.dependsOn)])
   const remove=new Set<string>()
   for (const o of s.orders) {
-    if (o.status==='recovering' && (o.recoverUntil ?? 0)<=now) o.status='waiting'
-    if (o.status!=='running' && o.stats.uncertain && o.status!=='stopped') o.status='review'
-    if (['waiting','paused','scheduled','queued','recovering'].includes(o.status) && now>=o.deadline) {
+    if (o.protocol===2) settleWindow(o,now)
+    else if (o.status==='recovering' && (o.recoverUntil ?? 0)<=now) o.status='waiting'
+    if (o.protocol!==2 && o.status!=='running' && o.stats.uncertain && o.status!=='stopped') o.status='review'
+    if (o.protocol!==2 && ['waiting','paused','scheduled','queued','recovering'].includes(o.status) && now>=o.deadline) {
       const goal=orderGoal(o)
       o.status=goal.completed ? (goal.remaining?'partial':'done') : 'expired'
       o.message='执行窗口已结束，保留已有成果'
