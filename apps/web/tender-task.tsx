@@ -8,7 +8,7 @@ import { Empty, Field, go, Sheet, splitList, Submit, useApp } from './ui'
 export function tenderSummary(t: Task) {
   const p = t.params
   const stages = p.stages as TenderKind[] | undefined
-  return [t.mode === 'external' ? '外部 Agent · 不定额' : 'DSH 自动研判', p.sector === '01' ? '工程建设' : p.sector === '02' ? '政府采购' : '', provinces[String(p.province)] || '全国',
+  return [t.mode === 'external' ? (p.maxReports ? '外部 Agent · 最多 ' + p.maxReports + ' 条' : '外部 Agent · 不定额') : 'DSH 自动研判', p.sector === '01' ? '工程建设' : p.sector === '02' ? '政府采购' : '', provinces[String(p.province)] || '全国',
     stages ? stages.length === allTenderKinds.length ? '全部阶段' : stages.map(k => tenderKinds[k]).join('、') :
       p.stage === 'award' ? '中标结果' : p.stage === 'notice' ? '采购公告' : '采购与中标',
     p.industry, (p.keywords as string[]).join('、'), periods[p.period as keyof typeof periods],
@@ -95,7 +95,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
         {!project ? <Empty action={!s.projects.length && <button type="button" className="btn"
           onClick={() => edit({ type: 'project' })}>新建项目</button>}>请选择客户项目</Empty> :
           <div className="stack" key={project.id}>
-            {external ? <div className="banner info"><b>外部 Agent 自主采集 · 不定额</b>
+            {external ? <div className="banner info"><b>外部 Agent 自主采集 · 可选回传上限</b>
               <div>Agent 领取后按模板回报公开信息，线索归入「{project.name}」。保存任务不会派单。</div>
             </div> : <small>旧版 DSH 自动研判任务。若要改由其他 Agent 采集，请新建任务。</small>}
             <Field label="任务名称"><input name="name" required maxLength={120}

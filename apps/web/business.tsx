@@ -660,7 +660,7 @@ export function Tasks() {
                     </td>
                     <td>{s.deliveryOnly && t.kind !== 'tender_research' ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
-                      {t.mode === 'external' ? '不定额' : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
+                      {t.mode === 'external' ? (t.params.maxReports ? '最多 '+t.params.maxReports+' 条' : '不定额') : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
                     </td>
                     <td>
                       <button className="link" onClick={() => setHistory(t)}>
