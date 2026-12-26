@@ -588,7 +588,9 @@ export function makeServer(opts: Options) {
       const recovery =
         known &&
         s.orders.find(
-          (o) => o.status === 'running' && o.deviceId === id && !o.attempts.at(-1)?.manual && !known.has(o.attempts.at(-1)!.id),
+          (o) => o.status === 'running' && o.deviceId === id &&
+            (!o.attempts.at(-1)?.manual || (o.task.kind==='tender_research' && !externalTender(o.task) &&
+              o.attempts.at(-1)?.receipts?.length===0)) && !known.has(o.attempts.at(-1)!.id),
         )
       const diagnostic = diagnosticPoll(
         s,

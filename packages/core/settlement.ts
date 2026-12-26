@@ -40,7 +40,7 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number) {
   else if(atDeadline) o.status=expired(o)
   else if(met) o.status='done'
   else if(cause==='failure') o.status='failed'
-  else if(externalTender(o.task)) o.status=cause==='pause'?'paused':'failed'
+  else if(o.task.kind==='tender_research') o.status=cause==='pause'?'paused':'failed'
   else {
     m.nextAttempt=crypto.randomUUID()
     o.status=cause==='pause'?'paused':'waiting'

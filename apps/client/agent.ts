@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 import { externalTender, isCommentDmTask, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
-import type { TaskEvent } from '../../packages/core/task-protocol.ts'
+import { taskEvent,type TaskEvent } from '../../packages/core/task-protocol.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
@@ -289,7 +289,16 @@ export class Agent {
       job.step = data.step
     }
     job.message = message
-    this.state.outbox.push({
+    const a=o.attempts.at(-1)!
+    if(o.protocol===2 && o.task.kind==='tender_research' && !externalTender(o.task) && a.manual) {
+      const summary=message.slice(0,500)
+      const event=taskEvent.parse({id:o.id,attempt:a.id,owner:a.manual.owner,seq:job.seq+1,
+        event:status==='running'?(data?.tender?{type:'notice',packet:data.tender,message:summary}:
+          {type:'progress',message:summary}):{type:'end',message:summary,cause:status==='done'?'finish':
+            status==='paused'?'pause':status==='stopped'?'stop':'failure'}})
+      job.seq++
+      this.state.outbox.push(event)
+    } else this.state.outbox.push({
       id: o.id,
       attempt: o.attempts.at(-1)!.id,
       seq: ++job.seq,
@@ -326,9 +335,9 @@ export class Agent {
   }
   async flush() {
     // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
-    const groups = new Map<string, (ManualEvent|Report)[]>()
+    const groups = new Map<string,Queue['outbox']>()
     for (const event of this.state.outbox) {
-      if('event' in event) continue
+      if('event' in event && !this.state.jobs.some(j=>j.order.attempts.at(-1)?.id===event.attempt)) continue
       const events = groups.get(event.attempt) || []
       events.push(event)
       groups.set(event.attempt, events)
@@ -337,7 +346,8 @@ export class Agent {
     await Promise.all(Array.from(groups.values(), async events => {
       for (const event of events) {
         try {
-          if ('owner' in event) {
+          if ('event' in event) await this.request('device/task/report',event)
+          else if ('owner' in event) {
             const ack = await this.request('device/manual/report', event)
             this.manual.reconcile(event, ack.phase, ack.status, ack.nextAttempt, ack.tenderStats)
           } else await this.request('device/report', event)
@@ -347,7 +357,7 @@ export class Agent {
         }
         const index = this.state.outbox.indexOf(event)
         if (index >= 0) this.state.outbox.splice(index, 1)
-        if (event.status !== 'running')
+        if ('event' in event?event.event.type==='end':event.status !== 'running')
           this.state.jobs = this.state.jobs.filter((j) => j.order.attempts.at(-1)!.id !== event.attempt)
         this.save()
       }
@@ -383,7 +393,8 @@ export class Agent {
       if (tender) {
         const access = this.tenderAccess
         if (!access?.projects.includes(order.project.id) || order.project.id !== order.task.projectId ||
-          order.write || order.offline || order.task.mode !== 'dsh' || order.component !== this.version)
+          order.write || order.offline || order.task.mode !== 'dsh' || order.component !== this.version ||
+          order.attempts.at(-1)?.model!==access.model)
           throw Error('请核对本机的客户项目授权、研判模型和版本')
         order.task.dshModel = access.model
       }
@@ -728,7 +739,7 @@ export class Agent {
           state: 'queued',
           step: 0,
           stats: deliveryOnly ? {} : { ...o.stats },
-          seq: o.attempts.at(-1)!.logs.length,
+          seq: o.attempts.at(-1)!.receipts?.length??o.attempts.at(-1)!.logs.length,
           message: deliveryOnly ? '正在接收任务资料' : '正在准备组件',
         }
         this.state.jobs.push(job)

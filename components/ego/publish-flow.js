@@ -1,54 +1,17 @@
-/* 一个岗位上架：全部由 ops 词汇表编排，脚本里不出现任何裸 ego 动作
- *
- * 与旧版 publish-job.js 的区别：
- *   - 每个动作都经 ops（真实鼠标/键盘 + 回读 + 拟人停顿）
- *   - 表单严格自上而下：代招企业 → 职位名 → 类别 → 城市 → 薪资 → 年限 → 学历 → 描述 → 协议 → 提交
- *   - dryRun 默认开启；只有显式 dryRun:false 才点发布
- *
- * 输入：<workspace>/data/tasks/publish.json  { dryRun, queueFile, index }
- * 输出：<workspace>/data/runs/flow-last.json + data/runs/shots/*.png
- */
-import fs from "node:fs/promises";
-
-const ROOT = "__BEACON_WORKSPACE__";
-const SCRIPTS = "__BEACON_SCRIPTS_URL__";
-const ops = await import(`${SCRIPTS}/ops.js`);
-
-const HOME = "https://h.liepin.com/";
-const LIST_RE = /job\/showlistpage/;
-const FORM_RE = /job\/showaddpage/;
-const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-
-/* 岗位由插件在渲染时注入（任务参数 → 脚本），脚本不依赖工作区的输入文件。
- * 只有本地单跑排障时才退回读 data/tasks/publish.json。 */
-const injectedSpec = __BEACON_SPEC__;
-const spec = injectedSpec
-  ?? JSON.parse(await fs.readFile(`${ROOT}/data/tasks/publish.json`, "utf8"));
-const dryRun = spec.dryRun !== false;
-
-let cfg = spec.job ?? null;
-if (!cfg) {
-  const queueFile = String(spec.queueFile || "").startsWith("/") ? spec.queueFile : `${ROOT}/${spec.queueFile}`;
-  const queue = JSON.parse(await fs.readFile(queueFile, "utf8"));
-  cfg = queue.jobs[Number(spec.index ?? 0)];
-}
-if (!cfg) throw new Error("没有拿到要发布的岗位（spec.job 与队列都为空）");
-
-/* Beacon 上报：只有真发（dryRun=false）且带了批次信息时才写 journal，
- * 插件的 posting 模块靠这些事件推进步骤。 */
-const beacon = spec.beacon && !dryRun
-  ? await (async () => {
-      const { openPostingReporter } = await import(`${SCRIPTS}/events.mjs`);
-      return openPostingReporter(spec.beacon);
-    })()
-  : null;
-if (beacon && !beacon.resumed) await beacon.emit("preparing");
-
-const steps = [];
-const startedAt = Date.now();
-const shotDir = `${ROOT}/data/runs/shots`;
-await fs.mkdir(shotDir, { recursive: true });
-
+// 仅处理授权快照中的岗位。填表、企业创建、提交和列表核实互相独立。
+const spec=__BEACON_SPEC__
+const SCRIPTS="__BEACON_SCRIPTS_URL__"
+const ops=await import(SCRIPTS+'/ops.js')
+const {verifyAccount}=await import(SCRIPTS+'/liepin-account.js')
+const {existsSync}=await import('node:fs')
+const cfg=spec.job
+const dryRun=spec.dryRun!==false
+const HOME="https://h.liepin.com/"
+const LIST_RE=/job\/showlistpage/
+const FORM_RE=/job\/showaddpage/
+const steps=[]
+let page, space, submitAttempted=false
+const result={ok:false,steps,readback:{}}
 async function step(name, run) {
   const at = Date.now();
   try {
@@ -115,30 +78,6 @@ function categoryKeywords(title, provided) {
   return [...new Set([provided, base, ...windows].filter(Boolean))];
 }
 
-/* ---- 组合：平台薪资档位 ----
- * 实测档位：1k–30k 每 1k、35k–100k 每 5k、110k–500k 每 10k。
- * 下拉不支持输入过滤，只能滚，所以先算出最近档位再定位，避免反复滚动。 */
-const SALARY_BUCKETS = (() => {
-  const list = [];
-  for (let k = 1; k <= 30; k += 1) list.push(k);
-  for (let k = 35; k <= 100; k += 5) list.push(k);
-  for (let k = 110; k <= 500; k += 10) list.push(k);
-  return list;
-})();
-
-/** 就近取档：返回 { text, diff }，差值相同时取较小的 */
-function nearestBucket(value) {
-  const want = Number(String(value ?? "").replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(want) || !want) return null;
-  let best = null;
-  for (const k of SALARY_BUCKETS) {
-    const diff = Math.abs(k - want);
-    if (!best || diff < best.diff || (diff === best.diff && k < best.k)) best = { k, diff };
-  }
-  return best ? { text: `${best.k}k`, diff: best.diff, want } : null;
-}
-
-/* ---- 组合：点开某个 ant-select（按输入框反查它的包裹层） ---- */
 async function openSelectByInput(inputSelector) {
   const index = await ops.evaluate(page, sel => {
     const within = document.querySelector(sel);
@@ -180,21 +119,69 @@ function expectField(label, value, actual) {
   return actual;
 }
 
-if (spec.spaceName && (await listTaskSpaces()).some(space => space.name === spec.spaceName)) {
-  throw Error("项目批次的浏览器空间已被占用");
-}
-const task = await ops.openSpace(spec.spaceName || "Beacon 上架 " + stamp, { profileId: spec.profile || "Default" });
-const page = (await task.task.page("p1"));
-const result = { ok: false, code: "FAILED", id: cfg.id, title: cfg.title, dryRun, steps, readback: {} };
-let submitAttempted = false;
 
-try {
-  /* 1) 首页 → 职位 → 发职位 */
+async function guard() {
+  const match=(await listTaskSpaces()).filter(s=>s.name===spec.spaceName)
+  if(match.length!==1 || match[0].id!==space.spaceId || match[0].ownership!=='agent' ||
+    (match[0].profileId && match[0].profileId!==spec.profileId) || page.spaceId!==space.spaceId ||
+    page.openedBy==='unknown') throw Error('spaceUnavailable')
+  await verifyAccount(page,spec.accountId)
+  if(existsSync(spec.stopFile)||Date.now()>=spec.deadline) throw Error('stopped')
+}
+async function listings() {
+  await guard()
+  return page.evaluate(({company,title,city})=>{
+    const rows=[...document.querySelectorAll('tr,[data-job-id],.job-item')].filter(el=>el.getClientRects().length)
+    return rows.flatMap(el=>{
+      const t=el.innerText||''
+      if(![company,title,city].every(v=>t.includes(v))) return []
+      const id=el.dataset.jobId||el.querySelector('[data-job-id]')?.dataset.jobId||
+        el.querySelector('a[href*="jobId="]')?.href.match(/[?&]jobId=(\d+)/)?.[1]
+      if(!id) return []
+      const state=/审核失败|审核不通过/.test(t)?'rejected':/审核中|待审核/.test(t)?'postReview':
+        /已上架|招聘中|已发布/.test(t) && !/已下架|已关闭/.test(t)?'listed':'unknown'
+      return [{id,state}]
+    })
+  },cfg)
+}
+async function verifyForm() {
+  await guard()
+  const value=async css=>(await ops.read(page,css,{what:'value'})).value
+  if(normText(await value('#customerId'))!==normText(cfg.company) ||
+    await value('#hjobTitle')!==cfg.title || await value('#detailDuty')!==cfg.desc)
+    throw Error('企业、岗位或职位描述已变化')
+  const matches=(raw,expected)=>String(raw).replace(/\s+/g,'').includes(String(expected).replace(/\s+/g,''))
+  const salary=await readField('职位薪资')
+  const exact=salary.match(/\d+(?:\.\d+)?/g)||[]
+  const expected=[cfg.salaryMin,cfg.salaryMax,cfg.salaryMonths].map(v=>String(v).match(/\d+(?:\.\d+)?/)?.[0])
+  if(exact.length!==3 || exact.some((v,i)=>v!==expected[i])) throw Error('薪资回读不符')
+  const years=await readField('工作年限')
+  if(!matches(years,cfg.yearsMin+'年') || !matches(years,cfg.yearsMax) ||
+     !matches(await readField('学历要求'),cfg.edu) || !matches(await readField('工作城市'),cfg.city) ||
+     !matches(await readField('职位类别'),cfg.categoryTitle||spec.category||cfg.title) ||
+     !await page.evaluate(()=>document.querySelector('#agreement')?.checked===true)) throw Error('岗位表单回读不完整')
+  return {id:cfg.id,title:cfg.title,company:cfg.company,salary,years}
+}
+async function run() {
+  const matches=(await listTaskSpaces()).filter(s=>s.name===spec.spaceName)
+  const entry=matches[0]
+  if(!entry && spec.op==='end') return {ok:true}
+  if(matches.length>1 || (entry && (entry.id!==spec.spaceId || entry.ownership!=='agent' ||
+    entry.profileId && entry.profileId!==spec.profileId))) throw Error('spaceUnavailable')
+  const opening=['open_form','listing'].includes(spec.op)
+  if(!entry && !opening) throw Error('spaceUnavailable')
+  space=entry?await taskSpace(entry.id):await taskSpace(spec.spaceName,{profileId:spec.profileId})
+  result.spaceId=space.spaceId
+  if(spec.op==='end'){await space.finish({keep:[]});return {ok:true}}
+  page=space.page('p1')
+  if(opening) {
   await step("open.form", async () => {
     ops.must(await ops.open(page, HOME));
     if (spec.accountId) await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(page,spec.accountId);
     ops.must(await ops.click(page, { css: "a", text: "职位" }, { label: "首页-职位" }));
     ops.must(await ops.waitFor(page, LIST_RE));
+    result.previous=await listings()
+    if(spec.op==='listing') return
     ops.must(await ops.click(page, { text: "发职位" }, { label: "职位-发职位" }));
     ops.must(await ops.waitFor(page, FORM_RE));
     ops.must(await ops.waitFor(page, { css: "#hjobTitle" }));
@@ -212,12 +199,13 @@ try {
     return url;
   });
 
-  await beacon?.emit("publishing");
 
-  /* 2) 代招企业（自上而下第一步） */
-  result.readback.company = await step("customer.pick", async () => {
-    /* 企业名以平台为准：JD 里的「一汽-大众」和平台存的「一汽—大众」不是一个字符，
-     * 所以先按关键词搜，再按归一化后的相似度挑最接近的那个，只有确实没有才新建。 */
+    return {...result,ok:true}
+  }
+  await guard()
+  if(!FORM_RE.test(await page.url())) throw Error('岗位表单已变化')
+  const field=spec.op==='company'?'company':spec.op==='fill'?spec.field:null
+  if(field==='company') result.readback.company = await step("customer.pick", async () => {
     const options = async () => ops.evaluate(page, () => [...document.querySelectorAll(
       ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")]
       .map(el => { const r = el.getBoundingClientRect();
@@ -242,20 +230,23 @@ try {
       .sort((a, b) => b.score - a.score);
     const best = scored[0];
 
-    if (best && best.score >= 0.6) {
+    if (best && best.score === 1 && scored.filter(row=>row.score===1).length===1) {
+      if(spec.op==='company') throw Error('已有授权企业，禁止重复新增');
       ops.must(await ops.click(page, { x: best.x, y: best.y }, { label: "选平台企业" }));
       await ops.pause(500);
       result.companyMode = best.score === 1 ? "exact" : "fuzzy";
       result.companyPicked = best.text;
       result.companyScore = Number(best.score.toFixed(2));
     } else {
-      if (dryRun || spec.allowNewCompany !== true) throw Error("没有匹配企业，当前未授权新建企业");
+      if (dryRun || spec.op!=='company' || spec.allowNewCompany !== true || best?.score>=0.6) throw Error("没有匹配企业，当前未授权新建企业");
       // 平台确实没有这家企业：新建，对外展示名称保持平台默认
       await ops.press(page, "Escape");
       await ops.pause(400);
       ops.must(await ops.click(page, { text: "+新增代招企业" }, { label: "打开新增企业" }));
       await ops.pause(900);
       ops.must(await ops.type(page, { css: ".ant-modal input", index: 0 }, cfg.company, { label: "企业名称" }));
+      await guard()
+      submitAttempted=true
       ops.must(await ops.click(page, { css: ".ant-modal button", text: "确认" }, { label: "确认新增" }));
       await ops.pause(1500);
       result.companyMode = "created";
@@ -265,26 +256,21 @@ try {
     const shown = await ops.read(page, "#customerId", { what: "value" });
     const value = String(shown.value || "");
     // 回读同样按归一化比对，不再要求字符全等
-    if (similarity(value, cfg.company) < 0.6 && similarity(value, result.companyPicked) < 0.6) {
+    if (!value || normText(value)!==normText(cfg.company)) {
       throw new Error("代招企业回读不符：" + JSON.stringify(value));
     }
     return value;
   });
 
   /* 3) 职位名称 */
-  result.readback.title = await step("title.fill", async () => {
+  if(field==='title') result.readback.title = await step("title.fill", async () => {
     ops.must(await ops.type(page, "#hjobTitle", cfg.title));
     ops.must(await ops.press(page, "Tab"));
     return (await ops.read(page, "#hjobTitle", { what: "value" })).value;
   });
 
   /* 4) 职位类别 */
-  result.readback.category = await step("category.pick", async () => {
-    /* 类目名 JD 里没有，平台上的叫法也对不齐。策略：
-     *   1. 先按给定名精确找；
-     *   2. 找不到就用关键词搜，优先取名字里带「经理」的，其次「主管」；
-     *   3. 关键词还不命中，就把职位名拆成二元组逐个试。
-     * 每一步都记录实际选中的平台类目，便于事后核对。 */
+  if(field==='category') result.readback.category = await step("category.pick", async () => {
     const listOptions = () => ops.evaluate(page, () => [...document.querySelectorAll(".jobs-wrap li")]
       .map(el => { const title = el.querySelector(".list-title")?.innerText.replace(/\s+/g, " ").trim() || "";
         const r = el.getBoundingClientRect();
@@ -305,15 +291,12 @@ try {
       const list = await search(keyword);
       if (!list.length) { tried.push(`${keyword}: 无结果`); continue; }
 
-      const want = cfg.categoryTitle || cfg.title;
-      const rank = o => similarity(o.text, want) + (/经理/.test(o.text) ? 0.3 : /主管/.test(o.text) ? 0.2 : 0);
-      const exact = list.find(o => normText(o.text) === normText(cfg.categoryTitle));
-      const preferred = [...list]
-        .filter(o => /经理|主管/.test(o.text))
-        .sort((a, b) => rank(b) - rank(a))[0];
-      const chosen = exact || preferred || [...list].sort((a, b) => rank(b) - rank(a))[0];
-      tried.push(`${keyword} → ${chosen.text}${exact ? "(精确)" : /经理/.test(chosen.text) ? "(经理)" : /主管/.test(chosen.text) ? "(主管)" : "(首项)"}`);
-
+      const want = cfg.categoryTitle || spec.category || cfg.title
+      const chosen=list.find(o=>normText(o.text)===normText(want))
+      if(!chosen) {
+        tried.push(...list.map(o=>o.text))
+        continue
+      }
       ops.must(await ops.click(page, { x: chosen.x, y: chosen.y }, { label: "选类目" }));
       await ops.pause(600);
       await ops.press(page, "Escape");
@@ -335,7 +318,7 @@ try {
   });
 
   /* 5) 工作城市 */
-  result.readback.city = await step("city.pick", async () => {
+  if(field==='city') result.readback.city = await step("city.pick", async () => {
     // 城市是 ant-select，点开后是省份菜单，再选「全<市>」
     await ops.press(page, "Escape");
     await ops.pause(300);
@@ -354,9 +337,7 @@ try {
   });
 
   /* 6) 薪资：下限 → 上限 → 月数（三个 ant-select，逐个点开、选值、回读） */
-  result.readback.salary = await step("salary.pick", async () => {
-    /* 薪资档位是平台定的：30k 以下 1k 一档，30k 以上 5k 一档。
-     * 中台已经对齐过一次，执行器这里再兜一次底——实在没有选中值就取最近的档位。 */
+  if(field==='salary') result.readback.salary = await step("salary.pick", async () => {
     const targets = [
       { value: cfg.salaryMin, label: "下限" },
       { value: cfg.salaryMax, label: "上限" },
@@ -373,18 +354,8 @@ try {
       ops.must(await ops.click(page, { css: ".ant-select-selector", index }, { label: "打开薪资" + targets[i].label }));
       await ops.pause(800);
 
-      /* k 档位先就近换算成平台真实存在的值，再去下拉里定位；
-       * 月数不是 k 档（如「12个月」），保持原值。 */
-      let wanted = targets[i].value;
-      const bucket = /个月/.test(String(targets[i].value)) ? null : nearestBucket(targets[i].value);
-      if (bucket) {
-        wanted = bucket.text;
-        if (bucket.diff > 0) {
-          result.salaryAdjusted = [...(result.salaryAdjusted || []),
-            `${targets[i].value} → ${bucket.text}（就近，差 ${bucket.diff}k）`];
-        }
-      }
-
+      const raw=String(targets[i].value).trim()
+      const wanted=/^\d+(?:\.\d+)?$/.test(raw)?raw+(i===2?'个月':'k'):raw
       const option = await findOption(wanted, { maxScrolls: 20, deltaY: 500 });
       if (!option) throw new Error(`薪资选项缺失：${targets[i].value}`);
       ops.must(await ops.click(page, { x: option.x, y: option.y }, { label: "选薪资" + wanted }));
@@ -396,7 +367,7 @@ try {
   });
 
   /* 7) 工作年限 */
-  result.readback.years = await step("years.pick", async () => {
+  if(field==='years') result.readback.years = await step("years.pick", async () => {
     await ops.press(page, "Escape");
     await ops.pause(300);
     await pickOption("#workYear", cfg.yearsMode === "range" ? "10年以上" : "自定义", "年限模式");
@@ -408,7 +379,7 @@ try {
   });
 
   /* 8) 学历 */
-  result.readback.edu = await step("edu.pick", async () => {
+  if(field==='edu') result.readback.edu = await step("edu.pick", async () => {
     await ops.press(page, "Escape");
     await ops.pause(300);
     await pickOption("#eduLevelCode", cfg.edu, "学历");
@@ -416,20 +387,19 @@ try {
   });
 
   /* 9) 职位描述 */
-  result.readback.desc = await step("desc.fill", async () => {
+  if(field==='desc') result.readback.desc = await step("desc.fill", async () => {
     ops.must(await ops.type(page, "#detailDuty", cfg.desc, { mode: "insert" }));
     const read = await ops.read(page, "#detailDuty", { what: "value" });
-    if (String(read.value || "").length !== cfg.desc.length) {
+    if (String(read.value || "") !== cfg.desc) {
       throw new Error(`描述回读长度不符：${String(read.value || "").length} != ${cfg.desc.length}`);
     }
     return read.value.length;
   });
 
-  await ops.pause([600, 1200]);
-  await step("shot.pre", async () => ops.screenshot(page, `${shotDir}/${cfg.id}-pre-${stamp}.png`, { fullPage: true }));
-
   /* 10) 协议 */
-  result.readback.agreement = await step("agreement.check", async () => {
+  if(field==='agreement') result.readback.agreement = await step("agreement.check", async () => {
+    if(await page.evaluate(()=>document.querySelector('#agreement')?.checked===true)) return true
+    await ops.pause([600,1200])
     ops.must(await ops.scroll(page, { to: "bottom" }));
     // 勾选框本身很小，且外层 label 里的协议链接会偷点击，所以点 .ant-checkbox 中心
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -451,80 +421,24 @@ try {
     throw new Error("协议未勾上");
   });
 
-  if (dryRun) {
-    result.ok = true;
-    result.code = "DRY_RUN_OK";
-  } else {
-    await step("submit", async () => {
-      await beacon?.markSubmit();
-      await beacon?.emit("confirming");
-      submitAttempted = true;
-      ops.must(await ops.click(page, { css: "button", text: "发布职位" }, { label: "发布" }));
-      await ops.waitFor(page, 3000);
-      const text = await ops.read(page, { css: "body" }, { what: "text" });
-      if (!/已提交|提交成功/.test(String(text.value || ""))) {
-        const uncertain = new Error("点击发布后没有看到明确的提交提示");
-        uncertain.toast = true;
-        throw uncertain;
-      }
-      return true;
-    });
-    result.ok = true;
-    result.code = "SUBMITTED";
-    await beacon?.emit("posted");
-  }
-  await step("shot.post", async () => ops.screenshot(page, `${shotDir}/${cfg.id}-post-${stamp}.png`, { fullPage: true }));
-} catch (error) {
-  result.code = error.blocked ? "BLOCKED"
-    : error.toast ? "SUBMIT_UNCERTAIN"
-    : error.code === "op" ? "OP_FAILED" : "FAILED";
-  result.error = error.message;
-  if (error.toast) result.toast = true;
-  await beacon?.emit(error.blocked ? "risk_control" : submitAttempted ? "waiting_human" : "failed").catch(() => {});
-  await ops.screenshot(page, `${shotDir}/${cfg.id}-fail-${stamp}.png`, { fullPage: true }).catch(() => {});
-} finally {
-  await ops.closeSpace(task.task).catch(() => {});
-}
 
-result.durationMs = Date.now() - startedAt;
-/* 插件（posting.ts）按这个文件名与结构判断结果，字段不能随意改 */
-const shots = {
-  pre: (steps.find(s => s.name === "shot.pre")?.value?.path) || null,
-  post: (steps.find(s => s.name === "shot.post")?.value?.path) || null,
-};
-const last = {
-  ok: result.ok === true,
-  code: result.code,
-  at: new Date().toISOString(),
-  durationMs: result.durationMs,
-  cfg: { id: cfg.id, title: cfg.title },
-  result: {
-    cfg: { id: cfg.id, title: cfg.title },
-    screenshots: shots,
-    ...(result.toast ? { toast: true } : {}),
-    readback: result.readback,
-  },
-  steps: result.steps,
-  /* 判断过程单独留在顶层，面板直接展示：企业怎么匹配、类目怎么选、薪资怎么对齐 */
-  companyMode: result.companyMode ?? null,
-  companyPicked: result.companyPicked ?? null,
-  companyScore: result.companyScore ?? null,
-  categoryPicked: result.categoryPicked ?? null,
-  categoryKeyword: result.categoryKeyword ?? null,
-  categoryTried: result.categoryTried ?? [],
-  salaryPicked: result.salaryPicked ?? [],
-  salaryAdjusted: result.salaryAdjusted ?? [],
-  ...(result.error ? { error: result.error } : {}),
-};
-await fs.mkdir(`${ROOT}/data/runs`, { recursive: true });
-await fs.writeFile(`${ROOT}/data/runs/publish-last.json`, JSON.stringify(last, null, 2), "utf8");
-await fs.writeFile(`${ROOT}/data/runs/flow-last.json`, JSON.stringify(result, null, 2), "utf8");
-await fs.appendFile(`${ROOT}/data/runs/index.jsonl`, JSON.stringify({
-  kind: "flow", id: cfg.id, title: cfg.title, code: result.code, ok: result.ok,
-  durationMs: result.durationMs, dryRun, at: new Date().toISOString(),
-}) + "\n", "utf8");
-if (beacon) {
-  await beacon.emit(result.ok ? (spec.beacon.position < spec.beacon.total ? "next" : "finished") : "finished").catch(() => {});
-  await beacon.close().catch(() => {});
+  if(field) {
+    if(!Object.hasOwn(result.readback,field)) throw Error('无效字段')
+    return {...result,ok:true}
+  }
+  result.readback=await verifyForm()
+  if(spec.op==='verify_form') return {...result,ok:true}
+  if(spec.op!=='publish'||dryRun) throw Error('notAuthorized')
+  await guard()
+  submitAttempted=true
+  ops.must(await ops.click(page,{css:'button',text:'发布职位'},{label:'发布'}))
+  await ops.waitFor(page,3000)
+  const body=String((await ops.read(page,{css:'body'},{what:'text'})).value||'')
+  if(/审核失败|审核不通过/.test(body)) return {...result,ok:true,code:'REJECTED'}
+  if(!/已提交|提交成功|待审核|审核中/.test(body)) throw Error('submitUnconfirmed')
+  return {...result,ok:true,code:/审核中|待审核/.test(body)?'REVIEWING':'SUBMITTED'}
 }
-console.log(JSON.stringify(result, null, 1));
+try { console.log(JSON.stringify(await run())) }
+catch(e) {
+  console.log(JSON.stringify({...result,ok:false,code:e.blocked?'captcha':e.message,beforeSubmit:!submitAttempted}))
+}

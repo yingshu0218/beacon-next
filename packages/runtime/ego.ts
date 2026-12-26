@@ -130,11 +130,11 @@ const ops: Record<string, string[]> = {
   dy_leads: ['check', 'search', 'read_comments', 'end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
     'close_note', 'leave_home', 'follow', 'verify_follow','open_chat','read_chat', 'message', 'end'],
-  post: ['publish'],
-  screen: ['quota', 'scan', 'greetById', 'end'],
+  post: ['open_form','fill','verify_form','company','publish','listing','end'],
+  screen: ['quota', 'scan','open','read','close', 'greetById','followUp', 'end'],
   chat: ['list', 'open', 'send', 'end'],
 }
-export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'message', 'follow', 'greetById', 'send'])
+export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'message', 'follow', 'greetById', 'send','publish','company','followUp'])
 export async function createTool(
   o: Order,
   base: string,
@@ -186,6 +186,7 @@ export async function createTool(
       ledgerFile,
       scanDir: join(state, 'scans'),
       stopFile: join(work, 'STOP'),
+      deadline:o.deadline,
       dryRun: !o.write,
       armed: false,
     }
@@ -240,10 +241,10 @@ export async function createTool(
         pacingStateFile: join(work, 'dy-pacing-last.json'),
       })
     }
-    if (kind === 'post' && o.write) {
-      const journal = join(work, 'posting.jsonl')
-      await writeFile(journal, '', { flag: 'a', mode: 0o600 })
-      cfg.beacon = { journal, position: 1, total: 1, runKey: attempt }
+    if(kind==='post') {
+      cfg.job=p.job
+      cfg.allowNewCompany=op==='company' && o.write && p.allowNewCompany===true
+      cfg.dryRun=!o.write || !['company','publish'].includes(op)
     }
     if(basic) {
       if(!session.spaceId) throw Error('请先在本轮建立授权页面')

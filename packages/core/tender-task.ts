@@ -158,18 +158,24 @@ export function acceptAgentTenders(s: State, o: Order, rows: AgentTenders, now: 
 }
 
 // 每条公告的全部标包一次提交。以中台冻结的公告和项目为准，已人工处理的记录不覆盖。
-export function acceptTender(s: State, o: Order, packet: z.infer<typeof tenderReceipt>, now: number) {
+export function acceptTender(s: State, o: Order, packet: z.infer<typeof tenderReceipt>, now: number,seq=0) {
   const notice = o.tenderNotices?.find(n => n.url === packet.url)
   if (!notice || o.tenderProcessed?.includes(packet.url)) throw Error('公告不在本次待研判范围')
   const batch = packet.leads.length ? tenderBatch(s, o, now) : undefined
-  for (const row of packet.leads) {
+  const reports:TenderReport[]=[]
+  for (const [index,row] of packet.leads.entries()) {
     if (row.url !== notice.url || row.kind !== notice.kind || row.title !== notice.title ||
       row.published !== notice.published || row.region !== notice.region) throw Error('公告与任务不匹配')
     if (row.kind === 'award' && noticeKind(row.title) === 'candidate') throw Error('候选人公示不能作为中标结果')
-    batch!.insert(row)
+    if(row.kind!=='award' && row.supplier) throw Error('采购公告不能认定中标方')
+    const {lead,duplicate}=batch!.insert(row)
+    const {status,...data}=row
+    reports.push({projectId:o.project.id,taskId:o.task.id,taskName:o.task.name,orderId:o.id,
+      attemptId:o.attempts.at(-1)!.id,seq,row:index+1,at:now,leadId:lead.id,duplicate,issues:tenderGaps(row),data})
   }
   batch?.commit()
   if (!packet.leads.length) o.stats.filtered = (o.stats.filtered || 0) + 1
   o.tenderProcessed = [...(o.tenderProcessed || []), packet.url]
   o.stats.read = o.tenderProcessed.length
+  return reports
 }

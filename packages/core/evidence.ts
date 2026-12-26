@@ -15,9 +15,9 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
     return p.result==='confirmed' && p.relation==='followed'?'confirmed':'unknown'
   }
   if(i.job && i.job!==p.job) return 'unknown'
-  if(i.action==='publish' && p.observed==='postReview') return 'submitted'
+  if(i.action==='publish' && (p.observed==='postReview' || p.observed==='received')) return 'submitted'
   if(p.result!=='confirmed') return 'unknown'
-  if(i.action==='publish') return p.observed==='listed'?'confirmed':'unknown'
+  if(i.action==='publish') return p.observed==='listed' && p.receiptId?'confirmed':'unknown'
   if(i.action==='company') return p.observed==='created'?'confirmed':'unknown'
   if(i.action==='greet') return p.observed==='greeted'?'confirmed':'unknown'
   if(!p.outgoing || p.text!==i.text || p.noteId!==i.noteId || p.commentId!==i.commentId) return 'unknown'

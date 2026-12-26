@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { leads } from './lead-tools.ts'
+import { post } from './post-tools.ts'
+import { screen } from './screen-tools.ts'
+import { chat } from './chat-tools.ts'
 import { dyComments, xhsComments,dyCommentMessages,xhsCommentMessages } from './comment-tools.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Order } from '../core/model.ts'
@@ -51,7 +54,7 @@ const generic:Actions={
 }
 function adapters():Partial<Record<Order['task']['kind'],Actions>> {
   return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:dyComments,xhs_leads:xhsComments,
-    dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages}
+    dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages,post,screen,chat}
 }
 export function actionCatalog(order:Order) {
   const actions=adapters()[order.task.kind]
@@ -72,7 +75,7 @@ function stopKind(result:Result) {
   if(/accountMismatch|wrongAccount|identityMismatch|accountChanged|identityChanged|SESSION_UNAVAILABLE/i.test(code)) return 'identity'
   if(/captcha|verification/i.test(code)) return 'captcha'
   if(/login|loggedOut/i.test(code)) return 'login'
-  if(result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^stopped$|takeover/i.test(code)) return 'platform'
+  if(result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^blocked$|^stopped$|takeover/i.test(code)) return 'platform'
 }
 const reason=(e:unknown)=>String(e instanceof Error?e.message:e).slice(0,300)||'技术异常'
 const blockedRead=new Set(['end','publish','company','send','greetById','followUp','follow','message','reply_comment','dm_comment_user'])

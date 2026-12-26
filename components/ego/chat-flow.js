@@ -1,16 +1,4 @@
-/* 猎聘 · 诚猎通聊天执行器（工作区版）
- *
- * 插件版：一次调用 = 一个 op，op 由插件渲染进脚本（__BEACON_OP__），输出 JSON 到 stdout：
- *   { op: "list" }                     只读：读左侧会话列表（含未读、预览、时间）
- *   { op: "more" }                     只读：列表懒加载，滚到底再读一次
- *   { op: "open", imid }               点开会话，返回 header + 消息 + 动作按钮
- *   { op: "read" }                     只读：重读当前会话（消息结构化）
- *   { op: "send", text }               发一条文字，回读确认
- *   { op: "request", kind }            kind=resume|phone：点「索要简历/索要手机」并确认
- *   { op: "saveResume" }               点附件简历 → 抓 iframe 里的签名 URL → 存 PDF
- *   { op: "phone" }                    点「手机号」取号（未提供时返回 needRequest）
- *   { op: "end" }                      收尾：关掉 ego 任务空间，清 space.json
- */
+// 诚猎通会话工具。只提供查阅与授权文本回复。
 const fs = await import("node:fs/promises");
 const path = await import("node:path");
 const crypto = await import("node:crypto");
@@ -33,7 +21,6 @@ const JOBS_FILE = `${CONTENT}/chat.jobs.json`;
 const TEMPLATES_FILE = `${CONTENT}/chat.reply-templates.json`;
 
 await fs.mkdir(DATA, { recursive: true }).catch(() => {});
-await fs.mkdir(`${DATA}/attachments`, { recursive: true }).catch(() => {});
 
 let spaceId = cfg.spaceId;
 if (!spaceId) {
@@ -66,26 +53,26 @@ const pages = await task.pages().catch(() => []);
 let home = pages[0] ?? (await task.newPage());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (a, b) => Math.round(a + Math.random() * (b - a));
-let out = { op: OP, ok: false };
+let out = { op: OP, ok: false,spaceId:task.spaceId };
+let pressed=false;
 
 /* ---------------- 台账 ---------------- */
 
 /* 取当前会话的 imid：优先用入参，否则按会话头姓名+岗位回查列表条目，
  * 避免调用方漏传时把数据写到 "current" 这种假键上。 */
 async function resolveImid(conv) {
-  const cfgImid = cfg.imid || null;
-  if (cfgImid) return cfgImid;
   const name = (conv?.name || "").replace(/\s+/g, "");
   if (!name) return null;
   const jobTitle = String(cfg.jobTitle || "").replace(/\s+/g, "");
   return home.evaluate(({ name, jobTitle }) => {
     const items = [...document.querySelectorAll(".im-ui-contact-list-item")];
-    const hit = items.find((it) => {
+    const hits = items.filter((it) => {
       const n = (it.querySelector(".im-ui-contact-title-main")?.innerText || "").replace(/\s+/g, "");
       const j = (it.querySelector(".im-ui-contact-title-sub")?.innerText || "").replace(/\s+/g, "");
       return n === name && (!jobTitle || j.includes(jobTitle) || jobTitle.includes(j));
     });
-    if (!hit) return null;
+    if (hits.length!==1) return null;
+    const hit=hits[0];
     try { return JSON.parse(decodeURIComponent(hit.getAttribute("data-tlg-ext") || "")).to_imid || null; }
     catch { return null; }
   }, { name, jobTitle }).catch(() => null);
@@ -235,21 +222,24 @@ async function filterState() {
 async function resetFilters({ tab = "全部", unread = false } = {}) {
   const st = await filterState();
   if (tab && st.tab !== tab) {
-    await home.evaluate((t) => {
-      const l = [...document.querySelectorAll(".ant-im-segmented-item-label")].find((d) => d.textContent.trim() === t);
-      l?.parentElement?.click();
-    }, tab).catch(() => {});
-    await home.waitForTimeout(rand(1200, 1800));
+    const pt=await home.evaluate(t=>{
+      const node=[...document.querySelectorAll('.ant-im-segmented-item-label')].find(d=>d.textContent.trim()===t)
+      const r=node?.getBoundingClientRect()
+      return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
+    },tab)
+    if(pt) await humanClick(home,pt)
+    await home.waitForTimeout(rand(1200,1800))
   }
-  if (unread === false) {
-    await home.evaluate(() => {
-      const w = [...document.querySelectorAll(".ant-im-checkbox-wrapper")].find((x) => /未读/.test(x.innerText));
-      const input = w?.querySelector("input");
-      if (input?.checked) input.click();
-    }).catch(() => {});
-    await home.waitForTimeout(rand(900, 1400));
+  if(st.unreadOnly!==unread) {
+    const pt=await home.evaluate(()=>{
+      const el=[...document.querySelectorAll('.ant-im-checkbox-wrapper')].find(x=>/未读/.test(x.innerText))
+      const r=el?.getBoundingClientRect()
+      return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
+    })
+    if(pt) await humanClick(home,pt)
+    await home.waitForTimeout(rand(900,1400))
   }
-  return filterState();
+  return filterState()
 }
 
 const selectedName = () => home.evaluate(() =>
@@ -262,7 +252,7 @@ async function findItem(imid) {
         (x.getAttribute("data-tlg-ext") || "").includes(imid));
       if (!it) return null;
       const r = it.getBoundingClientRect();
-      if (r.height === 0) return { domClick: true };
+      if (!r.height || r.top<0 || r.bottom>innerHeight) return null;
       return { x: r.x + Math.min(140, r.width / 2), y: r.y + r.height / 2 };
     }, { imid });
     if (pt && (pt.x || pt.domClick)) return pt;
@@ -272,14 +262,11 @@ async function findItem(imid) {
 }
 
 async function openConversation(imid, name, preview, jobTitle) {
-  // 列表会随新消息实时重排，坐标点击会点错人；这里按 imid 现查现点。
-  const found = await home.evaluate(({ imid }) => {
-    const it = [...document.querySelectorAll(".im-ui-contact-list-item")].find((x) =>
-      (x.getAttribute("data-tlg-ext") || "").includes(imid));
-    if (!it) return false;
-    it.click();
-    return true;
-  }, { imid });
+  const point=await findItem(imid)
+  const found=point && (await humanClick(home,point,{beforePress:at=>home.evaluate(({at,id})=>{
+    const item=document.elementFromPoint(at.x,at.y)?.closest('.im-ui-contact-list-item')
+    try {return JSON.parse(decodeURIComponent(item.dataset.tlgExt)).to_imid===id} catch{return false}
+  },{at,id:imid})})).ok
   if (!found) return { ok: false, code: "notInList" };
   await home.waitForTimeout(rand(400, 700));
   const deadline = Date.now() + 15000;
@@ -409,33 +396,6 @@ async function clickBtn(sel, label) {
   return true;
 }
 
-async function waitToast(re) {
-  const deadline = Date.now() + 6000;
-  while (Date.now() < deadline) {
-    const t = await home.evaluate((reSrc) => {
-      const rx = new RegExp(reSrc);
-      const hits = [...document.querySelectorAll("div, span")].filter((e) =>
-        e.children.length === 0 && e.offsetWidth > 0 && rx.test(e.textContent || ""));
-      return hits.length ? (hits[hits.length - 1].textContent || "").trim() : null;
-    }, re.source).catch(() => null);
-    if (t) return t;
-    await home.waitForTimeout(350);
-  }
-  return null;
-}
-
-async function confirmDialog(titleRe) {
-  const d = await home.evaluate(() => {
-    const m = [...document.querySelectorAll(".ant-im-modal-confirm")].filter((e) => e.offsetWidth > 0).pop();
-    return m ? (m.innerText || "").replace(/\s+/g, " ") : null;
-  }).catch(() => null);
-  if (!d) return { seen: false };
-  if (titleRe && !titleRe.test(d)) return { seen: true, text: d, mismatched: true };
-  await clickBtn(".ant-im-modal-confirm .ant-im-modal-confirm-btns button.ant-im-btn-primary", "确认");
-  await home.waitForTimeout(rand(700, 1200));
-  return { seen: true, text: d, confirmed: true };
-}
-
 async function guardConversation() {
   const conv = await readConversation();
   if (!conv.name) return { ok: false, code: "noConversation" };
@@ -453,6 +413,9 @@ async function headerName() {
 }
 
 async function sendText(text, expectedName, expectedJob) {
+  const before=await readConversation()
+  if(before.threadState!=='needsReply' || !before.lastIncoming || await resolveImid(before)!==cfg.imid ||
+    before.messages.some(m=>m.dir==='out' && m.text===text))return {ok:false,code:'existingMessage'}
   const box = ".im-ui-textarea";
   if (await home.evaluate(sel=>!!document.querySelector(sel)?.value,box)) return {ok:false,code:"existingDraft"};
   await clickBtn(box, "聚焦输入框");
@@ -471,7 +434,22 @@ async function sendText(text, expectedName, expectedJob) {
     const head = await home.evaluate(() => (document.querySelector(".im-ui-pro-chat-header")?.innerText || "").replace(/\s+/g, ""));
     if (!head.includes(String(expectedJob))) return { ok: false, code: "conversationChanged", expectedJob, header: head.slice(0, 60) };
   }
-  await clickBtn(".im-ui-basic-send-btn", "发送");
+  const send=await home.evaluate(()=>{
+    const el=document.querySelector('.im-ui-basic-send-btn')
+    const r=el?.getBoundingClientRect()
+    return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
+  })
+  if(send) await humanClick(home,send,{beforePress:async point=>{
+    if(Date.now()>=cfg.deadline || await fs.access(cfg.stopFile).then(()=>true,e=>e.code!=='ENOENT')) return false
+    await (await import(SCRIPTS+'/liepin-account.js')).verifyAccount(home,cfg.accountId)
+    const conv=await readConversation()
+    if(await resolveImid(conv)!==cfg.imid || conv.counts.total!==before.counts.total || conv.lastIncoming!==before.lastIncoming ||
+      conv.threadState!=='needsReply' || !(await guardConversation()).ok)return false
+    pressed=await home.evaluate(({point,box,text})=>document.querySelector(box)?.value===text &&
+      !!document.elementFromPoint(point.x,point.y)?.closest('.im-ui-basic-send-btn'),{point,box,text})
+    return pressed
+  }})
+  if(!pressed)return {ok:false,code:'conversationChanged'}
   await home.waitForTimeout(600);
   const post = await headerName();
   if (expectedName && post && post !== pre) {
@@ -488,11 +466,14 @@ async function sendText(text, expectedName, expectedJob) {
     if (empty && !verified) continue;
   }
   const conv = await readConversation();
-  return { ok: verified, verified, text, sent: conv.lastOutgoing };
+  verified=verified && conv.counts.outgoing===before.counts.outgoing+1 && conv.lastOutgoing?.text===text &&
+    await resolveImid(conv)===cfg.imid && (await guardConversation()).ok
+  return {ok:verified,verified,text,sent:conv.lastOutgoing,imid:cfg.imid,jobTitle:cfg.jobTitle,code:verified?'ok':'submitUnconfirmed'}
 }
 
 /* ---------------- 分派 ---------------- */
 
+try {
 if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
   const ensured = await ensureIm();
   if(cfg.accountId)await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId);
@@ -559,36 +540,7 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
       unreadTotal: unread.reduce((n, c) => n + (c.unreadCount || 1), 0),
       count: conversations.length };
   }
-} else if (OP === "filter") {
-  const ensured = await ensureIm();
-  if(cfg.accountId)await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId);
-  if (cfg.unread === true || cfg.unread === false) {
-    const cur = await home.evaluate(() => {
-      const w = [...document.querySelectorAll(".ant-im-checkbox-wrapper")].find((x) => /未读/.test(x.innerText));
-      return w ? w.querySelector("input")?.checked : null;
-    });
-    if (cur !== cfg.unread) {
-      await home.evaluate(() => {
-        const w = [...document.querySelectorAll(".ant-im-checkbox-wrapper")].find((x) => /未读/.test(x.innerText));
-        w?.querySelector("input")?.click();
-      });
-      await home.waitForTimeout(rand(1200, 1900));
-    }
-  }
-  if (cfg.tab) {
-    const okTab = await home.evaluate((tab) => {
-      const l = [...document.querySelectorAll(".ant-im-segmented-item-label")].find((d) => d.textContent.trim() === tab);
-      if (!l) return false;
-      l.parentElement.click();
-      return true;
-    }, cfg.tab);
-    if (okTab) await home.waitForTimeout(rand(1200, 1900));
-  }
-  const all = await listInfo();
-  const conversations = all.filter((c) => c.visible !== false);
-  out = { ...out, ok: true, reused: ensured.reused, filtered: { unread: cfg.unread ?? null, tab: cfg.tab ?? null },
-    count: conversations.length, conversations };
-} else if (OP === "send") {
+} else if (OP === "send" && !cfg.dryRun && cfg.imid && cfg.name && cfg.jobTitle) {
   if (await blocked()) { console.log(JSON.stringify({ op: OP, ok: false, code: "BLOCKED" })); process.exit(0); }
   const g = await guardConversation();
   if(cfg.accountId)await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId);
@@ -617,221 +569,6 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
     }
     out = { ...out, ...r };
   }
-} else if (OP === "request") {
-  const g = await guardConversation();
-  if (!g.ok) { out = { ...out, ...g }; } else {
-  const kind = cfg.kind === "phone" ? "phone" : "resume";
-  const sel = kind === "phone" ? ".action-phone" : ".action-resume";
-  const btnText = await home.evaluate((sel) => (document.querySelector(sel)?.innerText || "").trim(), sel);
-  if (!btnText) out = { ...out, ok: false, code: "noButton", kind };
-  else if (!/索要/.test(btnText)) {
-    /* 按钮已经是「看简历/手机号」：对方给过在线简历或电话，平台没有可索要的东西。
-     * 附件简历只能靠文字去要，所以带上 hasAttachment 让调用方决定说什么。 */
-    const conv = await readConversation();
-    const hasAttachment = Boolean(conv.resumeCard && conv.resumeCard.items.some((t) => /附件/.test(t)));
-    out = { ...out, ok: false, code: "alreadyProvided", kind, buttonText: btnText,
-      hasAttachment, hasOnlineResume: Boolean(conv.resumeCard), phone: conv.phone,
-      hint: kind === "resume"
-        ? (hasAttachment ? "对方已提供附件简历，直接 saveResume" : "对方只有在线简历，平台不支持索要；用文字请对方补发附件")
-        : "对方已提供手机号，直接读取" };
-  }
-  else {
-    const pre = await headerName();
-    if (pre !== String(g.name).replace(/\s+/g, "")) {
-      out = { ...out, ok: false, code: "conversationChanged", expected: g.name, header: pre };
-      console.log(JSON.stringify(out));
-      process.exit(0);
-    }
-    const clicked = await clickBtn(sel, kind === "phone" ? "索要手机" : "索要简历");
-    if (!clicked) out = { ...out, ok: false, code: "clickFailed", kind };
-    else {
-      await home.waitForTimeout(rand(800, 1400));
-      const dlg = await confirmDialog(kind === "phone" ? /索要手机号/ : /索要简历/);
-      const toast = await waitToast(kind === "phone" ? /索要手机号请求|索要中/ : /索要简历请求/);
-      const ok = !!toast || !!dlg.confirmed;
-      if (ok) {
-        const ledger = await loadLedger();
-        const p = personOf(ledger, (await resolveImid(await readConversation())) || "current");
-        p.requests[kind] = { at: new Date().toISOString(), ok: true };
-        await saveLedger(ledger);
-      }
-      out = { ...out, ok, kind, buttonText: btnText, dialog: dlg, toast };
-    }
-  }
-  }
-} else if (OP === "saveResume") {
-  const conv = await readConversation();
-  const name = (cfg.name || conv.name || "unknown").replace(/[\\/:*?"<>|\s]+/g, "");
-  const imid = String(cfg.imid || "").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "cur";
-  const day = new Date().toISOString().slice(0, 10);
-  const dir = `${DATA}/attachments/${day}`;
-  await fs.mkdir(dir, { recursive: true });
-  const ledgerNow = await loadLedger();
-  const saved = cfg.imid ? ledgerNow.people?.[cfg.imid]?.attachment : null;
-  const savedFile = saved?.path ? `${ROOT}/${saved.path}` : null;
-  const savedStat = savedFile ? await fs.stat(savedFile).catch(() => null) : null;
-  if (savedStat && savedStat.size > 10240) {
-    /* 同一份附件已经下过、文件还在，就不重复点预览、不重复下载 */
-    out = { ...out, ok: true, cached: true, file: savedFile, size: savedStat.size, sha256_16: saved.sha256_16 ?? null, name, title: conv.resumeCard?.title ?? null };
-  } else if (!conv.resumeCard) {
-    out = { ...out, ok: false, code: "noResumeCard", name };
-  } else if (!conv.resumeCard.items.some((t) => /附件/.test(t))) {
-    out = { ...out, ok: false, code: "noAttachment", card: conv.resumeCard };
-  } else {
-    // 点最后一张卡的「附件简历」前，确认会话没被切走
-    const preName = await headerName();
-    if (preName !== String(name).replace(/\s+/g, "")) {
-      out = { ...out, ok: false, code: "conversationChanged", expected: name, header: preName };
-      console.log(JSON.stringify(out));
-      process.exit(0);
-    }
-    const clicked = await home.evaluate(() => {
-      const cards = [...document.querySelectorAll(".im-ui-send-attachment-card")];
-      const card = cards[cards.length - 1];
-      if (!card) return false;
-      const item = [...card.querySelectorAll(".im-ui-send-attachment-card-info-item")].find((i) => /附件/.test(i.innerText));
-      if (!item) return false;
-      item.click();
-      return true;
-    });
-    if (!clicked) out = { ...out, ok: false, code: "clickFailed" };
-    else {
-      const deadline = Date.now() + 10000;
-      let info = null;
-      while (Date.now() < deadline) {
-        await home.waitForTimeout(400);
-        info = await home.evaluate(() => {
-          const f = [...document.querySelectorAll("iframe")].find((x) => (x.src || "").includes("tdoss") || (x.src || "").includes("attachment"));
-          if (!f) return null;
-          const u = new URL(f.src);
-          return { src: f.src, file: u.searchParams.get("file"), filename: u.searchParams.get("filename") };
-        }).catch(() => null);
-        if (info && info.file) break;
-      }
-      if (!info || !info.file) {
-        out = { ...out, ok: false, code: "noPreviewFrame" };
-      } else {
-        const file = `${dir}/${name}-附件简历-${day}.pdf`;
-        let saved = false, size = 0, err = null;
-        for (let attempt = 0; attempt < 2 && !saved; attempt++) {
-          try {
-            const r = await home.fetch(info.file, { credentials: "include", timeout: 45000, saveAs: file });
-            const st = await fs.stat(file);
-            if (r.ok && st.size > 10240) { saved = true; size = st.size; }
-            else err = `http:${r.status}:${st.size}`;
-          } catch (e) { err = String(e && e.message ? e.message : e); await sleep(800); }
-        }
-        const sha = saved ? crypto.createHash("sha256").update(await fs.readFile(file)).digest("hex").slice(0, 16) : null;
-        if (saved) {
-          const ledger = await loadLedger();
-          const p = personOf(ledger, (await resolveImid(conv)) || "current");
-          p.name = name;
-          p.attachment = { path: file.replace(`${ROOT}/`, ""), size, sha256_16: sha, savedAt: new Date().toISOString(), title: conv.resumeCard.title };
-          await saveLedger(ledger);
-        }
-        out = { ...out, ok: saved, file: saved ? file : null, size, sha256_16: sha, filename: info.filename, error: err };
-      }
-      // 关预览弹窗
-      await home.keyboard.press("Escape").catch(() => {});
-      await home.waitForTimeout(500);
-      const still = await home.evaluate(() => !!document.querySelector(".im-ui-preview-modal-title-box"));
-      if (still) {
-        await home.evaluate(() => {
-          const b = document.querySelector(".im-ui-preview-modal-title-box");
-          const close = b?.querySelectorAll(".im-ui-new-window-open");
-          close?.[close.length - 1]?.click();
-        });
-        await home.waitForTimeout(400);
-      }
-    }
-  }
-} else if (OP === "phone") {
-  const conv = await readConversation();
-  if (conv.phone) {
-    const imid = await resolveImid(conv);
-    if (imid) {
-      const ledger = await loadLedger();
-      const p = personOf(ledger, imid);
-      p.name = p.name || conv.name;
-      p.phone = conv.phone;
-      p.phoneAt = p.phoneAt || new Date().toISOString();
-      p.phoneSource = p.phoneSource || "history";
-      await saveLedger(ledger);
-    }
-    out = { ...out, ok: true, phone: conv.phone, via: "history", imid };
-  } else {
-    const btnText = conv.buttons.phone?.text || "";
-    if (!btnText) out = { ...out, ok: false, code: "noButton" };
-    else if (/索要/.test(btnText)) {
-      if (!cfg.request) out = { ...out, ok: false, code: "needRequest", buttonText: btnText };
-      else {
-        const pre = await headerName();
-        if (conv.name && pre !== conv.name.replace(/\s+/g, "")) {
-          out = { ...out, ok: false, code: "conversationChanged", expected: conv.name, header: pre };
-          console.log(JSON.stringify(out));
-          process.exit(0);
-        }
-        const clicked = await clickBtn(".action-phone", "索要手机");
-        await home.waitForTimeout(rand(900, 1500));
-        const dlg = await confirmDialog(/索要手机号/);
-        const toast = await waitToast(/索要手机号请求/);
-        const after = await readConversation();
-        out = { ...out, ok: !!dlg.confirmed || !!toast, requested: true, dialog: dlg, toast, phone: after.phone };
-      }
-    } else {
-      const pre = await headerName();
-      if (conv.name && pre !== conv.name.replace(/\s+/g, "")) {
-        out = { ...out, ok: false, code: "conversationChanged", expected: conv.name, header: pre };
-        console.log(JSON.stringify(out));
-        process.exit(0);
-      }
-      const clicked = await clickBtn(".action-phone", "查看手机号");
-      let phone = null;
-      const findPhone = () => home.evaluate(() => {
-        const cards = [...document.querySelectorAll(".im-ui-common-message-card")].filter((c) => /手机号/.test(c.innerText));
-        const last = cards.pop();
-        const m = (last?.innerText || "").match(/1[3-9]\d{9}/);
-        return m ? m[0] : null;
-      }).catch(() => null);
-      if (clicked) {
-        let deadline = Date.now() + 8000;
-        while (Date.now() < deadline && !phone) {
-          await home.waitForTimeout(500);
-          phone = await findPhone();
-        }
-        // 点完手机号偶尔会把会话取消选中（页面回到「未选中会话」），重开一次再取
-        if (!phone) {
-          const gone = await home.evaluate(() => !document.querySelector(".im-ui-pro-chat-header-name"));
-          if (gone && cfg.imid) {
-            const reopened = await openConversation(cfg.imid, null, null);
-            if (reopened.ok) {
-              deadline = Date.now() + 6000;
-              while (Date.now() < deadline && !phone) {
-                await home.waitForTimeout(400);
-                phone = await findPhone();
-              }
-            }
-          }
-        }
-        // 也扫一遍文本消息里的手机号（人才直接打在聊天里的）
-        if (!phone) {
-          phone = await home.evaluate(() => {
-            const txt = [...document.querySelectorAll(".im-ui-message-item .im-ui-txt .text")].map((t) => t.innerText).join(" ");
-            const m = txt.match(/(?<!\d)1[3-9]\d{9}(?!\d)/);
-            return m ? m[0] : null;
-          }).catch(() => null);
-        }
-      }
-      if (phone) {
-        const ledger = await loadLedger();
-        const p = personOf(ledger, cfg.imid || "current");
-        p.phone = phone;
-        p.phoneAt = new Date().toISOString();
-        await saveLedger(ledger);
-      }
-      out = { ...out, ok: !!phone, phone, via: "card", buttonText: btnText };
-    }
-  }
 } else if (OP === "end") {
   const entry = (await listTaskSpaces()).find((s) => s.id === task.spaceId);
   let closed = false, error = null;
@@ -851,4 +588,8 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
   out = { ...out, ok: false, code: "unknownOp" };
 }
 
-console.log(JSON.stringify(out));
+} catch(error) {
+  out={ok:false,code:error.message==='accountMismatch'?'accountMismatch':'conversationInterrupted'}
+}
+if(OP==='send' && !pressed) out.beforeSubmit=true
+console.log(JSON.stringify(out))

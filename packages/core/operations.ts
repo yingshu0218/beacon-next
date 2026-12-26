@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
+import {chatReply,secondSentence} from './recruitment.ts'
 import { isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
 import { dyPerWorkDefault, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
@@ -35,7 +36,7 @@ export const proofSchema = z.strictObject({
   noteId:ref.optional(), commentId:ref.optional(), comment:commentInfo.optional(),
   relation:z.enum(['followed','unfollowed','requested']).optional(),
   job:plain.optional(), quotaAfter:z.int().nonnegative().optional(),
-  observed:z.enum(['listed','created','greeted','rejected','persisted','postReview','unchanged']).optional(),
+  observed:z.enum(['listed','created','greeted','rejected','persisted','postReview','received','unchanged']).optional(),
   // 仅在已发生的动作上保留业务资料
   profile:z.string().max(1000).optional(), region:z.string().max(128).optional(),
 })
@@ -82,7 +83,7 @@ export function protectionKeys(o:Order,i:Intent) {
   if (action==='follow' || (action==='message' && isMutual(o.task.kind))) keys.push([...user,action,target])
   else if (action==='message') keys.push([...project,'dm',target])
   else if (action==='send') keys.push([...user,action,target,text])
-  else if (action!=='comment') keys.push([...user,action,target])
+  else if (action!=='comment') keys.push([...user,action,action==='company'?i.recipient:target])
   if (!isMutual(o.task.kind) && isCommentTask(o.task.kind) && action!=='follow') {
     const base=isDyCommentTask(o.task.kind) ? project : [...project,o.id]
     keys.push([...base,'user',noteId,target],[...base,'reply',commentId])
@@ -155,9 +156,10 @@ function validateIntent(o:Order,i:Intent) {
   if (k==='screen') {
     requireFact(i.job && p.companies && Object.hasOwn(p.companies,i.job) && (!p.jobTitle || i.job===String(p.jobTitle).replace(/\s+/g,'')) && i.recipient,'岗位或候选人不符')
     if (i.action==='greet') requireFact(i.quota && i.quota>0,'主动沟通额度未知或耗尽')
-    if(i.action==='followUp') requireFact(i.text && p.allowFollowUp===true,'未授权后续消息')
+    if(i.action==='followUp') requireFact(i.text && i.text===secondSentence(p,i.job),'未授权后续消息')
   }
-  if (k==='chat') requireFact(i.job && i.recipient && i.text && i.text===p.reply,'会话或跟进话术不符')
+  if (k==='chat') requireFact(i.job && i.recipient && i.text && i.text===chatReply(p,i) &&
+    (!p.jobs || !Object.keys(p.jobs).length || Object.hasOwn(p.jobs,i.job)),'会话或跟进话术不符')
 }
 
 // 只能在 Store.tx 内调用。意图与证据共用全局编号，外部工具不获得重复执行许可。

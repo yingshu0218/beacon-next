@@ -66,7 +66,17 @@ const home = task.page("p1") ?? (await task.pages())[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (a, b) => a + Math.random() * (b - a);
 const businessDay = (date = new Date()) => new Date(+date + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-let out = { op: OP, ok: false };
+let out = { op: OP, ok: false,spaceId:task.spaceId };
+let pressed=false;
+async function currentAccount() {
+  const entry=(await listTaskSpaces()).find(e=>e.id===task.spaceId)
+  if(!entry||entry.name!==cfg.spaceName||entry.ownership!=='agent'||(entry.profileId && entry.profileId!==cfg.profileId))
+    report({ok:false,code:'spaceUnavailable',beforeSubmit:!pressed})
+  const {verifyAccount}=await import(SCRIPTS+'/liepin-account.js')
+  await verifyAccount(home,cfg.accountId).catch(()=>report({ok:false,code:'accountMismatch',beforeSubmit:!pressed}))
+  if(Date.now()>=cfg.deadline || await fs.access(cfg.stopFile).then(()=>true,e=>e.code!=='ENOENT'))
+    report({ok:false,code:'stopped',beforeSubmit:!pressed})
+}
 
 /* ---------------- 读页面 ---------------- */
 
@@ -255,7 +265,7 @@ async function selectJob(job, seen) {
 
   let jobs = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    await home.click(".job-filter-wrapper").catch(() => {});
+    await humanClickLocator(home,{kind:'css',value:'.job-filter-wrapper'}).catch(()=>{});
     await home.waitForTimeout(700);
     const menu = await dropdownJobs();
     if (!menu) {
@@ -278,7 +288,7 @@ async function selectJob(job, seen) {
     const oldFirst = await firstResId();
     const target = await locateJob(menu, want);
     if (!target) return fail("switchFailed");
-    await home.mouse.click(target.x, target.y, { label: "切换到 " + want });
+    await humanClick(home,target);
     await home.waitForTimeout(2600);
     for (let i = 0; i < 8; i++) {
       if ((await current()) === want) break;
@@ -344,6 +354,7 @@ async function ensureCardLoaded(resId) {
 
 async function openDetail(resId) {
   await gotoHome();
+  await currentAccount()
   if (cfg.job && !(await selectJob(cfg.job)).ok) return { ok: false, code: "switchFailed" };
   const pos = await ensureCardLoaded(resId);
   if (!pos) return { ok: false, code: "noCard" };
@@ -352,6 +363,7 @@ async function openDetail(resId) {
   const popup = await popupPromise;
   if (!popup) return { ok: false, code: "noPopup" };
   const page = popup.label ? task.page(popup.label) : await task.adopt(popup.page);
+  if(page.spaceId!==task.spaceId||page.openedBy==='unknown') return {ok:false,code:'spaceUnavailable'}
   await page.waitForLoadState("domcontentloaded");
   await page.waitForTimeout(1800);
   const url = await page.url();
@@ -364,7 +376,7 @@ async function detailPage(label = cfg.detailLabel) {
   for (const p of pages) {
     if (p.label === home.label || p.label !== label) continue;
     const url = await p.url();
-    if (/showresumedetail/.test(url)) return p;
+    if (/^https:\/\/h\.liepin\.com\/.*showresumedetail/.test(url) && p.spaceId===task.spaceId && p.openedBy!=='unknown') return p;
   }
   return null;
 }
@@ -472,7 +484,17 @@ async function greetCurrent(ledger, label) {
     ledger.pending = { resId: cfg.resId, job: cfg.job, stage: "greet", startedAt: new Date().toISOString() };
     await saveLedger(ledger);
   }
-  await humanClick(page, { x: btn.x, y: btn.y });
+  await humanClick(page, { x: btn.x, y: btn.y },{beforePress:async point=>{
+    await currentAccount()
+    if((await filterText()).replace(/\s+/g,'')!==cfg.job || !(await quotaOf())) return false
+    pressed=await page.evaluate(({name,point})=>{
+      const button=document.querySelector('button.chat-btn')
+      return !!button && button.contains(document.elementFromPoint(point.x,point.y)) && /立即沟通/.test(button.innerText)
+        && document.querySelector('h4.name')?.innerText.replace(/\s+/g,'')===name.replace(/\s+/g,'')
+    },{name:cfg.name,point})
+    return pressed
+  }});
+  if(!pressed) {delete ledger.pending;await saveLedger(ledger);return {ok:false,code:'targetChanged',beforeSubmit:true}}
   // 等按钮变「继续沟通」或浮层出现
   let after = "";
   for (let i = 0; i < 20; i++) {
@@ -491,28 +513,20 @@ async function greetCurrent(ledger, label) {
   }
 
   // 首条沟通确认后先记账，即使随后窗口变化，也不会重复开聊。
-  const quotaAfter = await quotaOf();
+  const quotaAfter = await quotaOf().catch(()=>null);
   const date = cfg.guarded ? businessDay() : new Date().toISOString().slice(0, 10);
   const entry = { date, job: cfg.job, name: cfg.name, quotaAfter };
   ledger.greeted[cfg.resId] = entry;
   if (cfg.guarded) {
-    ledger.pending.stage = "followUp";
+    delete ledger.pending;
     const confirmedToday = Object.values(ledger.greeted).filter(row => row.date === date).length;
     if (confirmedToday % 5 === 0) {
       ledger.nextGreetingAt = new Date(Date.now() + rand(180000, 360000)).toISOString();
     }
   }
   await saveLedger(ledger);
-  const tip = await maybeSuppressPopup(page);
-  const closed = await closePopup(page);
-  const shot = await page.screenshot({ path: `${ROOT}/data/shots/greet-ok-${Date.now()}.png` }).catch(() => null);
-  const followUp = closed.ok ? await sendFollowUp(page).catch(() => ({ ok: false, code: "unconfirmed" }))
-    : { ok: false, code: "popupStillOpen" };
-  entry.followUp = followUp;
-  if (cfg.guarded && followUp.code !== "unconfirmed") delete ledger.pending;
-  await saveLedger(ledger);
-  await page.close();
-  return { ok: true, greeted: true, buttonAfter: after, quotaBefore, quotaAfter, tip, popup: closed, shot, followUp };
+  const closed = await closePopup(page).catch(()=>({ok:false}));
+  return { ok:true,greeted:true,buttonAfter:after,quotaBefore,quotaAfter,popup:closed,resId:cfg.resId,job:cfg.job };
 }
 
 /* ---------------- 继续沟通：弹窗里补发第二句 ---------------- */
@@ -547,7 +561,7 @@ async function chatBoxInfo(page, text) {
 
 async function sendFollowUp(page) {
   const text = secondSentence(cfg.job);
-  if (!text) return { ok: false, code: "noCompanyMapping" };
+  if (!text || text!==cfg.text) return { ok: false, code: "noCompanyMapping" };
   const button = await page.evaluate(() => {
     const el = document.querySelector("button.chat-btn");
     if (!el || el.innerText.replace(/\s+/g, "") !== "继续沟通") return null;
@@ -569,7 +583,14 @@ async function sendFollowUp(page) {
   await page.waitForTimeout(400);
   const check = await chatBoxInfo(page, text);
   if (!check?.matches || check.sent || check.value !== text) return { ok: false, code: "inputChanged" };
-  await humanClick(page, check.send);
+  await humanClick(page, check.send,{beforePress:async point=>{
+    await currentAccount()
+    const now=await chatBoxInfo(page,text)
+    pressed=!!now?.matches && !now.sent && now.value===text &&
+      Math.abs(now.send.x-point.x)<6 && Math.abs(now.send.y-point.y)<6
+    return pressed
+  }});
+  if(!pressed)return {ok:false,code:'conversationChanged'}
   // 只等回执，不再次点击发送。输入框里的草稿或候选人的原文不算回执。
   for (let i = 0; i < 16; i++) {
     await page.waitForTimeout(500);
@@ -614,7 +635,7 @@ async function inspectLiepin() {
   const { identity, markers, counts } = await inspectHeader(home, cfg.expected || cfg.alias || "");
   if (cfg.expected && cfg.expected !== identity) return { error: "changed" };
   if (await pageIssue()) return { error: "login" };
-  await home.click(".job-filter-wrapper", { label: "核对在招岗位列表", timeout: 5000 });
+  await humanClickLocator(home,{kind:"css",value:".job-filter-wrapper"});
   await home.waitForSelector(".job-filter-list-item", { state: "visible", timeout: 5000 }).catch(() => {});
   const menu = await dropdownJobs();
   await home.keyboard.press("Escape");
@@ -666,22 +687,37 @@ if (inspectProfile) {
     console.log(JSON.stringify(out));
     process.exit(0);
   }
-  const cards = await readCards(Math.min(20, cfg.limit ?? 20), [...excluded]);
+  const cards = await readCards(Math.min(100, cfg.limit ?? 20), [...excluded]);
   const stamp = new Date().toISOString().replace(/\D/g, "");
   const file = `${cfg.scanDir || ROOT + "/data/screening"}/scan-${stamp}.json`;
   const batch = { job: sw.job, scannedAt: new Date().toISOString(), quota, filter: sw.filter, count: cards.length, cards };
   if (cfg.onlyNew) batch.onlyNew = true;
-  if (!cfg.dryRun) await fs.writeFile(file, JSON.stringify(batch, null, 2), "utf8");
-  out = { ...out, ok: true, file: cfg.dryRun ? undefined : file, ...batch,
+  if (!cfg.dryRun) await fs.writeFile(file, JSON.stringify({...batch,cards:cards.map(({resId})=>({resId}))}), "utf8");
+  out = { ...out, ok: true, ...batch,
     discoveredJobs: sw.discoveredJobs, mappedJobs: sw.mappedJobs, remaining_jobs: sw.jobs.filter(j => j !== sw.job) };
 } else if (OP === "open") {
   const r = await openDetail(cfg.resId);
   out = { ...out, ...r };
 } else if (OP === "read") {
+  await currentAccount()
   const page = await detailPage();
   if (!page) out = { ...out, ok: false, code: "noDetailTab" };
   else out = { ...out, ok: true, label: page.label, resume: await readResume(page) };
-} else if (OP === "greetById" || OP === "greet") {
+} else if (OP === 'followUp') {
+  await currentAccount()
+  const ledger=await loadLedger(),page=await detailPage()
+  const entry=ledger?.greeted[cfg.resId]
+  if(cfg.dryRun || !page || !entry || entry.job!==cfg.job || entry.name!==cfg.name || entry.followUp ||
+    (await page.evaluate(()=>document.querySelector('h4.name')?.innerText.replace(/\s+/g,'')))!==cfg.name.replace(/\s+/g,''))
+    report({ok:false,code:'wrongCandidate',beforeSubmit:true})
+  const r=await sendFollowUp(page)
+  if(pressed) {
+    entry.followUp={sent:!!r.sent,code:r.code}
+    await saveLedger(ledger)
+  }
+  out={...out,...r,resId:cfg.resId,job:cfg.job}
+} else if (OP === "greetById") {
+  if(cfg.dryRun) report({ok:false,code:'notAuthorized',beforeSubmit:true})
   const ledger = await loadLedger();
   if (!ledger) {
     out.code = "ledgerUnavailable";
@@ -697,13 +733,13 @@ if (inspectProfile) {
   const issue = await pageIssue();
     if (issue) report({ ok: false, code: issue });
     const waitMs = Date.parse(ledger.nextGreetingAt) - Date.now();
-    if (waitMs > 0) report({ ok: false, code: "cooldown", waitMs: Math.min(waitMs, 360000) });
+    if (waitMs > 0) report({ ok: false, code: "cooldown", beforeSubmit:true,waitMs: Math.min(waitMs, 360000) });
     const opened = OP === "greetById" ? await openDetail(cfg.resId) : { ok: true, label: cfg.detailLabel };
     if (!opened.ok) out.code = opened.code ?? "openFailed";
     else {
       const r = await greetCurrent(ledger, opened.label);
       out = { ...out, ...r, label: opened.label };
-      if (r.greeted && r.followUp?.code !== "unconfirmed") {
+      if (r.greeted) {
         const pause = cfg.pauseMs ?? (OP === "greetById" ? [50000, 95000] : [55000, 130000]);
         out.pauseMs = Math.round(rand(pause[0], pause[1]));
         await sleep(out.pauseMs);
@@ -741,4 +777,5 @@ if (inspectProfile) {
   out = { ...out, ok: false, code: "unknownOp" };
 }
 
+if(['greetById','followUp'].includes(OP) && !pressed) out.beforeSubmit=true
 console.log(JSON.stringify(out));

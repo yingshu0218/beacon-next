@@ -755,7 +755,16 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
       ...(deliveryOnly && { deliveryOnly: true }), ...(runbook && { runbook }) })
-    if(o.protocol===2 && !deliveryOnly) bindPolicy(s,o)
+    if(o.protocol===2 && !deliveryOnly) {
+      const a=o.attempts.at(-1)!
+      need(o.task.kind==='tender_research' && !o.write && device.tenderAccess?.projects.includes(o.project.id),'未授权公告研判')
+      a.manual={owner:createHash('sha256').update(id()).digest('hex'),phase:'running',agent:'DSH',
+        claimed:now,started:now,updated:now,number:o.attempts.length,base:o.stats.read||0}
+      a.model=need(device.tenderAccess,'本机没有公告权限').model
+      a.executorVersion=device.version
+      a.receipts=[]
+      bindPolicy(s,o)
+    }
     return forDevice(s, o, device)
   }
 }

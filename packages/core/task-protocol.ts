@@ -6,7 +6,7 @@ import { isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
   unfinishedInvitations, writes } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
-import { acceptAgentTenders, agentTenders } from './tender-task.ts'
+import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
 import { proposeExperience } from './policy.ts'
 
@@ -30,6 +30,7 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('read'),key:ref,summary:detail,leads:z.array(readLead).max(100).optional()}),
   z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail}),
   z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
+  z.strictObject({type:z.literal('notice'),packet:tenderReceipt,message:detail}),
   z.strictObject({type:z.literal('end'),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
     message:detail,coverage:detail.optional()}),
 ])
@@ -53,6 +54,8 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) || d.paused ||
     d.diagnostics?.[0]?.status==='running' || (o.group && d.group!==o.group)) return 'pause'
   if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
+  if(o.task.kind==='tender_research') return d.dshAgent && !o.write && !o.offline &&
+    d.tenderAccess?.projects.includes(o.project.id) && o.attempts.at(-1)?.model===d.tenderAccess.model?undefined:'stop'
   if(!d.profiles.includes(o.account.profile)) return 'stop'
   const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
   if(!account || account.profile!==o.account.profile || (account.deviceId && account.deviceId!==d.id)) return 'stop'
@@ -163,6 +166,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     a.logs.push({at:now,step:0,message,phase:'running'})
   }
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
+  else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   switch(event.type) {
     case 'progress': log(event.message); break
     case 'experience': proposeExperience(s,o,event.data,now); break
@@ -224,6 +228,11 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       recordRead(s,o,event,now)
       log(event.summary)
       break
+    case 'notice':
+      requireFact(o.task.kind==='tender_research' && !a.deliveryOnly && !o.write,'非清单研判')
+      reports.push(...acceptTender(s,o,event.packet,now,seq))
+      log(event.message)
+      break
     case 'tenders':
       requireFact(externalTender(o.task) && !o.write,'不接受外部公告')
       reports.push(...acceptAgentTenders(s,o,event.rows,now,seq))
@@ -233,6 +242,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(externalTender(o.task) && event.cause==='finish') {
         requireFact(event.coverage && o.tenderProcessed,'请提交公告明细（无新增传空数组）及调查覆盖依据')
         o.coverage=event.coverage
+      } else if(o.task.kind==='tender_research' && event.cause==='finish') {
+        requireFact(o.tenderNotices?.length && o.tenderNotices.every(n=>o.tenderProcessed?.includes(n.url)),'公告清单存在未核实项')
+        o.coverage='服务端指定清单已逐份核实 · '+o.tenderNotices.length
       }
       endRound(o,event.cause,event.message,now)
       break

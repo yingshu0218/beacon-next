@@ -186,7 +186,7 @@ export function bindPolicy(s:State,o:Order) {
   requireFact(policy.kind===o.task.kind && policy.projectId===o.project.id &&
     policy.hash===policyHash(policy),'执行规范快照与任务不符')
   a.policyHash=policy.hash
-  a.model=o.task.dshModel
+  a.model??=o.task.dshModel
   a.egoVersion=a.executorVersion??o.component
   a.skillVersion='2.0'
   return policy
