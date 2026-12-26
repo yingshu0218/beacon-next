@@ -42,7 +42,7 @@ const rounds=[
   ['history','查询同一授权范围内的操作、保护与审核经验。按用户或原操作编号查询。',{target:text,operationId:text}],
   ['ego','在本轮授权范围内自主选择领取返回的 EGO 工具。严格按工具参数传 args。写入自动登记，未决只能复核。',{op:text,args:object},['op']],
   ['evidence','补充核实或申请纠正。proof 含 eventId、operationId、account、target、at、result、detail 和可核对的原操作凭据。纠正附理由。禁止自证未提交。',{proof:object,correction:text},['proof']],
-  ['record','记录 event。可用 read(key,summary,leads)、processed(noteId,reason)、skip(followId,reason)、incident(kind,message)、experience(data)。仅限本单授权。',{event:object},['event']],
+  ['record','记录 event。可用 skip(followId,reason)、incident(kind,message)、experience(data)。作品和线索由本单 EGO 工具核实。',{event:object},['event']],
   ['progress','汇报过程，不手填成果。外部公告可分批回传。',{message:text,tenders},['message']],
   ['finish','结束本轮并释放。外部公告必须附 coverage 调查依据及最后一批 tenders，无新增传 []。',{message:text,tenders,coverage:text},['message']],
   ['interrupt','中断本轮并说明原因。仅可恢复的临时技术异常用 temporary，原 DSH 会话可能返回接续编号。',{message:text,cause:{type:'string',enum:['temporary','pause','review','failure','stop']}},['message','cause']],

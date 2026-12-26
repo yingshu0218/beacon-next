@@ -121,7 +121,7 @@ const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_re
   'expand_replies', 'scroll_comments', 'close_note', 'end']
 const ops: Record<string, string[]> = {
   xhs_leads: [...xhsCommentOps, 'reply_comment'],
-  xhs_comment_dm: [...xhsCommentOps, 'dm_comment_user'],
+  xhs_comment_dm: [...xhsCommentOps, 'inspect_comment_user','dm_comment_user'],
   xhs_mutual: [...xhsCommentOps, 'mutual_user'],
   dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
@@ -192,9 +192,10 @@ export async function createTool(
     if (isCommentTask(kind)) {
       cfg.comments = true
       cfg.deadline = o.deadline
-      cfg.maxReplies = o.task.limit - (o.stats?.sent || 0)
+      cfg.maxReplies = o.task.limit - (o.attempts.at(-1)?.manual?.base ?? o.stats?.sent ?? 0)
       cfg.perNoteLimit = isDyCommentTask(kind) ? Number(p.perNoteLimit ?? dyPerWorkDefault)
         : Math.min(3, Number(p.perNoteLimit ?? 3))
+      cfg.perNoteLimit=Math.min(cfg.perNoteLimit,o.policy?.limits.maxPerWork??Infinity)
       if (op === 'reply_comment') {
         if (kind === 'xhs_leads') {
           const text = String(params.text ?? '')
@@ -213,8 +214,9 @@ export async function createTool(
         const text = String(params.text ?? '')
         const uid = String(params.expectedUserId ?? '')
         const comment = String(params.comment_id ?? '')
+        const follow=kind==='xhs_comment_dm' && params.mode==='follow'
         if (!isCommentDmTask(kind) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
-            !/^[a-zA-Z0-9_-]{1,128}$/.test(comment) || !text || text.trim() !== text || text.length > 300 ||
+            !/^[a-zA-Z0-9_-]{1,128}$/.test(comment) || (!follow && !text) || text.trim() !== text || text.length > 300 ||
             /[\r\n]/.test(text) || params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
           throw Error('私信不符合本单账号、目标或授权范围')
         cfg.armed = true
@@ -226,6 +228,7 @@ export async function createTool(
         // 私信互关没有单篇笔记上限；这里放开通用评论链路的单篇保护。
         cfg.perNoteLimit = Number.MAX_SAFE_INTEGER
       }
+      if(kind==='xhs_comment_dm') cfg.pacingStateFile=join(work,'xhs-pacing-last.json')
     }
     if (kind === 'dy_mutual') {
       Object.assign(cfg, {

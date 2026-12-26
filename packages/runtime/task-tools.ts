@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
+import { leads } from './lead-tools.ts'
+import { dyComments, xhsComments,dyCommentMessages,xhsCommentMessages } from './comment-tools.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Order } from '../core/model.ts'
 import { intentSchema, proofSchema, requireFact, type Intent, type Proof } from '../core/operations.ts'
@@ -48,7 +50,8 @@ const generic:Actions={
   }),
 }
 function adapters():Partial<Record<Order['task']['kind'],Actions>> {
-  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions}
+  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:dyComments,xhs_leads:xhsComments,
+    dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages}
 }
 export function actionCatalog(order:Order) {
   const actions=adapters()[order.task.kind]
@@ -57,6 +60,7 @@ export function actionCatalog(order:Order) {
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
 }
 function permitted(order:Order,name:string) {
+  if(name==='processed') return order.write
   const guarded:Record<string,Intent['action']>={follow:'follow',message:'message',open_chat:'message',
     comment:'comment',greet:'greet',followUp:'followUp',company:'company',publish:'publish',send:'send'}
   return !Object.hasOwn(guarded,name) || !!(order.write && order.policy?.allowed.includes(guarded[name]))

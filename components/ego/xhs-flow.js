@@ -169,7 +169,7 @@ if (!gate.ok) {
 }
 
 let pacing = null;
-if (cfg.mutual === true) {
+if (cfg.mutual === true || cfg.pacingStateFile) {
   const { createXhsPacer } = await import(`${SCRIPTS}/xhs-pacing.js`);
   pacing = createXhsPacer({ stateFile: cfg.pacingStateFile || '' });
 }
@@ -208,7 +208,7 @@ if (!checkOp && await page.evaluate(() => {
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};
-if (['read_comments','scroll_comments','reply_comment','dm_comment_user','expand_replies','close_note'].includes(OP)) {
+if (['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP)) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
@@ -225,7 +225,7 @@ if (skip) {
     now: Date.now(), startedAt: state.startedAt, ops: state.ops,
     writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
   });
-  emit({ op: OP, ok: true, skipped: true, beforeSubmit: OP === 'reply_comment', exhausted: skip.code === 'dailyLimit',
+  emit({ op: OP, ok: true, skipped: true, beforeSubmit: true, exhausted: skip.code === 'dailyLimit',
     code: skip.code, detail: skip.detail, budget });
   await saveState();
   process.exit(0);

@@ -69,6 +69,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     rejectedDrafts:r.rejectedDrafts})
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
     allowed:control || !o.write || o.stats.uncertain?[]:o.policy?.allowed??[],pending:ops.filter(openOperation).map(summary),
+    remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:unfinishedInvitations(ops).map(summary),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }

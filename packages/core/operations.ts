@@ -60,6 +60,8 @@ export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
 }
 export function blocksOrder(op:Operation) {
+  if(isCommentTask(op.kind) && !isMutual(op.kind) && op.intent.commentId && op.intent.target &&
+    op.status==='unknown' && op.intent.action!=='follow') return false
   return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
 }
 export function outcomeMetric(kind:Kind,action:Action) {
@@ -111,7 +113,7 @@ function checkLegacy(o:Order,s:State,i:Intent) {
   const contacts=s.contacts.filter(c=>c.projectId===p && c.platform===platform)
   requireFact(!contacts.some(c=>(dm && c.channel==='dm' && c.userId===target) ||
     ((dy || c.orderId===o.id) && (c.commentId===commentId || (c.noteId===noteId && c.userId===target)))),'评论或用户已联系')
-  const count=contacts.filter(c=>(c.channel??'comment')===(dm?'dm':'comment') && c.noteId===noteId).length
+  const count=contacts.filter(c=>!c.corrected && (c.channel??'comment')===(dm?'dm':'comment') && c.noteId===noteId).length
   const held=s.operations?.filter(r=>r.projectId===p && r.kind===kind && r.intent.noteId===noteId &&
     r.intent.action===(dm?'message':'comment') && openOperation(r)).length ?? 0
   const cap=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(dy?dyPerWorkDefault:3))
@@ -134,7 +136,8 @@ function validateIntent(o:Order,i:Intent) {
     const targets=Array.isArray(p.targets)&&p.targets.length?p.targets:p.target?[p.target]:[]
     if (targets.length) requireFact(targets.includes(i.target),'目标不在授权名单')
     if (isMutual(k)) requireFact(i.source && i.recipient,'缺少互关来源或对象')
-    else requireFact(i.noteId && i.commentId && (isDyCommentTask(k)?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(i.noteId),'作品标识无效')
+    else requireFact(i.noteId && i.commentId && /^[\w-]{1,128}$/.test(i.commentId) && i.target.length<=128 &&
+      (isDyCommentTask(k)?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(i.noteId),'作品标识无效')
     if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
     if (i.action==='message' || i.action==='comment') {
       requireFact(i.text && !/[\r\n]/.test(i.text),'正文为空或不是单行')
@@ -182,7 +185,8 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
     requireFact(linked && !mine.some(r=>r.linked===linked.id && r.status!=='notSubmitted'),'缺少本单已核实的前置操作或已经处理')
     if(parent==='follow') requireFact(i.relation==='followed','需要重新核对当前关注关系')
   }
-  if(primary || !parent) requireFact(orderGoal(o).remaining>0,'目标已达成')
+  if(primary || !parent) requireFact(orderGoal(o).remaining>mine.filter(r=>r.primary && openOperation(r)).length,
+    '目标已达成或剩余额度由未决操作占用')
   if (o.task.kind==='screen' && i.action==='greet') requireFact(!o.stats.quotaUnknown && o.stats.quota!==0,'沟通额度耗尽或待核实')
   const op:Operation={id:i.operationId,orderId:o.id,taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,
     projectId:o.project.id,attemptId:a.id,agent:m.agent,deviceId:a.deviceId,platform:o.account.platform,account:i.account,
@@ -214,7 +218,9 @@ export function recalculate(s:State,o:Order) {
   for(const k of ['sent','followed','posted','companies','followUps']) {
     o.stats[k]=(carried[k]||0)+rows.filter(r=>r.metric===k && r.status==='confirmed').length
   }
-  o.stats.uncertain=Number(rows.some(blocksOrder))
+  o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
+  o.stats.uncertain=Number(rows.some(blocksOrder) ||
+    (o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
   o.stats.unresolved=rows.filter(openOperation).length
   o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='skipped').length
   o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='failed').length

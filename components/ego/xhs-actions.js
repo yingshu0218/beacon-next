@@ -802,9 +802,8 @@ async function reply_comment(page, params, ctx) {
   }
   if (!found) return fail('reply_comment', 'submitUnconfirmed', { needs_check: true });
 
-  // Return promptly so the flow can persist the ledger and the plugin can sync before waiting.
   const posted_at = new Date().toISOString();
-  const wait_after_ms = await humanDelay(profileOf(ctx, 'act'), { noWait: true });
+  const wait_after_ms = await humanDelay(profileOf(ctx, 'act'));
   return {
     op: 'reply_comment', ok: true, code: 'ok', posted: true,
     our_comment_id: found.comment_id, reply_text: found.text, posted_at, wait_after_ms,
@@ -885,19 +884,21 @@ export async function waitForSameAccount(target, self, { attempts = 48, interval
 
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
+  const mode=params.mode;
+  if(!['inspect','follow','send'].includes(mode)) return fail(op,'badParams');
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
   const text = String(params.text || '').trim();
   const expectedUser = String(params.expectedUserId || '');
   const self = String(params.selfUserId || '');
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(expectedUser) ||
-      !/^[a-zA-Z0-9_-]{1,128}$/.test(self) || !text || text.length > 300 || /[\r\n]/.test(text) ||
-      params.armed !== true || !params.expectedNoteId ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(self) || (mode==='send' && (!text || text.length > 300 || /[\r\n]/.test(text))) ||
+      (mode!=='inspect' && params.armed !== true) || !params.expectedNoteId ||
       typeof params.expectedText !== 'string' || typeof params.nickname !== 'string')
     return fail(op, 'badParams');
 
-  let home = null, chat = null;
+  let home = null, chat = null, submitted = false;
   const skip = (reason, extra = {}) => ({ op, ok: true, sent: false, skip: reason, code: reason, beforeSubmit: true, ...extra });
-  const failure = (code, extra = {}) => fail(op, code, extra);
+  const failure = (code, extra = {}) => fail(op, code, {beforeSubmit:!submitted,mayHaveSubmitted:submitted,...extra});
   const sameTarget = now => now && now.note_id === params.expectedNoteId &&
     now.target.user_id === expectedUser && now.target.user_id !== self &&
     now.target.user_id !== ctx.state?.opened?.author &&
@@ -970,6 +971,8 @@ async function dm_comment_user(page, params, ctx) {
     let profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     if (!profile.ok) return failure('SITE_CHANGED');
     const followPolicy = commentDmFollowPolicy(profile);
+    if(mode==='inspect') return {ok:true,target:expectedUser,after:profile.relation,policy:followPolicy};
+    if(mode==='follow') {
     if (followPolicy === 'siteChanged') return failure('SITE_CHANGED');
     if (followPolicy !== 'follow') return skip(followPolicy);
     if (await ctx.stopped()) return failure('stopped', { stop: true });
@@ -985,10 +988,11 @@ async function dm_comment_user(page, params, ctx) {
       beforePress: async point => {
         if (await ctx.stopped() || !(await sameAccount(home))) return false;
         const now = await home.evaluate(readMutualHome, { target: expectedUser, action: 'follow', point });
-        return !!now.loc && now.loc.value === follow.loc.value && now.loc.nth === follow.loc.nth;
+        submitted=!!now.loc && now.loc.value === follow.loc.value && now.loc.nth === follow.loc.nth;
+        return submitted;
       },
     });
-    if (!followed.ok) return skip('followFailed', { detail: followed.code });
+    if (!followed.ok) return failure('followFailed', { detail: followed.code });
     let followedState = null;
     for (let i = 0; i < 20; i++) {
       if (await ctx.stopped()) return failure('stopped', { stop: true });
@@ -997,10 +1001,13 @@ async function dm_comment_user(page, params, ctx) {
       await sleep(300);
     }
     if (!followedState?.ok) return failure('SITE_CHANGED');
-    if (followedState.relation !== 'followed') return skip('followUnconfirmed', { detail: followedState.relation || 'unknown' });
+    if (followedState.relation !== 'followed') return failure('followUnconfirmed');
     blocked = await probe(home);
     if (blocked.risk) return failure(riskCode(blocked.risk) || 'blocked', { risk: blocked.risk, toast: blocked.toast });
     if (!(await sameAccount(home))) return failure('accountMismatch');
+    return {ok:true,target:expectedUser,after:'followed'};
+    }
+    if(mode!=='send') return failure('badParams');
     profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     const afterFollow = commentDmAfterFollowPolicy(profile);
     if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
@@ -1061,6 +1068,10 @@ async function dm_comment_user(page, params, ctx) {
     if (!draft.exact || !draft.focused) return failure('draftMismatch');
 
     await ctx.pace?.('message_send');
+    if(await ctx.stopped() || !(await sameAccount(chat))) return failure('accountMismatch');
+    const ready=await read('draft');
+    if(!ready.exact || !ready.focused) return failure('draftMismatch');
+    submitted=true;
     await chat.keyboard.press('Enter');
     let receipt = null;
     for (let i = 0; i < 25; i++) {
@@ -1091,15 +1102,18 @@ async function dm_comment_user(page, params, ctx) {
       posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.note_title,
       target: { comment_id: commentId, user_id: expectedUser },
     };
+  } catch(error) {
+    return failure(error.message==='stopped'?'stopped':'contactInterrupted');
   } finally {
-    if (chat) try { await ctx.pace?.('message_close'); } catch {}
+    if (chat) await ctx.pace?.('message_close');
     if (chat) await chat.close().catch(() => {});
-    if (home) try { await ctx.pace?.('profile_close'); } catch {}
+    if (home) await ctx.pace?.('profile_close');
     if (home) await home.close().catch(() => {});
   }
 }
 
 export const ACTIONS = {
+  inspect_comment_user:(page,params,ctx)=>dm_comment_user(page,{...params,mode:'inspect',armed:false},ctx),
   open, reload, recover, search, ...navigation, read_note, read_comments,
   expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user, mutual_user,
 };

@@ -314,7 +314,7 @@ export class ManualDesk {
               break
             }
             case 'record':
-              requireFact(['read','processed','skip','experience','incident'].includes(args.event?.type),'不允许的记录类型')
+              requireFact(['skip','experience','incident'].includes(args.event?.type),'不允许的记录类型')
               await this.report(item,args.event)
               break
             case 'progress':

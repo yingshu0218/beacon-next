@@ -13,7 +13,7 @@ export function achieved(o:Order) {
 }
 
 function expired(o:Order):Status {
-  if(o.stats.uncertain || o.dyPending) return 'review'
+  if(o.stats.uncertain || o.stats.pendingQuota || o.dyPending) return 'review'
   if(achieved(o)) return 'done'
   return orderGoal(o).completed ? 'partial' : 'expired'
 }

@@ -60,14 +60,15 @@ function projectContact(s:State,r:Operation,p:Proof,now:number) {
     return
   }
   const raw={...p.comment,noteId:i.noteId,commentId:i.commentId,keyword:i.keyword||'',userId:i.target,
-    replyId:p.receiptId,replyText:i.text,confirmedAt:p.at}
+    replyId:p.receiptId,...(i.template?{template:i.template}:{replyText:i.text}),confirmedAt:p.at}
   const receipt=(isDyCommentTask(r.kind)?dyContactReceipt:contactReceipt).parse(raw)
   // 已按原单快照验证过话术，补证时不能依赖可能已经改版的项目。
-  const row=contactFor({id:r.orderId,project:{id:r.projectId},task:{id:r.taskId,kind:r.kind},
+  const pool:string[]=[]
+  if(i.template && i.text) pool[i.template-1]=i.text
+  const row=contactFor({id:r.orderId,project:{id:r.projectId,dyReplies:pool},task:{id:r.taskId,kind:r.kind},
     account:{account:r.account}},r.attemptId,previous?.ordinal??1+s.contacts.filter(c=>c.orderId===r.orderId).length,
     receipt,now)
   row.id=r.id
-  if(i.template) row.template=i.template
   if(previous) Object.assign(previous,row,{corrected:false})
   else s.contacts.unshift(row)
 }

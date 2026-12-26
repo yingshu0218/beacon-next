@@ -265,7 +265,7 @@ export function readDouyinChat({ cfg, control, point }) {
     // 消息容器还包含“刚刚/几分钟前”的时间标签；正文只在内部消息项里，回执比对必须先去掉时间。
     const content = el.querySelector('[data-e2e="msg-item-content"],.messageMessageBoxmessageBody')
     const body = cfg.mutual && one(all(el, '.MessageItemTextbubbleTextContent'))
-    const rejected = cfg.mutual && !!el.querySelector('.ContentSideSendStatusretry')
+    const rejected = !!el.querySelector('.ContentSideSendStatusretry')
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
@@ -479,7 +479,7 @@ export async function douyinComments(space, cfg) {
     const checkLive = () => { limits(); if (stopped()) throw Error(Date.now() >= cfg.deadline ? 'expired' : 'stopped') }
     const beforeSkip = new Set(['targetChanged', 'commentUnavailable', 'authorUnknown', 'wrongWork',
       'ambiguousComments', 'commentIdUnavailable', 'ambiguousComment', 'profileLinkMissing', 'alreadyAnswered'])
-    let home = null
+    let home = null, pressed = false
     try {
       checkLive()
       let before
@@ -586,7 +586,6 @@ export async function douyinComments(space, cfg) {
       const known = new Set(state.messages.map(m => m.id).filter(Boolean))
       const beforeSend = state
 
-      let pressed = false
       const sendTap = await humanClick(home, state.sendPoint, { beforePress: async point => {
         if (stopped()) return false
         const now = await home.evaluate(readDouyinChat, { cfg: {}, control: 'send', point })
@@ -607,7 +606,10 @@ export async function douyinComments(space, cfg) {
         if (!cur.ok) continue
         const added = cur.messages.filter(m => m.id && !known.has(m.id))
         if (added.length > 1) break
-        if (added.length === 1 && added[0].fromMe && !added[0].system && norm(added[0].text) === norm(text)) fresh = added[0]
+        if (added.length === 1 && added[0].fromMe && !added[0].system && norm(added[0].text) === norm(text)) {
+          if(added[0].rejected) return {ok:true,rejected:true}
+          if(/^[1-9]\d*$/.test(added[0].id)) fresh = added[0]
+        }
         if (added.some(m => !m.fromMe)) break
       }
       if (!fresh) throw Error('submitUnconfirmed')
@@ -623,13 +625,16 @@ export async function douyinComments(space, cfg) {
       if (!again) throw Error('submitUnconfirmed')
       const reopened = await openChat()
       const persisted = norm(reopened.nickname) === norm(chat.nickname) && reopened.messages.some(m =>
-        m.id === fresh.id && m.fromMe && !m.system && norm(m.text) === norm(text))
+        m.id === fresh.id && m.fromMe && !m.rejected && !m.system && norm(m.text) === norm(text))
       if (!persisted) throw Error('submitUnconfirmed')
       return {
         op, ok: true, code: 'ok', sent: true, message_id: fresh.id, message_text: text,
         posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.title || '',
         target: { comment_id: commentId, user_id: targetUser },
       }
+    } catch(error) {
+      return {ok:false,code:/^[\w]+$/.test(error.message)?error.message:'chatUnavailable',beforeSubmit:!pressed,
+        mayHaveSubmitted:pressed}
     } finally {
       if (home) await home.close().catch(() => {})
     }
