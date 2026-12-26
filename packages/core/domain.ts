@@ -11,6 +11,7 @@ import { pickRunbookForClaim, runbookByRef, type RunbookRef } from './runbook.ts
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import { currentPermit } from './task-protocol.ts'
+import { bindPolicy, composePolicy } from './policy.ts'
 import {
   agentNames,
   externalTender,
@@ -90,6 +91,7 @@ const node: z.ZodType<NodeSpec> = z.lazy(() =>
   }),
 )
 const taskSchema = z.object({
+  policyIds:z.array(z.uuid()).max(100).optional(),
   workDir: z.string().max(200).optional(),
   id: str,
   projectId: key,
@@ -258,6 +260,7 @@ function snapshot(
       '执行组件不支持 WorkBuddy，请切换到支持的版本',
     )
   const deadline = p.start + p.minutes * 60_000
+  composePolicy(s,task,p.write)
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if (isDyCommentTask(task.kind)) {
@@ -407,6 +410,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       need(externalTender(t) || t.limit > 0, '任务目标至少为 1')
       const changed = old && (old.projectId !== project.id || old.kind !== t.kind || externalTender(old) !== externalTender(t))
       if (!changed) t.accountIds ??= old?.accountIds
+      if (!changed) t.policyIds ??= old?.policyIds
       if (t.accountIds) taskAccounts(project, t)
       // 操作手册只开放给小红书留言获客。绑定必须指向已发布版本，否则保存时报错。
       if (t.runbookId) {
@@ -490,6 +494,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
+      composePolicy(s,{...t,version:prev+1},false)
       put(s.tasks, { ...t, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
         accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
       // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。
@@ -699,7 +704,7 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
-  if (o.task.kind === 'xhs_leads') {
+  if (o.task.kind === 'xhs_leads' && !o.policy) {
     let needsSchema = 1
     try { needsSchema = pickRunbookForClaim(s, o.task)?.content.schemaVersion ?? 1 } catch { /* 由 claim() 给出明确阻塞原因 */ }
     if (needsSchema > 1 && (d.runbookSchema ?? 1) < needsSchema) return false
@@ -735,7 +740,9 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     }
     let runbook: RunbookRef | undefined
     try {
-      runbook = pickRunbookForClaim(s, o.task)?.ref
+      if(o.protocol===2) {
+        if(!o.policy) composePolicy(s,o.task,o.write,o.id)
+      } else runbook = pickRunbookForClaim(s, o.task)?.ref
     } catch (error) {
       // 任务绑定的手册被归档/删除后不静默换版本：跳过该单并留下原因。
       o.status = 'skipped'
@@ -748,6 +755,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
       ...(deliveryOnly && { deliveryOnly: true }), ...(runbook && { runbook }) })
+    if(o.protocol===2 && !deliveryOnly) bindPolicy(s,o)
     return forDevice(s, o, device)
   }
 }
@@ -889,7 +897,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       o.attempts.push(a)
     }
     // 首次领取/续领新轮时固定操作手册版本；已在执行中的旧 attempt 不改 ref。
-    if (o.task.kind === 'xhs_leads' && !a.runbook) a.runbook = pickRunbookForClaim(s, o.task)!.ref
+    if (o.protocol!==2 && o.task.kind === 'xhs_leads' && !a.runbook) a.runbook = pickRunbookForClaim(s, o.task)!.ref
     const number = 1 + o.attempts.filter(t => t.manual).length
     a.manual = { owner, phase: external ? 'running' : 'claimed', claimed: now, updated: now, ...(external && { started: now }),
       ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }
@@ -897,6 +905,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       a.manual.phase='running'
       a.manual.started=now
       a.executorVersion=d.version
+      bindPolicy(s,o)
       a.receipts=[]
       o.carried??={...o.stats}
       o.failures={home:0,author:0}

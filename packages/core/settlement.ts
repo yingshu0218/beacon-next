@@ -44,14 +44,14 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number) {
   else {
     m.nextAttempt=crypto.randomUUID()
     o.status=cause==='pause'?'paused':'waiting'
-    if(cause==='temporary' && m.agent==='DSH' && (o.recoveries??0)<3 &&
+    if(cause==='temporary' && m.agent==='DSH' && (o.recoveries??0)<(o.policy?.limits.maxRecoveries??3) &&
       now+15000<o.deadline && !o.hold && !o.stats.quotaUnknown) {
       o.status='recovering'
       o.recoverUntil=Math.min(o.deadline,now+90000)
     }
   }
-  const manual=cause==='temporary' && o.status==='waiting' && (o.recoveries??0)>=3
-  o.message=(manual?'自动续领已达 3 次，转人工处理':labels[cause])+' · '+message
+  const manual=cause==='temporary' && o.status==='waiting' && (o.recoveries??0)>=(o.policy?.limits.maxRecoveries??3)
+  o.message=(manual?'自动续领已达上限，转人工处理':labels[cause])+' · '+message
   a.logs.push({at:now,step:0,message:o.message,phase:m.phase})
 }
 

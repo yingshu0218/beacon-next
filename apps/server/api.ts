@@ -24,6 +24,7 @@ import { detailInput, readNotice, searchInput, searchTenders } from '../../packa
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
 import { lookupIntent, reportTask, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
+import { applies, composePolicy, editPolicy } from '../../packages/core/policy.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -246,7 +247,29 @@ export function makeServer(opts: Options) {
     })
     return { token }
   })
-  // ---------- 操作手册（Runbook）：中台维护判断标准/排序/阈值/异常策略，领取时随任务下发 ----------
+  api.post('/api/policies',async r=>{
+    webAccess(r)
+    return db.tx(({state})=>editPolicy(state,r.body,publicDebug(r)?'测试中台':'管理员'))
+  })
+  api.post('/api/policies/preview',async r=>{
+    webAccess(r)
+    const {taskId,orderId,write,draft}=z.strictObject({
+      taskId:clean.optional(),orderId:clean.optional(),write:z.boolean(),draft:clean.optional(),
+    }).parse(r.body)
+    const state=structuredClone(db.data.state)
+    const order=orderId?state.orders.find(o=>o.id===orderId):undefined
+    if(orderId && !order) throw Error('执行单不存在')
+    const task=order?.task??state.tasks.find(t=>t.id===taskId)
+    const row=draft && state.policies?.find(v=>v.id===draft)
+    if(draft && !row) throw Error('规范不存在')
+    if(row && row.status==='draft') editPolicy(state,{op:'publish',id:row.id,revision:row.revision},'预览')
+    return {
+      affected:row?state.tasks.filter(t=>applies(row.scope,t)).map(t=>t.id):[],
+      orders:row?state.orders.filter(o=>!o.policy && applies(row.scope,o.task,o.id)).map(o=>o.id):[],
+      snapshot:order?.policy??(task?composePolicy(state,task,order?.write??write,order?.id):undefined),
+    }
+  })
+  // 历史小红书手册保留不可变的版本引用，新规范使用 policies。
   const runbookIdent = z.string().trim().min(1).max(80)
   const runbookEdit = z.strictObject({
     expectedUpdatedAt: z.number().optional(),

@@ -8,6 +8,7 @@ import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reser
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, agentTenders } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
+import { proposeExperience } from './policy.ts'
 
 const id=z.string().regex(/^[\w-]{1,80}$/)
 export const taskBinding=z.strictObject({id,attempt:id,owner:z.string().regex(/^[a-f0-9]{64}$/)})
@@ -19,6 +20,7 @@ const readLead=z.strictObject({commentId:ref,nickname:ref,text:z.string().min(1)
 
 export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('progress'),message:detail}),
+  z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
   z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail}),
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
@@ -63,7 +65,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status})
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
-    allowed:control || !o.write || o.stats.uncertain?[]:writes[o.task.kind],pending:ops.filter(openOperation).map(summary),
+    allowed:control || !o.write || o.stats.uncertain?[]:o.policy?.allowed??[],pending:ops.filter(openOperation).map(summary),
     invitations:unfinishedInvitations(ops).map(summary),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
@@ -140,6 +142,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   switch(event.type) {
     case 'progress': log(event.message); break
+    case 'experience': proposeExperience(s,o,event.data,now); break
     case 'proof': {
       const original=s.operations?.find(r=>r.id===event.proof.operationId)
       requireFact(original && (a.id===original.attemptId ||

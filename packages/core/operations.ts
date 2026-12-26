@@ -113,11 +113,19 @@ function checkLegacy(o:Order,s:State,i:Intent) {
   const count=contacts.filter(c=>(c.channel??'comment')===(dm?'dm':'comment') && c.noteId===noteId).length
   const held=s.operations?.filter(r=>r.projectId===p && r.kind===kind && r.intent.noteId===noteId &&
     r.intent.action===(dm?'message':'comment') && openOperation(r)).length ?? 0
-  const cap=Number(o.task.params.perNoteLimit??(dy?dyPerWorkDefault:3))
+  const cap=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(dy?dyPerWorkDefault:3))
   requireFact(Number.isSafeInteger(cap) && count+held<(dy?cap:Math.min(cap,3)),'已达单篇上限或仍有未决占用')
 }
 function validateIntent(o:Order,i:Intent) {
   const k=o.task.kind,p=o.task.params
+  const policy=o.policy
+  requireFact(policy && policy.allowed.includes(i.action),'规范未授权当前动作')
+  const limits=policy.limits
+  requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
+    '目标超出名单或受到保护')
+  if(limits.keywords && !limits.targets) requireFact(i.keyword && limits.keywords.includes(i.keyword),'仅允许使用限定关键词')
+  if(i.text) requireFact(i.text.length<=(limits.maxLength??4000) && !limits.prohibited?.some(word=>i.text!.includes(word)),
+    '内容超长或存在禁止信息')
   requireFact(o.write && (writes[k] as readonly Action[]).includes(i.action),'本单没有此业务写入权限')
   requireFact(o.account.account===i.account && o.account.profile===i.profile && i.target!==i.account,'账号、Profile 或目标不符')
   if (isMutual(k) || isCommentTask(k)) {
@@ -177,7 +185,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   if (o.task.kind==='screen' && i.action==='greet') requireFact(!o.stats.quotaUnknown && o.stats.quota!==0,'沟通额度耗尽或待核实')
   const op:Operation={id:i.operationId,orderId:o.id,taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,
     projectId:o.project.id,attemptId:a.id,agent:m.agent,deviceId:a.deviceId,platform:o.account.platform,account:i.account,
-    at:now,deadline:o.deadline,intent:i,keys:keySet,status:'pending',evidence:[],metric,primary,linked:linked?.id}
+    at:now,deadline:o.deadline,intent:i,keys:keySet,status:'pending',evidence:[],metric,primary,linked:linked?.id,policy:o.policy?.hash}
   rows.push(op)
   recalculate(s,o)
   return op

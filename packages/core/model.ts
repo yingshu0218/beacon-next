@@ -172,6 +172,7 @@ export type NodeSpec = {
   children?: NodeSpec[]
 }
 export type Task = {
+  policyIds?: string[]
   workDir?: string
   autoWorkDir?: string
   id: string
@@ -225,6 +226,10 @@ export type ActionIssue = {
 }
 export type Log = { at: number; step: number; message: string; phase?: ManualPhase; issue?: ActionIssue }
 export type Attempt = {
+  policyHash?: string
+  model?: string
+  skillVersion?: string
+  egoVersion?: string
   /** V2 业务回传序列不依赖日志数量。重传只接受相同内容。 */
   receipts?: string[]
   accepted?: number
@@ -236,6 +241,7 @@ export type Attempt = {
   runbook?: RunbookRef
 }
 export type Order = {
+  policy?: import('./policy.ts').PolicySnapshot
   protocol?: 2
   /** 切换前已核实的累计数量，只初始化一次。后续仅从操作事实累计。 */
   carried?: Record<string, number>
@@ -330,6 +336,8 @@ export type Component = {
   active: boolean
 }
 export type State = {
+  policies?: import('./policy.ts').Policy[]
+  experiences?: import('./policy.ts').Experience[]
   operations?: import('./operations.ts').Operation[]
   deliveryOnly?: boolean
   projects: Project[]

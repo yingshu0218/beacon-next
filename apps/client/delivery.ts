@@ -10,6 +10,8 @@ import { checkedText, saveText, writeHandbook } from './handbook.ts'
 import type { ManualRecord } from './manual.ts'
 
 export type Delivery = {
+  protocol?: 2
+  policyHash?: string
   workspace: Workspace
   name: string
   project: string
@@ -40,9 +42,11 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   const goal = collection ? undefined : orderGoal(o)
   const round = o.attempts.at(-1)?.manual?.number ?? 1 + o.attempts.filter(a => a.manual).length
   const data = {
+    protocol:o.protocol,policyHash:o.policy?.hash,
     orderId: o.id, attemptId: workspace.attemptId, start, deadline, write, component: o.component, guideVersion: version,
     ...(collection ? { task: { id: task.id, name: task.name, kind: task.kind, mode: task.mode, version: task.version } }
-      : { template, task, account, documents: o.documents || [] }),
+      : { template:{platform:template.platform,name:template.name}, task:{...task,nodes:undefined}, account,
+          documents:o.documents?.map(({id,title,version})=>({id,title,version}))||[] }),
     project,
     ...(o.runbook && { runbook: o.runbook }),
     ...(collection && { collection: {
@@ -73,7 +77,8 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
     guides['runbook.json'] = o.runbook.sha256
   }
   return {
-    workspace, projectDir, guides, ...(o.runbook && { runbook: o.runbook }), collection,
+    workspace, projectDir, guides, protocol:o.protocol,policyHash:o.policy?.hash,
+    ...(o.runbook && { runbook: o.runbook }), collection,
     name: task.name, project: project.name, platform: account.platform, profile: account.profile, round, goal,
     start, deadline, write, received: Date.now(),
     digest: createHash('sha256').update(JSON.stringify(data)).digest('hex'),
