@@ -41,7 +41,7 @@ const rounds=[
   ['context','省略 documentId 读取授权项目和参数。手册、Skill 的正文在 guidance 内。只对 documents 返回的 ID 指定 documentId。',{documentId:text}],
   ['history','查询同一授权范围内的操作、保护与审核经验。按用户或原操作编号查询。',{target:text,operationId:text}],
   ['ego','在本轮授权范围内自主选择领取返回的 EGO 工具。严格按工具参数传 args。写入自动登记，未决只能复核。',{op:text,args:object},['op']],
-  ['evidence','补充核实或申请纠正。proof 含 eventId、operationId、account、target、at、result、detail 和可核对的原操作凭据。纠正附理由。禁止自证未提交。',{proof:object,correction:text},['proof']],
+  ['evidence','只在获得新证据时补充核实。proof 含全新 UUID eventId、原 operationId、account、target、at 毫秒时间、result、detail 及原操作凭据。消息需 outgoing、text、receiptId，按原操作附 noteId、commentId 及原评论资料 comment。原回执已自动记录，不重复提交。纠正另附 correction。禁止自证未提交。',{proof:object,correction:text},['proof']],
   ['record','记录 event。事件对象仅填以下字段之一。首信跳过 {type:"skip",followId,reason}。强制停止 {type:"incident",kind,message}，kind 可用 identity、workspace、platform、login、captcha、takeover、user。经验 {type:"experience",data}。操作由工具自动记账，禁止手工重复报告。',{event:object},['event']],
   ['progress','汇报过程，不手填成果。外部公告可分批回传。',{message:text,tenders},['message']],
   ['finish','结束本轮并释放。常规任务只填 orderId、attemptId、message。外部公告必须附 coverage 调查依据及最后一批 tenders，无新增传 []。',{message:text,tenders,coverage:text},['message']],

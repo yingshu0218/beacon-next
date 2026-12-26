@@ -1083,13 +1083,13 @@ async function dm_comment_user(page, params, ctx) {
       await sleep(300);
     }
     if (!receipt?.confirmed)
-      return failure('submitUnconfirmed', { needs_check: true, sent: false, entered: true });
+      return failure('submitUnconfirmed', { needs_check: true, sent: false, entered: true, detail: '已按回车，未核实当前会话的发出记录' });
 
     let persisted = receipt;
     if (params.skipReload !== true) {
       await chat.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
       if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000)))
-        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
+        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false, detail: '已观察发出记录，刷新后会话未就绪' });
       await sleep(rint(800, 1300));
       persisted = null;
       for (let i = 0; i < 25; i++) {
@@ -1098,7 +1098,7 @@ async function dm_comment_user(page, params, ctx) {
         await sleep(300);
       }
       if (!persisted?.confirmed)
-        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false });
+        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false, detail: '已观察发出记录，刷新后未能核实相同内容' });
     }
     return {
       op, ok: true, code: 'ok', sent: true, followed: true, message_id: persisted.messageId, message_text: text,
