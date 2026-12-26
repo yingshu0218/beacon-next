@@ -7,13 +7,13 @@ export const diagnosticNames = {
   account: '账号核验',
 } as const
 export const diagnosticSteps = {
-  environment: ['组件完整性检查', '隔离执行器自测', '刷新本机服务', '检测 Ego Profile'],
+  environment: ['组件完整性检查', '任务工具协议核验', '刷新本机服务', '检测 Ego Profile'],
   browser: ['组件完整性检查', '确认 Profile', '打开隔离页', '定位并输入', '回读和清空', '关闭测试空间'],
   account: ['组件完整性检查', '确认 Profile', '打开平台首页', '核对绑定账号', '关闭测试空间'],
 } as const
 export const diagnosticErrors = {
   package: '组件校验失败，请切换到上一个可用版本并检查安装文件。',
-  runner: '隔离自测未通过，请核对执行器版本并回滚组件。',
+  runner: '任务工具不兼容，请核对执行器版本并回滚组件。',
   profile: '未找到指定的浏览器环境，请启动 Ego，完成引导后重新检测。',
   ego: 'Ego 未返回有效回执，请检查程序路径、运行状态和任务空间。',
   page: '未能确认目标页，请检查网络和页面是否可访问。',

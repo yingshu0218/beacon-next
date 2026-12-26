@@ -336,7 +336,12 @@ export type Component = {
   files: string[]
   active: boolean
 }
+type OperationView=Pick<import('./operations.ts').Operation,'id'|'orderId'|'attemptId'|'agent'|'projectId'|'account'|'platform'|'at'|'status'|'taskName'|'policy'> &
+  Pick<import('./operations.ts').Intent,'target'|'action'|'reason'> & {
+    evidence:Pick<import('./operations.ts').Operation['evidence'][number],'eventId'|'accepted'|'detail'|'agent'|'attemptId'|'orderId'|'recorded'|'correction'|'receiptId'>[]
+  }
 export type State = {
+  businessRecords?:OperationView[]
   policies?: import('./policy.ts').Policy[]
   experiences?: import('./policy.ts').Experience[]
   operations?: import('./operations.ts').Operation[]

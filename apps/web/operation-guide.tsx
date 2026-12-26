@@ -6,7 +6,7 @@ const route = '#tasks/dy_comment/guide'
 export type GuideAction = { id: string; name: string; method: string; check: string; stop: string }
 
 const actionTitle = '拟人化操作指令'
-const verification = '当前为模拟页面验证版，真实抖音页面尚未实测。'
+const verification = '平台动作供现场选择。执行时以领取快照和 EGO 操作规范为准，成果按客观证据验收。'
 
 const ActionList = memo(function ActionList({ actions }: { actions: GuideAction[] }) {
   const text = [

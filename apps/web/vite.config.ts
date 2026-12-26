@@ -1,5 +1,5 @@
 import { defineConfig } from "vite"
-import { standardFor } from "../../packages/runtime/standard"
+import { standardFor } from "../../packages/runtime/standard.ts"
 
 const dyGuide = standardFor('douyin_comment')!
 export default defineConfig({

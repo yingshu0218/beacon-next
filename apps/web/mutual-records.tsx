@@ -59,6 +59,9 @@ export function MutualRecords() {
           <div>来源 · {row.source} {row.keyword} {row.noteId}<small>{row.reason}</small></div>
           <div>关注 · {status(row.follow)} {row.followAt?dateTime(row.followAt):''}<small>{row.followDetail}</small></div>
           <div>私信 · {status(row.message)} {row.messageAt?dateTime(row.messageAt):''}<small>{row.messageDetail}</small></div>
+          <div>当前回关 · {row.reciprocal?{yes:'已回关',no:'未回关',pending:'待核实',lost:'已取消',invalid:'无效',unknown:'结果不明'}[row.reciprocal]:'尚未观察'}
+            <small>{row.firstReciprocalAt&&'首次回关 '+dateTime(row.firstReciprocalAt)} {row.checkedAt&&'最近核实 '+dateTime(row.checkedAt)}</small></div>
+          {s.businessRecords?.some(r=>r.orderId===row.orderId&&r.target===row.userId)&&<a href={'#data/'+row.orderId+'/evidence'}>查看关注与私信证据</a>}
           {row.text && <p className="contact-quote">{row.message==='confirmed'?'已发正文':'拟发正文'} · {row.text}</p>}
           {s.orders.some(o=>o.id===row.orderId) && <a href={'#orders/'+row.orderId}>查看执行单</a>}
         </section>

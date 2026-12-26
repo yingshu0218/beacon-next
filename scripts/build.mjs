@@ -30,7 +30,7 @@ await Promise.all([
       .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
   }),
   pack('apps/client/boot.ts', 'dist/app/main.cjs'),
-  pack('packages/runtime/run.ts', 'dist/component/runner.cjs'),
+  pack('packages/runtime/task-tools.ts', 'dist/component/runner.cjs'),
 ])
 if (!process.argv.includes('--client-only')) {
   await vite({ root: 'apps/web', logLevel: 'warn' })
@@ -107,7 +107,7 @@ files['actions.json'] = Buffer.from(
 ).toString('base64')
 const version = process.env.BEACON_VERSION || (winTest ? '1.0.32-wintest' : appVersion)
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
-const payload = JSON.stringify({ version, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
+const payload = JSON.stringify({ version, taskProtocol:2, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'
 if (winTest) {
   if (!/^\d+\.\d+\.\d+-wintest$/.test(version) || process.argv.includes('--prepare-signing'))

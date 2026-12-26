@@ -1,3 +1,4 @@
+import {PolicyDetails,actions} from './policy-preview'
 import { currentOrder } from '../../packages/core/history'
 import { isMutual } from '../../packages/core/mutual'
 import { MutualRecords } from './mutual-records'
@@ -151,7 +152,7 @@ export function Orders() {
                 <th>任务 / 项目 / 账号</th>
                 <th>设备</th>
                 <th>计划时间</th>
-                <th>当前步骤</th>
+                <th>执行进度</th>
                 <th>业务进度</th>
                 <th>状态</th>
                 <th>操作</th>
@@ -170,7 +171,7 @@ export function Orders() {
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
                   <td>{dateTime(o.start)}</td>
                   <td>
-                    {externalTender(o.task) ? '外部 Agent 采集' : o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
+                    {o.protocol===2?(nextManualAttempt(o,s.now)?'待续领':!o.attempts.at(-1)?.manual?'尚未领取':externalTender(o.task)?'核对覆盖范围':'已核实 '+orderGoal(o).completed+' · 剩余 '+orderGoal(o).remaining):externalTender(o.task) ? '外部 Agent 采集' : o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
                     {o.message && <small className="order-message">{o.message}</small>}
                     {o.attempts.some(a => a.status === 'failed') &&
                       <a href={'#orders/' + o.id}>查看中断记录</a>}
@@ -330,7 +331,7 @@ function OrderDetail({ o }: { o: Order }) {
             {issues.filter(row => row.failed === showFailed).map(({ log, index, attemptId, round, ending }) => (
               <article key={attemptId + '/' + index}>
                 <div className="bar">
-                  <strong>{round} · {external ? 'Agent 回报' : templates[o.task.kind].steps[log.step] || '执行回报'}</strong>
+                  <strong>{round} · {external||o.protocol===2 ? 'Agent 回报' : templates[o.task.kind].steps[log.step] || '执行回报'}</strong>
                   <small>{new Date(log.at + 8 * 3600000).toISOString().slice(5, 19).replace('T', ' ')}</small>
                 </div>
                 <div className="row">
@@ -351,7 +352,7 @@ function OrderDetail({ o }: { o: Order }) {
                       if (list) list.open = true
                       row?.focus()
                     })
-                  }}>查看前后步骤 <ChevronRight /></button>
+                  }}>查看前后过程 <ChevronRight /></button>
                   {(o.task.kind === 'xhs_leads' || o.task.kind === 'xhs_comment_dm') && log.issue?.noteId && <NoteLink id={log.issue.noteId} />}
                 </div>
               </article>
@@ -380,6 +381,13 @@ function OrderDetail({ o }: { o: Order }) {
               {(s.tenders || []).filter(t => t.orderId === o.id && t.url === n.url).map(t =>
                 <p key={t.id}>{[t.lot, t.buyer, t.supplier, t.opportunity].filter(Boolean).join(' · ')}</p>)}
             </div>)}
+          </section>}
+          {o.protocol===2&&<section className="box pad stack">
+            <h3>授权与验收</h3>
+            {o.hold&&<p className="warn">{o.hold}</p>}
+            {o.coverage&&<p>覆盖依据　{o.coverage}</p>}
+            {o.policy?<details><summary>规范快照 · {o.policy.hash.slice(0,12)}</summary><PolicyDetails snapshot={o.policy}/></details>:<small>首次领取时固定版本</small>}
+            <a href={'#data/'+o.id+'/evidence'}>查看业务操作与证据</a>
           </section>}
           {rounds.length > 0 && <section className="box pad stack">
             <div className="bar"><h2>领取记录</h2><small>{external ? '回传 ' + goal.completed + ' 份公告' :
@@ -416,15 +424,16 @@ function OrderDetail({ o }: { o: Order }) {
                   {s.devices.find((d) => d.id === attempt.deviceId)?.name} · {attempt.manual ? manualLabels[attempt.manual.phase] : statuses[attempt.status][0]} ·{' '}
                   {time(attempt.manual?.claimed || attempt.start)} {attempt.end ? '– ' + time(attempt.end) : ''}
                 </p>
+                {attempt.policyHash&&<small>规范 {attempt.policyHash.slice(0,12)} · Skill {attempt.skillVersion} · EGO {attempt.egoVersion||'未使用'} · {attempt.model||attempt.manual?.agent}</small>}
                 {attempt.manual && attempt.end && <p className="round-summary">{attempt.logs.at(-1)?.message}</p>}
                 <details key={attempt.id} open={attempt.logs.length <= 10 || !attempt.end}>
-                  <summary>{external ? '状态与回执' : '步骤与回执'}（{attempt.logs.length}）</summary>
+                  <summary>{external ? '状态与回执' : '过程与回执'}（{attempt.logs.length}）</summary>
                   <div className="stack">
                     {attempt.logs.map((l, i) => (
                       <div className="log" key={i} id={'receipt-' + i} tabIndex={-1}>
                         <time>{time(l.at)}</time>
                         <div>
-                          <b>{external ? !l.phase ? '客户端收单' : l.phase === 'claimed' ? 'Agent 已领取' : manualLabels[l.phase]
+                          <b>{o.protocol===2?l.phase?manualLabels[l.phase]:"执行回报":external ? !l.phase ? '客户端收单' : l.phase === 'claimed' ? 'Agent 已领取' : manualLabels[l.phase]
                             : l.phase ? manualLabels[l.phase] + ' · ' + templates[o.task.kind].steps[l.step]
                             : attempt.deliveryOnly ? '客户端收单' : templates[o.task.kind].steps[l.step] || '执行回报'}</b>
                           <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l.message}</p>
@@ -432,7 +441,7 @@ function OrderDetail({ o }: { o: Order }) {
                         </div>
                       </div>
                     ))}
-                    {!attempt.logs.length && <p>等待设备回传步骤记录</p>}
+                    {!attempt.logs.length && <p>等待设备回传过程记录</p>}
                   </div>
                 </details>
               </>
@@ -484,11 +493,11 @@ function OrderDetail({ o }: { o: Order }) {
               <TenderFields stage={String(o.task.params.stage)} stages={o.task.params.stages as TenderKind[] | undefined}
                 extraFields={o.task.params.extraFields as string[] | undefined} />
             </> : <details className="advanced">
-              <summary>流程与输入</summary>
+              <summary>任务输入</summary>
               <pre>
                 {JSON.stringify(
                   {
-                    流程: o.task.nodes,
+                    历史流程: o.protocol===2?undefined:o.task.nodes,
                     参数: o.task.params,
                     资料: o.documents?.map((d) => d.title + ' v' + d.version),
                   },
@@ -524,6 +533,7 @@ const syncNames = { pending: '待同步', synced: '已同步', failed: '同步�
 export function Data() {
   const { route } = useApp()
   if (route.tab?.startsWith('tenders')) return <TenderData />
+  if(route.tab==='evidence')return <Evidence/>
   if (route.tab === 'mutual') return <MutualRecords />
   return route.tab === 'contacts' || route.tab?.startsWith('contacts-') ? <Contacts key={route.id} /> : <Leads />
 }
@@ -699,4 +709,31 @@ function Leads() {
       </div>
     </>
   )
+}
+
+function Evidence(){
+  const {s,projectId,route}=useApp()
+  const [q,search]=useState('')
+  const [status,set]=useState('')
+  const labels={pending:'待回执',confirmed:'已确认',unknown:'待核实',failed:'已失败',submitted:'待审核',requested:'待批准',notSubmitted:'未提交',skipped:'跳过'}
+  const rows=(s.businessRecords||[]).filter(r=>(!route.id||r.orderId===route.id||r.evidence.some(e=>e.orderId===route.id)) &&
+    (!projectId||r.projectId===projectId)&&(!status||r.status===status)&&
+    [r.target,r.account,r.taskName,r.orderId,r.id].some(v=>v.includes(q.trim())))
+  return <><Heading title="数据中心" sub={'业务操作 '+rows.length+' 条 · 纠正记录保留原始证据'}/><DataTabs/>
+    <section className="box pad stack">
+      {route.id&&<a href="#data//evidence">查看全部操作</a>}
+      <div className="tools"><input type="search" aria-label="搜索业务操作" placeholder="任务、账号、目标或编号" value={q} onChange={e=>search(e.target.value)}/>
+        <select aria-label="验收状态" value={status} onChange={e=>set(e.target.value)}><option value="">全部状态</option>
+        {Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
+      {!rows.length&&<p>暂无符合条件的 2.0 操作。旧版成果可在联系记录和互关记录中查询。</p>}
+      {rows.map(r=><details key={r.id} style={{overflowWrap:'anywhere'}}>
+        <summary>{dateTime(r.at)} · {r.platform} · {r.account} · {actions[r.action]} · {labels[r.status]} · {r.target}</summary>
+        <p>{r.taskName} · {r.agent} · 操作 {r.id} · 轮次 {r.attemptId} · 规范 {r.policy?.slice(0,12)}</p>
+        <p>操作依据　{r.reason}</p>
+        {r.evidence.map(e=><div className="policy-details" key={e.eventId}><b>{dateTime(e.recorded)} · {e.agent} · {labels[e.accepted]}</b>
+          {e.detail}{e.correction&&<p>纠正依据　{e.correction}</p>}
+          <small>来源单 {e.orderId} · 轮次 {e.attemptId} · {e.receiptId||e.eventId}</small></div>)}
+        {s.orders.some(o=>o.id===r.orderId)&&<a href={'#orders/'+r.orderId}>查看原执行单</a>}
+      </details>)}
+    </section></>
 }

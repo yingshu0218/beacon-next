@@ -1,6 +1,5 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
-import { folderPrompt } from './folder-agent.ts'
 import { deliveryDirectory, deliveryPrompt, manualFiles, manualPrompt, tenderConnector } from './delivery.ts'
 import { configureManual } from './dsh-setup.ts'
 import { checkedText } from './handbook.ts'
@@ -146,22 +145,11 @@ export function start(folder: string, version: string, ready: () => void, macTes
           }
           else if (await shell.openPath(deliveryDirectory(item))) throw Error('无法打开本次任务目录')
         }
-        if (agent.deliveryOnly && ['buddy-prompt', 'buddy-enable', 'folder-prompt'].includes(action))
-          throw Error('当前仅收单，请从收件箱复制任务指令')
         if (action === 'buddy-prompt') clipboard.writeText(workBuddyPrompt)
-        if (action === 'folder-prompt') {
-          const job = agent.state.jobs.find((j) =>
-            (j.order.task.mode === 'folder' || (j.order.task.mode === 'dsh' && !j.order.task.dshModel)) &&
-            j.state === 'started' && j.workspace?.attemptId === body,
-          )
-          if (!job?.workspace || job.order.deadline <= Date.now()) throw Error('本次执行已结束')
-          clipboard.writeText(folderPrompt(job.workspace, job.order.deadline))
-        }
         if (action === 'buddy-enable' || action === 'buddy-disable') {
           const enabled = action === 'buddy-enable'
           configureDesktop(enabled, join(__dirname, 'workbuddy-mcp.cjs'), folder)
           config.workbuddy = enabled
-          if (!enabled) agent.buddy.disconnect()
           persist()
           agent.lastProbe = 0
           void agent.cycle()

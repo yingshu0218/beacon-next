@@ -1,23 +1,20 @@
 import { checkPermit, type Permit, type ProfileReceipt } from '../../packages/core/profile-check.ts'
 import { links, localIdentity, inspectProfile, publishedLinks, type LocalLink } from './liepin.ts'
 import { dshProjectFolder, prepareWorkspace, rootStatus, workspaceRoot } from './workspace.ts'
-import { folderDecide, saveContact, writeProgress } from './folder-agent.ts'
-import { contactFor } from '../../packages/core/contacts.ts'
+import { writeProgress } from './folder-agent.ts'
 import { saveDelivery, type Delivery } from './delivery.ts'
 import type { Workspace } from '../../packages/core/workspace.ts'
 import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRequire } from 'node:module'
-import { externalTender, isCommentDmTask, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
+import { externalTender, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
 import { taskEvent,type TaskEvent } from '../../packages/core/task-protocol.ts'
-import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
+import type { Progress } from '../../packages/runtime/tender-research.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
 import { atomic, read, install, checkPack, versionPattern, type WindowsBundle } from './updates.ts'
-import { WorkBuddy } from './workbuddy.ts'
 import {
   diagnosticNames,
   diagnosticSteps,
@@ -154,7 +151,6 @@ export class Agent {
   message = '等待连接'
   paused = false
   localMcp = false
-  readonly buddy = new WorkBuddy()
   readonly manual = new ManualDesk(this)
   get manualUnavailable() {
     return !!(this.config.pause || this.paused || this.checking || this.inspecting || !this.config.approved)
@@ -304,13 +300,9 @@ export class Agent {
       seq: ++job.seq,
       step: job.step,
       message: message.slice(0, 500),
-      issue: data?.issue,
       status,
       stats: { ...job.stats },
-      leads: data?.leads || [],
-      mutual: data?.mutual,
-      xhs: data?.xhs,
-      dy: data?.dy,
+      leads: [],
       tender: data?.tender,
     })
     if (status !== 'running') job.state = 'terminal'
@@ -323,15 +315,6 @@ export class Agent {
       }
     }
     this.log(o.task.name + ' · ' + message)
-  }
-  recordContact(order: Order, workspace: Workspace | undefined, p: Progress) {
-    const contact = p.dy?.contact ?? p.xhs?.contact
-    if (!workspace || !contact) return
-    try {
-      saveContact(workspace, contactFor(order, workspace.attemptId, p.stats.sent, contact, Date.now()))
-    } catch {
-      this.log('无法保存本机联系记录，已保留中台回执')
-    }
   }
   async flush() {
     // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
@@ -389,8 +372,9 @@ export class Agent {
     this.save()
     const timer = setTimeout(() => ctrl.abort('expired'), Math.max(0, order.deadline - Date.now()))
     try {
-      const tender = order.task.kind === 'tender_research'
-      if (tender) {
+      if(order.protocol!==2||order.task.kind!=='tender_research'||externalTender(order.task)||!order.attempts.at(-1)?.manual)
+        throw Error('该执行单需要通过 2.0 工具领取')
+      {
         const access = this.tenderAccess
         if (!access?.projects.includes(order.project.id) || order.project.id !== order.task.projectId ||
           order.write || order.offline || order.task.mode !== 'dsh' || order.component !== this.version ||
@@ -399,9 +383,6 @@ export class Agent {
         order.task.dshModel = access.model
       }
       const scripts = checkPack(this.versions, order.component, this.bundle)
-      if (order.task.mode === 'workbuddy' && !this.config.workbuddy)
-        throw Error('请在本机运行设置中接入 WorkBuddy')
-      const lib = createRequire(join(scripts, 'package.json'))(join(scripts, 'runner.cjs'))
       if (order.task.workDir && !order.workDir) throw Error('执行单缺少运行目录，请重新下发')
       const workspace = order.workDir
         ? prepareWorkspace(this.folder, this.config.workspaceParent, order, this.config.workspaceDirect)
@@ -411,8 +392,8 @@ export class Agent {
       if (order.task.mode === 'dsh' && order.task.dshModel) {
         if (!workspace) throw Error('DSH 执行单缺少运行目录，请重新下发')
         this.push(job, 'running', '正在核对 DSH 模型并创建项目对话 · ' + order.task.dshModel)
-        const enabled = () => tender ? !!this.tenderAccess?.projects.includes(order.project.id) &&
-          this.tenderAccess.model === order.task.dshModel : this.dshEnabled
+        const enabled = () => !!this.tenderAccess?.projects.includes(order.project.id) &&
+          this.tenderAccess.model === order.task.dshModel
         auto = await dshDecide(order, ctrl.signal, this.cli, enabled, {
           projectDir: dshProjectFolder(this.folder, order, workspace), runDir: workspace.runDir, scripts,
         })
@@ -420,7 +401,7 @@ export class Agent {
         this.log('DSH 已新建对话 · ' + auto.title)
       }
       ctrl.signal.throwIfAborted()
-      if (tender) {
+      {
         if (!auto) throw Error('未配置招投标研判模型')
         job.stats = await researchNotices(order, auto, ctrl.signal, p => this.push(job, 'running', p.message, p))
         ctrl.signal.throwIfAborted()
@@ -428,58 +409,7 @@ export class Agent {
         this.push(job, 'done', '已研判 ' + (job.stats.read || 0) + ' 份公告，结果已回传')
         return
       }
-      if (!auto && order.task.mode === 'dsh' && this.env.env.DSH !== '已运行') throw Error('请先启动 DeepSeek Harness')
-      const local = !auto && (order.task.mode === 'folder' || order.task.mode === 'dsh') && workspace
-        ? folderDecide(order, ctrl.signal, workspace)
-        : undefined
-      this.push(job, 'running', '开始执行 · v' + order.component + (workspace ? ' · 目录 ' + order.workDir : ''))
-      const options: RunOptions = {
-        liepinIdentity: localIdentity(this.config, order.account),
-        order,
-        scripts,
-        signal: ctrl.signal,
-        folder: this.folder,
-        workspace,
-        model: this.config.model,
-        decide: auto
-          ? (goal, input) => {
-              this.push(job, 'running', 'DSH 自动判断 · ' + order.task.dshModel)
-              return auto(goal, input)
-            }
-          : local
-          ? (goal, input) => {
-              this.push(job, 'running', (order.task.mode === 'dsh' ? '等待 DSH' : '等待本地 Agent') + ' 回写 · runs/' + workspace!.attemptId + '/request.json')
-              return local(goal, input)
-            }
-          : order.task.mode === 'workbuddy' ? this.buddy.decide(order, ctrl.signal, workspace) : undefined,
-        ego: this.config.ego,
-        connected: () => Date.now() - this.lastSeen < 30000,
-        progress: async (p) => {
-          this.push(job, 'running', p.message, p)
-          this.recordContact(order, workspace, p)
-        },
-      }
-      const stats = await lib.run(options)
-      ctrl.signal.throwIfAborted()
-      job.stats = stats
-      if (order.task.kind !== 'screen') job.step = templates[order.task.kind].steps.length - 1
-      this.push(
-        job,
-        'done',
-        isCommentTask(order.task.kind)
-          ? order.write
-            ? '已确认' + (isCommentDmTask(order.task.kind) ? '私信 ' : '留言 ') + stats.sent + ' / ' + order.task.limit + ' 条'
-            : '预演完成，未发送' + (isCommentDmTask(order.task.kind) ? '私信' : '留言')
-          : order.write || order.task.kind === 'dy_leads' ? '执行完成' : '只读检查完成，未对外提交',
-      )
     } catch (e) {
-      if (/accountMismatch/.test(String(e)) && order.account.platform === '诚猎通') {
-        const link = links(this.config).find(row => row.account === order.account.account)
-        if (link) {
-          link.status = 'changed'
-          this.persist()
-        }
-      }
       const reason = ctrl.signal.reason
       this.push(
         job,
@@ -517,11 +447,9 @@ export class Agent {
     }
   }
   buddyStatus() {
-    if (this.deliveryOnly) return '仅收单，未调用'
     if (!this.config.workbuddy) return '未接入'
     if (!this.localMcp) return '本机 MCP 未启动'
-    if (this.buddy.size) return '等待判断 · ' + this.buddy.size
-    return this.buddy.ready ? '接单中' : '已配置 · 等待会话'
+    return '已接入 · 通用任务工具'
   }
   private async diagnose(check: DiagnosticRequest, isPublic: boolean) {
     const ctrl = new AbortController()
@@ -677,7 +605,7 @@ export class Agent {
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,
         profileReceipt: sentReceipt,
-        workbuddy: !this.deliveryOnly && this.config.workbuddy && this.localMcp && this.buddy.ready ? 'desktop' : undefined,
+        workbuddy: this.config.workbuddy && this.localMcp ? 'desktop' : undefined,
         known,
         canWorkspace: true,
         canDeliver: true,

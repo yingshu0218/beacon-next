@@ -33,7 +33,6 @@ import {
   type Project,
   type Task,
   type Device,
-  type NodeSpec,
   type Order,
   type State,
   type Plan,
@@ -79,17 +78,6 @@ export const projectSchema = z.object({
     .array(z.object({ platform, account: key, profile: key, deviceId: str, companies: companies.optional() }))
     .default([]),
 })
-const node: z.ZodType<NodeSpec> = z.lazy(() =>
-  z.object({
-    label: key,
-    type: z.enum(['run', 'wait', 'if', 'repeat']),
-    min: z.int().min(0).max(86400).optional(),
-    max: z.int().min(0).max(86400).optional(),
-    count: z.int().min(1).max(50).optional(),
-    condition: z.enum(['empty', 'results']).optional(),
-    children: z.array(node).max(25).optional(),
-  }),
-)
 const taskSchema = z.object({
   policyIds:z.array(z.uuid()).max(100).optional(),
   workDir: z.string().max(200).optional(),
@@ -104,10 +92,7 @@ const taskSchema = z.object({
   dshModel: z.string().refine(validDshModel, '请选择有效的 DSH 服务商和模型').optional(),
   limit: z.int().min(0).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
-  nodes: z
-    .array(node)
-    .max(25)
-    .default([{ type: 'run', label: '运行业务流程' }]),
+  nodes: z.array(z.object({type:z.literal('run')})).max(1,'不支持旧流程，请先提取业务限制').default([]).transform(()=>[]),
   version: z.int().optional(),
 }).transform(task => ({ ...task, limit: task.limit ?? (isXhsCommentTask(task.kind) ? 100 : 10) }))
 const scope = {
@@ -154,18 +139,6 @@ function find<T extends { id: string }>(items: T[], id: string) {
 function put<T extends { id: string }>(items: T[], obj: T) {
   if (obj.id) Object.assign(find(items, obj.id), obj)
   else items.unshift({ ...obj, id: id() })
-}
-function cost(nodes: NodeSpec[], depth = 1): number {
-  need(depth <= 3, '最多允许三层节点')
-  return nodes.reduce((n, s) => {
-    if (s.type === 'run' || s.type === 'wait') {
-      need(!s.children?.length, '动作节点不能包含子步骤')
-      if (s.type === 'wait') need((s.max ?? s.min ?? 0) >= (s.min ?? 0), '等待上限小于下限')
-      return n + 1
-    }
-    need(s.children?.length, '组合节点需要子步骤')
-    return n + cost(s.children!, depth + 1) * (s.type === 'repeat' ? s.count || 1 : 1)
-  }, 0)
 }
 export function latest<T extends { id: string }>(rows: T[]) {
   const seen = new Set<string>()
@@ -427,11 +400,9 @@ export function command(s: State, body: unknown, now = Date.now()) {
           // 通用 Task 的 0 表示不定额。外部 Agent 不接收目标、页数或流程。
           t.limit = 0
           t.params = collectionBrief.parse(t.params)
-          t.nodes = []
         } else {
           need(t.limit <= 20, '每轮最多研判 20 份公告')
           t.params = tenderFilters.parse(t.params)
-          t.nodes = [{ type: 'run', label: '搜索公告并研判' }]
         }
         t.dshModel = undefined
         t.accountIds = undefined
@@ -453,26 +424,32 @@ export function command(s: State, body: unknown, now = Date.now()) {
         need(t.mode !== 'script', '评论区任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
         const xhsCommentParams = {
           keyword: key.optional(),
+          strictKeywords:z.boolean().optional(),
           perNoteLimit: z.int().min(1).max(3).default(3),
           expandKeywords: z.boolean().default(true),
         }
         t.params = dy ? z.strictObject({
           keyword: key.optional(),
+          strictKeywords:z.boolean().optional(),
           perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
         }).parse(t.params) : z.object(t.kind === 'xhs_mutual' ? {
           keyword: key.optional(),
           perNoteLimit: z.int().min(1).max(3).optional(),
           expandKeywords: z.boolean().default(true),
           target: key.optional(),
+          strictKeywords:z.boolean().optional(),
           targets: z.array(key).max(500).optional(),
           criteria: z.string().max(3000).optional(),
           message: z.string().max(1000).optional(),
         } : xhsCommentParams).parse(t.params)
       }
-      need(
-        externalTender(t) || (cost(t.nodes) <= 200 && JSON.stringify(t.nodes).includes('"type":"run"')),
-        '需包含运行业务节点，展开后不超过 200 步',
-      )
+      if(t.kind==='chat') {
+        const {contentMode:mode,reply,replies}=t.params
+        if(mode==='pool') z.array(z.string().trim().min(1).max(1000)).min(1).max(100).parse(replies)
+        else if(mode!=='context') need((!mode||mode==='fixed') && typeof reply==='string' && reply.trim(),'请提供已批准的回复原文')
+      }
+      for(const k of ['allowNewCompany','allowFollowUp','strictKeywords'])
+        if(t.params[k]!==undefined) z.boolean().parse(t.params[k])
       const prev = t.id ? find(s.tasks, t.id).version : 0
       if (prev && t.version !== undefined) need(t.version === prev, '任务已更新，请刷新后再保存')
       // 老客户端保存流程时可能没有该字段。只有显式清空才恢复自动目录。
@@ -494,7 +471,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
-      composePolicy(s,{...t,version:prev+1},false)
+      const preview=composePolicy(s,{...t,version:prev+1},false)
+      if(input.previewHash) need(input.previewHash===preview.hash,'适用规范或任务条件已变化，请重新预览差异')
       put(s.tasks, { ...t, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
         accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
       // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。

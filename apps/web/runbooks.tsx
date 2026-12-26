@@ -1,619 +1,187 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Copy, NotebookPen, Plus, RefreshCw } from 'lucide-react'
-import { api, HttpError } from './api'
-import { dateTime, Empty, Field, go, Heading, useApp } from './ui'
-import {
-  defaultUnifiedRunbookContent, previewRunbookPrompts, runbookScrollPolicies, runbookSorts,
-  runbookTransientRetryPolicies, runbookWorkflowActions, type RunbookContent, type RunbookSort,
-} from '../../packages/core/runbook-text'
-import type { Runbook } from '../../packages/core/runbook'
+import {useEffect,useState,type FormEvent} from 'react'
+import {Plus} from 'lucide-react'
+import {api} from './api'
+import {dateTime,Field,Heading,Sheet,Tabs,useApp} from './ui'
+import {templates,type Kind} from '../../packages/core/model'
+import type {Policy,Experience,policyCatalog} from '../../packages/core/policy'
+import {actions,limitNames,natureNames} from './policy-preview'
 
-const statusLabel: Record<Runbook['status'], string> = { draft: '草稿', published: '已发布', archived: '已归档' }
-const scrollPolicyLabel: Record<string, string> = {
-  skip: 'skip · 跳过当前内容，保留未完成记录',
-  retry: 'retry · 重试一次，仍失败再跳过',
-  stop: 'stop · 停止本轮，等待人工核对',
+const tabs={global:'通用规范',ego:'EGO 操作规范',platform:'平台规范',template:'任务规范',content:'内容规范',exception:'异常与验收',experience:'执行经验库',versions:'版本管理'}
+const layers={global:'全局',ego:'EGO',platform:'平台',template:'任务模板',project:'项目',order:'执行单'}
+const categories={general:'基础要求',content:'内容规范',exception:'异常处理',acceptance:'成果验收'}
+const statuses={draft:'草稿',published:'已发布',archived:'已归档'}
+const experienceStatus={pending:'待审核',rejected:'已驳回',reference:'参考经验',recommendation:'推荐策略'}
+const kinds=Object.keys(templates) as Kind[]
+const sites=[...new Set(kinds.map(k=>templates[k].platform))]
+type Tab=keyof typeof tabs
+type Edit={row?:Policy;proposal?:Experience}
+type Impact={affected:string[];orders:string[]}
+type Change=(obj:object)=>Promise<void>
+function options(obj:Record<string,string>){return Object.entries(obj).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+function section(p:Policy):Tab {
+  if(p.category==='content')return 'content'
+  if(p.category!=='general')return 'exception'
+  const l=p.scope.layer
+  return l==='project'||l==='order'?'template':l
 }
-
-type Edit = { id: string; title: string; content: RunbookContent; updatedAt?: number }
-
-function clone(content: RunbookContent): RunbookContent {
-  return structuredClone(content)
+function Definition({v}:{v:Policy}) {
+  return <article className="policy-details">
+    <strong>{v.title} · {v.version?'v'+v.version:'草稿'}</strong>
+    <p>{natureNames[v.nature]} · {categories[v.category]} · {v.change}</p>
+    {v.body}
+    {v.limits&&<p>{Object.entries(v.limits).map(([k,x])=>limitNames[k as keyof typeof limitNames]+' '+x).join('　')}</p>}
+    <small>{v.publisher||'建稿'}　{dateTime(v.published||v.created)}　{v.hash?.slice(0,12)}</small>
+  </article>
 }
-
-function workflowText(content: RunbookContent): string {
-  if (content.schemaVersion !== 2) return ''
-  return content.workflow.steps.map((step, index) =>
-    (index + 1) + '. ' + step.label + '\n   说明：' + step.instruction + '\n   动作：' +
-    (step.actions.length ? step.actions.join('、') : '（完成核验，无新动作）'),
-  ).join('\n\n')
-}
-
-type WorkflowAction = (typeof runbookWorkflowActions)[number]
-
-function workflowActionStep(content: RunbookContent, action: WorkflowAction): string {
-  if (content.schemaVersion !== 2) return ''
-  return content.workflow.steps.find((step) => step.actions.includes(action))?.id || ''
-}
-
-export function Runbooks() {
-  const { s, route, refresh, notify } = useApp()
-  const rows = s.runbooks || []
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [edit, setEdit] = useState<Edit | null>(null)
-
-  // 左侧顺序：草稿 → 已发布（新版本在前）→ 已归档。
-  const ordered = useMemo(() => {
-    const rank: Record<Runbook['status'], number> = { draft: 0, published: 1, archived: 2 }
-    return rows
-      .slice()
-      .sort((a, b) => rank[a.status] - rank[b.status] || b.version - a.version || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
-  }, [rows])
-  const current = rows.find((row) => row.id === route.id)
-
-  useEffect(() => {
-    if (!route.id && ordered.length) {
-      const pick = ordered.find((row) => row.status === 'published') || ordered[0]
-      go('runbooks', pick.id)
-    }
-  }, [route.id, ordered])
-
-  // 草稿进入页面即可编辑；已发布/归档版本只读。
-  useEffect(() => {
-    if (!current) {
-      setEdit(null)
-      return
-    }
-    if (current.status === 'draft') {
-      setEdit((prev) =>
-        prev && prev.id === current.id && prev.updatedAt === (current.updatedAt ?? current.createdAt)
-          ? prev
-          : { id: current.id, title: current.title, content: clone(current.content), updatedAt: current.updatedAt ?? current.createdAt },
-      )
-    } else setEdit(null)
-  }, [current?.id, current?.status, current?.updatedAt])
-
-  async function run<T>(fn: () => Promise<T>, success?: string): Promise<T | undefined> {
-    if (busy) return undefined
-    setBusy(true)
-    setError('')
+export function Runbooks(){
+  const {s,notify,refresh}=useApp()
+  const [tab,select]=useState<Tab>('global')
+  const [catalog,setCatalog]=useState<typeof policyCatalog>()
+  const [edit,open]=useState<Edit>()
+  const [inspect,view]=useState('')
+  const [impact,show]=useState<Impact>()
+  const [other,compare]=useState('')
+  const [busy,lock]=useState(false)
+  const rows=s.policies||[]
+  const v=rows.find(x=>x.id===inspect)
+  const past=rows.filter(x=>x.family===v?.family&&x.id!==inspect)
+  const published=past.filter(x=>x.status==='published').sort((a,b)=>b.version-a.version)
+  const base=past.find(x=>x.id===other)||published[0]||past[0]
+  const entries=rows.filter(x=>tab==='versions'||section(x)===tab)
+  useEffect(()=>{api<typeof policyCatalog>('policies/catalog').then(setCatalog).catch(e=>notify(e.message))},[])
+  useEffect(()=>{
+    show(undefined);compare('')
+    if(!v)return
+    let stale=false
+    api<Impact>('policies/preview',{draft:v.id,write:false}).then(data=>{if(!stale)show(data)}).catch(e=>notify(e.message))
+    return ()=>{stale=true}
+  },[v?.id,v?.revision])
+  async function change(obj:object) {
+    if(busy)return
+    lock(true)
     try {
-      const result = await fn()
-      await refresh()
-      if (success) notify(success)
-      return result
-    } catch (e) {
-      const message = e instanceof HttpError ? e.message : '操作失败，请稍后重试'
-      setError(message)
-      notify(message)
-      return undefined
-    } finally {
-      setBusy(false)
-    }
+      await api('policies',obj)
+      open(undefined);view('');refresh();notify('规范中心已更新')
+      if('op' in obj && obj.op!=='review') select('versions')
+    } catch(err){notify((err as Error).message)} finally{lock(false)}
   }
-
-  const patch = (change: (content: RunbookContent) => RunbookContent) =>
-    setEdit((prev) => (prev ? { ...prev, content: change(prev.content) } : prev))
-
-  async function newDraft() {
-    const row = await run(() => api<Runbook>('runbooks', { kind: 'xhs_leads', content: defaultUnifiedRunbookContent() }), '已新建草稿')
-    if (row) go('runbooks', row.id)
+  function submit(op:string,emergency=false){
+    if(!v)return
+    const note=op==='rollback'?window.prompt('说明回滚原因，将创建新版本'):undefined
+    if(op==='rollback'&&!note?.trim())return
+    if(op!=='duplicate'&&!window.confirm(emergency?'紧急停止引用此版本的活动执行单并停用规范？':op==='archive'?'归档此版本？固定引用的任务可能暂停。':'确认将此版本用于后续领取？'))return
+    void change({op,id:v.id,revision:v.revision,...(note?{change:note}:{}),...(emergency?{emergency}: {})})
   }
-
-  async function duplicate(row: Runbook) {
-    const copy = await run(() => api<Runbook>('runbooks/' + row.id + '/duplicate', {}), '已复制为新草稿，可编辑后发布')
-    if (copy) go('runbooks', copy.id)
+  function scope(x:Policy){
+    const a=x.scope
+    return [layers[a.layer],a.platform,a.kind&&templates[a.kind].name,s.projects.find(p=>p.id===a.projectId)?.name,a.orderId].filter(Boolean).join(' · ')
   }
-
-  async function archive(row: Runbook) {
-    await run(() => api<Runbook>('runbooks/' + row.id + '/archive', {}), '已归档（历史版本保留；不影响已领取的轮次）')
-  }
-
-  async function saveDraft(): Promise<Runbook | undefined> {
-    if (!edit) return undefined
-    return run(() =>
-      api<Runbook>('runbooks/' + edit.id, {
-        expectedUpdatedAt: edit.updatedAt,
-        title: edit.title.trim(),
-        content: edit.content,
-      }, undefined, 'PUT'), '草稿已保存')
-  }
-
-  async function publishDraft() {
-    if (!edit) return
-    const saved = await run(() =>
-      api<Runbook>('runbooks/' + edit.id, {
-        expectedUpdatedAt: edit.updatedAt,
-        title: edit.title.trim(),
-        content: edit.content,
-      }, undefined, 'PUT'))
-    if (!saved) return
-    await run(() =>
-      api<Runbook>('runbooks/' + edit.id + '/publish', { expectedUpdatedAt: saved.updatedAt }),
-      '已发布 v' + (saved.version + 1) + '，下一轮领取生效')
-  }
-
-  function toggleSort(sort: RunbookSort) {
-    patch((content) => {
-      const list = content.sequence.sorts
-      const next = list.includes(sort) ? list.filter((item) => item !== sort) : [...list, sort]
-      return { ...content, sequence: { ...content.sequence, sorts: next } }
-    })
-  }
-  function moveSort(index: number, delta: number) {
-    patch((content) => {
-      const list = [...content.sequence.sorts]
-      const to = index + delta
-      if (to < 0 || to >= list.length) return content
-      ;[list[index], list[to]] = [list[to], list[index]]
-      return { ...content, sequence: { ...content.sequence, sorts: list } }
-    })
-  }
-
-  function assignWorkflowAction(action: WorkflowAction, toStepId: string) {
-    patch((content) => {
-      if (content.schemaVersion !== 2) return content
-      return {
-        ...content,
-        workflow: {
-          ...content.workflow,
-          steps: content.workflow.steps.map((step) => ({
-            ...step,
-            actions: step.id === toStepId
-              ? [...step.actions.filter((item) => item !== action), action]
-              : step.actions.filter((item) => item !== action),
-          })),
-        },
-      }
-    })
-  }
-
-  const previewContent = edit?.content || current?.content
-  const prompts = previewContent ? previewRunbookPrompts(previewContent) : []
-  const editWorkflow = edit?.content.schemaVersion === 2 ? edit.content.workflow : null
-
-  return (
-    <>
-      <Heading title="执行规范" sub="中台维护统一执行规范：步骤与动作归属、判断标准、阈值和异常策略；发布后随下一轮领取下发客户端并按 sha256 校验">
-        <button className="btn" disabled={busy} onClick={() => refresh()}>
-          <RefreshCw />刷新
-        </button>
-        <button className="primary" disabled={busy} onClick={() => void newDraft()}>
-          <Plus />新建草稿
-        </button>
-      </Heading>
-      <p className="runbook-note">
-        新建草稿使用<strong>统一执行规范 v2</strong>：步骤、每一步的说明和动作归属与判断提示、排序阈值、瞬时错误策略保存在同一份快照里。
-        不能下发任意 JS 或 DOM 选择器；点击、输入、回读等动作实现仍由客户端组件负责，页面结构变化时仍需发布客户端组件版本。
-        草稿可改；<strong>发布后版本不可变</strong>，再次修改请复制为新草稿。领取时会把版本、sha256 固定进 attempt，
-        同一轮中途再发布新版不影响已领取的轮次。
-      </p>
-      {error && <p role="alert" className="runbook-error">{error}</p>}
-      <div className="runbook-layout">
-        <aside className="panel-list runbook-list" aria-label="操作手册版本">
-          {ordered.length === 0 && <p className="muted">暂无手册草稿，点击右上角「新建草稿」。</p>}
-          {(['draft', 'published', 'archived'] as const).map((group) => {
-            const list = ordered.filter((row) => row.status === group)
-            if (!list.length) return null
-            return (
-              <div key={group} className="runbook-group">
-                <small>{statusLabel[group]} · {list.length}</small>
-                {list.map((row) => (
-                  <button key={row.id} aria-pressed={row.id === current?.id} onClick={() => go('runbooks', row.id)}>
-                    <NotebookPen />
-                    <div>
-                      <b>{row.title}</b>
-                      <small>
-                        {row.status === 'draft' ? '未发布草稿' : 'v' + row.version} · {dateTime(row.updatedAt || row.createdAt)}
-                      </small>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )
-          })}
-        </aside>
-        <div className="runbook-main">
-          {!current ? (
-            <Empty>选择左侧版本，或新建草稿来维护小红书留言获客的操作手册。</Empty>
-          ) : (
-            <>
-              <article className="box pad stack runbook-view">
-                <div className="bar">
-                  <div>
-                    <h2>{current.title}</h2>
-                    <small className="muted">
-                      kind {current.kind} · {statusLabel[current.status]}
-                      {current.status === 'draft' ? '（未发布）' : ' v' + current.version}
-                    </small>
-                  </div>
-                  <div className="tools">
-                    {current.status !== 'draft' && (
-                      <button className="btn" disabled={busy} onClick={() => void duplicate(current)}>
-                        <Copy />复制为新草稿
-                      </button>
-                    )}
-                    {current.status !== 'archived' && (
-                      <button className="btn" disabled={busy} onClick={() => void archive(current)}>
-                        归档
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <dl className="runbook-meta">
-                  <div><dt>sha256</dt><dd><code>{current.sha256}</code></dd></div>
-                  <div><dt>状态</dt><dd>{statusLabel[current.status]}{current.status === 'draft' ? ' · 可编辑' : ' · 不可变快照'}</dd></div>
-                  {current.status !== 'draft' && <div><dt>版本</dt><dd>v{current.version}</dd></div>}
-                  <div><dt>创建</dt><dd>{dateTime(current.createdAt)}</dd></div>
-                  {current.updatedAt && <div><dt>更新</dt><dd>{dateTime(current.updatedAt)}</dd></div>}
-                  {current.publishedAt && <div><dt>发布</dt><dd>{dateTime(current.publishedAt)}</dd></div>}
-                  {current.basedOn && <div><dt>来源版本</dt><dd><code>{current.basedOn}</code></dd></div>}
-                  {current.note && <div><dt>备注</dt><dd>{current.note}</dd></div>}
-                </dl>
-                {current.status === 'published' && (
-                  <p className="muted">
-                    当前已发布版本不会被修改。要调整标准：复制为新草稿 → 编辑 → 发布（版本号自动 +1）；下一轮领取使用最新发布版本，已领取的轮次保持原版本。
-                  </p>
-                )}
-                {current.status === 'archived' && (
-                  <p className="muted">已归档：不再作为「最新 published」被新领取选中，历史 attempt 仍可按固定 ref 追溯。</p>
-                )}
-              </article>
-
-              {edit && current.status === 'draft' && (
-                <form
-                  className="runbook-editor"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    void saveDraft()
-                  }}
-                >
-                  <div className="box pad stack">
-                    <div className="bar">
-                      <h2>编辑草稿</h2>
-                      <span className="status waiting">草稿 · 未发布</span>
-                    </div>
-                    <Field label="手册标题">
-                      <input
-                        required
-                        maxLength={120}
-                        value={edit.title}
-                        onChange={(e) => setEdit((prev) => (prev ? { ...prev, title: e.target.value } : prev))}
-                      />
-                    </Field>
-
-                    {editWorkflow && (
-                      <>
-                        <h3>执行步骤</h3>
-                        <p className="muted">
-                          五个阶段的顺序由执行器固定；这里可以修改步骤名称、步骤说明和动作归属。动作归属会决定进度里显示或回传的步骤号，
-                          不能注入脚本或选择器。
-                        </p>
-                        <div className="runbook-workflow">
-                          {editWorkflow.steps.map((step, index) => (
-                            <div className="runbook-workflow-step" key={step.id}>
-                              <div className="runbook-workflow-head">
-                                <b>{index + 1}. {step.id}</b>
-                                <small>动作：{step.actions.join('、') || '（完成核验，无新动作）'}</small>
-                              </div>
-                              <Field label="步骤名称">
-                                <input
-                                  required
-                                  maxLength={100}
-                                  value={step.label}
-                                  onChange={(e) =>
-                                    patch((content) =>
-                                      content.schemaVersion === 2
-                                        ? {
-                                            ...content,
-                                            workflow: {
-                                              ...content.workflow,
-                                              steps: content.workflow.steps.map((item) =>
-                                                item.id === step.id ? { ...item, label: e.target.value } : item,
-                                              ),
-                                            },
-                                          }
-                                        : content,
-                                    )
-                                  }
-                                />
-                              </Field>
-                              <Field label="步骤说明">
-                                <textarea
-                                  required
-                                  rows={2}
-                                  maxLength={1000}
-                                  value={step.instruction}
-                                  onChange={(e) =>
-                                    patch((content) =>
-                                      content.schemaVersion === 2
-                                        ? {
-                                            ...content,
-                                            workflow: {
-                                              ...content.workflow,
-                                              steps: content.workflow.steps.map((item) =>
-                                                item.id === step.id ? { ...item, instruction: e.target.value } : item,
-                                              ),
-                                            },
-                                          }
-                                        : content,
-                                    )
-                                  }
-                                />
-                              </Field>
-                            </div>
-                          ))}
-                        </div>
-                        <h3>动作归属</h3>
-                        <p className="muted">11 个固定动作必须且只能归属一个步骤；把动作改到别的步骤时，原步骤会自动移除它。</p>
-                        <div className="runbook-action-assign">
-                          {runbookWorkflowActions.map((action) => (
-                            <Field key={action} label={action}>
-                              <select
-                                value={workflowActionStep(edit.content, action)}
-                                onChange={(e) => assignWorkflowAction(action, e.target.value)}
-                              >
-                                {editWorkflow.steps.map((step) => (
-                                  <option key={step.id} value={step.id}>{step.label || step.id}</option>
-                                ))}
-                              </select>
-                            </Field>
-                          ))}
-                        </div>
-                      </>
-                    )}
-
-                    <h3>选笔记</h3>
-                    <Field label="选笔记判断提示" hint="替代 comment-job 里写死的选笔记判断文字；返回 JSON 的格式仍由代码拼接。">
-                      <textarea
-                        required
-                        rows={3}
-                        maxLength={4000}
-                        value={edit.content.notes.selectionPrompt}
-                        onChange={(e) =>
-                          patch((content) => ({ ...content, notes: { ...content.notes, selectionPrompt: e.target.value } }))
-                        }
-                      />
-                    </Field>
-                    <Field label="关键词扩展提示" hint="仅在允许扩展关键词且尚未达到上限时拼入选笔记提示。">
-                      <textarea
-                        required
-                        rows={2}
-                        maxLength={4000}
-                        value={edit.content.notes.keywordExpansionPrompt}
-                        onChange={(e) =>
-                          patch((content) => ({ ...content, notes: { ...content.notes, keywordExpansionPrompt: e.target.value } }))
-                        }
-                      />
-                    </Field>
-                    <div className="runbook-grid two">
-                      <Field label="最多扩展关键词数" hint="0 表示不允许扩展；默认 20。">
-                        <input
-                          type="number"
-                          required
-                          min={0}
-                          max={50}
-                          value={edit.content.notes.maxExpandedKeywords}
-                          onChange={(e) =>
-                            patch((content) => ({
-                              ...content,
-                              notes: { ...content.notes, maxExpandedKeywords: Number(e.target.value) },
-                            }))
-                          }
-                        />
-                      </Field>
-                    </div>
-
-                    <h3>评论判断与回复生成</h3>
-                    <Field label="评论判断提示" hint="替代 comment-job 里写死的评论是否客户的判断文字；返回格式仍由代码拼接。">
-                      <textarea
-                        required
-                        rows={4}
-                        maxLength={4000}
-                        value={edit.content.comments.decisionPrompt}
-                        onChange={(e) =>
-                          patch((content) => ({ ...content, comments: { ...content.comments, decisionPrompt: e.target.value } }))
-                        }
-                      />
-                    </Field>
-                    <Field label="回复生成规则" hint="拼在评论判断提示末尾，和固定格式一起发给模型。">
-                      <textarea
-                        required
-                        rows={2}
-                        maxLength={1000}
-                        value={edit.content.comments.replyTemplateUsage}
-                        onChange={(e) =>
-                          patch((content) => ({ ...content, comments: { ...content.comments, replyTemplateUsage: e.target.value } }))
-                        }
-                      />
-                    </Field>
-
-                    <h3>排序与阈值</h3>
-                    <Field label="排序顺序（仅白名单 5 项；勾选并按上移/下移决定尝试顺序）">
-                      <div className="runbook-sorts">
-                        {runbookSorts.map((sort) => {
-                          const at = edit.content.sequence.sorts.indexOf(sort)
-                          return (
-                            <div key={sort} className={'runbook-sort' + (at >= 0 ? ' on' : '')}>
-                              <label>
-                                <input type="checkbox" checked={at >= 0} onChange={() => toggleSort(sort)} />
-                                {sort}
-                              </label>
-                              {at >= 0 && (
-                                <span className="runbook-order">
-                                  <b>{at + 1}</b>
-                                  <button type="button" aria-label={sort + ' 上移'} disabled={at === 0} onClick={() => moveSort(at, -1)}>
-                                    <ArrowUp />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label={sort + ' 下移'}
-                                    disabled={at === edit.content.sequence.sorts.length - 1}
-                                    onClick={() => moveSort(at, 1)}
-                                  >
-                                    <ArrowDown />
-                                  </button>
-                                </span>
-                              )}
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </Field>
-                    <div className="runbook-grid two">
-                      <Field label="dryLimit · 连续无新增上限" hint="连续多少篇笔记无新增留言后结束当前排序。默认 5。">
-                        <input
-                          type="number"
-                          required
-                          min={1}
-                          max={100}
-                          value={edit.content.sequence.dryLimit}
-                          onChange={(e) =>
-                            patch((content) => ({ ...content, sequence: { ...content.sequence, dryLimit: Number(e.target.value) } }))
-                          }
-                        />
-                      </Field>
-                      <Field label="blankLimit · 连续空屏上限" hint="连续多少屏没有可打开的新笔记后切换排序。默认 3。">
-                        <input
-                          type="number"
-                          required
-                          min={1}
-                          max={100}
-                          value={edit.content.sequence.blankLimit}
-                          onChange={(e) =>
-                            patch((content) => ({ ...content, sequence: { ...content.sequence, blankLimit: Number(e.target.value) } }))
-                          }
-                        />
-                      </Field>
-                    </div>
-
-                    <h3>异常策略</h3>
-                    <Field label="滚动失败 / 滚动区域缺失时">
-                      <select
-                        value={edit.content.exceptions.scrollRegionMissing}
-                        onChange={(e) =>
-                          patch((content) => ({
-                            ...content,
-                            exceptions: { ...content.exceptions, scrollRegionMissing: e.target.value as RunbookContent['exceptions']['scrollRegionMissing'] },
-                          }))
-                        }
-                      >
-                        {runbookScrollPolicies.map((policy) => (
-                          <option key={policy} value={policy}>{scrollPolicyLabel[policy]}</option>
-                        ))}
-                      </select>
-                    </Field>
-                    {edit.content.schemaVersion === 2 && (
-                      <Field label="未提交的瞬时错误（手动执行）" hint="引擎仍会硬性拦截风控、账号不符、登录失效、预算上限和提交结果未知。">
-                        <select
-                          value={edit.content.policies.transientRetry}
-                          onChange={(e) =>
-                            patch((content) =>
-                              content.schemaVersion === 2
-                                ? { ...content, policies: { ...content.policies, transientRetry: e.target.value as 'manual_once' | 'off' } }
-                                : content,
-                            )
-                          }
-                        >
-                          {runbookTransientRetryPolicies.map((policy) => (
-                            <option key={policy} value={policy}>{policy === 'manual_once' ? 'manual_once · 允许手动重试一次' : 'off · 不提供额外重试'}</option>
-                          ))}
-                        </select>
-                      </Field>
-                    )}
-
-                    <div className="tools">
-                      <button className="primary" type="submit" disabled={busy}>
-                        {busy ? '正在保存…' : '保存草稿'}
-                      </button>
-                      <button className="btn" type="button" disabled={busy || !edit.content.sequence.sorts.length} onClick={() => void publishDraft()}>
-                        保存并发布
-                      </button>
-                      <button className="btn" type="button" disabled={busy} onClick={() => void archive(current)}>
-                        归档草稿
-                      </button>
-                    </div>
-                    <small className="muted">
-                      发布时服务端会重新校验 schema 并重算 sha256；发布后该版本不可再改。当前编辑内容仅保存在浏览器，未保存前不生效。
-                    </small>
-                  </div>
-
-                  <div className="box pad stack runbook-preview-panel">
-                    <h2>预览：客户端实际会发给模型的提示</h2>
-                    <p className="muted">按当前（可能尚未保存）的表单内容实时拼装，只预览，不发送。</p>
-                    {edit.content.schemaVersion === 2 && (
-                      <div className="runbook-prompt">
-                        <h3>执行步骤与动作归属</h3>
-                        <pre>{workflowText(edit.content)}</pre>
-                      </div>
-                    )}
-                    {prompts.map((prompt) => (
-                      <div key={prompt.key} className="runbook-prompt">
-                        <h3>{prompt.label}</h3>
-                        <pre>{prompt.text}</pre>
-                      </div>
-                    ))}
-                    <div className="runbook-prompt">
-                      <h3>排序顺序</h3>
-                      <pre>{edit.content.sequence.sorts.join(' → ') || '（未选择）'}</pre>
-                    </div>
-                    <div className="runbook-prompt">
-                      <h3>阈值与异常</h3>
-                      <pre>
-                        {[
-                          'dryLimit = ' + edit.content.sequence.dryLimit,
-                          'blankLimit = ' + edit.content.sequence.blankLimit,
-                          'maxExpandedKeywords = ' + edit.content.notes.maxExpandedKeywords,
-                          'scrollRegionMissing = ' + edit.content.exceptions.scrollRegionMissing,
-                          ...(edit.content.schemaVersion === 2
-                            ? ['transientRetry = ' + edit.content.policies.transientRetry] : []),
-                        ].join('\n')}
-                      </pre>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              {!edit && (
-                <div className="box pad stack">
-                  <h2>预览：客户端实际会发给模型的提示</h2>
-                  <p className="muted">以上版本为不可变快照；以下由它的 content 拼装，只预览，不发送。</p>
-                  {current.content.schemaVersion === 2 && (
-                    <div className="runbook-prompt">
-                      <h3>执行步骤与动作归属</h3>
-                      <pre>{workflowText(current.content)}</pre>
-                    </div>
-                  )}
-                  {prompts.map((prompt) => (
-                    <div key={prompt.key} className="runbook-prompt">
-                      <h3>{prompt.label}</h3>
-                      <pre>{prompt.text}</pre>
-                    </div>
-                  ))}
-                  <div className="runbook-prompt">
-                    <h3>排序顺序</h3>
-                    <pre>{current.content.sequence.sorts.join(' → ')}</pre>
-                  </div>
-                  <div className="runbook-prompt">
-                    <h3>阈值与异常</h3>
-                    <pre>
-                      {[
-                        'dryLimit = ' + current.content.sequence.dryLimit,
-                        'blankLimit = ' + current.content.sequence.blankLimit,
-                        'maxExpandedKeywords = ' + current.content.notes.maxExpandedKeywords,
-                        'scrollRegionMissing = ' + current.content.exceptions.scrollRegionMissing,
-                        ...(current.content.schemaVersion === 2
-                          ? ['transientRetry = ' + current.content.policies.transientRetry] : []),
-                      ].join('\n')}
-                    </pre>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
+  const refs=s.orders.filter(o=>o.policy?.sources.some(x=>x.id===inspect))
+  return <div className="stack policy-center">
+    <Heading title="规范中心" sub="任务继承已发布规范，首次领取时固定版本。">
+      <button className="primary" onClick={()=>open({})}><Plus/>新建规范</button>
+    </Heading>
+    <Tabs items={tabs} value={tab} change={select}/>
+    {catalog&&tab!=='versions'&&tab!=='experience'&&<section className="box pad stack">
+      <h3>{tabs[tab]} · 内置基线</h3>
+      {tab==='global'&&<p>{catalog.general}</p>}
+      {tab==='ego'&&<><p>全部平台按客户端签名组件的原有移动、点击、输入、滚动及等待参数执行。智能体可选择基础工具和业务快捷动作。</p>
+        <small>执行 Skill 2.0　当前组件 {s.devices.map(d=>d.version).filter(Boolean).join('、')||'暂无上报'}　实际版本以轮次为准。</small></>}
+      {tab==='platform'&&sites.map(site=><div key={site}><b>{site}</b>　{kinds.filter(k=>templates[k].platform===site).map(k=>templates[k].name).join('、')}
+        <p>{site==='公开公告'?'仅公开来源和授权清单，核实原文和标包。':'核实设备、账号、Profile、工作空间和目标归属。凭平台真实回执验收。'}</p></div>)}
+      {tab==='template'&&kinds.map(k=><details key={k}><summary>{templates[k].name.startsWith(templates[k].platform)?templates[k].name:templates[k].platform+' · '+templates[k].name}</summary>
+        <p>{catalog.defaults[k]}</p><small>可授权动作　{catalog.writes[k].map(a=>actions[a]).join('、')||'只读'}</small></details>)}
+      {tab==='content'&&<><p>{catalog.mutual}</p><small>抖音定向留言仅选用获批原文。招聘跟进按授权采用固定原文、话术池或上下文生成。</small></>}
+      {tab==='exception'&&<><p>{catalog.acceptance}</p><p>DSH 仅在有效窗口内按原授权自动续领，最多三次。账号、空间异常或平台限制立即停止。</p></>}
+    </section>}
+    {tab==='experience'?<section className="box pad stack">
+      <h3>执行经验 · {(s.experiences||[]).filter(x=>x.status==='pending').length} 条待审核</h3>
+      {!s.experiences?.length&&<p>暂无提交。审核后可纳入同类任务的参考或推荐策略。</p>}
+      {s.experiences?.map(e=><article key={e.id} className="policy-details">
+        <strong>{e.phenomenon} · {experienceStatus[e.status]}</strong>
+        <small>{templates[e.kind].name} · {e.source} · {dateTime(e.at)}　{e.reviewer}</small>
+        <p>适用场景与限制　{e.scope}</p><p>原因　{e.reason}</p><p>核实依据　{e.evidence}</p>
+        <p>建议　{e.advice}</p><p>结果　{e.result}</p>
+        <div className="tools">
+          {e.status==='pending'&&(['reference','recommendation'] as const).map(status=><button key={status} className="btn" disabled={busy}
+            onClick={()=>change({op:'review',id:e.id,status})}>纳入{experienceStatus[status]}</button>)}
+          {e.status!=='rejected'&&<><button className="btn" onClick={()=>open({proposal:e})}>提议正式规范</button>
+            <button className="link" onClick={()=>change({op:'review',id:e.id,status:'rejected'})}>驳回</button></>}
+        </div>
+      </article>)}
+    </section>:<section className="box">
+      <div className="pad"><h3>{tab==='versions'?'全部版本':'补充规范'} · {entries.length}</h3></div>
+      {!entries.length?<div className="pad"><small>暂无补充规范。新建后先保存草稿，再核对影响范围并发布。</small></div>:
+        <div className="table-wrap"><table><thead><tr><th>规范</th><th>适用范围</th><th>约束类型</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
+        <tbody>{entries.map(x=><tr key={x.id}><td>{x.title}</td><td>{scope(x)}</td><td>{natureNames[x.nature]}</td>
+          <td>{statuses[x.status]}</td><td>{x.version?'v'+x.version:'草稿 '+x.revision}</td>
+          <td><button className="link" onClick={()=>view(x.id)}>详情与发布</button></td></tr>)}</tbody></table></div>}
+    </section>}
+    {tab==='versions'&&!!s.runbooks?.length&&<section className="box pad stack"><h3>历史手册 · 只读</h3>
+      {s.runbooks.map(b=><details key={b.id}><summary>{b.title} · v{b.version} · {b.sha256.slice(0,10)}</summary>
+      <pre>{JSON.stringify(b.content,null,2)}</pre></details>)}</section>}
+    {v&&<Sheet title={scope(v)} close={()=>view('')}>
+      <div className="pad stack"><Definition v={v}/>
+        {base&&<><Field label="对照版本"><select value={base.id} onChange={e=>compare(e.target.value)}>
+          {past.map(x=><option key={x.id} value={x.id}>{x.title} · {x.version?'v'+x.version:'草稿 '+x.revision}</option>)}
+        </select></Field><Definition v={base}/></>}
+        <details open><summary>覆盖范围 · 已固定引用 {refs.length} 单</summary>
+          {impact?<p>匹配 {impact.affected.length} 项任务，{impact.orders.length} 张未固定规范的单据。固定版本优先。<br/>
+            {s.tasks.filter(t=>impact.affected.includes(t.id)).map(t=>t.name).join('、')}</p>:<p>正在核对适用范围，出现冲突时请先修改草稿。</p>}
+          {refs.map(o=><p key={o.id}>{o.task.name} · {o.id} · {o.attempts.length} 轮</p>)}
+        </details>
+        <div className="tools">
+          {v.status==='draft'&&<><button className="btn" onClick={()=>{open({row:v});view('')}}>编辑草稿</button>
+            <button disabled={!impact||busy} className="primary" onClick={()=>submit('publish')}>发布</button></>}
+          {!!v.version&&<button className="btn" onClick={()=>submit('duplicate')}>复制为新版草稿</button>}
+          {!!v.version&&<button disabled={!impact||busy} className="btn" onClick={()=>submit('rollback')}>回滚到此版本</button>}
+          {v.status!=='archived'&&<button className="btn" onClick={()=>submit('archive')}>归档</button>}
+          {!!v.version&&<button className="link red" onClick={()=>submit('archive',true)}>紧急停用</button>}
         </div>
       </div>
-    </>
-  )
+    </Sheet>}
+    {edit&&<Editor tab={tab} {...edit} close={()=>open(undefined)} change={change} busy={busy}/>}
+  </div>
+}
+
+function Editor({tab,row:v,proposal,close,change,busy}:Edit&{tab:Tab;close:()=>void;change:Change;busy:boolean}){
+  const {s}=useApp()
+  const [layer,set]=useState<keyof typeof layers>(v?.scope.layer||(proposal?'template':tab in layers?tab as keyof typeof layers:'global'))
+  const [nature,choose]=useState<Policy['nature']>(v?.nature||'required')
+  function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    const data=new FormData(e.currentTarget)
+    const val=(k:string)=>String(data.get(k)||'').trim()
+    const scope={layer,...Object.fromEntries(['platform','kind','orderId','projectId'].filter(k=>val(k)).map(k=>[k,val(k)]))}
+    const limits=nature==='enforced'?Object.fromEntries(Object.keys(limitNames).filter(k=>val(k)).map(k=>[
+      k,k==='readOnly'?true:k.startsWith('max')?Number(val(k)):val(k).split(/[,，\n]+/).map(v=>v.trim()).filter(Boolean)
+    ])):undefined
+    void change({op:'save',id:v?.id,revision:v?.revision,definition:{scope,title:val('title'),body:val('body'),change:val('change'),nature,category:val('category'),limits}})
+  }
+  return <Sheet title={v?'编辑草稿':'新建规范'} close={close}>
+    <form onSubmit={save} className="pad stack">
+      <Field label="标题"><input name="title" maxLength={120} required defaultValue={v?.title||proposal?.phenomenon}/></Field>
+      <div className="cols">
+        <Field label="适用层次"><select value={layer} onChange={e=>set(e.target.value as keyof typeof layers)} disabled={!!v?.basedOn}>{options(layers)}</select></Field>
+        <Field label="分类"><select name="category" defaultValue={v?.category||(['content','exception'].includes(tab)?tab:'general')}>{options(categories)}</select></Field>
+      </div>
+      {layer==='platform'&&<Field label="平台"><select name="platform" defaultValue={v?.scope.platform}>{sites.map(site=><option key={site}>{site}</option>)}</select></Field>}
+      {layer==='project'&&<Field label="项目"><select name="projectId" required defaultValue={v?.scope.projectId}>
+        {s.projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>}
+      {(layer==='template'||layer==='project')&&<Field label="任务模板"><select name="kind" defaultValue={v?.scope.kind||proposal?.kind}>
+        {layer==='project'&&<option value="">全部模板</option>}{kinds.map(k=><option key={k} value={k}>{templates[k].platform} · {templates[k].name}</option>)}</select></Field>}
+      {layer==='order'&&<Field label="未固定版本的执行单"><select name="orderId" required defaultValue={v?.scope.orderId}>
+        <option value="">请选择执行单</option>{s.orders.filter(o=>o.protocol===2&&!o.policy).map(o=><option key={o.id} value={o.id}>{o.task.name} · {o.id}</option>)}</select></Field>}
+      <Field label="约束类型"><select value={nature} onChange={e=>choose(e.target.value as Policy['nature'])}>{options(natureNames)}</select></Field>
+      {nature==='enforced'&&<div className="cols">{Object.entries(limitNames).map(([key,label])=>{
+        const x=v?.limits?.[key as keyof typeof limitNames]
+        return key==='readOnly'?<label className="check" key={key}><input type="checkbox" name={key} defaultChecked={x===true}/>仅允许读取</label>:
+          <Field key={key} label={label}>{key.startsWith('max')?<input name={key} type="number" min={key==='maxRecoveries'?0:1} max={key==='maxRecoveries'?3:key==='maxPerWork'?500:4000} defaultValue={typeof x==='number'?x:''}/>:
+            <textarea name={key} placeholder="多项用逗号分隔" defaultValue={Array.isArray(x)?x.join('，'):''}/>}</Field>
+      })}</div>}
+      <Field label="规范正文"><textarea name="body" required maxLength={4000} defaultValue={v?.body||(proposal&&proposal.advice+'\n适用限制 '+proposal.scope)}/></Field>
+      <Field label="变更说明"><input name="change" required maxLength={120} defaultValue={v?.change||(proposal&&'提议自经验 '+proposal.id)}/></Field>
+      <div className="tools"><button className="primary" disabled={busy}>保存草稿</button><button type="button" className="btn" onClick={close}>取消</button></div>
+    </form>
+  </Sheet>
 }

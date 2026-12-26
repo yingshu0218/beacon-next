@@ -6,9 +6,9 @@ import { GuideLinks, OperationGuide, type GuideAction } from './operation-guide'
 import dyGuide from '../../docs/operations/douyin-comments.md?raw'
 import { TenderWorkspace } from './tenders'
 import { TenderTaskForm, tenderSummary } from './tender-task'
-import { Workflow } from './workflow'
+import { usePolicyPreview } from './policy-preview'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowDown, ArrowUp, ChevronRight, Folder, History, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Folder, History, Pencil, Plus } from 'lucide-react'
 import {
   profileLabel,
   dshOptions,
@@ -24,7 +24,6 @@ import {
   type Project,
   type Kind,
   type Mode,
-  type NodeSpec,
   type Task,
 } from '../../packages/core/model'
 import { api, localKey } from './api'
@@ -576,9 +575,7 @@ export function Tasks() {
   const tasks = s.tasks.filter(
     (t) => (!projectId || t.projectId === projectId) && (!filter || templates[t.kind].platform === filter),
   )
-  const workflow = tasks.find((t) => t.id === route.id)
   if (route.tab === 'guide' && route.id === 'dy_comment') return <OperationGuide {...guide} />
-  if (route.tab === 'flow' && workflow && workflow.kind !== 'tender_research') return <Workflow key={workflow.id} task={workflow} />
   const isCatalog = route.tab === 'catalog'
   return (
     <>
@@ -609,7 +606,7 @@ export function Tasks() {
                 <tr>
                   <th>平台</th>
                   <th>任务模板</th>
-                  <th>核心步骤</th>
+                  <th>验收依据</th>
                   <th>执行范围</th>
                   <th>操作</th>
                 </tr>
@@ -624,7 +621,7 @@ export function Tasks() {
                         <b>{templates[k].name}</b>
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
-                      <td>{k === 'tender_research' ? '领取后自主采集，按表单回传线索' : templates[k].steps.join(' → ')}</td>
+                      <td>{k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
                       <td>{k === 'tender_research' ? '外部 Agent 只读采集' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
@@ -675,7 +672,6 @@ export function Tasks() {
                         <button className="link" onClick={() => edit({ type: 'task', id: t.id })}>
                           编辑任务
                         </button>
-                        {t.kind !== 'tender_research' && <a href={'#tasks/' + t.id + '/flow'}>流程编排</a>}
                         <button className="link" onClick={() => edit({ type: 'plan', taskId: t.id })}>
                           计划
                         </button>
@@ -711,123 +707,6 @@ export function Tasks() {
         </Sheet>
       )}
     </>
-  )
-}
-const nodeNames = { run: '运行业务流程', wait: '等待', repeat: '循环', if: '条件分支' }
-function Nodes({ list, set, depth = 1 }: { list: NodeSpec[]; set: (v: NodeSpec[]) => void; depth?: number }) {
-  function add(type: NodeSpec['type']) {
-    const node: NodeSpec = { type, label: nodeNames[type] }
-    if (type === 'wait') {
-      node.min = 3
-      node.max = 5
-    }
-    if (type === 'repeat') node.count = 2
-    if (type === 'if') node.condition = 'results'
-    if (type === 'repeat' || type === 'if') node.children = [{ type: 'wait', label: '等待', min: 3, max: 5 }]
-    set([...list, node])
-  }
-  const move = (i: number, j: number) => {
-    if (!Number.isInteger(i) || i < 0 || i >= list.length || j < 0 || j >= list.length) return
-    const next = [...list]
-    next.splice(j, 0, ...next.splice(i, 1))
-    set(next)
-  }
-  return (
-    <div className="nodes">
-      {list.map((n, i) => {
-        const patch = (v: Partial<NodeSpec>) => set(list.map((m, j) => (i === j ? { ...m, ...v } : m)))
-        return (
-          <div
-            key={i}
-            className="node"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.stopPropagation()
-              const id = e.dataTransfer.getData('text/plain')
-              if (id.startsWith('node-' + depth + '-')) move(Number(id.split('-')[2]), i)
-            }}
-          >
-            <div className="bar">
-              <b draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', 'node-' + depth + '-' + i)}>
-                {i + 1}　{nodeNames[n.type]}
-              </b>
-              <div className="row">
-                <button type="button" className="icon" aria-label="上移" disabled={!i} onClick={() => move(i, i - 1)}>
-                  <ArrowUp />
-                </button>
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label="下移"
-                  disabled={i === list.length - 1}
-                  onClick={() => move(i, i + 1)}
-                >
-                  <ArrowDown />
-                </button>
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label="删除节点"
-                  onClick={() => set(list.filter((_, j) => i !== j))}
-                >
-                  <Trash2 />
-                </button>
-              </div>
-            </div>
-            <input aria-label="节点名称" value={n.label} required onChange={(e) => patch({ label: e.target.value })} />
-            {n.type === 'wait' && (
-              <div className="cols">
-                {(['min', 'max'] as const).map((k) => (
-                  <Field key={k} label={k === 'min' ? '最少秒数' : '最多秒数'}>
-                    <input
-                      type="number"
-                      required
-                      min={k === 'min' ? 0 : n.min}
-                      max={86400}
-                      value={n[k] ?? 0}
-                      onChange={(e) => patch({ [k]: Number(e.target.value) })}
-                    />
-                  </Field>
-                ))}
-              </div>
-            )}
-            {n.type === 'repeat' && (
-              <Field label="次数">
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  max={50}
-                  value={n.count || ''}
-                  onChange={(e) => patch({ count: Number(e.target.value) })}
-                />
-              </Field>
-            )}
-            {n.type === 'if' && (
-              <select
-                aria-label="分支条件"
-                value={n.condition}
-                onChange={(e) => patch({ condition: e.target.value as NodeSpec['condition'] })}
-              >
-                <option value="results">有结果时执行</option>
-                <option value="empty">结果为空时执行</option>
-              </select>
-            )}
-            {n.children && <Nodes list={n.children} set={(children) => patch({ children })} depth={depth + 1} />}
-          </div>
-        )
-      })}
-      <div className="tools">
-        {(Object.keys(nodeNames) as NodeSpec['type'][])
-          .filter((t) => depth < 3 || t === 'run' || t === 'wait')
-          .map((t) => (
-            <button key={t} type="button" disabled={list.length >= 25} className="link" onClick={() => add(t)}>
-              <Plus />
-              {nodeNames[t]}
-            </button>
-          ))}
-      </div>
-    </div>
   )
 }
 const paramNames: Record<string, string> = {
@@ -906,8 +785,9 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const dm = isCommentDmTask(kind)
   const needsTemplate = (comment || mutual) && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
-  const [mode, setMode] = useState<Mode>((comment || mutual) && initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
-  const [nodes, setNodes] = useState<NodeSpec[]>(initial?.nodes || [{ type: 'run', label: nodeNames.run }])
+  const [mode, setMode] = useState<Mode>(initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
+  const preview=usePolicyPreview(kind,projectId,initial)
+  const [content,setContent]=useState(String(initial?.params.contentMode||'fixed'))
   const t = templates[kind]
   const accountsFor = (id: string, k: Kind) =>
     s.projects.find((p) => p.id === id)?.accounts.filter((a) => a.platform === templates[k].platform) || []
@@ -922,17 +802,12 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const dsh = dshOptions(s, selected)
   const [dshModel, selectDsh] = useState(initial?.mode === 'dsh' ? initial.dshModel || 'manual' : '')
   const staleDsh = !!dshModel && dshModel !== 'manual' && !dsh.models.includes(dshModel)
-  // 操作手册可选绑定；留空表示领取时用最新已发布版本（没有发布则用内置默认）。
-  const [runbookId, pickRunbook] = useState(initial?.runbookId || '')
-  const runbooks = (s.runbooks || []).filter(
-    (row) => row.kind === 'xhs_leads' && (row.status === 'published' || row.id === initial?.runbookId),
-  )
   const needsCommon = !selected.length || selected.some((a) => !Object.keys(a.companies || {}).length)
   const fields = paramsFor(kind)
   const [error, setError] = useState('')
   const extra = Object.fromEntries(
     Object.entries(initial?.params || {}).filter(
-      ([k]) => !comment && !['followLimit','messageLimit','perNoteLimit'].includes(k) && !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
+      ([k]) => !comment && !['followLimit','messageLimit','perNoteLimit','strictKeywords','expandKeywords','allowNewCompany','allowFollowUp','contentMode','replies'].includes(k) && !fields.includes(k) && !(kind === 'screen' && k === 'companies') && !(kind === 'post' && k === 'job'),
     ),
   )
   async function save(ev: FormEvent<HTMLFormElement>) {
@@ -950,10 +825,22 @@ export function TaskForm({ editor: e, close }: FormProps) {
     } catch {
       return setError('高级参数需要填写有效的 JSON 对象。')
     }
+    setError('')
+    if(kind==='chat') {
+      params.contentMode=content
+      if(content==='pool') params.replies=val('replies').split(/\r?\n/).map(t=>t.trim()).filter(Boolean)
+    }
+    if(kind==='screen') params.allowFollowUp=fd.has('allowFollowUp')
+    if(kind==='post') params.allowNewCompany=fd.has('allowNewCompany')
+    if(mutual||comment||kind==='dy_leads') {
+      params.strictKeywords=fd.has('strictKeywords')
+      params.expandKeywords=!params.strictKeywords
+      if(comment && dy) delete params.expandKeywords
+    }
     for (const k of fields) if (val(k)) params[k] = k === 'intent' ? splitList(val(k)) : val(k)
     if (comment) {
       params.perNoteLimit = Number(val('perNoteLimit'))
-      if (!dy) params.expandKeywords = fd.has('expandKeywords')
+
     }
     if (kind === 'post') {
       const base = (initial?.params.job || {}) as Record<string, unknown>
@@ -976,7 +863,6 @@ export function TaskForm({ editor: e, close }: FormProps) {
         return notify((err as Error).message)
       }
     }
-    if (!JSON.stringify(nodes).includes('"type":"run"')) return setError('流程至少需要一个运行业务节点')
     let workDir = ''
     try {
       workDir = normalizeWorkDir(val('workDir'))
@@ -990,8 +876,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
       projectId,
       name,
       kind,
-      ...(kind === 'xhs_leads' && runbookId ? { runbookId } : {}),
-      nodes,
+      ...(kind === 'xhs_leads' && initial?.runbookId ? { runbookId:initial.runbookId } : {}),
+      nodes:[],policyIds:preview.ids,
       params,
       mode,
       dshModel: mode === 'dsh' && dshModel !== 'manual' ? dshModel : undefined,
@@ -999,7 +885,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
       limit: Number(val('limit')),
       version: initial?.version || 0,
     }
-    if (await command({ op: 'task', task }, '任务已保存')) {
+    if(await preview.request(ev,task)) return
+    if (await command({ op: 'task', task,previewHash:preview.hash }, '任务已保存')) {
       close()
       if (e.prepare && comment) go('projects', task.projectId, dyReply ? 'prepare-dy'
         : kind === 'dy_comment_dm' ? 'prepare-dy-dm' : dm ? 'prepare-dm' : 'prepare')
@@ -1029,7 +916,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
   if (kind === 'tender_research')
     return <TenderTaskForm project={target} original={initial} selectors={selectors} close={close} />
   return (
-    <Sheet title={initial ? '编辑任务与流程' : '新建任务'} close={close}>
+    <Sheet title={initial ? '编辑任务' : '新建任务'} close={close}>
       {!s.projects.length ? (
         <Empty
           action={
@@ -1048,25 +935,10 @@ export function TaskForm({ editor: e, close }: FormProps) {
               <p className="banner info">{t.platform}评论区任务仅适用于获客项目，请选择获客项目或在「编辑项目」中核对项目类型。</p>
             )}
             {!needsTemplate && <>
-            <small>{t.steps.join(' → ')}</small>
+            <small>{t.platform} · {t.name} · 按实际成果验收</small>
             <Field label="任务名称">
               <input value={name} required maxLength={120} onChange={(e) => rename(e.target.value)} />
             </Field>
-            {kind === 'xhs_leads' && (
-              <Field
-                label="操作手册"
-                hint="默认自动使用领取时最新已发布版本；也可固定绑定某个已发布版本。未发布过时用内置默认手册，行为与旧版一致。发布新版本不会改变已领取的轮次。"
-              >
-                <select value={runbookId} onChange={(e) => pickRunbook(e.target.value)}>
-                  <option value="">自动 · 最新已发布（无则内置默认）</option>
-                  {runbooks.map((row) => (
-                    <option key={row.id} value={row.id}>
-                      {row.status === 'published' ? 'v' + row.version : '已归档 / 已绑定'} · {row.title} · {row.sha256.slice(0, 8)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
             {options.length ? (
               <AccountPicker
                 options={options}
@@ -1101,7 +973,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   setMode(next)
                   if (next === 'dsh' && !dshModel && dsh.preferred) selectDsh(dsh.preferred)
                 }}>
-                  {Object.entries(modeNames).filter(([k]) => k !== 'external' && (!(comment || mutual) || k !== 'script')).map(([k, name]) => (
+                  {Object.entries(modeNames).filter(([k]) => k !== 'external' && k !== 'script').map(([k, name]) => (
                     <option key={k} value={k}>
                       {name}
                     </option>
@@ -1123,8 +995,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
             {s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
             {!s.deliveryOnly && mode === 'dsh' && (
               <Field label="DSH 模型" hint={dshModel === 'manual'
-                ? '打开 DSH，在客户端队列复制任务指令并粘贴到会话。每步最多等待 5 分钟。'
-                : '按服务商和模型自动判断，每步最多 5 分钟。模型不可用时停止，已下发的执行单保留原选择。'}>
+                ? '从客户端复制领单指令到 DSH 会话。'
+                : '在已授权的会话中使用选定模型。'}>
                 <select name="dshModel" aria-label="DSH 模型" required value={dshModel} onChange={e => selectDsh(e.target.value)}>
                   <option value="" disabled>选择服务商 / 模型</option>
                   {staleDsh && <option value={dshModel} disabled>{dshModel}（不可用）</option>}
@@ -1145,10 +1017,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   <input key={kind} required type="number" min={1} max={dy ? 500 : 3} name="perNoteLimit"
                     defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 3))} />
                 </Field>
-                {!dy && <label className="check">
-                  <input type="checkbox" name="expandKeywords" defaultChecked={initial?.params.expandKeywords !== false} />
-                  允许 AI 拓展项目关键词
-                </label>}
+
                 <div className="banner info">
                   {dyReply
                     ? (target && replyPool(target, kind).length
@@ -1189,7 +1058,19 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 </datalist>
               </Field>
             )}
-            {fields.map((k) => (
+            {(mutual||comment||kind==='dy_leads')&&<label className="check">
+              <input type="checkbox" name="strictKeywords" defaultChecked={initial?.params.strictKeywords===true||initial?.params.expandKeywords===false}/>
+              仅限指定关键词，留空时限项目关键词
+            </label>}
+            {kind==='post'&&<label className="check"><input type="checkbox" name="allowNewCompany" defaultChecked={initial?.params.allowNewCompany===true}/>授权新建资料中指定的企业</label>}
+            {kind==='screen'&&<label className="check"><input type="checkbox" name="allowFollowUp" defaultChecked={initial?.params.allowFollowUp===true}/>允许开聊成功后按岗位映射发送第二句，说明用人企业并询问简历及联系方式</label>}
+            {kind==='chat'&&<>
+              <Field label="回复模式"><select value={content} onChange={e=>setContent(e.target.value)}>
+                <option value="fixed">固定原文</option><option value="pool">获批话术池</option><option value="context">结合上下文生成</option>
+              </select></Field>
+              {content==='pool'&&<Field label="获批原文，每行一条"><textarea required name="replies" defaultValue={Array.isArray(initial?.params.replies)?initial.params.replies.join('\n'):''}/></Field>}
+            </>}
+            {fields.filter(k=>k!=='reply'||content==='fixed').map((k) => (
               <Field key={kind + k} label={
                 k === 'criteria' && kind === 'xhs_mutual' ? '业务相关筛选要求'
                   : k === 'criteria' && kind === 'dy_mutual' ? '业务相关筛选要求'
@@ -1233,9 +1114,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
               <textarea aria-label="高级参数" name="params" defaultValue={JSON.stringify(extra, null, 2)} />
             </details>
             <hr />
-            <h3>流程编排</h3>
-            <small>从上到下执行，拖动名称或用箭头排序。条件和循环支持嵌套，最多三层。</small>
-            <Nodes list={nodes} set={setNodes} />
+            {preview.fields}
             {error && (
               <p role="alert" className="red">
                 {error}

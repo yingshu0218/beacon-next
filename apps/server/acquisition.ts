@@ -168,13 +168,15 @@ export const acquisitionTools = [
       accountIds: z.array(id).min(1).optional(),
       mode: z.enum(['hybrid', 'hermes', 'workbuddy', 'folder', 'dsh']).optional(),
       bot: id.optional(),
-      dshModel: z.string().max(200).optional().describe('自动调用时从设备 dshModels 选择 服务商/模型，省略为手动文件模式'),
+      dshModel: z.string().max(200).optional().describe('保留模型偏好，实际由项目会话领取'),
       limit: count.optional(),
       perNoteLimit: count.optional(),
       keyword: z.string().trim().min(1).max(120).optional(),
       expandKeywords: z.boolean().optional(),
+      strictKeywords:z.boolean().optional().describe('仅允许指定关键词，留空时限项目关键词'),
+      policyIds:z.array(z.uuid()).max(100).optional().describe('固定适用的已发布规范版本'),
     },
-    (s, { revision, keyword, perNoteLimit, expandKeywords, ...task }, save) => {
+    (s, { revision, keyword, perNoteLimit, expandKeywords, strictKeywords, ...task }, save) => {
       const p = project(s, task.projectId, revision)
       if (s.tasks.some((t) => t.projectId === p.id && t.name.trim() === task.name))
         throw Error('项目已有同名任务，请先核对现有配置')
@@ -183,7 +185,7 @@ export const acquisitionTools = [
         throw Error('请明确选择任务使用的已绑定' + platform + '账号')
       const dy = isDyCommentTask(task.kind)
       if (dy && expandKeywords !== undefined) throw Error('抖音任务不接受 expandKeywords')
-      const params = { ...(keyword && { keyword }), perNoteLimit, ...(!dy && { expandKeywords }) }
+      const params = { ...(keyword && { keyword }), perNoteLimit,strictKeywords, ...(!dy && { expandKeywords }) }
       const next = save({ op: 'task', task: { ...task, params } })
       const saved = next.tasks.find(
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,

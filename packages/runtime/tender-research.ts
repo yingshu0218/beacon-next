@@ -4,7 +4,8 @@ import { emptyTender, relatedQuery, sourceKey, tenderSignal, type Notice, type T
 import { extractNotice } from '../core/tender-extract.ts'
 import { tenderFilters, tenderReceipt } from '../core/tender-task.ts'
 import type { Decide } from './hermes.ts'
-import type { Progress } from './run.ts'
+import type { Report } from '../core/domain.ts'
+export type Progress={step:number;message:string;stats:Record<string,number>;tender?:Report['tender']}
 import { readNotice, searchTenders } from './tender-search.ts'
 
 export const tenderGoal = [

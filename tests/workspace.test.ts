@@ -9,8 +9,6 @@ import { normalizeWorkDir } from '../packages/core/workspace.ts'
 import { dshProjectFolder, ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
 import { createTool } from '../packages/runtime/ego.ts'
 import { hermes } from '../packages/runtime/hermes.ts'
-import { WorkBuddy } from '../apps/client/workbuddy.ts'
-import { folderDecide, writeProgress } from '../apps/client/folder-agent.ts'
 import { setTimeout as pause } from 'node:timers/promises'
 
 function fixture(workDir = '团队/线索 整理') {
@@ -83,89 +81,6 @@ test('同一份执行单在两台电脑使用各自的本机根目录，中台�
   assert.equal(order.workDir, '运营/小红书')
 })
 
-function files() {
-  const { s, device, input } = fixture()
-  s.orders = []
-  command(s, { op: 'task', task: { ...input, id: s.tasks[0].id, mode: 'folder' } })
-  const run = { op: 'run', taskId: s.tasks[0].id }
-  assert.throws(() => command(s, run), /不支持本地 Agent/)
-  s.components[0].folderAgent = true
-  command(s, run)
-  assert.equal(claim(s, 'pc'), undefined)
-  device.folderAgent = true
-  const order = claim(s, 'pc')!
-  const home = mkdtempSync(join(tmpdir(), 'file-agent-'))
-  const workspace = prepareWorkspace(home, undefined, order)
-  const ctrl = new AbortController()
-  const request = join(workspace.runDir, 'request.json')
-  const read = () => JSON.parse(readFileSync(request, 'utf8'))
-  const ask = folderDecide(order, ctrl.signal, workspace)
-  return { order, home, workspace, ctrl, request, read, ask }
-}
-
-test('目录接入无需模型，按执行尝试隔离。只消费本步回执，保留进度并清理临时资料', async () => {
-  const { order, workspace, request, read, ask } = files()
-  const a = ask('返回 {"count":1}', { choices: ['课程'] })
-  const first = read()
-  assert.equal(first.context.workspace.cwd, workspace.cwd)
-  assert.deepEqual(first.input.choices, ['课程'])
-  writeFileSync(join(workspace.runDir, first.replyFile), '{"count":1}')
-  assert.deepEqual(await a, { count: 1 })
-  assert.equal(existsSync(request), false)
-  assert.equal(existsSync(join(workspace.runDir, first.replyFile)), false)
-  const b = ask('返回 {"indexes":[0]}', { comments: ['敏感样例'] })
-  const second = read()
-  assert.notEqual(second.replyFile, first.replyFile)
-  writeFileSync(join(workspace.runDir, first.replyFile), '{"indexes":[999]}')
-  await pause(320)
-  writeFileSync(join(workspace.runDir, second.replyFile), '\uFEFF{"indexes":[0]}')
-  assert.deepEqual(await b, { indexes: [0] })
-  writeProgress(workspace, order, 'done', 4, { selected: 1 })
-  const progress = readFileSync(join(workspace.runDir, 'progress.json'), 'utf8')
-  assert.equal(JSON.parse(progress).status, 'done')
-  assert.doesNotMatch(progress, /敏感样例|choices|workspace/)
-})
-
-test('目录接入拒绝额外命令、错误结构、过大文件、非法 JSON 与跨目录链接', async () => {
-  const { workspace, request, ask, read } = files()
-  for (const [response, error] of [
-    ['{"count":1,"command":"untrusted"}', /answer/],
-    ['{"send":true}', /指定字段/],
-    ['{"stop":true}', /人工/],
-    [' '.repeat(65537), /64 KB/],
-    ['{', /有效的 JSON/],
-  ] as const) {
-    const pending = ask('返回 {"count":1}', {})
-    writeFileSync(join(workspace.runDir, read().replyFile), response)
-    await assert.rejects(pending, error)
-    assert.equal(existsSync(request), false)
-  }
-  if (process.platform !== 'win32') {
-    const pending = ask('返回 {"count":1}', {})
-    symlinkSync(join(workspace.runDir, 'run.json'), join(workspace.runDir, read().replyFile))
-    await assert.rejects(pending, /普通 JSON/)
-  }
-})
-
-test('超时和停止只撤销本次等待，同任务另一张执行单的目录继续可用', async () => {
-  const { order, home, workspace, ctrl, request, ask } = files()
-  order.deadline = Date.now() + 70
-  await assert.rejects(ask('返回 {"count":1}', {}), /超时/)
-  assert.equal(existsSync(request), false)
-  order.deadline = Date.now() + 5000
-  const pending = ask('返回 {"count":1}', {})
-  const other = { ...order, id: 'other', attempts: [{ ...order.attempts[0], id: 'other-attempt' }] }
-  const peer = prepareWorkspace(home, undefined, other)
-  assert.equal(peer.cwd, workspace.cwd)
-  const concurrent = folderDecide(other, AbortSignal.timeout(3000), peer)('返回 {"count":1}', {})
-  ctrl.abort()
-  await assert.rejects(pending, /abort/i)
-  assert.deepEqual(readdirSync(workspace.runDir), ['run.json'])
-  const item = JSON.parse(readFileSync(join(peer.runDir, 'request.json'), 'utf8'))
-  writeFileSync(join(peer.runDir, item.replyFile), '{"count":1}')
-  assert.deepEqual(await concurrent, { count: 1 })
-})
-
 test('目录在重试时复用，尝试文件隔离，本机根目录和目录联接受限', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-')))
   const home = join(root, 'device')
@@ -218,7 +133,7 @@ test('DSH 同项目跨任务和重试复用首次指定的目录，跨项目或�
     join(home, 'workspaces', legacy.project.name))
 })
 
-test('Ego 子进程、Hermes 和 WorkBuddy 取得同一个本机目录，并发执行不改变父进程 cwd',
+test('Ego 子进程和 Hermes 取得同一个本机目录，并发执行不改变父进程 cwd',
   { skip: process.platform === 'win32' }, async (t) => {
     const folder = mkdtempSync(join(tmpdir(), 'agent-dir-'))
     const initial = process.cwd()
@@ -234,13 +149,6 @@ test('Ego 子进程、Hermes 和 WorkBuddy 取得同一个本机目录，并发�
     ].join('\n'), { mode: 0o700 })
     const signal = new AbortController().signal
     const tool = await createTool(o, folder, resolve('components/ego'), signal, script, workspace)
-    const buddy = new WorkBuddy()
-    const answer = buddy.decide(o, signal, workspace)('返回 {"send":true}', {})
-    const decision = await buddy.next(0)
-    assert.equal(decision.state, 'decision')
-    assert.deepEqual((decision.context as any).workspace, workspace)
-    buddy.reply(decision.id, { send: true })
-    await answer
     t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
       const envelope = JSON.parse(String(init.body))
       assert.deepEqual(JSON.parse(envelope.messages[1].content).workspace, workspace)

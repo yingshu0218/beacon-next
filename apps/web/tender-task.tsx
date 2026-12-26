@@ -1,3 +1,4 @@
+import { usePolicyPreview } from './policy-preview'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { templates, type Project, type Task } from '../../packages/core/model'
 import { allTenderKinds, collectionFields, periods, provinces, tenderKinds, tenderResultFields, type TenderKind } from '../../packages/core/tenders'
@@ -46,6 +47,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
   project?: Project; original?: Task; selectors: ReactNode; close: () => void
 }) {
   const { s, scope, projectId, edit, command, notify } = useApp()
+  const preview=usePolicyPreview("tender_research",project?.id||"",original)
   const p = original?.params || {}
   const external = !original || original.mode === 'external'
   const [stage, setStage] = useState(String(p.stage || 'all'))
@@ -73,10 +75,12 @@ export function TenderTaskForm({ project, original, selectors, close }: {
     const params = { sector: value('sector'), province: value('province'), industry: value('industry'),
       ...(external && multi ? { stages, extraFields } : { stage }), period: value('period'), keywords,
       ...(external ? { requirements: value('requirements') } : { pages: Number(value('pages')) }) }
-    const result = await command({ op: 'task', task: {
+    const task={policyIds:preview.ids,
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
       kind: 'tender_research', mode: external ? 'external' : 'dsh', params, ...(!external && { limit: Number(value('limit')) }),
-    } }, '已在「' + project.name + '」保存招投标线索收集任务')
+    }
+    if(await preview.request(event,task)) return
+    const result=await command({op:'task',task,previewHash:preview.hash}, '已在「' + project.name + '」保存招投标线索收集任务')
     if (!result) return
     if (projectId && projectId !== project.id) scope(project.id)
     close()
@@ -163,6 +167,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
             {!original && <label className="check"><input type="checkbox" name="schedule" defaultChecked />保存后设置执行计划</label>}
           </div>}
       </div>
+      {project&&<div className="pad">{preview.fields}</div>}
       <Submit cancel={close} disabled={!project}>保存任务</Submit>
     </form>
   </Sheet>

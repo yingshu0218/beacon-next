@@ -138,9 +138,9 @@ export function Downloads() {
             <b>4</b>
             <div>
               <h3>选择执行方式</h3>
-              <p>固定脚本可跳过这一步。Windows 和 macOS 客户端从组件 1.0.2 起自动检测 WorkBuddy 桌面版。</p>
+              <p>在支持 2.0 的客户端核对设备、项目目录和智能体连接器。</p>
               <p><b>招投标线索收集</b>　使用支持不定额回传的 Windows 测试版，在收件箱复制本任务 MCP 配置。外部 Agent 领取后自主调查，按表单回传公开资料。无需 Ego、DSH 或平台账号。</p>
-              <p><b>WorkBuddy 桌面版</b>　在客户端「运行设置」点「接入 WorkBuddy」，再刷新 WorkBuddy 的 MCP 连接器或重启应用。点「复制接单指令」，发给 WorkBuddy 新会话。在「设备」看到「接单中」后，即可派发 WorkBuddy 任务。</p>
+              <p><b>WorkBuddy 桌面版</b>　在客户端「运行设置」点「接入 WorkBuddy」，再刷新 WorkBuddy 的 MCP 连接器或重启应用。点「复制接单指令」，发给 WorkBuddy 新会话。在对应项目目录使用通用工具领取已下发任务。</p>
               <p><b>Hermes</b>　在 Hermes 选择模型、开启 API Server 并启动网关。在客户端「运行设置」填写本机 API 地址、API_SERVER_KEY 和 Bot 名称。默认 Bot 为 default，多个名称用逗号分开。</p>
               <CopyValue text="http://127.0.0.1:8642" />
             </div>
@@ -263,7 +263,7 @@ export function Devices() {
                 <div>
                   <h2>{d.name}</h2>
                   <p>
-                    {d.os} · {d.version} · {d.lastSeen ? dateTime(d.lastSeen) + ' 上报' : '等待首次上报'}
+                    {d.os} · {d.version} · {d.taskProtocol===2?"支持 2.0 领单":"仅兼容连接，升级后可领单"} · {d.lastSeen ? dateTime(d.lastSeen) + ' 上报' : '等待首次上报'}
                   </p>
                 </div>
                 <div className="tools">

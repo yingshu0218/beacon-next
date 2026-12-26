@@ -6,8 +6,8 @@ import { day, Empty, External, go, Heading, StatusTag, Tabs, useApp } from './ui
 
 export function DataTabs({ contacts = false }: { contacts?: boolean }) {
   const { route } = useApp()
-  return <Tabs items={{ leads: '有效线索', tenders: '招投标线索', contacts: '联系记录', mutual: '互关记录' }}
-    value={route.tab==='mutual' ? 'mutual' : contacts ? 'contacts' : route.tab?.startsWith('tenders') ? 'tenders' : 'leads'}
+  return <Tabs items={{ leads: '有效线索', tenders: '招投标线索', contacts: '联系记录', mutual: '互关记录',evidence:'操作与证据' }}
+    value={route.tab==='evidence'?'evidence':route.tab==='mutual' ? 'mutual' : contacts ? 'contacts' : route.tab?.startsWith('tenders') ? 'tenders' : 'leads'}
     change={tab => go('data', '', tab === 'leads' ? '' : tab)} />
 }
 
@@ -32,7 +32,7 @@ export function NoteLink({ id }: { id: string }) {
 
 export function OrderContacts({ order }: { order: Order }) {
   const { s } = useApp()
-  const rows = (s.contacts || []).filter(c => c.orderId === order.id).sort((a, b) => a.ordinal - b.ordinal)
+  const rows = (s.contacts || []).filter(c => !c.corrected && c.orderId === order.id).sort((a, b) => a.ordinal - b.ordinal)
   if (!rows.length && !order.stats.sent) return null
   return (
     <section className="box pad stack">
@@ -68,7 +68,7 @@ export function Contacts() {
   const orders = new Map(s.orders.map(o => [o.id, o]))
   const archived=new Map((s.archivedResults || []).map(r=>[r.id,r.taskName]))
   const q = query.trim().toLowerCase()
-  const rows = (s.contacts || []).filter(c =>
+  const rows = (s.contacts || []).filter(c => !c.corrected &&
     (!projectId || c.projectId === projectId) && (!order || c.orderId === order) &&
     (!date || day(c.confirmedAt) === date) && (!origin || c.source === origin) &&
     (person ? c.projectId === person.projectId && c.platform === person.platform && c.userId === person.userId :

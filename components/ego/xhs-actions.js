@@ -1367,8 +1367,6 @@ export async function previewMutual(page, cfg, ctx) {
     ...(detail ? {detail} : {}),
     ...(pageEvidence?{page:pageEvidence}:{}),
   });
-  const readKeys=[], previousReads=new Set(cfg.previewSeen || []);
-  const done = reason => ({ok:true, reason, ...stats, timing, ...(ctx.readKey && {readKeys})});
   const risk = value => ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
     network:'NETWORK_ERROR'})[value] || 'SITE_CHANGED';
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' });
@@ -1401,9 +1399,8 @@ export async function previewMutual(page, cfg, ctx) {
       return {ok:true,spaceId:ctx.task.spaceId,identity:result.self_user_id,timing};
     }
     const directed=cfg.directed===true;
-    const live=cfg.mutualWrite===true && ['follow','message','follow_home'].includes(cfg.op);
-    if (!cfg.identity || (cfg.op!=='observe' && !cfg.keyword) || (!directed && !live && (cfg.op!=='preview' ||
-        !Number.isInteger(cfg.limit) || cfg.limit<1 || cfg.limit>3))) return stop('EXECUTOR_ERROR');
+    const live=cfg.mutualWrite===true && ['message','follow_home'].includes(cfg.op);
+    if (!cfg.identity || !directed || (cfg.op!=='observe' && !cfg.keyword)) return stop('EXECUTOR_ERROR');
     const guardedClick=async (p,read,input,loc) => {
       const beforePress=async point=>{
         const code=await verify(p);
@@ -1577,7 +1574,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (!finalReceipt?.confirmed) return {ok:true,target,uncertain:true,chatLabel:chat.label};
       return {ok:true,target,sent:true,message_text:track,chatLabel:chat.label,...finalReceipt,timing};
     }
-    if (!['note','user'].includes(cfg.tab) || (live && !Array.isArray(cfg.seen))) return stop('EXECUTOR_ERROR');
+    if (!['note','user'].includes(cfg.tab)) return stop('EXECUTOR_ERROR');
     const click = async (value, nth) => {
       await current();
       const loc = {kind:'css',value,nth,preventScroll:true};
@@ -1642,18 +1639,10 @@ export async function previewMutual(page, cfg, ctx) {
     };
     stage = 'identity';
     await pause(ctx);
-    if (live && cfg.resume && cfg.previous) {
-      const old=(await ctx.task.pages()).find(p=>p.label===cfg.previous);
-      if (!old || old.label==='p1' || old.spaceId!==ctx.task.spaceId || old.openedBy==='unknown')
-        return stop('SPACE_UNAVAILABLE');
-      await current();
-      await measured('back',()=>old.close());
-      await pause(ctx);
-    }
     let problem = await verify(page);
     if (problem) return stop(problem);
     stage = 'search';
-    const found = (live && cfg.resume) || (directed && cfg.op!=='search_batch') ? {ok:true} : await search(page,{keyword:cfg.keyword, tab:cfg.tab === 'user' ? 'user' : undefined},
+    const found = cfg.op!=='search_batch' ? {ok:true} : await search(page,{keyword:cfg.keyword, tab:cfg.tab === 'user' ? 'user' : undefined},
       {...ctx,mutual:true,previewClick:click,measured});
     if (!found.ok) {
       if (directed && !found.risk && found.code==='noResult') return {ok:true,empty:true};
@@ -1665,7 +1654,6 @@ export async function previewMutual(page, cfg, ctx) {
       else if (!found.risk) stage = 'focus';
       return stop(risk(found.risk));
     }
-    const seen = new Set(live?cfg.seen:[]), skipped = new Set(), observed=[];
     const args = { keyword:cfg.keyword, tab:cfg.tab, self:cfg.identity };
     const readList=async()=>{
       const current=await page.evaluate(readSearchControl,{keyword:cfg.keyword});
@@ -1700,63 +1688,8 @@ export async function previewMutual(page, cfg, ctx) {
       return {ok:true,target:next.id,label:home.label,relation:state.relation,followLabel:state.followLabel,entrance:state.entrance,
         nickname:profile?.nickname||'',info:profile?.info||'',notes:profile?.notes||[],timing};
     }
-    let previousY;
-    while (live || stats.visited < cfg.limit) {
-      stage = 'list_site';
-      let frame;
-      const until=Date.now()+6000;
-      do {
-        problem = await verify(page);
-        if (problem) return stop(problem);
-        frame = await readList();
-        if (frame.ok || frame.stage==='list_route' || Date.now()>=until) break;
-        await sleep(350);
-      } while (true);
-      if (!frame.ok) { stage=frame.stage||'list'; return stop('SITE_CHANGED'); }
-      for (const id of frame.skipped) skipped.add(id);
-      stats.skipped = skipped.size;
-      const next = frame.candidates.find(row => !seen.has(row.id) && (!ctx.readKey || !previousReads.has(ctx.readKey(row.id))));
-      if (!next) {
-        if (frame.end) return done('end');
-        if (previousY === frame.y) { stage='list_scroll'; return stop('SITE_CHANGED'); }
-        previousY = frame.y;
-        stage = 'scroll';
-        await current();
-        await ctx.pace?.('results_scroll');
-        await measured('scroll', () => scroll(page,{steps:1},ctx));
-        await pause(ctx);
-        continue;
-      }
-      seen.add(next.id);
-      if (live) observed.push(next.id);
-      const opened=await openCandidate(next);
-      if (opened.issue) return opened.issue;
-      const home=opened.home;
-      const choice={target:next.id,action:'follow'};
-      const state = await home.evaluate(readMutualHome,live?choice:next.id);
-      if (!state.ok) return stop('SITE_CHANGED');
-      stats.visited++;
-      if (ctx.readKey) readKeys.push(ctx.readKey(next.id));
-      if (state.relation === 'unfollowed' && (!live || state.loc)) stats.eligible++;
-      else if (state.relation === 'followed') stats.followed++;
-      else stats.unknown++;
-      if (state.entrance) stats.entrances++;
-      if (live && state.relation==='unfollowed' && state.loc) {
-        stage='follow';
-        if (!home.label || home.label==='p1' || next.id===cfg.identity) return stop('SPACE_UNAVAILABLE');
-        const result=await followConfirmed(home,choice,state);
-        if (!result.ok) return result;
-        return {...done('followed'),...result,label:home.label,observed};
-      }
-      stage = 'return';
-      try { await ctx.pace?.('profile_close'); } catch {}
-      await measured('back', () => home.close());
-      if (!live && stats.visited >= cfg.limit) break;
-      await pause(ctx);
-    }
-    return done('limit');
+    return stop('EXECUTOR_ERROR');
   } catch (error) {
-    if (error?.message === 'day' && cfg.op === 'preview') return done('day');
     if (error?.message==='interrupted') return stop(error.code);
     return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');
   }

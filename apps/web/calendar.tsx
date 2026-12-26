@@ -1,3 +1,4 @@
+import { orderGoal } from '../../packages/core/model'
 import { useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
@@ -309,6 +310,10 @@ export function Metrics({ o }: { o: Order }) {
 }
 export function Steps({ o }: { o: Order }) {
   if (externalTender(o.task)) return null
+  if(o.protocol===2){
+    const g=orderGoal(o)
+    return <p>已核实 {g.completed} / {g.target} · 剩余 {g.remaining} · {o.attempts.filter(a=>a.manual).length} 轮</p>
+  }
   const labels = templates[o.task.kind].steps
   const current = Math.min(labels.length - 1, o.step)
   return (

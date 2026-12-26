@@ -54,7 +54,7 @@ const pages = {
   orders: ['运行', '执行中心', Play, Orders],
   projects: ['业务', '项目', Folder, Projects],
   tasks: ['业务', '任务与模板', Layers, Tasks],
-  runbooks: ['业务', '操作手册', NotebookPen, Runbooks],
+  runbooks: ['业务', '规范中心', NotebookPen, Runbooks],
   data: ['业务', '数据中心', ChartNoAxesColumn, Data],
   devices: ['资源', '设备', Monitor, Devices],
   components: ['资源', '组件库', LayoutGrid, Components],

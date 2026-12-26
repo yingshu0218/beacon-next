@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import type { AddressInfo } from 'node:net'
 import { dshAnswer, dshCatalog, dshCli, dshDecide, dshRoutes } from '../apps/client/dsh.ts'
 import { validDshModel, type Order } from '../packages/core/model.ts'
-import { run } from '../packages/runtime/run.ts'
+import { reviewGoal } from '../packages/runtime/tender-research.ts'
 import { Agent, defaults } from '../apps/client/agent.ts'
 
 const order = {
@@ -15,7 +15,7 @@ const order = {
   project: { name: '隔离项目', description: '仅用于测试', audience: '', accounts: [{ account: 'private-account' }] },
   workDir: 'private-directory',
 } as Order
-const goal = '选择笔记并返回 {"notes":[0]}'
+const goal = reviewGoal
 function dshTarget(dir: string, attempt = 'test') {
   const projectDir = join(dir, '指定的项目 工作区')
   const runDir = join(projectDir, '任务', 'runs', attempt)
@@ -52,22 +52,21 @@ test('DSH 仅从本机配置提取服务商/模型，区分同名模型并限制
 })
 
 test('仅接受单个已完成的 DSH JSON 结果，不信任中间输出、错误信息和模型给出的任意话术', () => {
-  const ok = final({ notes: [0] })
-  assert.deepEqual(dshAnswer(goal, '{"type":"text","text":"private"}\n' + ok), { notes: [0], keywords: [] })
+  const ok = final({ op:'read',index:0 })
+  assert.deepEqual(dshAnswer(goal, '{"type":"text","text":"private"}\n' + ok), { op:'read',index:0 })
   const expected = { sessionId: 'session-a', cwd: '/first' }
   const start = JSON.stringify({ type: 'session', ...expected })
   const end = JSON.stringify({ ...JSON.parse(ok), sessionId: expected.sessionId })
-  assert.deepEqual(dshAnswer(goal, start + '\n' + end, expected), { notes: [0], keywords: [] })
+  assert.deepEqual(dshAnswer(goal, start + '\n' + end, expected), { op:'read',index:0 })
   for (const result of [end, start + '\n' + ok, start + '\n' + start + '\n' + end,
     start.replace('first', 'second') + '\n' + end, start + '\n' + end.replace('session-a', 'session-b')])
     assert.throws(() => dshAnswer(goal, result, expected), /工作区与本次执行不一致/)
-  for (const result of [final({ send: true }), final({ notes: [0] }, 'aborted'), final({ notes: [], text: 'private' }),
+  for (const result of [final({ send: true }), final({ op:'read',index:0 }, 'aborted'), final({ notes: [], text: 'private' }),
     final({ notes: [], command: 'private' }), '{"type":"tool_call"}\n' + ok, ok + '\n' + ok, 'private', '{"type":"text"}']) {
     assert.throws(() => dshAnswer(goal, result), /未返回本步骤所需的完整 JSON/)
   }
   assert.throws(() => dshAnswer(goal, final({ stop: true })), /人工接手/)
-  assert.deepEqual(dshAnswer('返回 {"decisions":[]}', final({ decisions: [{ index: 2, template: 1, expand: false }] })),
-    { decisions: [{ index: 2, template: 1, expand: false }] })
+  assert.throws(()=>dshAnswer('decision',ok))
 })
 
 function setup(t: import('node:test').TestContext, baseURL = 'http://127.0.0.1:1/v1') {
@@ -171,7 +170,7 @@ test('真实 DSH 自动创建项目工作区，每次执行独立对话，同一
     requests.push(JSON.parse(text))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     for (const end of [false, true]) {
-      const content = requests.length % 2 ? '{"notes":[1]}' : '{"decisions":[{"index":0,"template":2,"expand":false}]}'
+      const content = '{"op":"read","index":0}'
       const delta = end ? {} : { role: 'assistant', content }
       const chunk = { id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 123456,
         model: 'flash', choices: [{ index: 0, delta, finish_reason: end ? 'stop' : null }] }
@@ -196,42 +195,14 @@ test('真实 DSH 自动创建项目工作区，每次执行独立对话，同一
   const decide = await dshDecide(order, AbortSignal.timeout(60000), cli, () => true, first)
   assert.equal(requests.length, 0)
   await assert.rejects(dshDecide(order, AbortSignal.timeout(5000), cli, () => true, first), /已有对话/)
-  const note_id = 'b'.repeat(24), self = 'd'.repeat(24)
-  const target = { comment_id: 'c1', user_id: 'visitor' }
-  const calls: string[] = []
-  const result = await run({
-    order: {
-      ...order, id: 'fake', start: Date.now() - 100, deadline: Date.now() + 30000, write: true,
-      account: { account: self, platform: '小红书', profile: 'fake' },
-      project: { ...order.project, id: 'demo', keywords: ['兴趣班'], xhsReplies: ['测试模板一', '测试模板二'] },
-      task: { ...order.task, limit: 1, params: {}, nodes: [{ type: 'run', label: '模拟' }] },
-    },
-    workspace: { cwd: dir, runDir: dir, attemptId: 'a', taskId: 'b', orderId: 'fake' },
-    folder: dir, scripts: dir, signal: AbortSignal.timeout(30000), decide, model: { url: '' },
-    progress: async () => {},
-    tool: async (op, args) => {
-      calls.push(op)
-      switch (op) {
-        case 'check': return { self_user_id: self }
-        case 'list_notes': return { notes: [{ note_id: 'a'.repeat(24), title: '测试A' }, { note_id, title: '测试B' }], end: true }
-        case 'open_note': assert.equal(args?.note_id, note_id); return { note_id, author_id: 'author' }
-        case 'read_comments': return { note_id, comments: [{ ...target, text: '测试留言', nickname: '示例' }] }
-        case 'reply_comment':
-          assert.equal(args?.text, '测试模板二')
-          return { note_id, posted: true, target, reply_text: args?.text, our_comment_id: 'mock' }
-        case 'search': case 'close_note': case 'end': return {}
-        default: throw Error('意外动作 ' + op)
-      }
-    },
-  })
-  assert.equal(result.sent, 1)
-  assert.equal(calls.filter(x => x === 'reply_comment').length, 1)
+  await decide(goal,{titles:['测试B']})
+  await decide(goal,{titles:['测试留言']})
   assert.equal(requests.length, 2)
   const second = dshTarget(dir, 'b')
   const again = await dshDecide(order, AbortSignal.timeout(60000), cli, () => true, second)
   assert.equal(requests.length, 2)
   await again(goal, { notes: ['第三条'] })
-  await again('返回 {"decisions":[]}', { comments: ['第二次执行'] })
+  await again(goal, { comments: ['第二次执行'] })
   assert.equal(requests.length, 4)
   const receipt = (path: string) => JSON.parse(readFileSync(join(path, 'dsh.json'), 'utf8'))
   const a = receipt(first.runDir), b = receipt(second.runDir)

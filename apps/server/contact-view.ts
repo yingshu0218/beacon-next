@@ -5,6 +5,13 @@ export function publicContacts(state: State): State {
   return {
     ...state,
     operations: undefined,
+    businessRecords:state.operations?.map(({id,orderId,attemptId,agent,projectId,account,platform,at,status,taskName,policy,intent,evidence})=>({
+      id,orderId,attemptId,agent,projectId,account,platform,at,status,taskName,policy,
+      target:intent.target,action:intent.action,reason:intent.reason,
+      evidence:evidence.map(({eventId,accepted,detail,agent,attemptId,orderId,recorded,correction,receiptId})=>({
+        eventId,accepted,detail,agent,attemptId,orderId,recorded,correction,receiptId
+      }))
+    })),
     archivedPlans: undefined,
     clearedDeliveries: undefined,
     legacyMutualReceipts: undefined,
@@ -13,6 +20,6 @@ export function publicContacts(state: State): State {
     xhsDmHistory: undefined,
     dyHistory: undefined,
     dyDmHistory: undefined,
-    orders: state.orders.map(order => order.dyPending ? { ...order, dyPending: undefined } : order),
+    orders: state.orders.map(order => ({ ...order,dyPending:undefined,attempts:order.attempts.map(a=>({...a,receipts:undefined,manual:a.manual&&{...a.manual,owner:""}})) })),
   }
 }

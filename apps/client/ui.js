@@ -16,7 +16,7 @@ get('manualSetup').onclick = async () => {
 function progressText(item) {
   const m = item.manual
   return [item.name, goalText(item), '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
-    ...(m ? [phases[m.phase] + (item.collection ? '' : ' · 第 ' + (m.step + 1) + ' 步') + ' · ' + new Date(m.updated).toLocaleString('zh-CN'),
+    ...(m ? [phases[m.phase] + ' · 第 ' + item.round + ' 轮' + ' · ' + new Date(m.updated).toLocaleString('zh-CN'),
       m.message, Object.entries(m.stats).map(([k, v]) => k + ' ' + v).join('　')] : ['已送达，等待项目对话领取'])].join('\n\n')
 }
 function goalText(item) {
@@ -142,7 +142,8 @@ function render(d) {
   get('deliveryHelp').hidden = get('deliverySettings').hidden = !d.deliveryOnly
   get('manualSetup').hidden = !d.windowsTest || d.manualLinked
   if (d.manualLinked && !get('manualHint').textContent) label('manualHint', 'DSH 已配置 · 在 DSH 中说“查看 Beacon 待领取任务”')
-  get('dshSettings').hidden = get('buddySettings').hidden = d.deliveryOnly
+  get('dshSettings').hidden = d.deliveryOnly
+  get('buddySettings').hidden = false
   label('version', (d.windowsTest ? 'Windows 测试版 · ' : '') + 'v' + d.version)
   get('macTest').hidden = !d.macTest
   label('buddyState', (d.env.env.WorkBuddy || '正在检测') + ' · ' + d.buddyStatus)
@@ -179,18 +180,6 @@ function render(d) {
     if (j.workspace) div.append(el('p', j.workspace.cwd))
     if (j.mode === 'dsh' && j.dshModel) div.append(el('p', 'DSH · ' + j.dshModel))
     if (j.dshTitle) div.append(el('p', 'DSH 对话 · ' + j.dshTitle))
-    if ((j.mode === 'folder' || (j.mode === 'dsh' && !j.dshModel)) && j.status === 'started' && j.workspace) {
-      const id = j.workspace.attemptId
-      const copy = el('button', copiedAttempt === id ? '已复制' : '复制任务指令', 'text')
-      copy.onclick = async () => {
-        if (await act('folder-prompt', id)) {
-          copiedAttempt = id
-          render(current)
-          setTimeout(() => { if (copiedAttempt === id) copiedAttempt = undefined }, 2500)
-        }
-      }
-      div.append(copy)
-    }
     return div
   })
   for (const item of latest.values()) {
