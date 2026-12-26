@@ -127,7 +127,7 @@ const ops: Record<string, string[]> = {
     'expand_replies', 'scroll_comments', 'reply_comment', 'close_note', 'end'],
   dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'dm_comment_user', 'close_note', 'end'],
-  dy_leads: ['check', 'search', 'read_comments', 'end'],
+  dy_leads: ['check','search','list_notes','scroll_results','open_note','read_comments','scroll_comments','expand_replies','close_note','end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
     'close_note', 'leave_home', 'follow', 'verify_follow','open_chat','read_chat', 'message', 'end'],
   post: ['open_form','fill','verify_form','company','publish','listing','end'],
@@ -190,8 +190,9 @@ export async function createTool(
       dryRun: !o.write,
       armed: false,
     }
-    if (isCommentTask(kind)) {
+    if (isCommentTask(kind) || kind==='dy_leads') {
       cfg.comments = true
+      cfg.commentMessage = kind==='dy_comment_dm' && o.write
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.attempts.at(-1)?.manual?.base ?? o.stats?.sent ?? 0)
       cfg.perNoteLimit = isDyCommentTask(kind) ? Number(p.perNoteLimit ?? dyPerWorkDefault)
@@ -266,7 +267,7 @@ export async function createTool(
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
-    if (isDyCommentTask(kind) || kind === 'dy_mutual') {
+    if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof

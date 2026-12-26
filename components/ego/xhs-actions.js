@@ -181,7 +181,8 @@ async function probe(page) {
       toast,
       hasProfileLink: Boolean(document.querySelector('a[href^="/user/profile/"]')),
       hasLoginContainer: Boolean(document.querySelector('.login-container, .login-modal, #login-btn')),
-      hasCaptcha: Boolean(document.querySelector('#captcha, .captcha, iframe[src*="captcha"]')),
+      hasCaptcha: Boolean(document.querySelector('#captcha, .captcha, iframe[src*="captcha"]')) ||
+        /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || ''),
     };
   });
   const risk = classifyRisk({ href, title, ...dom });
@@ -781,7 +782,7 @@ async function reply_comment(page, params, ctx) {
 
   if (!(await waitGone(page, REPLY_BAR, 8_000))) {
     const p = await probe(page);
-    await cancelReply(page, ctx);
+    if(!p.risk) await cancelReply(page, ctx);
     return fail('reply_comment', 'submitUnconfirmed', { risk: p.risk, toast: p.toast, sentText: text });
   }
 
@@ -795,6 +796,8 @@ async function reply_comment(page, params, ctx) {
     await sleep(800);
   }
   if (!found) {
+    const blocked=await probe(page);
+    if(blocked.risk) return fail('reply_comment','submitUnconfirmed',{risk:blocked.risk,needs_check:true});
     const countLoc = loc.count;
     await humanClickLocator(page, countLoc, profileOf(ctx, 'browse')).catch(() => {});
     await sleep(rint(800, 1200));

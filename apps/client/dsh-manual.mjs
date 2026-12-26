@@ -38,13 +38,13 @@ const rounds=[
   ['list','列出本机已投递及可续领任务，查单不领取。',{},[]],
   ['claim','按授权领取本轮或在原会话重连。核对账号、规范、目标余量和工具参数。外部公告按 collection 只读调查。'],
   ['status','只查询进度、余量、停止信号、未决操作和未处置首信。'],
-  ['context','按需读取授权项目、手册与文档。指定 documentId 获取正文。',{documentId:text}],
+  ['context','省略 documentId 读取授权项目和参数。手册、Skill 的正文在 guidance 内。只对 documents 返回的 ID 指定 documentId。',{documentId:text}],
   ['history','查询同一授权范围内的操作、保护与审核经验。按用户或原操作编号查询。',{target:text,operationId:text}],
   ['ego','在本轮授权范围内自主选择领取返回的 EGO 工具。严格按工具参数传 args。写入自动登记，未决只能复核。',{op:text,args:object},['op']],
   ['evidence','补充核实或申请纠正。proof 含 eventId、operationId、account、target、at、result、detail 和可核对的原操作凭据。纠正附理由。禁止自证未提交。',{proof:object,correction:text},['proof']],
-  ['record','记录 event。可用 skip(followId,reason)、incident(kind,message)、experience(data)。作品和线索由本单 EGO 工具核实。',{event:object},['event']],
+  ['record','记录 event。事件对象仅填以下字段之一。首信跳过 {type:"skip",followId,reason}。强制停止 {type:"incident",kind,message}，kind 可用 identity、workspace、platform、login、captcha、takeover、user。经验 {type:"experience",data}。操作由工具自动记账，禁止手工重复报告。',{event:object},['event']],
   ['progress','汇报过程，不手填成果。外部公告可分批回传。',{message:text,tenders},['message']],
-  ['finish','结束本轮并释放。外部公告必须附 coverage 调查依据及最后一批 tenders，无新增传 []。',{message:text,tenders,coverage:text},['message']],
+  ['finish','结束本轮并释放。常规任务只填 orderId、attemptId、message。外部公告必须附 coverage 调查依据及最后一批 tenders，无新增传 []。',{message:text,tenders,coverage:text},['message']],
   ['interrupt','中断本轮并说明原因。仅可恢复的临时技术异常用 temporary，原 DSH 会话可能返回接续编号。',{message:text,cause:{type:'string',enum:['temporary','pause','review','failure','stop']}},['message','cause']],
 ]
 export const taskTools=rounds.map(([suffix,description,fields={},required=[]])=>({

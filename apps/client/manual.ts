@@ -327,7 +327,7 @@ export class ManualDesk {
             case 'finish':
             case 'interrupt': {
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
-              if(args.tenders) {
+              if(args.tenders && (item.collection || !Array.isArray(args.tenders) || args.tenders.length)) {
                 requireFact(item.collection && action!=='interrupt','非公告回传')
                 await this.report(item,{type:'tenders',rows:args.tenders})
               }

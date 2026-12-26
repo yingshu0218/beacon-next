@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { humanClick, humanMove } from './human.js'
-import { douyinComments, readDouyin, readDouyinChat } from './dy-comments.js'
+import { prepareChatWindow, douyinComments, readDouyin, readDouyinChat } from './dy-comments.js'
 import { createDyPacer } from './dy-pacing.js'
 import { readDouyinSearchPage, readDouyinSearchUsers, readDouyinSearchNotes, searchDouyinKeyword } from './dy-search.js'
 
@@ -238,19 +238,7 @@ export async function douyinMutual(space, cfg) {
   if (op === 'check') {
     await pace('account_check')
     const result = await douyinComments(space, cfg)
-    // 详情页最小宽度为 1024。仅在本轮账号通过核验后调整普通窗口，新建主页才能显示完整的发送按钮。
-    if (home.spaceId === space.spaceId && home.openedBy !== 'unknown' && home.cdp) {
-      const view = await home.evaluate(() => ({ width: innerWidth, available: screen.availWidth, left: screen.availLeft || 0 }))
-      if (view.width < 1024 && view.available >= 1100) {
-        const current = await home.cdp('Browser.getWindowForTarget', { targetId: home.targetId }).catch(() => null)
-        const b = current?.bounds, width = Math.min(1270, view.available)
-        if (b?.windowState === 'normal' && b.width < width && b.left >= view.left) {
-          checkLive()
-          await home.cdp('Browser.setWindowBounds', { windowId: current.windowId,
-            bounds: { width, left: Math.min(b.left, view.left + view.available - width) } }).catch(() => {})
-        }
-      }
-    }
+    await prepareChatWindow(home,space,checkLive)
     return { ok: true, identity: result.identity, self_user_id: result.self_user_id,
       selfName: result.selfName, profileProof: result.profileProof, spaceId: result.spaceId }
   }

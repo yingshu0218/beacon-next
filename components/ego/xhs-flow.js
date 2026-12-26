@@ -205,6 +205,7 @@ if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:'accountMismatch'};
 if (!checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
   return location.origin !== 'https://www.xiaohongshu.com' ||
+    /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || '') ||
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};

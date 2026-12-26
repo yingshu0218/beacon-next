@@ -120,10 +120,10 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
   const key=digestKey(o.id+'|'+event.key)
   if(!o.attempts.some(t=>t.readKeys?.includes(key))) {
     requireFact(o.write || orderGoal(o).remaining,'阅读目标已完成')
-    ;(a.readKeys??=[]).push(key)
     o.stats.read=(o.stats.read||0)+1
     if(!o.write) a.accepted=(a.accepted||0)+1
   }
+  if(!a.readKeys?.includes(key)) (a.readKeys??=[]).push(key)
   for(const lead of event.leads??[]) {
     const u=new URL(lead.url)
     requireFact(o.task.kind==='dy_leads' && !o.write && /(^|\.)douyin\.com$/.test(u.hostname) &&
@@ -139,6 +139,7 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
 function processed(s:State,o:Order,note:string) {
   const k=o.task.kind,dm=isCommentDmTask(k),dy=isDyCommentTask(k)
   requireFact(o.write && isCommentTask(k) && !isMutual(k) && (dy?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(note),'本单无权登记该作品')
+  requireFact(o.attempts.at(-1)?.readKeys?.includes(digestKey(o.id+'|'+note)),'本轮未核实此作品')
   requireFact(!s.operations?.some(r=>r.projectId===o.project.id && r.kind===k &&
     r.intent.noteId===note && openOperation(r)),'未决联系不能将作品标为完成')
   const index=dy?(dm?s.dyDmHistory??={}:s.dyHistory??={}):(dm?s.xhsDmHistory??={}:s.xhsHistory??={})

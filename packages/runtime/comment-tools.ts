@@ -2,7 +2,7 @@ import {z} from 'zod'
 import {digestKey,requireFact} from '../core/operations.ts'
 import {isDyCommentTask,replyPool} from '../core/model.ts'
 import {action,type ActionContext,type Actions,type Observation} from './task-tools.ts'
-import {card,check,reason,ref,search,verified} from './lead-tools.ts'
+import {card,check,reason,ref,search,verified,retain} from './lead-tools.ts'
 import type {Result} from './ego.ts'
 import {followProof} from './mutual-tools.ts'
 
@@ -64,8 +64,16 @@ const common:Actions={
     const r=await ctx.read('read_comments',{...detail(n),max:max??100})
     requireFact(r.note_id===n.note_id && Array.isArray(r.comments),'评论与作品归属不符')
     for(const c of r.comments) if(c.comment_id) n.comments.set(c.comment_id,c)
-    await ctx.report({type:'read',key:n.note_id,summary:'核实作品及评论区'})
+    if(ctx.order.task.kind==='dy_leads') {
+      requireFact(/^\/(video|note)\/(\d{1,22})\/?$/.exec(n.path)?.[2]===n.note_id && r.path===n.path &&
+        r.author_id===n.author_id,'采集来源页不一致')
+      if(![...n.comments.values()].some(c=>c.comment_id && c.text)) return {...r,credited:false}
+      n.href='https://www.douyin.com'+n.path.replace(/\/$/,'')
+      await ctx.report({type:'read',key:n.href,summary:'核实作品及评论来源'})
+      ctx.memory.set('video:'+n.note_id,n)
+    } else await ctx.report({type:'read',key:n.note_id,summary:'核实作品及评论区'})
     n.read=true
+    if(ctx.order.write) ctx.memory.set('inspected:'+n.note_id,n)
     return r
   }),
   expand_replies:action('展开当前作品已读取的评论',{commentId:ref},(ctx,{commentId})=>{
@@ -74,18 +82,24 @@ const common:Actions={
     return ctx.read('expand_replies',{...detail(n),comment_id:commentId})
   }),
   scroll_comments:action('滚动当前作品评论区',{},ctx=>ctx.read('scroll_comments',detail(current(ctx)))),
-  close_note:action('关闭当前作品，标记已处理须单独登记',{},async ctx=>{
+  close_note:action('关闭当前作品，已处理完毕可另用 processed 登记',{},async ctx=>{
     const r=await ctx.read('close_note',detail(current(ctx)))
     ctx.memory.delete('current')
     return r
   }),
-  processed:action('确认该作品已处理完毕。未完成或预演时不得登记',{reason},async(ctx,{reason})=>{
-    const n=current(ctx)
+  processed:action('登记已处理的作品。关闭后须指定本轮已读的 noteId，未完成或预演不得登记',{reason,noteId:ref.optional()},async(ctx,{reason,noteId})=>{
+    verified(ctx)
+    const n=noteId?ctx.memory.get('inspected:'+noteId):current(ctx)
+    requireFact(n,'本轮没有此作品的核实记录')
     requireFact(ctx.order.write && n.read,'仅允许登记已阅读的实发作品')
     await ctx.report({type:'processed',noteId:n.note_id,reason})
+    ctx.memory.delete('inspected:'+n.note_id)
     return {processed:n.note_id}
   }),
 }
+// 采集复用同一账号、作品和评论归属核验。仅导出只读动作。
+const {processed:markProcessed,...browse}=common
+export const leads:Actions={...browse,retain}
 const sort=action('选择笔记排序',{sort:z.enum(['综合','最多评论','最新','最多点赞','最多收藏'])},async(ctx,{sort})=>{
   ctx.memory.delete('results')
   return ctx.read('sort_notes',{sort,keyword:term(ctx)})

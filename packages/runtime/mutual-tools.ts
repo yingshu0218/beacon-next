@@ -216,7 +216,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       }
       const data={...h.args,track:draft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
       const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
-        xhs?'mutual_user':'message',data,r=>messageProof(r,target,draft))
+        xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
       if(result.result==='notSubmitted' && (await ctx.status()).status==='running')
         await ctx.report({type:'skip',followId:pending.operationId,reason:result.detail})

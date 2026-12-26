@@ -107,7 +107,7 @@ files['actions.json'] = Buffer.from(
   JSON.stringify({protocol:2,tools:createRequire(import.meta.url)('../dist/component/runner.cjs').toolInventory(),
     tender_research:['collection','notice'],authorization:'工具以领取时实际授权为准'}),
 ).toString('base64')
-const version = process.env.BEACON_VERSION || (winTest ? '2.0.0-wintest' : appVersion)
+const version = process.env.BEACON_VERSION || (winTest ? appVersion + '-wintest' : appVersion)
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
 const payload = JSON.stringify({ version, taskProtocol:2, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'

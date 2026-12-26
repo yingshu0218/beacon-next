@@ -89,8 +89,12 @@ export function manualFiles(item: Delivery) {
   const dir = deliveryDirectory(item)
   if (!item.guides || !item.projectDir) throw Error('旧收件记录缺少执行手册，请保留原单并核对版本')
   const taskFile = checkedText(dir, 'task.json', item.digest)
-  for (const [name, digest] of Object.entries(item.guides)) checkedText(dir, name, digest)
-  return { directory: dir, files: ['task.json', ...Object.keys(item.guides)],
+  const guidance:Record<string,string>={}
+  for (const [name, digest] of Object.entries(item.guides)) {
+    const text=checkedText(dir,name,digest)
+    if(name==='SKILL.md'||name==='ego-operation-guide.md'||name==='执行手册.md') guidance[name]=text
+  }
+  return { directory: dir, guidance, files: ['task.json', ...Object.keys(item.guides)],
     ...(item.collection && { collection: JSON.parse(taskFile).collection }) }
 }
 

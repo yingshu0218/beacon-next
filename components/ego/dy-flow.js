@@ -1,14 +1,10 @@
 /* 抖音单步执行入口。只接受 Beacon 已校验的动作，在本执行单的独立空间运行。 */
 const cfg = __BEACON_OP__
 const SCRIPTS = '__BEACON_SCRIPTS_URL__'
-const { humanClickLocator } = await import(SCRIPTS + '/human.js')
-const { type } = await import(SCRIPTS + '/ops.js')
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const need = (x, code) => {
   if (!x) throw Error(code)
   return x
 }
-const base = 'https://www.douyin.com'
 async function action() {
   const spaces = (await listTaskSpaces()).filter((s) => s.name === cfg.spaceName)
   if (cfg.op === 'end' && !spaces.length) return { ok: true }
@@ -37,107 +33,7 @@ async function action() {
     const { douyinMutual } = await import(SCRIPTS + '/dy-mutual.js')
     return {...await douyinMutual(space, cfg),spaceId:space.spaceId}
   }
-  const page = space.page('p1')
-  const inspect = async () => {
-    const state = await page.evaluate(() => {
-      const root = document.querySelector('[data-e2e="user-info"],[data-e2e="navigation-index"],header,nav')
-      const me =
-        root?.querySelector('a[href*="/user/"]') ||
-        document.querySelector('a[data-e2e="user-avatar"][href*="/user/"]')
-      const stop = /请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(document.body.innerText)
-      return {
-        origin: location.origin,
-        stop,
-        id: me?.pathname?.split('/user/')[1]?.split('/')[0],
-        name: me?.innerText.trim(),
-        path: location.pathname,
-      }
-    })
-    need(state.origin === base && !state.stop, 'loginOrVerification')
-    need(state.id && [state.id, state.name].includes(cfg.accountId), 'accountMismatch')
-    return state
-  }
-  const open = async (url) => {
-    need(new URL(url).origin === base, 'wrongSite')
-    await page.goto(url, { timeout: 45000, waitUntil: 'domcontentloaded' })
-    await sleep(2500)
-    return inspect()
-  }
-  const single = async (css) =>
-    need(await page.evaluate((c) => document.querySelectorAll(c).length === 1, css), 'ambiguousControl')
-  async function click(css, text) {
-    await single(css)
-    const verify = async () =>
-      await page.evaluate(
-        ({ css, text }) => {
-          const els = document.querySelectorAll(css)
-          return (
-            els.length === 1 &&
-            (!text || els[0].innerText.trim() === text) &&
-            els[0].getBoundingClientRect().width > 0
-          )
-        },
-        { css, text },
-      )
-    need(await verify(), 'wrongControl')
-    const result = await humanClickLocator(
-      page,
-      { kind: 'css', value: css },
-      {
-        beforePress: async () => {
-          await inspect()
-          return verify()
-        },
-      },
-    )
-    need(result.ok, 'clickFailed')
-    await sleep(1600)
-  }
-  if (cfg.op === 'check') {
-    const me = await open(base + '/')
-    return { ok: true, identity: me.id, selfName: me.name, spaceId: space.spaceId }
-  }
-  if (cfg.op === 'search') {
-    const { searchDouyinKeyword, readDouyinSearchNotes } = await import(SCRIPTS + '/dy-search.js')
-    await searchDouyinKeyword(page, cfg.keyword, { tab: 'video' })
-    const found = await page.evaluate(readDouyinSearchNotes)
-    need(found && !found.code, (found && found.code) || 'searchUnavailable')
-    const notes = (found.notes || []).map((n) => ({
-      href: n.path ? base + n.path : '',
-      url: n.path ? base + n.path : '',
-      title: n.title || '',
-      note_id: n.note_id,
-    })).filter((n) => n.href)
-    return { ok: true, notes }
-  }
-  if (cfg.op === 'read_comments') {
-    const path = new URL(cfg.href).pathname
-    need(/^\/video\/\d+$/.test(path) && (await open(cfg.href)).path === path, 'wrongVideo')
-    const visible = () => page.evaluate(() => !!document.querySelector('[data-e2e="comment-item"]'))
-    if (!(await visible())) await click('[data-e2e="feed-comment-icon"]')
-    need((await inspect()).path === path && (await visible()), 'commentUnavailable')
-    const comments = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-e2e="comment-item"]')].slice(0, 100).map((el) => {
-        const author = el.querySelector('a[href*="/user/"]')
-        const text = el
-          .querySelector('[data-e2e="comment-level-1"],[data-e2e="comment-content"],[data-e2e="comment-level-2"]')
-          ?.innerText?.trim()
-        return {
-          comment_id:
-            el.getAttribute('data-comment-id') || el.getAttribute('data-cid') || el.id?.replace(/^comment-/, ''),
-          nickname: author?.innerText?.trim(),
-          user_id: author?.pathname?.split('/user/')[1],
-          text,
-        }
-      }),
-    )
-    need(
-      comments.some((c) => c.comment_id && c.text),
-      'commentIdUnavailable',
-    )
-    return { ok: true, comments }
-  }
-  throw Error('readOnlyTask')
+  throw Error('unsupportedTemplate')
 }
 try {
   console.log(JSON.stringify(await action()))

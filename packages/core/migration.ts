@@ -59,7 +59,14 @@ function history(s:State,o:Order) {
 
 // 在首个事务调度前执行。状态、历史映射和迁移标记随同一 SQLite 写入一起生效。
 export function upgrade(s:State,versions:Record<string,Task[]>,now:number) {
-  if(s.schemaVersion===2)return
+  // 已归档的 1.x 订单只有累计值。对仍存在的旧单单独补充未决数量，防止清理时遗漏。
+  const markLegacyPending=()=>{
+    const counts=new Map<string,number>()
+    for(const r of s.operations??[]) if(r.legacyRecord && ['unknown','pending'].includes(r.status))
+      counts.set(r.orderId,(counts.get(r.orderId)||0)+1)
+    for(const o of s.orders) if(!o.protocol && counts.has(o.id)) o.stats.unresolved=counts.get(o.id)!
+  }
+  if(s.schemaVersion===2)return markLegacyPending()
   if(s.orders.some(o=>!o.protocol && (['running','recovering'].includes(o.status)||o.attempts.at(-1)?.status==='running')))
     throw Error('仍有旧单在执行或恢复，须等原设备对账完成')
   for(const t of s.tasks){
@@ -108,6 +115,7 @@ export function upgrade(s:State,versions:Record<string,Task[]>,now:number) {
       o.hold=o.message='迁移待核实 · '+(e as Error).message
     }
   }
+  markLegacyPending()
   s.schemaVersion=2
   s.migratedAt=now
 }
