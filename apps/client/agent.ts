@@ -633,7 +633,7 @@ export class Agent {
       }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
-      this.manual.sync(result.delivered, result.continuations, result.clearedDeliveries)
+      this.manual.sync(result.delivered, result.continuations, result.clearedDeliveries,result.upgraded)
       this.name = result.name
       this.paused = result.paused
       this.message =

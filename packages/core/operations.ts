@@ -47,6 +47,7 @@ type Evidence = Proof & {
   accepted:Outcome; correction?:string
 }
 export type Operation = {
+  legacyRecord?:string
   id:string; orderId:string; taskId:string; taskName:string; attemptId:string; deviceId:string; agent:AgentName
   kind:Kind; projectId:string; platform:Platform; account:string; at:number; deadline:number
   intent:Intent; keys:string[]; status:Outcome; evidence:Evidence[]
@@ -198,7 +199,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   return op
 }
 export function unfinishedInvitations(rows:Operation[]) {
-  return rows.filter(r=>isMutual(r.kind) && r.intent.action==='follow' && r.status==='confirmed' &&
+  return rows.filter(r=>!r.legacyRecord && isMutual(r.kind) && r.intent.action==='follow' && r.status==='confirmed' &&
     !rows.some(x=>x.linked===r.id && x.status!=='notSubmitted'))
 }
 export function skipInvitation(s:State,o:Order,id:string,reason:string,now:number) {

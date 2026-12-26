@@ -7,7 +7,7 @@ import { resolveAccounts, screenCriteria, taskAccounts } from './accounts.ts'
 import { dyProfileId, xhsProfileId } from './acquisition.ts'
 import { province, saveTender } from './tender-save.ts'
 import { acceptAgentTenders, acceptTender, agentTenders, collectionBrief, tenderFilters, tenderReceipt } from './tender-task.ts'
-import { pickRunbookForClaim, runbookByRef, type RunbookRef } from './runbook.ts'
+import { runbookByRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import { currentPermit } from './task-protocol.ts'
@@ -163,6 +163,7 @@ function profileReady(a: Account, device?: Device) {
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
+  need(!task.migrationHold,task.migrationHold||'请先核对任务迁移条件')
   if (isCommentTask(task.kind)) {
     // write:false 是合法的只读预演（不输入、不提交，只做筛选）；真实写入仍只由 write:true 授权。
     need(project.purpose === 'acquisition' || (!project.purpose && task.kind === 'xhs_leads'), '请确认该项目属于获客类')
@@ -265,6 +266,7 @@ function snapshot(
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
       '该组件仍为旧版评论采集，请先更新评论区获客组件')
   }
+  composePolicy(s,task,p.write)
   need(!p.offline || !!device, '离线任务需要指定设备')
   const documents = tender ? [] : latest(s.documents).filter((d) => !d.projectId || d.projectId === project.id)
   let params = task.params
@@ -473,7 +475,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       }
       const preview=composePolicy(s,{...t,version:prev+1},false)
       if(input.previewHash) need(input.previewHash===preview.hash,'适用规范或任务条件已变化，请重新预览差异')
-      put(s.tasks, { ...t, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
+      put(s.tasks, { ...t,migrationHold:undefined, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
         accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
       // 不把旧项目或旧模板的计划授权转移给新目标，即便两个平台的账号标识相同。
       if (changed) {
@@ -498,7 +500,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         const orders = snapshots(s, { ...p, start: p.repeat === 'once' ? p.start : Math.max(p.start, now) }, now)
         p.accountIds = orders.map((o) => o.account.account)
       }
-      put(s.plans, { ...p, accountIds: p.accountIds })
+      put(s.plans, { ...p,migrationHold:undefined, accountIds: p.accountIds })
       break
     }
     case 'move': {
@@ -530,7 +532,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
           o.message = action === 'stop' ? '已停止' : '已暂停'
         }
       } else {
-        if (o.protocol===2 && o.attempts.length) {
+        need(o.protocol===2 && !o.hold && now<o.deadline,'旧单、已过期或待核实的执行单不能重派')
+        if (o.attempts.length) {
           need(now<o.deadline && !o.control && !o.hold && !o.stats.uncertain && !o.dyPending,
             '执行窗口已结束，或仍需核对停止原因与未决操作')
           const a=o.attempts.at(-1)!
@@ -538,6 +541,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
             '原单当前无法恢复或已经达标')
           need(action==='resume'?o.status==='paused':['review','waiting','failed'].includes(o.status),'当前状态不能接续')
           if (a.manual) {
+            need(a.deliveryOnly,'公告清单的自动研判不可转为手动续领')
             a.manual.nextAttempt ??= id()
             o.status='waiting'
           } else o.status=a.status==='waiting'?'waiting':'queued'
@@ -550,20 +554,6 @@ export function command(s: State, body: unknown, now = Date.now()) {
             : ['waiting', 'failed', 'stopped', 'skipped'].includes(o.status),
           '当前状态不能执行这个操作',
         )
-        if (o.write && o.attempts.length) need(o.stats.uncertain !== 1, '上次提交结果不明，请人工核对后另发新单')
-        if (o.attempts.at(-1)?.manual?.base !== undefined && !externalTender(o.task)) {
-          need(orderGoal(o).remaining, '已达标，不能重新下发')
-          need(!nextManualAttempt(o, now), '请直接在客户端人工续领原单')
-          if (action === 'resume' && o.deadline > now && o.attempts.at(-1)?.manual?.nextAttempt) {
-            o.status = 'waiting'
-            o.message = '已恢复，待人工续领'
-            break
-          }
-        }
-        if (action === 'retry' || o.deadline <= now) {
-          o.start = now
-          o.deadline = now + o.minutes * 60_000
-        }
         o.control = undefined
         o.status = o.start > now ? 'scheduled' : 'queued'
         o.message = externalTender(o.task) ? '等待下发给外部 Agent' :
@@ -614,7 +604,7 @@ export function tick(s: State, now = Date.now()) {
       Object.assign(current, { status: 'failed', updated: now, error: 'expired' })
   }
   s.pending = s.pending.filter((p) => p.expires > now)
-  for (const p of s.plans.filter((p) => p.enabled)) {
+  for (const p of s.plans.filter((p) => p.enabled && !p.migrationHold)) {
     const day = dateKey(now)
     const weekday = new Date(day).getUTCDay()
     if (p.repeat === 'weekdays' && [0, 6].includes(weekday)) continue
@@ -632,7 +622,8 @@ export function tick(s: State, now = Date.now()) {
       continue
     try {
       s.orders.unshift(...snapshots(s, { ...p, start }, now, p.id))
-    } catch {
+    } catch (error) {
+      p.migrationHold=(error as Error).message
       p.enabled = false
     }
   }
@@ -651,7 +642,12 @@ export function tick(s: State, now = Date.now()) {
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
   if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return
-  if (!o.component.endsWith('-wintest')) return o.component
+  if (!o.component.endsWith('-wintest')) {
+    const installed=componentFor(s,d)
+    if(o.protocol===2 && installed?.taskProtocol===2 && d.version===installed.version &&
+      (d.autoUpdate||d.version===o.component)) return installed.version
+    return o.component
+  }
   if (!d.windowsTest) return
   if (d.version === o.component) return o.component
   if (!d.autoUpdate || d.version.localeCompare(o.component, 'en', { numeric: true }) <= 0) return
@@ -667,7 +663,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   return installed.version
 }
 function eligible(o: Order, d: Device, s: State, now: number) {
-  if (o.hold || (o.protocol===2 && d.taskProtocol!==2)) return false
+  if (o.hold || o.protocol!==2 || d.taskProtocol!==2 || (s.schemaVersion===2 && componentFor(s,d)?.taskProtocol!==2)) return false
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
@@ -682,11 +678,6 @@ function eligible(o: Order, d: Device, s: State, now: number) {
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
-  if (o.task.kind === 'xhs_leads' && !o.policy) {
-    let needsSchema = 1
-    try { needsSchema = pickRunbookForClaim(s, o.task)?.content.schemaVersion ?? 1 } catch { /* 由 claim() 给出明确阻塞原因 */ }
-    if (needsSchema > 1 && (d.runbookSchema ?? 1) < needsSchema) return false
-  }
   if (s.deliveryOnly) {
     if (!d.canDeliver || !d.canWorkspace) return false
   } else if (!tender) {
@@ -709,6 +700,12 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     if (o.dependsOn && find(s.orders, o.dependsOn).status !== 'done') continue
     if (onlyExternal && !externalTender(o.task)) continue
     if (o.task.kind === 'tender_research' && !externalTender(o.task) && !o.tenderNotices?.length) continue
+    if(o.protocol!==2||o.hold)continue
+    if(!s.devices.some(d=>(!o.deviceId||d.id===o.deviceId)&&d.taskProtocol===2&&
+       (!s.schemaVersion||componentFor(s,d)?.taskProtocol===2))){
+      o.message='等待支持 2.0 协议的设备，锁定旧版请先核对版本'
+      continue
+    }
     if (!eligible(o, device, s, now)) {
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now))) {
         o.status = 'skipped'
@@ -716,15 +713,11 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
       }
       continue
     }
-    let runbook: RunbookRef | undefined
     try {
-      if(o.protocol===2) {
-        if(!o.policy) composePolicy(s,o.task,o.write,o.id)
-      } else runbook = pickRunbookForClaim(s, o.task)?.ref
-    } catch (error) {
-      // 任务绑定的手册被归档/删除后不静默换版本：跳过该单并留下原因。
-      o.status = 'skipped'
-      o.message = (error as Error).message || '操作手册不可用'
+      if(!o.policy)composePolicy(s,o.task,o.write,o.id)
+    } catch(error) {
+      o.status='review'
+      o.hold=o.message=(error as Error).message||'规范版本不可用，待人工核对'
       continue
     }
     o.status = 'running'
@@ -732,7 +725,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     const deliveryOnly = (s.deliveryOnly || o.protocol===2) && (o.task.kind !== 'tender_research' || externalTender(o.task))
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
-      ...(deliveryOnly && { deliveryOnly: true }), ...(runbook && { runbook }) })
+      ...(deliveryOnly && { deliveryOnly: true }) })
     if(o.protocol===2 && !deliveryOnly) {
       const a=o.attempts.at(-1)!
       need(o.task.kind==='tender_research' && !o.write && device.tenderAccess?.projects.includes(o.project.id),'未授权公告研判')
@@ -853,6 +846,7 @@ function manualTarget(s: State, deviceId: string, data: unknown) {
 export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
   const { id, attempt, owner, agent } = manualBinding.extend({ agent: z.enum(agentNames).optional() }).parse(data)
   const o = find(s.orders, id), d = find(s.devices, deviceId)
+  need(o.protocol===2,'旧单已停止领取，请先迁移或核实')
   let a = need(o.attempts.at(-1), '尚未收单')
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
   need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
@@ -883,8 +877,6 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       a = { id: attempt, start: now, logs: [], status: 'running', deviceId, deliveryOnly: true }
       o.attempts.push(a)
     }
-    // 首次领取/续领新轮时固定操作手册版本；已在执行中的旧 attempt 不改 ref。
-    if (o.protocol!==2 && o.task.kind === 'xhs_leads' && !a.runbook) a.runbook = pickRunbookForClaim(s, o.task)!.ref
     const number = 1 + o.attempts.filter(t => t.manual).length
     a.manual = { owner, phase: external ? 'running' : 'claimed', claimed: now, updated: now, ...(external && { started: now }),
       ...(agent && { agent, number, base: goal.completed, total: goal.completed }) }
@@ -901,7 +893,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     o.step = 0
     o.status = a.status = 'running'
     o.message = (agent || 'DSH') + (external ? ' 已领取，正在自主采集' : ' 已领取第 ' + number + ' 轮，剩余 ' + goal.remaining)
-    a.logs.push({ at: now, step: 0, message: o.message, phase: 'claimed' })
+    a.logs.push({ at: now, step: 0, message: o.message, phase: 'running' })
   }
   return need(forDevice(s, o, d), '请检查客户端版本')
 }

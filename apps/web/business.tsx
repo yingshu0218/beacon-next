@@ -141,7 +141,7 @@ export function Projects() {
                 {tasks.map((t) => (
                   <div className="list-line" key={t.id}>
                     <div>
-                      <b>{t.name}</b>
+                      <b>{t.name}</b>{t.migrationHold&&<small className="warn">{t.migrationHold}</small>}
                       <small>
                         {t.kind === 'tender_research' ? <>{t.name !== templates[t.kind].name && '招投标线索收集 · '}{tenderSummary(t)}</> : <>
                           {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
@@ -650,7 +650,7 @@ export function Tasks() {
                 {tasks.map((t) => (
                   <tr key={t.id}>
                     <td>
-                      <b>{t.name}</b>
+                      <b>{t.name}</b>{t.migrationHold&&<small className="warn">{t.migrationHold}</small>}
                       <small>{s.projects.find((p) => p.id === t.projectId)?.name}</small>
                       {t.workDir && <small className="work-path">任务子目录　{t.workDir}</small>}
                     </td>

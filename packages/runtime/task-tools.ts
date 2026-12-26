@@ -56,6 +56,11 @@ function adapters():Partial<Record<Order['task']['kind'],Actions>> {
   return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:dyComments,xhs_leads:xhsComments,
     dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages,post,screen,chat}
 }
+export function toolInventory() {
+  return Object.fromEntries(Object.entries(adapters()).map(([kind,tools])=>[kind,Object.fromEntries(
+    Object.entries({...generic,...tools}).map(([name,t])=>[name,{description:t.description,input:z.toJSONSchema(t.schema,{io:'input'})}])
+  )]))
+}
 export function actionCatalog(order:Order) {
   const actions=adapters()[order.task.kind]
   if(!actions) return {}

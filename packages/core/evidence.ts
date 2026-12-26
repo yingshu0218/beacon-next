@@ -35,7 +35,7 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
 }
 
 function updateMutual(s:State,r:Operation,p:Proof) {
-  const i=r.intent, id=r.linked??r.id
+  const i=r.intent, id=r.legacyRecord??r.linked??r.id
   const rows=s.mutualRecords??=[]
   const row=rows.find(x=>x.id===id)
   const result=r.status==='submitted'?'unknown':r.status==='notSubmitted'?'failed':r.status

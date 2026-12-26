@@ -74,7 +74,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
     if (extraFields.length > 20 || extraFields.some(f => f.length > 40)) return notify('最多 20 个补充字段，每个不超过 40 字')
     const params = { sector: value('sector'), province: value('province'), industry: value('industry'),
       ...(external && multi ? { stages, extraFields } : { stage }), period: value('period'), keywords,
-      ...(external ? { requirements: value('requirements') } : { pages: Number(value('pages')) }) }
+      ...(external ? { requirements: value('requirements'), ...(value('maxReports') && { maxReports: Number(value('maxReports')) }) } : { pages: Number(value('pages')) }) }
     const task={policyIds:preview.ids,
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
       kind: 'tender_research', mode: external ? 'external' : 'dsh', params, ...(!external && { limit: Number(value('limit')) }),
@@ -144,6 +144,9 @@ export function TenderTaskForm({ project, original, selectors, close }: {
                   setMulti(true)
                 }}>改用多阶段采集</button>
               </div>}
+              <Field label="每单回传上限" hint="可选，按标包累计，含重复线索。留空不限。">
+                <input name="maxReports" type="number" min={1} max={500} defaultValue={String(p.maxReports || '')} />
+              </Field>
               <Field label="收集需求" hint="行业、关键词、收集需求至少填一项。多个关键词用逗号分隔。">
                 <textarea name="requirements" rows={3} maxLength={1600} defaultValue={String(p.requirements || '')}
                   placeholder="例如，收集包含护栏的公路工程，按标段记录工程量和参与单位。缺少中标方时保留原文链接。" />

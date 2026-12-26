@@ -15,6 +15,7 @@ export const tenderFilters = z.strictObject({
 }).refine(q => q.keywords.length || q.industry, '至少填写一个关键词或行业')
 
 export const collectionBrief = z.strictObject({
+  maxReports: z.int().min(1).max(500).optional(),
   stage: tenderFilters.shape.stage, province: tenderFilters.shape.province, industry: tenderFilters.shape.industry,
   // stages 存在即使用多阶段表单。旧任务的 stage=all 始终只表示采购和正式结果。
   stages: z.array(z.enum(allTenderKinds)).min(1).max(allTenderKinds.length).transform(values => [...new Set(values)]).optional(),
@@ -109,6 +110,9 @@ function tenderBatch(s: State, o: Order, now: number) {
 }
 
 export function acceptAgentTenders(s: State, o: Order, rows: AgentTenders, now: number, seq: number) {
+  const cap = o.task.params.maxReports
+  if (typeof cap === 'number' && (o.stats.leads || 0) + (o.stats.duplicates || 0) + rows.length > cap)
+    throw Error('本单累计公告明细超过上限，请核对已回报条数')
   const stages = o.task.params.stages as TenderKind[] | undefined
   const sources = reportedSources(o.tenderProcessed || [], rows, o.task.params.stage, o.task.limit === 0, stages)
   const reports: TenderReport[] = []

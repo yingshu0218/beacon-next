@@ -42,7 +42,7 @@ export class ManualDesk {
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
   get busy() { return !!(this.active.length || this.pending.size || this.agent.state.outbox.length) }
-  sync(ids?: string[], continuations: { previous: string; next: string }[] = [], cleared?: string[]) {
+  sync(ids?: string[], continuations: { previous: string; next: string }[] = [], cleared?: string[],upgraded:{id:string;attempt:string;profile:string;start:number;deadline:number;write:boolean}[]=[]) {
     this.delivered = ids && new Set(ids)
     if (cleared?.length && this.agent.state.inbox?.length) {
       const ids=new Set(cleared)
@@ -57,6 +57,12 @@ export class ManualDesk {
     const known = new Set(inbox.map(item => item.workspace.attemptId))
     const offers = new Map(continuations.filter(c => !known.has(c.next)).map(c => [c.previous, c.next]))
     for (const item of inbox) {
+      if(!item.protocol&&!ongoing(item)&&item.guides&&item.projectDir&&upgraded.some(x=>
+        x.id===item.workspace.orderId&&x.attempt===item.workspace.attemptId&&x.profile===item.profile&&
+        x.start===item.start&&x.deadline===item.deadline&&x.write===item.write)) {
+        item.protocol=2
+        this.agent.save()
+      }
       if (item.manual && !ongoing(item)) item.nextAttempt = offers.get(item.workspace.attemptId)
     }
   }

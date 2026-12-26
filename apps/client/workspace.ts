@@ -143,6 +143,8 @@ export function dshProjectFolder(folder: string, order: Order, workspace: Worksp
     const parts = order.workDir.split('/')
     const root = resolve(workspace.cwd, ...parts.map(() => '..'))
     if (relative(join(root, ...parts), workspace.cwd) || relative(root, realpathSync.native(root))) throw Error()
+    // 2.0 以任务目录绑定会话。旧版项目映射仅用于读取旧投递。
+    if (order.protocol === 2) return workspace.cwd
     const file = join(folder, 'dsh-projects.json')
     const records = read<ProjectFolder[]>(file, [])
     const here = records.filter(row => !relative(row.root, root))

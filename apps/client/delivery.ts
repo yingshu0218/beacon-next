@@ -57,7 +57,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
         { stage: collection.stage, resultFields: tenderResultFields(collection.stage) }),
       province: provinces[String(task.params.province)] || '全国', industry: task.params.industry,
       keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods] || '不限',
-      requirements: task.params.requirements, previousSources: collection.sources,
+      requirements: task.params.requirements, maxReports: task.params.maxReports, previousSources: collection.sources,
     } }),
     mutualHistory: o.mutualHistory, processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({

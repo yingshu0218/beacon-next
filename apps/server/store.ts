@@ -1,3 +1,4 @@
+import {upgrade} from '../../packages/core/migration.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -67,6 +68,7 @@ export function openStore(folder: string, deliveryOnly = false) {
     if (matches.length === 1) plan.accountIds = [matches[0].account]
     else plan.enabled = false
   }
+  upgrade(live.state,live.versions,Date.now())
   function tx<T>(fn: (s: Store, archive: (reports?: TenderReport[]) => void) => T): T {
     const next = structuredClone(live)
     const now = Date.now()

@@ -19,6 +19,6 @@ description: 在用户已授权的 Beacon 2.0 本机任务中查单、领取、�
 
 ## 回报与接续
 
-beacon_task_progress 汇报过程。用 beacon_task_record 记录未发送原因、已处理作品、只读线索或提交脱敏经验。经验 data 含 kind、phenomenon、evidence、advice、scope、reason、result。禁止包含账号、私人资料或凭据。
+beacon_task_progress 汇报过程。已处理作品和只读线索通过授权的 EGO 工具核实并登记。用 beacon_task_record 的 event 提交未发送原因（type 为 skip，附 followId 和 reason）、异常（incident）或脱敏经验（experience）。经验 data 含 kind、phenomenon、evidence、advice、scope、reason、result。禁止包含账号、私人资料或凭据。
 
 用 beacon_task_finish 结束本轮，公告另附最后一批 tenders 和 coverage，无新增传空数组。异常用 beacon_task_interrupt。仅可恢复的临时故障使用 temporary。仅当原 DSH 对话返回同一执行单的新 attemptId 时，核实剩余量和待处理事项后接续，最多三次。不得自行另领任务。最终按中台验收结果分别说明完成、未决、跳过及原因。

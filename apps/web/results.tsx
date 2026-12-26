@@ -215,7 +215,7 @@ function OrderDetail({ o }: { o: Order }) {
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
-  const retry = !resume && (external || !latest?.manual || goal.remaining > 0) && ['waiting', 'failed', 'skipped', 'stopped'].includes(o.status)
+  const retry = o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && !!goal.remaining && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
   const rounds = o.attempts.filter(a => a.manual?.number)
   const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
     ...entry, attemptId: a.id, round: a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次',
@@ -279,8 +279,8 @@ function OrderDetail({ o }: { o: Order }) {
           </>
         )}
         {retry && !uncertain && (
-          <Confirm title={s.deliveryOnly && o.task.kind !== 'tender_research' ? '重新下发' : '重试'} disabled={blocked} action={() => change('retry')}>
-            将使用原执行单重新排队。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
+          <Confirm title="恢复原单" disabled={blocked} action={() => change('retry')}>
+            仅允许在原窗口内接续剩余目标。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
           </Confirm>
         )}
         <button

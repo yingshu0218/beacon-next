@@ -84,6 +84,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
   let issue = ''
   if (!device) issue = '选择执行电脑'
   else if (!online(device, s.now)) issue = '设备离线'
+  else if(s.schemaVersion===2 && device.taskProtocol!==2) issue='设备尚不支持 2.0 协议，请核对版本和锁定设置'
   else if (device.paused) issue = '设备已暂停接单'
   else if (dy && !release?.files.includes('dy-comments.js')) issue = '请更新支持抖音评论区获客的客户端'
   else if (s.deliveryOnly) {

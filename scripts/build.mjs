@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 
 import { deflateSync, crc32 } from 'node:zlib'
 import { createHash, sign, verify } from 'node:crypto'
 import { publicKey } from '../packages/core/trust.ts'
-import { standardFor, scenarios } from '../packages/runtime/standard.ts'
+import { createRequire } from 'node:module'
 import { appVersion } from '../apps/client/version.ts'
 
 for (const dir of ['dist/app', 'dist/component', 'release/components', 'release/downloads'])
@@ -98,14 +98,16 @@ for (const folder of ['components/ego', 'docs/operations', 'dist/component', 'ap
   for (const name of readdirSync(folder)) {
     if (!/\.(?:cjs|js|json|mjs|html|css|md|png)$/.test(name) || ['README.md', 'package.json'].includes(name))
       continue
+    if(folder==='docs/operations' && !['ego-operation-guide.md','ego-executor-instructions.md','xiaohongshu-human-ops.md','douyin-comments.md','douyin-comment-dm.md'].includes(name))continue
     files[name] = readFileSync(folder + '/' + name, 'base64')
   }
 }
 files['package.json'] = Buffer.from('{"type":"module","beaconMacTest":true}').toString('base64')
 files['actions.json'] = Buffer.from(
-  JSON.stringify(Object.fromEntries(scenarios.map((s) => [s, standardFor(s)]))),
+  JSON.stringify({protocol:2,tools:createRequire(import.meta.url)('../dist/component/runner.cjs').toolInventory(),
+    tender_research:['collection','notice'],authorization:'工具以领取时实际授权为准'}),
 ).toString('base64')
-const version = process.env.BEACON_VERSION || (winTest ? '1.0.32-wintest' : appVersion)
+const version = process.env.BEACON_VERSION || (winTest ? '2.0.0-wintest' : appVersion)
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$/.test(version)) throw Error('版本格式无效')
 const payload = JSON.stringify({ version, taskProtocol:2, published: Date.now(), taskWorkspace: true, folderAgent: true, dshAgent: true, dshAuto: true, files })
 const privatePath = process.env.BEACON_SIGNING_KEY || '.local/updates.key'

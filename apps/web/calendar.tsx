@@ -564,7 +564,7 @@ export function Schedule() {
                   <td>{repeats[p.repeat]}</td>
                   <td>{s.devices.find((d) => d.id === p.deviceId)?.name || p.group || '按账号分配'}</td>
                   <td>{p.write ? '允许对外提交' : '只读'}</td>
-                  <td>{p.enabled ? '已启用' : '已停用'}</td>
+                  <td>{p.migrationHold?<span className="warn">待核实 · {p.migrationHold}</span>:p.enabled ? '已启用' : '已停用'}</td>
                   <td>
                     <div className="row">
                       <button className="link" onClick={() => edit({ type: 'plan', id: p.id })}>

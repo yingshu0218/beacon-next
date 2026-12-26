@@ -71,7 +71,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
       case 'beacon_status':
         return output({
           deliveryOnly: s.deliveryOnly,
-          templates,
+          templates:Object.fromEntries(Object.entries(templates).map(([id,{platform,name}])=>[id,{platform,name}])) ,
           projects: s.projects.map(({ id, name, purpose, accounts }) => ({
             id, name, purpose, accounts: accounts.map(({ platform, account, profile, deviceId }) => ({ platform, account, profile, deviceId })),
           })),

@@ -172,6 +172,7 @@ export type NodeSpec = {
   children?: NodeSpec[]
 }
 export type Task = {
+  migrationHold?:string
   policyIds?: string[]
   workDir?: string
   autoWorkDir?: string
@@ -191,6 +192,7 @@ export type Task = {
   version: number
 }
 export type Plan = {
+  migrationHold?:string
   id: string
   taskId: string
   accountIds?: AccountSelection
@@ -326,6 +328,7 @@ export type Doc = { id: string; projectId: string; title: string; body: string; 
 export type Pending = { id: string; code: string; name: string; os: string; expires: number }
 export type Asset = { name: string; platform: string; version: string; size: number; url: string; sha256: string }
 export type Component = {
+  taskProtocol?:2
   taskWorkspace?: boolean
   folderAgent?: boolean
   dshAgent?: boolean
@@ -341,6 +344,8 @@ type OperationView=Pick<import('./operations.ts').Operation,'id'|'orderId'|'atte
     evidence:Pick<import('./operations.ts').Operation['evidence'][number],'eventId'|'accepted'|'detail'|'agent'|'attemptId'|'orderId'|'recorded'|'correction'|'receiptId'>[]
   }
 export type State = {
+  schemaVersion?:2
+  migratedAt?:number
   businessRecords?:OperationView[]
   policies?: import('./policy.ts').Policy[]
   experiences?: import('./policy.ts').Experience[]

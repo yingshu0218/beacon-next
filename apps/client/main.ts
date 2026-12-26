@@ -86,6 +86,10 @@ export function start(folder: string, version: string, ready: () => void, macTes
       let selectedParent: string | undefined
       let manualLinked = false
       if (process.platform === 'win32') {
+        if(config.workbuddy) {
+          try {configureDesktop(true,join(__dirname,'workbuddy-mcp.cjs'),folder)}
+          catch {agent.log('WorkBuddy 接入未更新，已保留现有配置')}
+        }
         try { manualLinked = configureManual(__dirname, folder, undefined, true) }
         catch { agent.log('DSH 手动接入未更新，已保留现有配置') }
       }
@@ -199,7 +203,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
           persist()
           agent.lastProbe = 0
         }
-        return { ...agent.view(), shell: appVersion, macTest, manualLinked }
+        return { ...agent.view(), shell: bundle?.version||appVersion, macTest, manualLinked }
       })
       await win.loadFile(join(__dirname, 'index.html'))
       show()

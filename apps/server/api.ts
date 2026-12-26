@@ -111,9 +111,9 @@ export function makeServer(opts: Options) {
       .filter((f) => /^[\w.-]+\.json$/.test(f))
       .map((f) => {
         const { payload } = JSON.parse(readFileSync(componentFile(f), 'utf8'))
-        const { version, published, files, taskWorkspace, folderAgent, dshAgent, dshAuto } = JSON.parse(payload)
+        const { version, published, files, taskProtocol, taskWorkspace, folderAgent, dshAgent, dshAuto } = JSON.parse(payload)
         return {
-          version, published, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true, dshAgent: dshAgent === true,
+          version, published, taskProtocol:taskProtocol===2?2 as const:undefined, taskWorkspace: taskWorkspace === true, folderAgent: folderAgent === true, dshAgent: dshAgent === true,
           dshAuto: dshAuto === true,
           files: Object.keys(files), active: false,
         }
@@ -128,7 +128,7 @@ export function makeServer(opts: Options) {
     if (debugOrigin && existsSync(dir)) {
       const schema = z.object({
         version: z.string().regex(/^\d+\.\d+\.\d+-wintest$/), published: z.number(),
-        files: z.array(z.string().regex(/^[\w.-]+$/)), taskWorkspace: z.boolean(),
+        taskProtocol:z.literal(2).optional(),files: z.array(z.string().regex(/^[\w.-]+$/)), taskWorkspace: z.boolean(),
         folderAgent: z.boolean(), dshAgent: z.boolean(), dshAuto: z.boolean(),
       })
       for (const file of readdirSync(dir).filter(f => /^\d+\.\d+\.\d+-wintest\.json$/.test(f))) {
@@ -442,7 +442,7 @@ export function makeServer(opts: Options) {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
         canDeliver: env.canDeliver === true,
-        taskProtocol: env.taskProtocol,
+        taskProtocol: s.components.some(c=>c.version===env.version&&c.taskProtocol===2)?env.taskProtocol:undefined,
         canReportTenders: !!(env.canReportTenders && env.canDeliver && env.canWorkspace),
         canReportUnlimitedTenders: !!(env.canReportUnlimitedTenders && env.canReportTenders && env.canDeliver && env.canWorkspace),
         canReportTenderStages: !!(env.canReportTenderStages && env.canReportUnlimitedTenders),
@@ -505,6 +505,9 @@ export function makeServer(opts: Options) {
         order,
         tenderProjects: env.canCollectTenders ? s.projects.map(({ id, name }) => ({ id, name })) : undefined,
         clearedDeliveries: s.clearedDeliveries?.[id],
+        upgraded:d.taskProtocol===2?s.orders.filter(o=>o.protocol===2 && !o.hold && o.deviceId===id &&
+          ['waiting','paused'].includes(o.status)&&o.attempts.at(-1)?.deliveryOnly).map(o=>({
+          id:o.id,attempt:o.attempts.at(-1)!.id,profile:o.account.profile,start:o.start,deadline:o.deadline,write:o.write})):[],
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||
@@ -557,13 +560,7 @@ export function makeServer(opts: Options) {
       return manualClaim(state,id,r.body)
     })
   })
-  api.post('/api/device/manual/claim', async r => {
-    const id = device(r)
-    return db.tx(({ state }) => {
-      if (state.orders.some(o=>o.id===(r.body as {id:string}).id && o.protocol===2)) throw Error('请升级到统一任务协议')
-      return manualClaim(state, id, r.body)
-    })
-  })
+  api.post('/api/device/manual/claim',async r=>{device(r);return fail('请升级到 2.0 任务协议',409)})
   api.post('/api/device/manual/status', async r => manualPermit(db.data.state, device(r), r.body))
   api.post('/api/device/manual/report', async r => {
     const id = device(r)
