@@ -38,10 +38,11 @@ export function readDyMutualProfile({ target, point, on }) {
   const detail = all(document, '[data-e2e="user-detail"]').filter(visible)[0] || document
   const buttons = all(detail, 'button,[role="button"]').filter(visible)
   let followBtn = one(buttons.filter(b => b.getAttribute('data-e2e') === 'user-info-follow-btn'))
-  if (!followBtn) followBtn = one(buttons.filter(b => /^(关注|已关注|互相关注|相互关注|朋友|回关|\+关注)$/.test(text(b))))
+  if (!followBtn) followBtn = one(buttons.filter(b => /^(关注|已请求|已关注|互相关注|相互关注|朋友|回关|\+关注)$/.test(text(b))))
   const chatBtn = one(buttons.filter(b => text(b) === '私信'))
   const followLabel = text(followBtn)
   const relation = ['已关注', '互相关注', '相互关注', '朋友'].includes(followLabel) ? 'followed'
+    : followLabel === '已请求' ? 'requested'
     : ['关注', '回关', '+关注'].includes(followLabel) ? 'unfollowed' : 'unknown'
   const infoText = text(info).replace(/\s+/g, ' ').slice(0, 1600)
   const handle = /抖音号\s*[:：]\s*([^\s]+)/.exec(infoText)?.[1] || ''
@@ -212,7 +213,7 @@ export async function douyinMutual(space, cfg) {
       if (cur.code === 'targetMismatch') throw Error('profileChanged')
       const relation = cur.ok ? cur.relation : 'unknown'
       if (previous !== relation) { previous = relation; since = Date.now() }
-      if ((relation === 'followed' || (!confirming && relation === 'unfollowed')) &&
+      if ((relation === 'followed' || relation === 'requested' || (!confirming && relation === 'unfollowed')) &&
           Date.now() - since >= 2000) {
         await verifyAccount(page)
         const latest = await readProfile(page, target)

@@ -12,7 +12,7 @@ export const mutualReceipt = z.strictObject({
   noteId: z.string().max(128).optional(),
   reason: z.string().max(400),
   action: z.enum(['follow', 'message']),
-  result: z.enum(['pending', 'confirmed', 'failed', 'unknown', 'skipped']),
+  result: z.enum(['pending', 'confirmed', 'failed', 'unknown', 'skipped', 'requested']),
   detail: z.string().max(240),
   text: z.string().max(300).optional(),
   messageId: z.string().max(256).optional(),
@@ -45,6 +45,8 @@ export function mutualHistory(s: State, o: Order) {
 
 export function acceptMutual(s: State, o: Order, attempt: string, r: MutualReceipt, stats: Record<string, number>) {
   if (!o.write || !isMutual(o.task.kind) || r.userId === o.account.account) throw Error('互关回执与任务不符')
+  if (r.result === 'requested' && (o.task.kind !== 'dy_mutual' || r.action !== 'follow' || stats.uncertain !== 0))
+    throw Error('仅抖音互关可回传已核实的关注申请')
   const rows = s.mutualRecords ??= []
   const id = attempt + '-' + r.userId
   const row = rows.find(x => x.id === id)

@@ -65,7 +65,7 @@ export function mutualJob(o: Order, ledger: Ledger, act: (op:string, args?:Resul
     const close=()=>xhs ? user('leave_home',args) : act('leave_home',args)
     if (!o.write || home.relation!=='unfollowed') {
       if (!o.write) await report({step:2,message:'只读核实主页',stats:{...stats},readKeys:[key]})
-      else await emit(2,'已关注、私密或关注状态不明，跳过')
+      else await emit(2,!xhs && home.relation==='requested' ? '已有关注申请，等待对方批准，跳过' : '已关注、私密或关注状态不明，跳过')
       await close()
       return
     }
@@ -116,6 +116,12 @@ export function mutualJob(o: Order, ledger: Ledger, act: (op:string, args?:Resul
         }
       }
       if (action==='follow') {
+        if (!xhs && result.after==='requested') {
+          // 已刷新并确认申请待批准，保留去重，既不计新增关注也不启动私信。
+          settle('requested'); stats.uncertain=0
+          await record('follow','requested','已请求关注，等待对方批准，未发私信')
+          return false
+        }
         if (result.after==='unfollowed') {
           settle('failed'); stats.uncertain=0
           await record('follow','failed','重新核实为未关注')

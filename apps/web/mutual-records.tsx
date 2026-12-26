@@ -3,7 +3,7 @@ import { DataTabs } from './contacts'
 import { dateTime, day, Empty, External, Heading, useApp } from './ui'
 import type { MutualRecord } from '../../packages/core/mutual'
 
-const labels = {confirmed:'成功',failed:'失败',unknown:'结果不明',pending:'待核实',skipped:'已跳过'}
+const labels = {confirmed:'成功',failed:'失败',unknown:'结果不明',pending:'待核实',skipped:'已跳过',requested:'已请求，待批准'}
 const status = (s?:MutualRecord['message']) => s ? labels[s] : '未发送'
 export function MutualRecords() {
   const {s,projectId,route}=useApp()
@@ -19,7 +19,7 @@ export function MutualRecords() {
     (!date || date===day(r.at)) && (!follow || r.follow===follow) && (!message || (r.message || 'none')===message) &&
     [r.userId,r.nickname,r.keyword,r.source,r.taskName,r.account,r.noteId,r.reason].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())))
   const row=rows.find(r=>r.id===selected) || rows[0]
-  const choices=Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)
+  const choices=Object.entries(labels).filter(([key])=>key!=='requested').map(([k,v])=><option key={k} value={k}>{v}</option>)
   const accounts=Array.from(new Set(all.filter(r=>!platform || platform===r.platform).map(r=>r.account)))
   const historical=(s.archivedResults || []).filter(r=>(!projectId || projectId===r.projectId) && (!route.id || r.id===route.id) &&
     (!platform || platform===r.platform) && (!account || account===r.account) && ['xhs_mutual','dy_mutual'].includes(r.kind))
@@ -36,7 +36,7 @@ export function MutualRecords() {
         <select aria-label="执行账号" value={account} onChange={e=>setAccount(e.target.value)}>
           <option value="">全部账号</option>{accounts.map(a=><option key={a}>{a}</option>)}
         </select>
-        <select aria-label="关注结果" value={follow} onChange={e=>setFollow(e.target.value)}><option value="">全部关注状态</option>{choices}</select>
+        <select aria-label="关注结果" value={follow} onChange={e=>setFollow(e.target.value)}><option value="">全部关注状态</option>{choices}<option value="requested">{labels.requested}</option></select>
         <select aria-label="私信结果" value={message} onChange={e=>setMessage(e.target.value)}><option value="">全部私信状态</option><option value="none">未发送</option>{choices}</select>
         <input aria-label="互关日期" type="date" value={date} onChange={e=>setDate(e.target.value)}/>
         <button className="link" onClick={()=>{setQuery('');setDate('');setFollow('');setMessage('');setPlatform('');setAccount('')}}>清除筛选</button>

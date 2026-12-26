@@ -14,7 +14,7 @@ export class Ledger {
   reserve(action: string, key: string) {
     const file = join(this.dir, digest(action + '|' + key))
     writeFileSync(file, 'pending', { flag: 'wx', mode: 0o600, flush: true })
-    return (status: 'failed' | 'confirmed' | 'unknown') => {
+    return (status: 'failed' | 'confirmed' | 'unknown' | 'requested') => {
       if (status === 'failed') unlinkSync(file)
       else writeFileSync(file, status, { flush: true })
     }
