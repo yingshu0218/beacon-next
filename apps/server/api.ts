@@ -23,7 +23,7 @@ import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
-import { lookupIntent, reportTask, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
+import { lookupIntent, reportTask, taskHistory, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
 import { applies, composePolicy, editPolicy } from '../../packages/core/policy.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
@@ -180,7 +180,7 @@ export function makeServer(opts: Options) {
       msixbundle: 'application/msixbundle',
     }
     const file = path === '/' ? 'index.html' : path.slice(1)
-    if (file !== 'skills/beacon-acquisition/SKILL.md' && !/^(?:assets\/|downloads\/)?[\w.-]+\.[a-z]+$/.test(file))
+    if (!['skills/beacon-acquisition/SKILL.md','skills/beacon-execution/SKILL.md'].includes(file) && !/^(?:assets\/|downloads\/)?[\w.-]+\.[a-z]+$/.test(file))
       return rep.code(404).send({ error: '找不到资源' })
     const dir = file.startsWith('downloads/') ? opts.release : 'dist/web'
     const type = mime[file.split('.').at(-1)!]
@@ -622,7 +622,7 @@ export function makeServer(opts: Options) {
         delivered: s.orders.filter(o => {
           const a = o.attempts.at(-1)
           return o.deviceId === id && a?.deliveryOnly && ((o.status === 'waiting' && !a.manual) ||
-            (o.status === 'running' && !known?.has(a.id) && (a.manual?.phase === 'claimed' ||
+            (o.status === 'running' && !known?.has(a.id) && (a.receipts?.length===0 || a.manual?.phase === 'claimed' ||
               (externalTender(o.task) && a.logs.at(-1)?.phase === 'claimed'))))
         }).map(o => o.attempts.at(-1)!.id),
         // 续领编号仅供显示和人工领取，不进入自动派单队列。
@@ -632,7 +632,7 @@ export function makeServer(opts: Options) {
           if (next) return [{ previous: o.attempts.at(-1)!.id, next }]
           // 续领响应丢失时，原对话仍能用同一编号取回未启动的轮次。
           const prev = o.attempts.at(-2), current = o.attempts.at(-1)
-          return o.status === 'running' && current?.manual?.phase === 'claimed' &&
+          return o.status === 'running' && (current?.manual?.phase === 'claimed' || current?.receipts?.length===0) &&
             prev && prev.manual?.nextAttempt === current.id ? [{ previous: prev.id, next: current.id }] : []
         }) : [],
         deliveryOnly: s.deliveryOnly,
@@ -649,6 +649,7 @@ export function makeServer(opts: Options) {
     })
   })
   api.post('/api/device/task/status', async r => taskStatus(db.data.state,device(r),r.body))
+  api.post('/api/device/task/history', async r => taskHistory(db.data.state,device(r),r.body))
   api.post('/api/device/task/lookup', async r => lookupIntent(db.data.state,device(r),r.body))
   api.post('/api/device/task/intent', async r => {
     const id=device(r)

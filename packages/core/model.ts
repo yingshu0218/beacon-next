@@ -210,7 +210,7 @@ export const manualLabels = {
   done: '本轮完成', finished: '主动结束', failed: '异常中断', paused: '已暂停', stopped: '已停止',
 } as const
 export type ManualPhase = keyof typeof manualLabels
-export const agentNames = ['DSH', 'Codex', 'Hermes', 'WorkBuddy', 'Agent'] as const
+export const agentNames = ['DSH', 'Codex', 'Sol', 'Hermes', 'WorkBuddy', 'Agent'] as const
 export type AgentName = typeof agentNames[number]
 export type ManualRound = {
   owner: string; claimed: number; updated: number; phase: ManualPhase

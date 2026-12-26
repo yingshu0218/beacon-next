@@ -88,6 +88,25 @@ export function lookupIntent(s:State,deviceId:string,input:unknown) {
   return {status:row.status,operationId:row.id,at:row.at}
 }
 
+export function taskHistory(s:State,deviceId:string,input:unknown) {
+  const {target,operationId,...b}=taskBinding.extend({target:ref.optional(),operationId:z.uuid().optional()}).parse(input)
+  const {o,a}=session(s,deviceId,b)
+  requireFact(!externalTender(o.task) && a===o.attempts.at(-1) && a.status==='running' &&
+    !currentPermit(s,o,Date.now()),'当前没有项目资料读取权限')
+  const ops=(s.operations||[]).filter(r=>r.projectId===o.project.id && r.account===o.account.account &&
+    r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
+    (target?r.intent.target===target:operationId || r.orderId===o.id))
+  return {operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
+    action:r.intent.action,target:r.intent.target,status:r.status,noteId:r.intent.noteId,commentId:r.intent.commentId,
+    ...(operationId && {intent:r.intent,evidence:r.evidence})})),
+    ...(target && {history:s.contacts.filter(c=>c.projectId===o.project.id && c.platform===o.account.platform &&
+      c.userId===target).map(c=>({channel:c.channel,noteId:c.noteId,commentId:c.commentId,corrected:c.corrected})),
+      mutual:s.mutualRecords?.filter(c=>c.platform===o.account.platform && c.account===o.account.account &&
+        c.userId===target).map(c=>({follow:c.follow,message:c.message,reciprocal:c.reciprocal}))}),
+    experiences:s.experiences?.filter(e=>e.projectId===o.project.id && e.kind===o.task.kind &&
+      ['reference','recommendation'].includes(e.status)).map(({phenomenon,scope,advice,result})=>({phenomenon,scope,advice,result}))}
+}
+
 function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,now:number) {
   requireFact(o.task.kind!=='tender_research','公告必须使用专用回报')
   const a=o.attempts.at(-1)!

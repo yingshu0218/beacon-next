@@ -25,6 +25,7 @@ const pack = (entry, out, define = {}) =>
 await Promise.all([
   pack('apps/server/main.ts', 'dist/server.cjs'),
   pack('apps/client/main.ts', 'dist/component/client.cjs', {
+    BEACON_EXECUTION_SKILL: JSON.stringify(readFileSync('apps/web/public/skills/beacon-execution/SKILL.md','utf8')),
     BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md', 'douyin-comments.md', 'douyin-comment-dm.md']
       .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
   }),

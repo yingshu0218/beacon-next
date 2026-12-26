@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { atomic, read } from './updates.ts'
 import type { Agent } from './agent.ts'
-import { manualTools, taskTools } from './dsh-manual.mjs'
+import { taskTools } from './dsh-manual.mjs'
 import { mcpAccountIds } from '../../packages/core/accounts.ts'
 
 function tool(name: string, description: string, properties: Record<string, object> = {}, required = Object.keys(properties)) {
@@ -110,7 +110,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
           capabilities: { tools: {} },
         }
       else if (method === 'tools/list') {
-        const available = manual ? [...manualTools, ...taskTools] : desktop ? (agent.config.workbuddy ? desktopTools : []) : tools
+        const available = manual ? taskTools : desktop ? (agent.config.workbuddy ? desktopTools : []) : tools
         result = { tools: agent.deliveryOnly
           ? available.filter(t => !['beacon_request', 'beacon_workbuddy_next', 'beacon_workbuddy_reply'].includes(t.name))
           : available }
@@ -120,7 +120,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
         let isError = false
         if (manual) {
           try {
-            if (![...manualTools, ...taskTools].some(tool => tool.name === params.name)) throw Error('此连接仅允许手动执行工具')
+            if (!taskTools.some(tool => tool.name === params.name)) throw Error('此连接仅允许手动执行工具')
             data = await agent.manual.call(params.name, params.arguments, params.context)
           } catch (e) {
             isError = true

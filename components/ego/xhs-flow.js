@@ -276,4 +276,5 @@ out.budget = budgetSnapshot({
   writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
 });
 await saveState();
+out.spaceId=task.spaceId;
 emit(out);

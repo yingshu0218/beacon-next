@@ -97,8 +97,9 @@ export class OperationJournal {
     if(!existsSync(path)) return
     const row=readRow(path)
     // 只有双方都能证明未提交才解除本机占用。已提交失败、待核实和已确认均永久保护。
-    if(accepted==='notSubmitted' && (row.stage==='registering' || row.proof?.result==='notSubmitted')) this.release(row)
-    else if(row.stage==='result') unlinkSync(path)
+    if((accepted==='absent' && ['local','registering'].includes(row.stage)) ||
+      (accepted==='notSubmitted' && (row.stage==='registering' || row.proof?.result==='notSubmitted'))) this.release(row)
+    else if(!['pending','absent'].includes(accepted)) unlinkSync(path)
   }
   pending() {
     return readdirSync(this.dir).filter(f=>f.endsWith('.json')).map(f=>readRow(join(this.dir,f)))

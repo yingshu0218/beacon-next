@@ -12,6 +12,7 @@ import { createRequire } from 'node:module'
 import { externalTender, isCommentDmTask, isCommentTask, templates, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk } from './manual.ts'
+import type { TaskEvent } from '../../packages/core/task-protocol.ts'
 import type { RunOptions, Progress } from '../../packages/runtime/run.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
 import { auth, endpoint, type ModelSettings } from '../../packages/runtime/hermes.ts'
@@ -78,7 +79,7 @@ type Queue = {
   diagnostic?: DiagnosticReceipt
   checking?: boolean
   jobs: Job[]
-  outbox: (Report | ManualEvent)[]
+  outbox: (Report | ManualEvent | (TaskEvent & {status?:never}))[]
   logs: string[]
 }
 type Probe = {
@@ -250,7 +251,7 @@ export class Agent {
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     const body: any = await res.json()
-    if (!res.ok) throw Error(body.error || '中台返回 ' + res.status)
+    if (!res.ok) throw Object.assign(Error(body.error || '中台返回 ' + res.status),{rejected:res.status===400})
     return body
   }
   async connect(url: string) {
@@ -325,8 +326,9 @@ export class Agent {
   }
   async flush() {
     // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
-    const groups = new Map<string, Queue['outbox']>()
+    const groups = new Map<string, (ManualEvent|Report)[]>()
     for (const event of this.state.outbox) {
+      if('event' in event) continue
       const events = groups.get(event.attempt) || []
       events.push(event)
       groups.set(event.attempt, events)
@@ -350,7 +352,8 @@ export class Agent {
         this.save()
       }
     }))
-    return failures[0]
+    const problem=await this.manual.flush()
+    return failures[0] || problem
   }
   stop(id?: string, action = 'stop') {
     this.manual.stop(id, action)
@@ -658,6 +661,7 @@ export class Agent {
         component: this.version,
         windowsTest: !!this.bundle,
         runbookSchema: 2,
+        taskProtocol: 2,
         ...this.env,
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,
@@ -744,7 +748,7 @@ export class Agent {
       for (const item of result.controls) this.stop(item.id, item.action)
       for (const job of this.state.jobs)
         if (job.state === 'queued' && !this.isDelivery(job) && !job.scripts) job.scripts = await this.ensure(job.order.component)
-      if (!this.bundle && !this.inspecting && !this.checking && !this.manual.busy && !this.state.jobs.length && result.version && result.version !== this.version) {
+      if (!this.bundle && !this.inspecting && !this.checking && !this.manual.busy && !this.state.jobs.length && !this.state.outbox.length && result.version && result.version !== this.version) {
         await this.ensure(result.version)
         this.switchVersion(result.version)
       }

@@ -35,7 +35,7 @@ async function action() {
   }
   if (cfg.mutualPreview === true) {
     const { douyinMutual } = await import(SCRIPTS + '/dy-mutual.js')
-    return douyinMutual(space, cfg)
+    return {...await douyinMutual(space, cfg),spaceId:space.spaceId}
   }
   const page = space.page('p1')
   const inspect = async () => {

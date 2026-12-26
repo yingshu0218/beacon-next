@@ -168,7 +168,8 @@ export async function createTool(
   const runState = isCommentTask(kind) ? work : state
   const session: Result = {}
   return async (op, params = {}) => {
-    if (!ops[kind].includes(op) || (!o.write && (writeOps.has(op) || (op === 'mutual_user' && ['follow_home','message'].includes(String(params.step)))))) throw Error('动作未在执行单中授权')
+    const basic=['observe','hover','scroll_view'].includes(op)
+    if ((!basic && !ops[kind].includes(op)) || (!o.write && (writeOps.has(op) || (op === 'mutual_user' && ['follow_home','message'].includes(String(params.step)))))) throw Error('动作未在执行单中授权')
     const closing = op === 'end'
     if (!closing) signal.throwIfAborted()
     const cfg: Result = {
@@ -241,7 +242,12 @@ export async function createTool(
       await writeFile(journal, '', { flag: 'a', mode: 0o600 })
       cfg.beacon = { journal, position: 1, total: 1, runKey: attempt }
     }
-    const rendered = renderScreeningScript(source, work, cfg, scripts, runState)
+    if(basic) {
+      if(!session.spaceId) throw Error('请先在本轮建立授权页面')
+      cfg.origins=kind.startsWith('dy_')?['https://www.douyin.com']:kind.startsWith('xhs_')?
+        ['https://www.xiaohongshu.com']:['https://h.liepin.com']
+    }
+    const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
     const raw = await invokeEgo(
       rendered,
       workspace?.cwd ?? work,
@@ -292,8 +298,8 @@ export async function createTool(
       }
       const detail = isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请人工核对',
-        result.beforeSubmit === true)
+      if(o.protocol===2 && (result.risk || result.stop)) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
+      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result))
     }
     return result
   }

@@ -7,6 +7,7 @@ import { externalTender, orderGoal, templates, type Order } from '../../packages
 
 // 生产版随 client.cjs 一起校验。开发和测试直接读取仓库中同一份规范。
 declare const BEACON_GUIDES: Record<string, string>
+declare const BEACON_EXECUTION_SKILL:string
 const guide = (name: string) => typeof BEACON_GUIDES !== 'undefined'
   ? BEACON_GUIDES[name] : readFileSync(join('docs', 'operations', name), 'utf8')
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
@@ -44,6 +45,8 @@ export function writeHandbook(dir:string, order:Order, version:string) {
       throw Error('本轮规范校验失败')
     const goal=orderGoal(order)
     files['policy.json']=canonicalJson(policy)
+    files['SKILL.md']=typeof BEACON_EXECUTION_SKILL!=='undefined'?BEACON_EXECUTION_SKILL:
+      readFileSync('apps/web/public/skills/beacon-execution/SKILL.md','utf8')
     files['执行手册.md']=[
       policy.guide,
       '## 本轮范围',
