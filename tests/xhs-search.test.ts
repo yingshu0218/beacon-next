@@ -51,6 +51,25 @@ function fixture() {
   return { old, header, copy, feed, fields, location, document, evaluate, control }
 }
 
+test('评论私信区分详情未关、路径不符、卡片变化与真实验证',async()=>{
+  const {document,evaluate,location}=fixture()
+  const page={evaluate,url:async()=>location.href,title:async()=>''}
+  const ctx={comments:true,reviewIdentity:true}
+  const search=()=>ACTIONS.search(page,{keyword},ctx)
+  const open=()=>ACTIONS.open_note(page,{keyword,note_id:'a'.repeat(24)},ctx)
+  document.blocked=true
+  assert.equal((await search()).code,'searchDetailOpen')
+  assert.equal((await open()).code,'searchDetailOpen')
+  document.body.innerText='请完成验证'
+  assert.equal((await search()).code,'blocked')
+  document.body.innerText=''
+  document.blocked=false
+  location.pathname='/chat'
+  assert.equal((await search()).code,'searchRouteChanged')
+  location.href=origin+'/search_result?keyword='+encoded
+  assert.equal((await open()).code,'cardChanged')
+})
+
 test('留言和互关选择唯一可点击的搜索框，兼容发现页、顶栏和旧版', () => {
   const { control, feed, header, old, document, location } = fixture()
   assert.equal(control().nth, 3)

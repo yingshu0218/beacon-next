@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import {registerHooks} from 'node:module'
+import {runInNewContext} from 'node:vm'
+import {readFileSync} from 'node:fs'
+import {mutualBudget,renderScreeningScript} from '../packages/runtime/ego.ts'
 import {test} from 'node:test'
 
 // 只替换物理输入，仍运行生产代码的 beforePress、页面选择与回执核实。
@@ -23,6 +26,70 @@ const base={spaceId:'s',openedBy:'agent',waitForFunction:async()=>{},waitForSele
 const cfg={reviewIdentity:true,identity:'self',accountId:'self',selfUserId:'self',stopFile:'',deadline:Date.now()+120000,
   expectedNoteId:'work',expectedAuthor:'owner',expectedText:'需求',nickname:'用户',expectedUserId:'buyer',comment_id:'123'}
 type Row=Record<string,any>
+
+test('双平台评论私信通用滚动完整等待，300 秒 EGO 间隔不占技术时间且不延长授权',async()=>{
+  const source=readFileSync('components/ego/basic-flow.js','utf8').replaceAll('await import(','await load(')
+  const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
+  for(const origin of ['https://www.douyin.com','https://www.xiaohongshu.com']) {
+    const events:string[]=[]
+    const data={spaceName:'unit',spaceId:'s',origins:[origin],op:'scroll_view',x:30,y:100,
+      direction:'down',label:'p2',reviewIdentity:true,waitFile:'wait'}
+    const run=new AsyncFunction('listTaskSpaces','taskSpace','console','load',renderScreeningScript(source,'',data,'components/ego',''))
+    const page={...base,label:'p2',evaluate:async(_:Function,args:Row)=>args?{top:events.length}:
+      {origin,path:'/test',width:900,height:720}}
+    let result:Row={}
+    await run(async()=>[{name:'unit',id:'s',ownership:'agent'}],async()=>({spaceId:'s',pages:async()=>[page]}),
+      {log:(s:string)=>{result=JSON.parse(s)}},async()=>({
+        humanMove:async()=>{},scroll:async()=>events.push('wheel'),
+        humanDelay:async(_:unknown,opts:Row)=>{assert.ok(opts.noWait);return 300000},
+        mutualWait:(file:string)=>async(ms:number)=>events.push(file+ms),
+      }))
+    assert.deepEqual(events,['wheel','wait300000'])
+    assert.equal(result.before.top,0)
+    assert.equal(result.after.top,1)
+    assert.equal(mutualBudget(300000,String(result.waitMs),300100,660000),299900)
+    assert.equal(mutualBudget(300000,String(result.waitMs),300100,300100),0)
+  }
+})
+
+test('抖音评论私信按真实草稿、可见风险和作品归属关页，忽略隐藏 iframe 和零宽空白',async()=>{
+  let closed=0, draft='\u200b', captcha=false
+  const location=new URL('https://www.douyin.com/video/123')
+  const box=(width:number)=>({width,height:20,left:0,top:0,right:width,bottom:20})
+  const document={body:{innerText:''},title:'作品',querySelector:()=>null,querySelectorAll:(s:string)=>
+    s.includes('captcha')?[{getBoundingClientRect:()=>box(captcha?100:0)}]:
+    s.startsWith('[data-e2e="comment-input"]')?[{innerText:draft,getBoundingClientRect:()=>box(50)}]:[]}
+  const page={...base,label:'p2',close:async()=>{closed++},
+    evaluate:(fn:Function,arg:Row)=>runInNewContext('('+fn+')(arg)',{arg,location,document,URL,
+      getComputedStyle:()=>({visibility:'visible',opacity:'1'}),innerHeight:720,innerWidth:1280})}
+  const space={spaceId:'s',page:()=>({label:'p1'}),pages:async()=>[page]}
+  const run=()=>douyinComments(space,{...cfg,op:'close_note',expectedNoteId:'123',detailLabel:'p2'})
+  draft='保留'
+  await assert.rejects(run(),/existingDraft/)
+  draft='\u200b'
+  captcha=true
+  await assert.rejects(run(),/loginOrVerification/)
+  captcha=false
+  location.pathname='/video/456'
+  await assert.rejects(run(),/wrongWork/)
+  location.pathname='/video/123'
+  assert.ok((await run()).ok)
+  assert.equal(closed,1)
+})
+
+test('抖音评论私信有暂时没有更多提示仍按请求滚动一次并回读，不推断调查完成',async()=>{
+  let top=0, wheels=0
+  const page={...base,label:'p2',mouse:{move:async()=>{},wheel:async(_:number,d:number)=>{top+=d;wheels++}},
+    evaluate:async()=>({point:{x:40,y:50},end:true,commentHint:'暂时没有更多评论',
+      position:{top},comments:[{comment_id:top?'new':'old'}]})}
+  const space={spaceId:'s',page:()=>({label:'p1'}),pages:async()=>[page]}
+  const r=await douyinComments(space,{...cfg,op:'scroll_comments',detailLabel:'p2'})
+  assert.equal(wheels,1)
+  assert.equal('end' in r,false)
+  assert.equal(r.after.position.top,460)
+  assert.deepEqual(r.before.visible,['old'])
+  assert.deepEqual(r.after.visible,['new'])
+})
 
 test('抖音已打开会话，提交前核验一次，释放不再访问本人主页',async()=>{
   let draft='',sent=false,closed=false

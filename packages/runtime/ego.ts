@@ -79,7 +79,7 @@ export function resultFrom(stdout: string, stderr: string): Result | undefined {
     }
   }
 }
-// 仅互关使用。技术开销与组件报告的拟人等待分别计时，不能延长授权、外层调用或取消信号。
+// 互关和评论私信共用。技术开销与组件报告的拟人等待分别计时，不能延长授权、外层调用或取消信号。
 export function mutualBudget(technicalMs:number, waits:string, elapsed:number, hardLimit:number) {
   const pacing=waits.split('\n').reduce((sum,value)=>{
     const ms=Number(value)
@@ -283,7 +283,7 @@ export async function createTool(
         ['https://www.xiaohongshu.com']:['https://h.liepin.com']
     }
     const mutual=kind==='dy_mutual'||kind==='xhs_mutual'
-    const waitFile=mutual&&!closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
+    const waitFile=(mutual || cfg.reviewIdentity) && !closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
     if(waitFile) cfg.waitFile=waitFile
     const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
     const raw = await invokeEgo(

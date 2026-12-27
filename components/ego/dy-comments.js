@@ -1,5 +1,5 @@
 // 抖音采集、留言、私信及互关共用核验。页面函数只读取 DOM，所有输入和点按均在 Ego 侧执行。
-import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js'
+import { checkPageRoom, pageFailure } from './comment-pages.js'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { humanClick, humanMove } from './human.js'
@@ -31,11 +31,19 @@ export function readDouyin({ cfg, view, control, point }) {
     const p = point || { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
     return el.contains(document.elementFromPoint(p.x, p.y)) ? p : null
   }
+  if (view==='temporary' && location.href==='about:blank') return {ok:true}
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
   if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(document.body.innerText) ||
       all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
     return { code: 'loginOrVerification' }
   // 作品页的 user-info 是作者。只用导航区识别登录者，/user/self 必须另行核对两个主页。
+  if (cfg.reviewIdentity && (view==='close' || view==='temporary')) {
+    if (/扫码验证身份/.test(document.body.innerText)) return {code:'loginOrVerification'}
+    const editors=all(document,'[data-e2e="comment-input"][contenteditable=true],.public-DraftEditor-content[contenteditable=true],[data-e2e="comment-input-container"] textarea,[data-e2e="im-dialog"] [contenteditable=true],[data-e2e="im-dialog"] textarea').filter(visible)
+    if (editors.some(el=>(el.value || text(el)).replace(/[\u200b-\u200d\ufeff]/g,'').trim()))
+      return {code:'existingDraft'}
+    if(view==='temporary') return {ok:true}
+  }
   if (view==='risk') return {ok:true}
   const mine = cfg.reuseIdentity ? [] : all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
     .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
@@ -105,6 +113,8 @@ export function readDouyin({ cfg, view, control, point }) {
   } else if (!detectedAuthor) return { code: 'authorUnknown' }
   const author = cfg.expectedAuthor || detectedAuthor
   const title = text(document.querySelector('[data-e2e="video-desc"],[data-e2e="detail-video-desc"]')) || document.title
+  const common = { note_id: id, path: location.pathname, author_id: author, title: title.slice(0, 500), self_user_id: self }
+  if (view === 'close' && cfg.reviewIdentity) return common
   const item = '[data-e2e="comment-item"],.comment-item'
   const lists = all(document, '[data-e2e="comment-list"],[data-e2e="comment-container"],.comment-list')
   const panels = lists.filter(visible)
@@ -115,7 +125,6 @@ export function readDouyin({ cfg, view, control, point }) {
     return { code: 'wrongWork' }
   const nodes = all(root, item).filter(visible)
   const empty = !!panel && /暂无评论|还没有评论|暂无更多评论/.test(text(panel))
-  const common = { note_id: id, path: location.pathname, author_id: author, title: title.slice(0, 500), self_user_id: self }
   if (view === 'detail') {
     const below = one(lists.filter(el => el.getBoundingClientRect().top >= innerHeight && el.getBoundingClientRect().width))
     const r = below?.getBoundingClientRect()
@@ -172,9 +181,18 @@ export function readDouyin({ cfg, view, control, point }) {
   for (const row of rows) row.has_our_reply = rows.some(r => r.user_id === self && r.parent_comment_id === row.comment_id)
   const i = rows.findIndex(r => r.comment_id === cfg.comment_id)
   const target = rows[i], el = nodes[i]
-  const result = { ...common, comments: rows, end: empty || !!panel && /暂时没有更多|没有更多评论/.test(text(panel)) }
+  const result = { ...common, comments: rows }
+  if(cfg.reviewIdentity) {
+    result.commentHint = text(panel).match(/暂时没有更多评论|暂时没有更多|没有更多评论|暂无更多评论|暂无评论|还没有评论/)?.[0] || null
+  } else result.end = empty || !!panel && /暂时没有更多|没有更多评论/.test(text(panel))
   if (control === 'scroll') {
     const region = panel || nodes.at(-1)
+    if(cfg.reviewIdentity) {
+      let el=nodes.at(-1) || region
+      while(el && el!==document.body && !(/auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight)) el=el.parentElement
+      if(!el || el===document.body) el=document.scrollingElement
+      result.position=el ? {top:el.scrollTop,height:el.scrollHeight,viewport:el.clientHeight} : null
+    }
     const r = region?.getBoundingClientRect()
     const center = r && { x: (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2,
       y: (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2 }
@@ -409,6 +427,11 @@ export async function douyinComments(space, cfg) {
     const { handle, avatar } = await read(page, bound ? 'boundProfile' : 'ownProfile')
     return { avatar, digest: createHash('sha256').update(handle).digest('hex') }
   }
+  async function releaseTemporary(page) {
+    if(!page || page.label==='p1' || page.spaceId!==space.spaceId || page.openedBy==='unknown') return
+    await read(page,'temporary')
+    await page.close()
+  }
   async function withPage(stage,run,temporary=false) {
     let page,retain=false
     try {
@@ -424,8 +447,7 @@ export async function douyinComments(space, cfg) {
       const fault=await pageFailure(space,stage,error)
       throw Object.assign(Error(fault.code),fault)
     } finally {
-      if(page && !retain && cfg.reviewIdentity && await cleanPage(page,space).catch(()=>false))
-        await page.close().catch(()=>{})
+      if(!retain && cfg.reviewIdentity) await releaseTemporary(page).catch(()=>{})
     }
   }
   async function profileProof(page,bound) {
@@ -464,7 +486,8 @@ export async function douyinComments(space, cfg) {
   }
   async function scroll(page, view) {
     const start = await read(page, view, 'scroll')
-    if (start.end) return { ok: true, end: true }
+    const reportScroll = cfg.reviewIdentity && view==='comments'
+    if (!reportScroll && start.end) return { ok: true, end: true }
     const target = view === 'search' ? await page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 })) : start.point
     await wheelTarget(page, target)
     const check = await read(page, view, 'scroll', target)
@@ -472,6 +495,10 @@ export async function douyinComments(space, cfg) {
     await page.mouse.wheel(0, 460, { label: view === 'search' ? '浏览下一屏搜索结果' : '阅读下一屏评论' })
     await sleep(1000)
     const after = await read(page, view, 'scroll')
+    if(reportScroll) {
+      const facts=s=>({position:s.position,visible:s.comments.map(c=>c.comment_id),hint:s.commentHint})
+      return {ok:true,wheelDelta:460,before:facts(check),after:facts(after)}
+    }
     const keys = s => (s.notes || s.comments).map(r => r.note_id || r.comment_id).join('|')
     return { ok: true, end: keys(start) === keys(after) }
   }
@@ -575,7 +602,6 @@ export async function douyinComments(space, cfg) {
   if(cfg.reviewIdentity && cfg.op==='open_note') return {...await read(page,'close'),ok:true,detailLabel:page.label}
   if (cfg.op === 'close_note') {
     await read(page, 'close')
-    if(cfg.reviewIdentity) need(await cleanPage(page,space),'reviewRequired')
     await page.close()
     if(!cfg.reviewIdentity) await read(home, 'search')
     return { ok: true }
@@ -657,8 +683,7 @@ export async function douyinComments(space, cfg) {
       if(inspect && cfg.view==='release') {
         const drawer=await home.evaluate(readDouyinChat,{cfg:chatCfg})
         if(drawer.code==='loginOrVerification'||drawer.code==='wrongSite') throw Error(drawer.code)
-        if(drawer.code!=='chatUnavailable' && (!drawer.ok||drawer.editor?.text||norm(drawer.nickname)!==norm(profile.nickname))) return skip('reviewRequired')
-        if(!await cleanPage(home,space)) return skip('reviewRequired')
+        if(drawer.code!=='chatUnavailable' && (!drawer.ok||norm(drawer.editor?.text)||norm(drawer.nickname)!==norm(profile.nickname))) return skip('reviewRequired')
         await home.close()
         return {ok:true,target:targetUser,closed:true}
       }
@@ -798,7 +823,7 @@ export async function douyinComments(space, cfg) {
       return {ok:false,...await pageFailure(space,stage,error),beforeSubmit:!pressed,mayHaveSubmitted:pressed,
         ...(sessionReady && {homeLabel:home.label})}
     } finally {
-      if(created && !sessionReady && await cleanPage(home,space).catch(()=>false)) await home.close().catch(()=>{})
+      if(created && !sessionReady) await releaseTemporary(home).catch(()=>{})
     }
   }
   need(cfg.op === 'reply_comment' && cfg.armed && !cfg.dryRun && cfg.selfUserId === cfg.accountId &&

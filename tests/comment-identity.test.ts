@@ -17,7 +17,7 @@ function fixture(kind:string) {
       calls.push({op,...args})
       if(mock.fault) throw new ActionFailure(mock.fault,mock.fault,!mock.submitted)
       if(op==='check') return {ok:true,self_user_id:mock.self}
-      if(op==='search') return {notes:[{note_id:noteId},{note_id:'2345'}]}
+      if(op==='search' || op==='list_notes') return {notes:[{note_id:noteId},{note_id:'2345'}]}
       if(op==='open_note') return {note_id:args.note_id,author_id:'author',title:'作品',detailLabel:args.note_id===noteId?'p2':'p4'}
       if(op==='observe') return {pages:['p1','p2','p3','p4']}
       if(op==='read_comments') return {note_id:noteId,comments:[{comment_id:commentId,user_id:target,nickname:'用户',text:'咨询'}]}
@@ -37,6 +37,21 @@ function fixture(kind:string) {
   const send=()=>run('message',{commentId,reason:'真实需求',text:'你好，方便交流吗？'})
   return {run,open,send,tools,events,calls,mock}
 }
+test('小红书仍在详情时换词失败，允许关详情后按原词重读卡片',async()=>{
+  const {run,calls,events,mock}=fixture('xhs_comment_dm')
+  await run('check')
+  await run('search',{keyword:'原词'})
+  await run('open_note',{noteId})
+  mock.fault='searchDetailOpen'
+  await assert.rejects(run('search',{keyword:'新词'}),/searchDetailOpen/)
+  mock.fault=''
+  await run('close_note')
+  await assert.rejects(run('open_note',{noteId:'2345'}),/当前搜索结果/)
+  await run('list_notes')
+  assert.equal(calls.at(-1)?.keyword,'原词')
+  await run('open_note',{noteId:'2345'})
+  assert.equal(events.some(e=>e.type==='incident'),false)
+})
 for(const kind of ['dy_comment_dm','xhs_comment_dm']){
   test(kind+' 打开会话后复核证据不足，保留现场并在原轮恢复',async()=>{
     const {run,open,send,tools,events,calls,mock}=fixture(kind)

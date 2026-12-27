@@ -117,6 +117,8 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   }
   if(k==='xhs_comment_dm') rules.push({nature:'required',title:'前置关注',body:'以私信成功人数为目标，新增关注上限等于目标，原单跨轮次累计。仅可联系本单已核实的新增关注。达到关注上限时停止新增关注，处置全部首信后按实结算。'})
   if(k==='dy_comment_dm'||k==='xhs_comment_dm') rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
+  if(k==='dy_comment_dm'||k==='xhs_comment_dm') rules.push({nature:'recommendation',title:'评论调查与页面管理',
+    body:'保留搜索结果，一次调查一篇作品、处理一名客户。在原作品完成去重、核实、联系与回读，及时关闭用完的主页和会话。换作品或重新搜索前确认现场，必要时关闭详情，回到结果页重新读取卡片。保留真实草稿、风险和未决现场。遵守 EGO，根据可见评论、页面提示和滚动前后变化自主决定是否继续、调查深度和结束时机。'})
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}

@@ -15,7 +15,7 @@ function fixture(op = 'scroll_comments') {
     getBoundingClientRect: () => ({ left: 900, top: 40, width: 400, height: 600 }),
     contains: (hit: unknown): boolean => hit === root,
   }
-  const root = { parentElement: scroller }
+  const root = { parentElement: scroller, innerText:'没有更多了', querySelectorAll:()=>[] }
   const document = {
     body: {},
     querySelector: (sel: string) =>
@@ -44,9 +44,29 @@ function fixture(op = 'scroll_comments') {
       },
     },
   }
-  const run = () => ACTIONS[op](page, { op, expectedNoteId: note, keyword: 'test' }, { human: { profiles: { browse } } })
+  const run = (reviewIdentity=false) => ACTIONS[op](page, { op, expectedNoteId: note, keyword: 'test' },
+    { reviewIdentity,human: { profiles: { browse } },pace:async()=>({seconds:8}) })
   return { scroller, location, state, cdp, wheels, run }
 }
+
+test('评论私信的滚动只报告位置和提示，无位移不判结束，找不到容器不滚动', async()=>{
+  const fixed=fixture(), moved=fixture(), missing=fixture()
+  fixed.scroller.scrollTop=1000
+  missing.scroller.clientHeight=0
+  const [a,b,c]=await Promise.all([fixed.run(true),moved.run(true),missing.run(true)])
+  const facts=(v:unknown)=>v as {position:{top:number},hint:string}
+  assert.deepEqual(c,{ok:false,code:'scrollRegionMissing'})
+  assert.equal(missing.wheels.length,0)
+  for(const r of [a,b]) {
+    assert.equal(r.ok,true)
+    assert.equal('end' in r,false)
+    assert.equal(facts(r.after).hint,'没有更多了')
+    assert.equal(r.waitMs,8000)
+  }
+  assert.equal(facts(a.after).position.top,facts(a.before).position.top)
+  assert.equal(facts(b.after).position.top,384)
+  assert.equal(fixed.wheels.length,1)
+})
 
 for (const op of ['scroll_comments', 'scroll_results']) {
   test(op + ' moves the EGO wheel to the CDP endpoint in a fresh action', async () => {

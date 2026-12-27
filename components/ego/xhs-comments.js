@@ -5,10 +5,10 @@ const fail = (code) => ({ ok: false, code });
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const validId = (id) => /^[a-f0-9]{24}$/.test(id);
 
-export function readResults({ keyword, id, checkOnly = false }) {
+export function readResults({ keyword, id, checkOnly = false, reportReason = false }) {
   const url = new URL(location.href);
-  // 只回传固定原因，不能把地址、页面内容或输入值带进回执。定位卡片时仍以 null 表示失效。
-  const reject = (code) => id ? null : { ok: false, code };
+  // 只回传固定原因。评论私信需要区分结果页状态和单张卡片失效。
+  const reject = (code) => id && !reportReason ? null : { ok: false, code };
   if (url.origin !== 'https://www.xiaohongshu.com') return reject('searchSiteChanged');
   if (document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container'))
     return reject('blocked');
@@ -85,27 +85,34 @@ async function open_note(page, cfg, ctx) {
         ctx.state.opened.id!==cfg.note_id) return fail('noteChanged');
     return {ok:true,note_id:cfg.note_id,author_id:author};
   }
-  const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id });
+  const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id, reportReason:!!ctx.reviewIdentity });
   const card = await lookup();
+  if (card?.code) return fail(card.code);
   if (!card) return fail('cardChanged');
   await ctx?.pace?.('note_open');
+  let changed;
   const click = await humanClickLocator(
     page,
     { kind: 'css', value: 'section.note-item a.cover', nth: card.nth, preventScroll: true },
     {
       ...ctx.human.profiles.browse,
-      beforePress: async (point) =>
-        (await lookup())?.nth === card.nth &&
-        page.evaluate(
+      beforePress: async (point) => {
+        const fresh=await lookup();
+        if (fresh?.nth !== card.nth) {
+          if(ctx.reviewIdentity) changed=fresh?.code || 'cardChanged';
+          return false;
+        }
+        return page.evaluate(
           ({ nth, point }) => {
             const link = document.querySelectorAll('section.note-item a.cover')[nth];
             return !!link && link.target !== '_blank' && link.contains(document.elementFromPoint(point.x, point.y));
           },
           { nth: card.nth, point },
-        ),
+        );
+      },
     },
   );
-  if (!click.ok) return fail(click.code);
+  if (!click.ok) return fail(changed || click.code);
   await page.waitForSelector('#noteContainer', { state: 'visible', timeout: 15000 });
   await page.waitForSelector('#noteContainer .author-wrapper a.name', { state: 'visible', timeout: 8000 })
     .catch(error=>{ if (!ctx.mutual) throw error; });
@@ -295,7 +302,11 @@ async function sort_notes(page, cfg, ctx) {
   return { ok: true };
 }
 
-function scrollRegion({ comments, expectedNoteId }) {
+function scrollRegion({ comments, expectedNoteId, reportScroll }) {
+  if (reportScroll) {
+    if (location.origin!=='https://www.xiaohongshu.com') return {code:'wrongSite'};
+    if (document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container')) return {code:'blocked'};
+  }
   if (comments && expectedNoteId && location.pathname.split('/')[2] !== expectedNoteId)
     return { code: 'noteChanged' };
   const root = comments
@@ -306,7 +317,7 @@ function scrollRegion({ comments, expectedNoteId }) {
   while (el && el !== document.body && !(/auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight))
     el = el.parentElement;
   if (!el || el === document.body) {
-    if (comments) return { end: true };
+    if (comments) return reportScroll ? {code:'scrollRegionMissing'} : { end: true };
     el = document.scrollingElement;
   }
   const r =
@@ -316,13 +327,23 @@ function scrollRegion({ comments, expectedNoteId }) {
   const x = r.left + r.width / 2,
     y = r.top + r.height * 0.6;
   if (!el.contains(document.elementFromPoint(x, y))) return null;
+  const position={top:el.scrollTop,height:el.scrollHeight,viewport:el.clientHeight};
+  const facts=reportScroll ? {
+    position,
+    hint:root.innerText?.match(/没有更多评论|没有更多了|暂无评论|已到底|到底了/)?.[0] || null,
+    visible:[...root.querySelectorAll('.comment-item')].filter(item=>{
+      const b=item.getBoundingClientRect();
+      return item.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+    }).map(item=>item.id?.replace(/^comment-/,'') || null),
+  } : undefined;
   return {
     x,
     y,
+    facts,
     top: el.scrollTop,
     height: el.scrollHeight,
     distance: Math.max(100, Math.floor(r.height * 0.64)),
-    bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
+    bottom: !reportScroll && el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
   };
 }
 
@@ -332,13 +353,13 @@ async function move(page, cfg, ctx) {
     const state = await page.evaluate(readResults, { keyword: cfg.keyword, checkOnly: true });
     if (!state.ok) return state;
   }
-  const target = { comments, expectedNoteId: cfg.expectedNoteId };
+  const target = { comments, expectedNoteId: cfg.expectedNoteId, reportScroll:comments && !!ctx?.reviewIdentity };
   const before = await page.evaluate(scrollRegion, target);
   if (!before) return fail('scrollRegionMissing');
   if (before.code) return fail(before.code);
   if (before.end) return { ok: true, end: true };
   const { x, y } = before;
-  await ctx?.pace?.(comments ? 'comments_scroll' : 'results_scroll');
+  const pacing=await ctx?.pace?.(comments ? 'comments_scroll' : 'results_scroll');
   const moved = await humanMove(page, { x, y }, ctx.human.profiles.browse);
   if (!moved.ok) return fail('scrollMoveFailed');
   // humanMove 用 CDP 移动时，EGO 本轮的 page.mouse 仍可能停在 (0, 0)。
@@ -352,6 +373,8 @@ async function move(page, cfg, ctx) {
   const after = await page.evaluate(scrollRegion, target);
   if (!after) return fail('scrollRegionMissing');
   if (after.code) return fail(after.code);
+  if (target.reportScroll) return {ok:true,wheelDelta:current.distance,before:current.facts,after:after.facts,
+    ...(pacing && {waitMs:pacing.seconds*1000})};
   const stopped = current.top === after.top && current.height === after.height;
   if (stopped && !after.bottom) return fail('scrollBlocked');
   return { ok: true, end: stopped };

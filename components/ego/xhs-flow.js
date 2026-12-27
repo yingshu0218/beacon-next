@@ -171,7 +171,7 @@ if (!gate.ok) {
 let pacing = null, mutualNap;
 if (cfg.mutual === true || cfg.pacingStateFile) {
   const { createXhsPacer } = await import(`${SCRIPTS}/xhs-pacing.js`);
-  const nap=cfg.mutual && cfg.waitFile ? (await import(SCRIPTS+'/mutual-wait.js')).mutualWait(cfg.waitFile) : undefined
+  const nap=cfg.waitFile ? (await import(SCRIPTS+'/mutual-wait.js')).mutualWait(cfg.waitFile) : undefined
   pacing = createXhsPacer({ stateFile: cfg.pacingStateFile || '',sleep:nap });
   mutualNap=nap
 }
@@ -207,13 +207,15 @@ state.ops = (state.ops || 0) + 1;
 const ledger = await loadLedger();
 let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
-if (!checkOp && await page.evaluate(() => {
+const pageRisk=!checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
-  return location.origin !== 'https://www.xiaohongshu.com' ||
-    /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || '') ||
-    !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
-    /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
-})) skip = {code:'blocked'};
+  if (location.origin !== 'https://www.xiaohongshu.com') return 'wrongSite';
+  if (/扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || '') ||
+      document.querySelector('#captcha,.captcha,iframe[src*="captcha"]')) return 'captcha';
+  if (document.querySelector('.login-modal,.login-container')) return 'loginRequired';
+  if (/请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings)) return 'rateLimit';
+});
+if(pageRisk) skip={code:cfg.reviewIdentity?pageRisk:'blocked'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
@@ -263,7 +265,13 @@ if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
 
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
 const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun', 'submitUnconfirmed']);
-if (cfg.reviewIdentity) skipFailures.add('identityUncertain');
+if (cfg.reviewIdentity) {
+  skipFailures.add('identityUncertain');
+  // 卡片和详情仍处于原页面时可重新观察，不累计成平台强停。
+  for (const code of ['searchDetailOpen','searchStillOnExplore','searchRouteChanged','searchUserTab','searchKeywordInvalid',
+    'searchKeywordMismatch','searchKeywordMissing','searchFieldMismatch','searchInputMissing','search_multiple','search_covered',
+    'cardChanged','scrollRegionMissing','scrollRegionChanged']) skipFailures.add(code);
+}
 if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
 if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)

@@ -2,7 +2,7 @@ import {z} from 'zod'
 import {requireFact} from '../core/operations.ts'
 import {action,type ActionContext} from './task-tools.ts'
 import {searchScope} from './mutual-tools.ts'
-import type {Result} from './ego.ts'
+import {ActionFailure,type Result} from './ego.ts'
 
 export const ref=z.string().regex(/^[\w-]{1,128}$/)
 export const reason=z.string().trim().min(1).max(400)
@@ -22,9 +22,15 @@ export const check=action('核实当前登录身份及空间',{},async ctx=>{
 export const search=action('搜索授权范围内的作品',{keyword:z.string().trim().min(1).max(120)},async(ctx,{keyword})=>{
   verified(ctx)
   searchScope(ctx.order,keyword)
+  const previous=ctx.memory.get('keyword')
   ctx.memory.delete('results')
   ctx.memory.delete('keyword')
-  const r=await ctx.read('search',{keyword})
+  const r=await ctx.read('search',{keyword}).catch(error=>{
+    // 详情层仍在时，允许收起后按原词重新读取卡片，不复用旧坐标或结果。
+    if(ctx.order.task.kind==='xhs_comment_dm' && previous && error instanceof ActionFailure && error.code==='searchDetailOpen')
+      ctx.memory.set('keyword',previous)
+    throw error
+  })
   ctx.memory.set('keyword',keyword)
   ctx.memory.set('results',r.notes)
   return r

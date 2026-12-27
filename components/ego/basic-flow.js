@@ -25,6 +25,13 @@ async function basic() {
   if(cfg.op==='observe') return {ok:true,pages:pages.map(p=>p.label),...state}
   const {x,y}=cfg
   if(x>=state.width || y>=state.height) return {ok:false,code:'outsideViewport'}
+  const reportScroll=cfg.reviewIdentity && cfg.op==='scroll_view'
+  const position=()=>page.evaluate(({x,y})=>{
+    let el=document.elementFromPoint(x,y)
+    while(el && el!==document.body && !(/auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight)) el=el.parentElement
+    if(!el || el===document.body) el=document.scrollingElement
+    return el ? {top:el.scrollTop,height:el.scrollHeight,viewport:el.clientHeight} : null
+  },{x,y})
   await humanMove(page,{x,y})
   if(cfg.waitFile && cfg.op==='scroll_view') {
     const fresh=await inspect()
@@ -32,10 +39,15 @@ async function basic() {
     if(fresh.risk) return {ok:false,code:'loginOrVerification'}
     if(fresh.path!==state.path || x>=fresh.width || y>=fresh.height) return {ok:false,code:'pageChanged'}
   }
+  const before=reportScroll ? await position() : undefined
   if(cfg.op==='scroll_view') await scroll(page,{by:cfg.direction==='up'?-1:1,at:{x,y}})
+  // 页面重绘导致读数丢失，也必须完成这次滚轮操作的 EGO 间隔。
+  const after=reportScroll ? await Promise.resolve().then(position).catch(()=>null) : undefined
   if (cfg.waitFile) {
     const {mutualWait}=await import(scripts+'/mutual-wait.js')
-    await mutualWait(cfg.waitFile)(await humanDelay(undefined,{noWait:true}))
+    const waitMs=await humanDelay(undefined,{noWait:true})
+    await mutualWait(cfg.waitFile)(waitMs)
+    if(reportScroll) return {ok:true,direction:cfg.direction,before,after,waitMs}
   } else await humanDelay()
   return {ok:true}
 }

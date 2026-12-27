@@ -259,9 +259,15 @@ async function recover(page, params, ctx) {
 
 // 留言和互关共用搜索入口。旧输入框可能隐藏，新版 textarea 还会有同尺寸的测高副本。
 // 在页面内判定能实际点到的唯一控件，只返回定位信息和核对结果。
-export function readSearchControl({keyword,point,comments=false}={}) {
+export function readSearchControl({keyword,point,comments=false,commentDM=false}={}) {
   const missing = {stage:'search_missing'};
-  if (location.origin !== 'https://www.xiaohongshu.com') return missing;
+  if (location.origin !== 'https://www.xiaohongshu.com') return commentDM ? {stage:'wrongSite'} : missing;
+  if (commentDM) {
+    if (document.querySelector('.login-container,.login-modal,#captcha,.captcha,iframe[src*="captcha"]'))
+      return {stage:'search_blocked'};
+    if (document.querySelector('#noteContainer')) return {stage:'searchDetailOpen'};
+    if (!/^\/(?:explore|search_result(?:_ai)?)\/?$/.test(location.pathname)) return {stage:'searchRouteChanged'};
+  }
   if (comments && (!/^\/(?:explore|search_result(?:_ai)?)\/?$/.test(location.pathname) ||
       document.querySelector('#noteContainer,.login-container,.login-modal,#captcha,.captcha,iframe[src*="captcha"]')))
     return {stage:'search_blocked'};
@@ -323,7 +329,7 @@ async function search(page, params, ctx) {
     await sleep(rint(700, 1400));
   }
   const comments=!!ctx?.comments;
-  const control = (options={}) => page.evaluate(readSearchControl, {comments,...options});
+  const control = (options={}) => page.evaluate(readSearchControl, {comments,commentDM:!!ctx?.reviewIdentity,...options});
   const click = ctx?.previewClick || ((value,nth) => humanClickLocator(page, {kind:'css',value,nth,preventScroll:true}, {
     ...profileOf(ctx,'browse'),
     beforePress:async point=>{
@@ -340,6 +346,8 @@ async function search(page, params, ctx) {
   }
   if (box.kind!=='input') {
     const p = await probe(page);
+    if (ctx?.reviewIdentity && box.stage!=='search_blocked' && !['captcha','login','rate'].includes(p.risk))
+      return fail('search',box.stage==='search_missing' ? 'searchInputMissing' : box.stage);
     if (p.risk || box.stage==='search_blocked')
       return fail('search',riskCode(p.risk) || 'blocked',{risk:p.risk});
     if (ctx?.mutual && box.kind==='expand') {
