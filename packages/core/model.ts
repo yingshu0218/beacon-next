@@ -17,7 +17,7 @@ export const templates = {
   },
   xhs_mutual: {
     platform: '小红书',
-    name: '小红书私信互关',
+    name: '小红书私信互关 v2.0',
     steps: ['核对账号', '搜索目标用户', '核实主页与近期笔记', '笔记评论区回退', '关注并私信邀请互关'],
   },
   dy_leads: {
@@ -37,7 +37,7 @@ export const templates = {
   },
   dy_mutual: {
     platform: '抖音',
-    name: '抖音私信互关',
+    name: '抖音私信互关 v2.0',
     steps: ['核对账号', '搜索用户', '核实主页与作品', '综合页评论区回退', '关注并私信邀请互关'],
   },
   post: {

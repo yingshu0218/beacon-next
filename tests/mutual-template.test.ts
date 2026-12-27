@@ -1,6 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { templates } from '../packages/core/model.ts'
+import { emptyState, templates, type Task } from '../packages/core/model.ts'
+import { composePolicy } from '../packages/core/policy.ts'
+
+test('双平台互关模板与新执行手册使用同一版本名称', () => {
+  for (const kind of ['xhs_mutual', 'dy_mutual'] as const) {
+    const name = templates[kind].platform + '私信互关 v2.0'
+    assert.equal(templates[kind].name, name)
+    const task: Task = {
+      kind, name: '项目自定义任务', id: 'task', version: 1, projectId: 'project',
+      mode: 'dsh', bot: 'default', limit: 30, params: {}, nodes: [],
+    }
+    const policy = composePolicy(emptyState(), task, true)
+    assert.equal(policy.guide.split('\n')[0], '# ' + name)
+    assert.equal(policy.taskVersion, 1)
+  }
+})
 
 test('小红书私信互关：用户页优先，笔记评论区回退，关注后私信邀请互关', () => {
   const steps = templates.xhs_mutual.steps.join(' → ')
