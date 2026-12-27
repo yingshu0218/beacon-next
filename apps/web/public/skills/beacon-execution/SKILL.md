@@ -21,7 +21,11 @@ description: 在用户已授权的 Beacon 2.0 本机任务中查单、领取、�
 
 分开核对项目业务资料、本单筛选要求与话术权限。首次联系仅以建立联系为目的，概括业务方向，禁止具体品牌、产品、参数、用途、服务细节及承诺。需求时间、意向强弱、历史互动和转化概率可作标签，不降低标准凑数。明确业务限制优先。
 
-按 status 的 progress、allowed、pending 和 invitations 核对可用额度、未决及待处理首信。history 可查目标的双端保护和本单暂存候选。临时候选可用 record 的 candidate 事件保存 target 和 reason。续领后可用 resume_home 恢复待处理对象。新关注额度为零时仍需处置本单首信。用 open_chat 或 read_chat 核对对象、历史和草稿。明确未提交仍保留待办，诊断后决定继续或明确记录 skip。已提交失败或不明禁止再发，保留未决现场。发现风险立即停止，异常说明允许事后补充。连续三个不同对象同类异常时只读复核，无法排除即停本轮。
+按 status 的 progress、allowed、pending 和 invitations 核对可用额度、未决及待处理首信。history 可查目标的双端保护和本单暂存候选。临时候选可用 record 的 candidate 事件保存 target 和 reason。续领后可用 resume_home 恢复待处理对象。新关注额度为零时仍需处置本单首信。用 open_chat 或 read_chat 核对对象、历史和草稿。抖音若出现 inboxOnly，只打开了消息列表。可用 dismiss_inbox 收起列表，复核目标主页后再打开私信入口，禁止从列表猜测身份。明确未提交仍保留待办，诊断后决定继续或明确记录 skip。已提交失败或不明禁止再发，保留未决现场。发现风险立即停止，异常说明允许事后补充。连续三个不同对象同类异常时只读复核，无法排除即停本轮。
+
+评论来源的联系用 commentId 定位原评论，open_chat、read_chat 和 close_chat 分别准备、复核和关闭会话。不要关闭未决会话或带草稿的页面。达到小红书评论私信前置关注上限后仅处理本单已关注对象，不再新增关注。processed 可标记 partial、technical、done、empty，保留后续继续调查的可能。已完成作品仅在出现新依据或任务明确授权时重新调查，原有联系和未决保护仍然有效。
+
+抖音只读采集以完成调查的作品为目标，read_comments 只获取证据。retain 的每个选择都需要 commentId、reason、intent（明确意向或潜在意向），可附 tags。没有合适线索时用 survey 提交依据及状态。保留原评论、上级语境和可见时间，不凭空补全。已有意向但时间较早可以留存。
 
 ## 回报与接续
 

@@ -82,7 +82,7 @@ export function protectionKeys(o:Order,i:Intent) {
   const project=[platform,o.project.id]
   const keys:unknown[][]=[]
   if (action==='follow' || (action==='message' && isMutual(o.task.kind))) keys.push([...user,action,target])
-  else if (action==='message') keys.push([...project,'dm',target])
+  else if (action==='message') keys.push([...project,'dm',target],[...user,action,target])
   else if (action==='send') keys.push([...user,action,target,text])
   else if (action!=='comment') keys.push([...user,action,action==='company'?i.recipient:target])
   if (!isMutual(o.task.kind) && isCommentTask(o.task.kind) && action!=='follow') {
@@ -109,6 +109,8 @@ function checkLegacy(o:Order,s:State,i:Intent) {
     }
   }
   if (!isCommentTask(kind)) return
+  if(action==='message'||action==='follow')
+    requireFact(!protectedActions(s,o,target).message.blocked,'执行账号已有私信历史或保护')
   requireFact(noteId && commentId,'缺少目标作品或原评论')
   const p=o.project.id, dy=isDyCommentTask(kind), dm=action!=='comment'
   const processed=dm ? dy?s.dyDmHistory:s.xhsDmHistory : dy?s.dyHistory:s.xhsHistory
@@ -146,6 +148,7 @@ function validateIntent(o:Order,i:Intent) {
     if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
     if (i.action==='message' || i.action==='comment') {
       requireFact(i.text && !/[\r\n]/.test(i.text),'正文为空或不是单行')
+      requireFact(!/(?:承诺|保证|包)(?:成交|中标|盈利|回本)|(?:价格|报价|单价|费用)\s*[为是约]?\s*\d|\d+(?:\.\d+)?\s*(?:毫米|厘米|千瓦|吨位|mm\b|cm\b|kw\b|元\/)/i.test(i.text),'自动获客禁止具体参数、价格和商业承诺')
       if(k==='dy_comment') requireFact(i.template && replyPool(o.project,k)[i.template-1]===i.text,'须使用获批话术原文')
       else requireFact(!i.template && i.text.length<=300,'请选择符合本单要求的生成内容')
       if (isMutual(k)) requireFact(i.text!==String(p.message).trim() &&
@@ -178,7 +181,8 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!mine.some(blocksOrder) && !o.stats.uncertain && !o.dyPending,'存在未决操作，先核实')
   const faults=o.attempts.at(-1)?.faults
   if(faults && Object.values(faults).some(ids=>ids.length>=3)) {
-    const affected=i.action==='message'||i.action==='comment'||i.action==='follow'
+    const affected=Object.entries(faults).some(([name,ids])=>ids.length>=3 &&
+      (name==='reply'?i.action==='comment':i.action==='message'||i.action==='follow'))
     requireFact(!affected,'连续异常，须先只读复核受影响的操作')
   }
   const keySet=protectionKeys(o,i)

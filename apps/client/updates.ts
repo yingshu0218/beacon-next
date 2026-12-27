@@ -1,3 +1,4 @@
+import { commitFile } from '../../packages/runtime/atomic.ts'
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { verify } from 'node:crypto'
 import { join } from 'node:path'
@@ -6,17 +7,7 @@ export type Envelope = { payload: string; signature: string }
 export function atomic(file: string, value: unknown) {
   const tmp = file + '.' + crypto.randomUUID() + '.tmp'
   writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flush: true })
-  // Windows 上读队列的进程可能短暂占用目标文件。只重试原子替换，绝不重放业务动作。
-  for (const delay of [15, 35, 75, 150, 300, 0]) {
-    try {
-      renameSync(tmp, file)
-      return
-    } catch (err) {
-      if (process.platform !== 'win32' || !delay ||
-          !['EPERM', 'EBUSY', 'EACCES'].includes((err as NodeJS.ErrnoException).code || '')) throw err
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
-    }
-  }
+  commitFile(tmp,file)
 }
 export function read<T>(file: string, initial: T): T {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : initial

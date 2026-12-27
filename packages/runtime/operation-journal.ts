@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { commitFile } from './atomic.ts'
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { digestKey, intentSchema, proofSchema, protectionKeys, requireFact, type Intent, type Proof } from '../core/operations.ts'
@@ -18,7 +19,7 @@ function readRow(path:string) {
 function replace(path:string,row:Row) {
   const tmp=path+'.'+crypto.randomUUID()+'.tmp'
   writeFileSync(tmp,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
-  renameSync(tmp,path)
+  commitFile(tmp,path)
 }
 
 /** 本机只允许从新建的独占意图开始写入。崩溃后只允许查询和补传，绝不重新执行。 */
@@ -46,6 +47,7 @@ export class OperationJournal {
     const key=i.action==='send'?i.target+'|'+i.text:i.target
     if(['follow','message','publish','send','greetById'].includes(action))
       requireFact(!existsSync(join(account,digestKey(action+'|'+key))),'本机存在历史或未决操作')
+    if(action==='follow') requireFact(!this.protection(o,i.target).message,'本机已有私信或保护')
     if(i.noteId && !isMutual(o.task.kind)) {
       requireFact(/^[\w-]+$/.test(i.noteId),'作品标识无效')
       const file=join(receipts,isDyCommentTask(o.task.kind)?'dy':'xhs',digestKey(o.project.id),i.noteId+'.json')

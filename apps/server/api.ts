@@ -390,12 +390,12 @@ export function makeServer(opts: Options) {
     webAccess(r)
     const csv = (v: string) => '"' + (/^\s*[=+@\-\t\r]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"'
     const rows = db.data.state.leads.map((l) =>
-      [l.platform, l.nickname, l.text, l.keyword, l.url, new Date(l.found).toISOString(), l.orderId]
+      [l.platform, l.nickname, l.text, l.keyword, l.url, new Date(l.found).toISOString(), l.orderId,l.tags?.join('、')||'',l.reason||'',l.dateText||'',l.parentText||'',l.commentId||'']
         .map(csv)
         .join(','),
     )
     rep.type('text/csv; charset=utf-8').header('Content-Disposition', 'attachment; filename=beacon-leads.csv')
-    return '\ufeff平台,昵称,评论,关键词,来源,发现时间,执行单\r\n' + rows.join('\r\n')
+    return '\ufeff平台,昵称,评论,关键词,来源,发现时间,执行单,线索标签,判断依据,原评论时间,上级评论,原评论编号\r\n' + rows.join('\r\n')
   })
   api.post('/api/pair', async (r) => {
     rate(r, 10)

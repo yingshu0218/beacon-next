@@ -72,7 +72,7 @@ export function Contacts() {
     (!projectId || c.projectId === projectId) && (!order || c.orderId === order) &&
     (!date || day(c.confirmedAt) === date) && (!origin || c.source === origin) &&
     (person ? c.projectId === person.projectId && c.platform === person.platform && c.userId === person.userId :
-      !q || [who(c), c.userId, note(c), c.noteId, c.noteText, c.commentId, c.commentText, c.replyId,
+      !q || [who(c), c.userId, note(c), c.noteId, c.noteText, c.commentId, c.commentText, c.replyId, c.reason, c.parentText, ...(c.tags||[]),
       c.replyText, c.keyword, c.orderId, orders.get(c.orderId)?.task.name || archived.get(c.orderId)].some(v => v?.toLowerCase().includes(q)))
   ).sort((a, b) => b.confirmedAt - a.confirmedAt || b.ordinal - a.ordinal)
   const c = rows.find(row => row.id === selected) || rows[0]
@@ -131,6 +131,7 @@ export function Contacts() {
                 <div className="bar">
                   <strong>{c.noteTitle || note(c)}</strong>
                   {c.platform === '小红书' && <NoteLink id={c.noteId} />}
+                  {c.platform==='抖音' && c.path && <External href={'https://www.douyin.com'+c.path}>打开原作品</External>}
                 </div>
                 {c.platform === '小红书' && (c.noteText
                   ? <><p className="note-body" tabIndex={0} aria-label="笔记原文">{c.noteText}</p>
@@ -138,6 +139,10 @@ export function Contacts() {
                   : <small>这条回执没有保存笔记正文。</small>)}
               </div>
               <dl className="kv contact-copy">
+                {c.dateText && <><dt>原评论时间</dt><dd>{c.dateText}</dd></>}
+                {c.parentText && <><dt>上级评论</dt><dd>{c.parentText}</dd></>}
+                {c.reason && <><dt>筛选依据</dt><dd>{c.reason}</dd></>}
+                {!!c.tags?.length && <><dt>线索标签</dt><dd>{c.tags.join(' · ')}</dd></>}
                 <dt>原评论</dt><dd>{c.commentText || '未记录'}</dd>
                 <dt>{action(c)} · {c.template ? '话术 ' + c.template : 'AI 生成'}</dt><dd>{c.replyText}</dd>
               </dl>

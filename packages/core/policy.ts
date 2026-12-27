@@ -55,11 +55,11 @@ export type PolicySnapshot={
 const defaults:Record<Kind,string>={
   dy_mutual:'关注成功为唯一目标。仅本次新增关注确认后发互关邀请。待批准不计数、不发信。',
   xhs_mutual:'以新增关注为目标，首信前核实本次关注、聊天页归属和历史会话。',
-  dy_leads:'仅采集。按有效阅读作品数验收，核实原评论和来源，线索单独去重。禁止联系。',
+  dy_leads:'只读采集。核实作品、作者、来源与有效原评论后，自主判断调查深度，用 survey 或 retain 提交依据。完成调查或确认无有效目标计入作品数。留存明确意向和潜在意向两级线索并去重。禁止联系。',
   dy_comment:'仅定向回复有实际需求的评论。按项目获批编号选择原文，不改写、不发一级评论。',
   dy_comment_dm:'依据作品、原评论和上下文判断实际需求并生成私信。无关注或公开留言权限。',
   xhs_leads:'结合笔记、项目与评论现场生成回复。明确拒绝、同行招揽或无关评论不回复。',
-  xhs_comment_dm:'已关注跳过，仅本次确认新增关注后允许私信。按私信验收，关注另记。',
+  xhs_comment_dm:'跳过既有关注，只允许本单经核实的新增关注跨轮次接续私信。按私信验收，关注另记。',
   post:'按批准的企业与岗位资料发布，禁止改动业务事实。提交待审核与实际已上架分别核验。',
   screen:'核对岗位映射、候选人及剩余额度。额度未知或耗尽停止新增开聊。后续消息须另有授权。',
   chat:'结合岗位及历史消息判断是否需要跟进。按授权内容模式回复，不重复联系，不擅自作招聘承诺。',
@@ -115,6 +115,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     if(write) rules.push({nature:'required',title:'首次联系边界',body:'自动获客仅建立联系。只可概括业务方向，不提具体品牌、产品、参数、用途、服务细节或商业承诺，后续专业沟通由真人接手。此限制优先于项目资料和语义参考。按本单话术模式自审，固定库无合规选项就跳过，不自行改写。'})
     rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。'})
   }
+  if(k==='xhs_comment_dm') rules.push({nature:'required',title:'前置关注',body:'以私信成功人数为目标，新增关注上限等于目标，原单跨轮次累计。仅可联系本单已核实的新增关注。达到关注上限时停止新增关注，处置全部首信后按实结算。'})
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}
@@ -163,11 +164,12 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   }
   if(constraints.readOnly && write) throw Error('适用规范只允许读取，请取消写入授权或修正规范')
   for(const [title,value] of [['筛选要求',p.criteria],['语义参考',p.message],['任务要求',p.requirements]]) {
+    if(title==='语义参考' && ['抖音','小红书'].includes(site) && contentMode(t)!=='generated') continue
     if(typeof title==='string' && typeof value==='string' && value.trim())
       rules.push({nature:'required',title,body:value})
   }
   for(const v of s.experiences??[]) {
-    if(v.kind===k && (v.status==='reference'||v.status==='recommendation'))
+    if(v.projectId===t.projectId && v.kind===k && (v.status==='reference'||v.status==='recommendation'))
       rules.push({nature:v.status,title:v.phenomenon,body:v.advice+' 适用限制 '+v.scope})
   }
   const allowed:Action[]=write?[...writes[k]]:[]

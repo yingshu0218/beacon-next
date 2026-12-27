@@ -553,7 +553,7 @@ export async function douyinMutual(space, cfg) {
       return { ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'followNotSubmitted', beforeSubmit: true }
     }
   }
-  if (['open_chat','read_chat','message'].includes(op)) {
+  if (['open_chat','read_chat','message','dismiss_inbox'].includes(op)) {
     checkLive()
     const target = String(cfg.target || '')
     const text = String(cfg.track || '')
@@ -572,6 +572,27 @@ export async function douyinMutual(space, cfg) {
       if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
       return cur
     }
+    if(op==='dismiss_inbox') {
+      const view=await chat()
+      if(view.code!=='inboxOnly'||!view.dismiss) return skip('notInboxOnly')
+      await pace('message_open')
+      const tap=await humanClick(page,view.dismiss,{beforePress:async point=>{
+        checkLive()
+        await verifyAccount(page)
+        const now=await readProfile(page,target)
+        if (!now.ok || now.relation!=='followed' || norm(now.nickname)!==norm(profile.nickname)) return false
+        const panel=await chat(point,'dismiss')
+        return panel.code==='inboxOnly' && panel.hit
+      }})
+      if(!tap.ok) return skip('drawerChanged')
+      for(let i=0;i<12;i++) {
+        await sleep(200)
+        const now=await chat()
+        if(now.code==='chatUnavailable') return {ok:true,target,dismissed:true}
+        if(now.code!=='inboxOnly') break
+      }
+      return skip('drawerChanged')
+    }
     let reason = 'chatUnavailable'
     const waitChat = async ms => {
       const end = Date.now() + ms
@@ -586,7 +607,7 @@ export async function douyinMutual(space, cfg) {
         } else {
           matchedSince = 0
           if (cur.ok) reason = cur.editor ? 'targetMismatch' : 'editorUnavailable'
-          else if (cur.code === 'chatIdentityUnknown') reason = cur.code
+          else if (['chatIdentityUnknown','inboxOnly'].includes(cur.code)) reason = cur.code
         }
         if (Date.now() >= end) return null
         await sleep(250)
@@ -604,6 +625,7 @@ export async function douyinMutual(space, cfg) {
       await verifyAccount(page)
       // 首次点击可能延迟打开。已出现会话时绝不再点击其下方的主页。
       const existing = await chat()
+      if (existing.code==='inboxOnly') return skip('inboxOnly',{canDismiss:!!existing.dismiss})
       if (existing.ok || existing.code === 'chatIdentityUnknown') {
         if (!attempt && !cfg.prepared && op==='message') return skip('existingChat')
         state = await waitChat(3000)
@@ -629,7 +651,7 @@ export async function douyinMutual(space, cfg) {
       }
       reason = 'chatUnavailable'
       state = await waitChat(attempt === 0 ? 16000 : 10000)
-      if (reason === 'targetMismatch') break
+      if (reason === 'targetMismatch'||reason==='inboxOnly') break
     }
     if (!state) return skip(reason)
     if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')

@@ -888,14 +888,15 @@ export async function waitForSameAccount(target, self, { attempts = 48, interval
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
   const mode=params.mode;
-  if(!['inspect','follow','send'].includes(mode)) return fail(op,'badParams');
+  const readonly=['inspect','prepare','review','release'].includes(mode);
+  if(!readonly && !['follow','send'].includes(mode)) return fail(op,'badParams');
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
   const text = String(params.text || '').trim();
   const expectedUser = String(params.expectedUserId || '');
   const self = String(params.selfUserId || '');
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(expectedUser) ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(self) || (mode==='send' && (!text || text.length > 300 || /[\r\n]/.test(text))) ||
-      (mode!=='inspect' && params.armed !== true) || !params.expectedNoteId ||
+      (!readonly && params.armed !== true) || !params.expectedNoteId ||
       typeof params.expectedText !== 'string' || typeof params.nickname !== 'string')
     return fail(op, 'badParams');
 
@@ -918,6 +919,20 @@ async function dm_comment_user(page, params, ctx) {
     if (!before) return skip('commentMissing');
     if (!sameTarget(before)) return skip('targetChanged');
 
+    // 仅复用本轮、同笔记与原评论的页面，不按昵称或当前活动标签找人。
+    const key=[params.expectedNoteId,commentId,expectedUser].join(':');
+    const sessions=ctx.state.commentSessions??={};
+    const session=sessions[key]??={};
+    const owned=async label=>{
+      const p=(await ctx.task.pages()).find(p=>p.label===label);
+      if (!p || p.label==='p1' || p.spaceId!==ctx.task.spaceId || p.openedBy==='unknown') return null;
+      return p;
+    };
+    if (session.home) {
+      home=await owned(session.home);
+      if (!home) return failure('SPACE_UNAVAILABLE');
+    } else {
+    if (mode==='review'||mode==='release') return skip('noSession');
     const anchor = await page.evaluate(({ commentId, expectedUser }) => {
       const root = document.getElementById('comment-' + commentId);
       const links = [...(root?.querySelectorAll('.avatar a[href*="/user/profile/"]') || [])];
@@ -962,6 +977,8 @@ async function dm_comment_user(page, params, ctx) {
     home = await profilePopup;
     if (!home || home.spaceId !== ctx.task.spaceId || home.openedBy === 'unknown')
       return failure('SPACE_UNAVAILABLE');
+    session.home=home.label;
+    }
     await home.waitForURL(new RegExp('/user/profile/' + expectedUser + '/?(?:[?#]|$)'), { timeout: 12_000 }).catch(() => {});
     let homeUrl;
     try { homeUrl = new URL(await home.url()); } catch { homeUrl = null; }
@@ -974,7 +991,25 @@ async function dm_comment_user(page, params, ctx) {
     let profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     if (!profile.ok) return failure('SITE_CHANGED');
     const followPolicy = commentDmFollowPolicy(profile);
-    if(mode==='inspect') return {ok:true,target:expectedUser,after:profile.relation,policy:followPolicy};
+    if (session.chat) {
+      chat=await owned(session.chat);
+      if (!chat || chat.label===home.label) return failure('SPACE_UNAVAILABLE');
+    }
+    if(mode==='inspect') return {ok:true,target:expectedUser,after:profile.relation,policy:followPolicy,
+      label:home.label,chatLabel:chat?.label};
+    if(mode==='release') {
+      if(chat) {
+        const view=await chat.evaluate(readMutualChat,{target:expectedUser,action:'inspect'});
+        if(!view.matched || view.draft || !(await sameAccount(chat))) return skip('reviewRequired');
+        await ctx.pace?.('message_close');
+        await chat.close();
+        delete session.chat;
+      }
+      await ctx.pace?.('profile_close');
+      await home.close();
+      delete sessions[key];
+      return {ok:true,target:expectedUser,closed:true};
+    }
     if(mode==='follow') {
     if (followPolicy === 'siteChanged') return failure('SITE_CHANGED');
     if (followPolicy !== 'follow') return skip(followPolicy);
@@ -1010,7 +1045,8 @@ async function dm_comment_user(page, params, ctx) {
     if (!(await sameAccount(home))) return failure('accountMismatch');
     return {ok:true,target:expectedUser,after:'followed'};
     }
-    if(mode!=='send') return failure('badParams');
+    if(mode==='review' && !chat) return skip('noSession');
+    if(!chat) {
     profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     const afterFollow = commentDmAfterFollowPolicy(profile);
     if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
@@ -1033,6 +1069,8 @@ async function dm_comment_user(page, params, ctx) {
     chat = await chatPopup;
     if (!chat || chat.spaceId !== ctx.task.spaceId || chat.openedBy === 'unknown')
       return failure('SPACE_UNAVAILABLE');
+    session.chat=chat.label;
+    }
     await chat.waitForURL(/\/chat(?:\?openUid=|\/)/, { timeout: 12_000 }).catch(() => {});
     if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000))) {
       const p = await probe(chat);
@@ -1045,6 +1083,12 @@ async function dm_comment_user(page, params, ctx) {
 
     const args = action => ({ target: expectedUser, track: text, action });
     const read = action => chat.evaluate(readMutualChat, args(action));
+    if(mode==='prepare'||mode==='review'){
+      const view=await read('inspect');
+      if(!view.matched) return skip('chatIdentityUnknown',{chatLabel:chat.label});
+      return {ok:true,target:expectedUser,opened:true,chatLabel:chat.label,...view};
+    }
+    if(mode!=='send') return failure('badParams');
     const editor = await read('editor');
     if (!editor.loc) return skip(editor.skip === 'history' || editor.skip === 'draft' ? editor.skip : 'unverified', { followed: true });
     if (params.nickname && norm(editor.peer) !== norm(params.nickname)) return failure('targetMismatch');
@@ -1076,6 +1120,7 @@ async function dm_comment_user(page, params, ctx) {
     if(!ready.exact || !ready.focused) return failure('draftMismatch');
     submitted=true;
     await chat.keyboard.press('Enter');
+    await sleep(rint(...ctx.human.dwellMs.afterSend));
     let receipt = null;
     for (let i = 0; i < 25; i++) {
       receipt = await read('receipt');
@@ -1085,21 +1130,10 @@ async function dm_comment_user(page, params, ctx) {
     if (!receipt?.confirmed)
       return failure('submitUnconfirmed', { needs_check: true, sent: false, entered: true, detail: '已按回车，未核实当前会话的发出记录' });
 
-    let persisted = receipt;
-    if (params.skipReload !== true) {
-      await chat.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-      if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000)))
-        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false, detail: '已观察发出记录，刷新后会话未就绪' });
-      await sleep(rint(800, 1300));
-      persisted = null;
-      for (let i = 0; i < 25; i++) {
-        persisted = await read('receipt');
-        if (persisted.confirmed) break;
-        await sleep(300);
-      }
-      if (!persisted?.confirmed)
-        return failure('submitUnconfirmed', { needs_check: true, sent: false, saved: false, detail: '已观察发出记录，刷新后未能核实相同内容' });
-    }
+    await sleep(rint(800,1300));
+    const persisted=await read('receipt');
+    if (!persisted?.confirmed || receipt.messageId!==persisted.messageId)
+      return failure('submitUnconfirmed',{needs_check:true,entered:true,detail:'两次回读不一致，保留原会话待核实'});
     return {
       op, ok: true, code: 'ok', sent: true, followed: true, message_id: persisted.messageId, message_text: text,
       posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.note_title,
@@ -1107,16 +1141,11 @@ async function dm_comment_user(page, params, ctx) {
     };
   } catch(error) {
     return failure(error.message==='stopped'?'stopped':'contactInterrupted');
-  } finally {
-    if (chat) await ctx.pace?.('message_close');
-    if (chat) await chat.close().catch(() => {});
-    if (home) await ctx.pace?.('profile_close');
-    if (home) await home.close().catch(() => {});
   }
 }
 
 export const ACTIONS = {
-  inspect_comment_user:(page,params,ctx)=>dm_comment_user(page,{...params,mode:'inspect',armed:false},ctx),
+  inspect_comment_user:(page,params,ctx)=>dm_comment_user(page,{...params,mode:['prepare','review','release'].includes(params.view)?params.view:'inspect',armed:false},ctx),
   open, reload, recover, search, ...navigation, read_note, read_comments,
   expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user, mutual_user,
 };
@@ -1199,7 +1228,8 @@ export function readMutualChat({target,action,point,track}) {
   const activeConvs=[...document.querySelectorAll('.xhs-im-conv-item--active[data-conv-id]')].filter(shown);
   if (activeConvs.length!==1 || activeConvs[0].getAttribute('data-conv-id')!==target) return unknown;
   const peer=(root.querySelector('.xhs-im-chat-window__header-name')?.innerText||'').replace(/\s+/g,' ').trim();
-  if (!peer) return unknown;
+  // 本页 URL 与唯一活动会话必须同时指向同一用户，昵称仅作展示和冲突检查。
+  if (!peer && action!=='inspect') return unknown;
   const list=root.querySelector('.xhs-im-msg-list');
   if (!shown(list)) return unknown;
   const clean=s=>String(s??'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim();
@@ -1211,7 +1241,7 @@ export function readMutualChat({target,action,point,track}) {
   const editor=root.querySelector('.xhs-im-input-bar-editor');
   if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return unknown;
   const text=clean(editor.innerText);
-  if (action==='inspect') return {matched:true,peer,history:messages.length>0,draft:text,messages};
+  if (action==='inspect') return {matched:true,peer,history:messages.length>0,draft:text,messages,identitySource:'url+activeConversation',editorVisible:true};
   if (action==='editor') {
     if (messages.length) return {skip:'history'};
     if (text) return {skip:'draft'};
@@ -1227,7 +1257,7 @@ export function readMutualChat({target,action,point,track}) {
   if (action==='receipt') {
     if (text) return unknown;
     const hits=messages.filter(m=>m.mine && m.text===clean(track));
-    if (hits.length!==1) return unknown;
+    if (hits.length!==1 || /^(-|0+$)/.test(hits[0].id)) return unknown;
     return {confirmed:true,matched:true,outgoing:true,messageId:hits[0].id};
   }
   return unknown;
@@ -1498,6 +1528,7 @@ export async function previewMutual(page, cfg, ctx) {
         const view=await chat.evaluate(readMutualChat,{target,action:'inspect'});
         if (!view.matched) return skip('chatIdentityUnknown');
         if (cfg.op==='close_chat') {
+          if(view.draft) return skip('draft');
           await closeChat();
           return {ok:true,target,closed:true};
         }
@@ -1576,7 +1607,8 @@ export async function previewMutual(page, cfg, ctx) {
       // 互关任务不刷新回读：当前会话里唯一一条本方新增、正文一致的消息就是回执。
       await sleep(rint(800,1300));
       const finalReceipt=await read('receipt');
-      if (!finalReceipt?.confirmed) return {ok:true,target,uncertain:true,chatLabel:chat.label};
+      if (!finalReceipt?.confirmed || finalReceipt.messageId!==receipt.messageId)
+        return {ok:true,target,uncertain:true,chatLabel:chat.label};
       return {ok:true,target,sent:true,message_text:track,chatLabel:chat.label,...finalReceipt,timing};
     }
     if (!['note','user'].includes(cfg.tab)) return stop('EXECUTOR_ERROR');

@@ -129,7 +129,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user'}
       const p=await open(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
-      ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId})
+      ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId,commentId:item.commentId})
       return p
     }),
     open_home:action('核实来源并打开主页，允许恢复一次',{target:uid,source:z.enum(['用户搜索','指定名单','作品作者','作品评论']),
@@ -233,7 +233,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       }
       const data={...h.args,track:draft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
       const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
-        xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId}))
+        xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId,commentId:h.commentId}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
       if(result.result==='notSubmitted') result.reviewFirst=true
@@ -241,7 +241,17 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     }),
   }
 }
-export const dyMutualActions=mutual(false,dyRead,dyOpen)
+export const dyMutualActions:Actions={...mutual(false,dyRead,dyOpen),
+  dismiss_inbox:action('只收起遮挡私信入口的纯消息列表，不操作会话。之后可重新核实入口',{target:uid},async(ctx,{target})=>{
+    identity(ctx)
+    const h=ctx.memory.get(homeKey(target)),status=await ctx.status()
+    requireFact(h?.target===target && status.invitations.some(x=>x.target===target) &&
+      !status.pending.some(x=>x.target===target) && !h.dismissed,'仅限本单待办且可确认未提交的对象，每个主页最多一次')
+    const result=await ctx.read('dismiss_inbox',h.args)
+    if(result.dismissed) {h.dismissed=true;h.prepared=false}
+    return result
+  }),
+}
 const xhsUser:Advanced=(ctx,step,args)=>ctx.read('mutual_user',{...args,tab:'user',step})
 export const xhsMutualActions:Actions={
   ...mutual(true,xhsUser,xhsUser),
@@ -268,8 +278,10 @@ export const xhsMutualActions:Actions={
     requireFact(h?.chatLabel,'没有可关闭的已核实聊天页')
     requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
     const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})
-    delete h.chatLabel
-    delete h.prepared
+    if(r.closed) {
+      delete h.chatLabel
+      delete h.prepared
+    }
     return r
   }),
 }

@@ -375,7 +375,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               <input autoFocus={!base || !e.profile} required maxLength={120} name="name" defaultValue={base?.name} placeholder="如 音乐示例项目" />
             </Field>
             <Field label="业务简介">
-              <textarea name="description" defaultValue={base?.description} placeholder={acquisition ? '业务和服务地区，只写真实限制' : '简述产品、服务和业务目标'} />
+              <textarea name="description" defaultValue={base?.description} placeholder={acquisition ? '业务方向和地区。具体筛选要求在任务中配置，话术请填入对应话术库' : '简述产品、服务和业务目标'} />
             </Field>
             <Field label="目标用户">
               <input name="audience" defaultValue={base?.audience} placeholder={acquisition ? "没有明确限制可填「不限」" : undefined} />
@@ -388,12 +388,12 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                 <Field label="小红书拓展词" hint="实发任务可将 AI 拓展的搜索词保存到这里，多个词用逗号分隔。">
                   <input name="xhsKeywords" defaultValue={base?.xhsKeywords?.join('、')} />
                 </Field>
-                <Field label="小红书评论回复话术" hint="每行一条。AI 只能选择编号，脚本按原文回复。">
-                  <textarea name="xhsReplies" rows={4} defaultValue={base?.xhsReplies?.join('\n')} placeholder="每条都要明确邀请私信" />
+                <Field label="小红书历史话术" hint="保留供查阅。小红书留言按独立任务要求现场生成，不套用历史编号。">
+                  <textarea name="xhsReplies" rows={4} defaultValue={base?.xhsReplies?.join('\n')} placeholder="历史话术备查" />
                 </Field>
               </div>
               <div hidden={!!e.prepare && site === '小红书'}>
-                <Field label="抖音评论回复话术" hint="每行一条，从 1 开始编号。仅用于定向回复需求明确的评论，无匹配话术时跳过。">
+                <Field label="抖音评论回复话术" hint="每行一条，按编号原文回复。仅用于建立联系，不写具体产品、品牌、参数、服务细节或承诺。无合规选项时跳过。">
                   <textarea name="dyReplies" rows={4} defaultValue={base?.dyReplies?.join('\n')}
                     placeholder="填写已确认的抖音短回复，不用写编号" />
                 </Field>

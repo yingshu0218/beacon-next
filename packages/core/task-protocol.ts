@@ -17,6 +17,7 @@ const detail=z.string().trim().min(1).max(600).refine(s=>!/data:image\//i.test(s
 const ref=z.string().trim().min(1).max(250)
 const faultKind=z.enum(['recipient','chat','control','receipt','reply'])
 const tagList=z.array(z.string().trim().min(1).max(32)).max(12).optional()
+const surveyState=z.enum(['partial','done','empty','technical'])
 const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:ref.optional(),dateText:ref.optional(),parentText:z.string().max(1500).optional(),text:z.string().min(1).max(4000),
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
 
@@ -32,8 +33,8 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
   z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
-  z.strictObject({type:z.literal('read'),key:ref,summary:detail,leads:z.array(readLead).max(100).optional()}),
-  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,state:z.enum(['partial','done','empty','technical']).optional(),comments:z.int().nonnegative().optional()}),
+  z.strictObject({type:z.literal('read'),key:ref,summary:detail,survey:z.strictObject({state:surveyState,comments:z.int().positive(),author:ref}).optional(),leads:z.array(readLead).max(100).optional()}),
+  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,state:surveyState.optional(),comments:z.int().nonnegative().optional()}),
   z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
   z.strictObject({type:z.literal('notice'),packet:tenderReceipt,message:detail}),
   z.strictObject({type:z.literal('end'),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
@@ -74,22 +75,22 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const control=live?currentPermit(s,o,now):'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
-    rejectedDrafts:r.rejectedDrafts})
+    noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts})
   const social=['抖音','小红书'].includes(o.account.platform)
   const progress=socialProgress(o,control)
   const invitations=unfinishedInvitations(ops)
   const allowed=control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
-    if(progress.faults.length) return false
+    if(progress.faults.some(x=>x==='reply'?action==='comment':action==='message' || action==='follow')) return false
     if(action==='follow') return progress.newTargets>0
     if(action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm'))
       return !!invitations.length && (isMutual(o.task.kind)||progress.available>0)
     return progress.available>0
   })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
-    allowed,...(social&&{progress}),pending:ops.filter(openOperation).map(summary),
+    allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),pending:ops.filter(openOperation).map(summary),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
-    invitations:invitations.map(r=>({...summary(r),noteId:r.intent.noteId,commentId:r.intent.commentId,source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
+    invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
 
@@ -119,12 +120,12 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
   const ops=(s.operations||[]).filter(r=>r.projectId===o.project.id && r.account===o.account.account &&
     r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
     (target?r.intent.target===target:operationId || r.orderId===o.id))
-  const protection=target&&(isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')?protectedActions(s,o,target):undefined
+  const protection=target&&(isMutual(o.task.kind)||isCommentDmTask(o.task.kind))?protectedActions(s,o,target):undefined
   const candidates=[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
     const {target,noteId,commentId,reason,source,keyword}=r.intent
     return {target,noteId,commentId,reason,source,keyword}
   })].filter(c=>(!target||c.target===target)&&!ops.some(r=>r.intent.target===c.target && r.status!=='notSubmitted'))
-  return {protection,candidates:Array.from(new Map(candidates.map(c=>[c.target,c])).values()),surveys:o.surveys,operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
+  return {protection,candidates:Array.from(new Map(candidates.map(c=>[c.target,c])).values()),surveys:o.surveys,workProgress:s.workSurveys?.[surveyScope(o)],operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
     action:r.intent.action,target:r.intent.target,status:r.status,noteId:r.intent.noteId,commentId:r.intent.commentId,
     ...(operationId && {intent:r.intent,evidence:r.evidence})})),
     ...(target && {history:s.contacts.filter(c=>c.projectId===o.project.id && c.platform===o.account.platform &&
@@ -135,10 +136,34 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
       ['reference','recommendation'].includes(e.status)).map(({phenomenon,scope,advice,result})=>({phenomenon,scope,advice,result}))}
 }
 
+const surveyScope=(o:Order)=>o.project.id+'|'+o.task.kind
+function putSurvey(s:State,o:Order,note:string,state:string,comments:number,reason:string,at:number) {
+  const rows=o.surveys??={}
+  rows[note]={state,reason,comments,at}
+  const index=(s.workSurveys??={})[surveyScope(o)]??={}
+  index[note]={state,comments,at}
+  const list=Object.values(rows)
+  o.stats.surveyedComments=list.reduce((total,x)=>total+x.comments,0)
+  for(const k of ['partial','empty','technical','done']) o.stats['survey_'+k]=list.filter(x=>x.state===k).length
+}
+
 function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,now:number) {
   requireFact(o.task.kind!=='tender_research','公告必须使用专用回报')
   const a=o.attempts.at(-1)!
   const key=digestKey(o.id+'|'+event.key)
+  if(o.task.kind==='dy_leads') {
+    const note=/^https:\/\/www\.douyin\.com\/(?:video|note)\/(\d{1,22})$/.exec(event.key)?.[1]
+    requireFact(!o.write && note && event.survey,'须提交只读作品及调查依据')
+    const {state,comments}=event.survey
+    if(o.surveys?.[note] && ['empty','done'].includes(o.surveys[note].state))
+      requireFact(['empty','done'].includes(state),'已验收作品不能降为未完成')
+    requireFact(comments>=(event.leads?.length??0) && (state!=='empty'||!event.leads?.length),'调查与线索数量不符')
+    putSurvey(s,o,note,state,comments,event.summary,now)
+    if(!['done','empty'].includes(state)) {
+      requireFact(!event.leads?.length,'未完成的调查不能提交为已验收')
+      return
+    }
+  }
   if(!o.attempts.some(t=>t.readKeys?.includes(key))) {
     requireFact(o.write || orderGoal(o).remaining,'阅读目标已完成')
     o.stats.read=(o.stats.read||0)+1
@@ -155,6 +180,8 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
     }
     s.leads.unshift({...lead,id:crypto.randomUUID(),orderId:o.id,projectId:o.project.id,platform:'抖音',found:now,sync:'pending'})
     o.stats.leads=(o.stats.leads||0)+1
+    const tier=lead.tags?.includes('明确意向')?'explicitIntent':'potentialIntent'
+    o.stats[tier]=(o.stats[tier]||0)+1
   }
 }
 function processed(s:State,o:Order,note:string) {
@@ -219,6 +246,10 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       const op=applyProof(s,o,event.proof,now,event.correction)
       const origin=s.orders.find(x=>x.id===op.orderId)
       if(origin) afterEvidence(origin,now)
+      if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
+        if(op.intent.action==='message') {a.faults.receipt=[];a.faults.control=[]}
+        if(op.intent.action==='comment') a.faults.reply=[]
+      }
       if(live) {
         log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
         if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow')
@@ -263,9 +294,10 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(o.failures) o.failures[event.kind]=0
       break
     case 'processed':
+      requireFact(o.write && isCommentTask(o.task.kind) && !isMutual(o.task.kind),'非实发作品')
       requireFact(a.readKeys?.includes(digestKey(o.id+'|'+event.noteId)),'本轮未核实此作品')
       if(!event.state||['done','empty'].includes(event.state)) processed(s,o,event.noteId)
-      ;(o.surveys??={})[event.noteId]={state:event.state||'done',reason:event.reason,comments:event.comments??0,at:now}
+      putSurvey(s,o,event.noteId,event.state||'done',event.comments??0,event.reason,now)
       log(event.reason)
       break
     case 'read':

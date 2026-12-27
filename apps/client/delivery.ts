@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { externalTender, orderGoal, templates, type OrderGoal, type Order } from '../../packages/core/model.ts'
 import { collectionFields, periods, provinces, tenderResultFields, type TenderKind } from '../../packages/core/tenders.ts'
@@ -33,6 +33,11 @@ export type Delivery = {
 }
 
 // 只保存本单的资料。连接配置、执行器、会话标识和机器凭据不进入任务文件。
+export function taskProject(o:Order) {
+  if(!['抖音','小红书'].includes(o.account.platform)) return o.project
+  const {dyReplies,xhsReplies,accounts,...project}=o.project
+  return {...project,...(o.task.kind==='dy_comment' && o.write && {dyReplies})}
+}
 export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o
   const template = templates[task.kind]
@@ -47,7 +52,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
     ...(collection ? { task: { id: task.id, name: task.name, kind: task.kind, mode: task.mode, version: task.version } }
       : { template:{platform:template.platform,name:template.name}, task:{...task,nodes:undefined}, account,
           documents:o.documents?.map(({id,title,version})=>({id,title,version}))||[] }),
-    project,
+    project:taskProject(o),
     ...(o.runbook && { runbook: o.runbook }),
     ...(collection && { collection: {
       customer: project.name, description: project.description, audience: project.audience,
@@ -136,6 +141,26 @@ export function deliveryDirectory({ workspace: w }: Delivery) {
   if (w.runDir !== join(w.cwd, 'runs', w.attemptId) || relative(w.runDir, realpathSync.native(w.runDir)))
     throw Error('任务目录已变化，请核对本机文件')
   return w.runDir
+}
+
+// 只清理生成的过程文件，跳过归属或内容不符的文件；不递归删除用户工作区。
+export function cleanDelivery(item:Delivery) {
+  if(!['抖音','小红书'].includes(item.platform)) return
+  const dir=deliveryDirectory(item),w=item.workspace
+  const file=join(dir,'run.json')
+  if(!lstatSync(file).isFile()) return
+  const meta=JSON.parse(readFileSync(file,'utf8'))
+  if(meta.orderId!==w.orderId || meta.attemptId!==w.attemptId || meta.taskId!==w.taskId) return
+  for(const name of ['task.json','progress.json','result.md']) {
+    const p=join(dir,name)
+    if(!existsSync(p) || !lstatSync(p).isFile()) continue
+    if(name==='task.json') checkedText(dir,name,item.digest)
+    else if(name==='progress.json') {
+      const r=JSON.parse(readFileSync(p,'utf8'))
+      if(r.attemptId!==w.attemptId || r.orderId!==w.orderId) continue
+    } else if(!item.manual || !readFileSync(p,'utf8').includes(item.manual.message)) continue
+    unlinkSync(p)
+  }
 }
 
 export function deliveryPrompt(item:Delivery) {

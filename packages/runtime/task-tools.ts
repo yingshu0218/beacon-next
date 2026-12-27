@@ -68,7 +68,7 @@ export function actionCatalog(order:Order) {
 }
 function permitted(order:Order,name:string) {
   if(name==='processed') return order.write
-  const guarded:Record<string,Intent['action']>={follow:'follow',message:'message',open_chat:'message',
+  const guarded:Record<string,Intent['action']>={follow:'follow',message:'message',open_chat:'message',dismiss_inbox:'message',
     comment:'comment',greet:'greet',followUp:'followUp',company:'company',publish:'publish',send:'send'}
   return !Object.hasOwn(guarded,name) || !!(order.write && order.policy?.allowed.includes(guarded[name]))
 }
@@ -154,25 +154,39 @@ export class TaskTools {
     requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
     const tool=actions[name]
     const data=tool.schema.parse(input)
-    await this.guard()
+    const status=await this.guard()
+    const args=data as Result
+    const target=args.target||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
+    const diagnostic=async(kind:'recipient'|'chat'|'control'|'receipt'|'reply',verified:boolean)=>{
+      if(!target || this.stopping || this.closed || (verified && !status.diagnostics?.includes(kind))) return
+      await report({type:'diagnostic',target,kind,verified})
+    }
+    const classify=async(issue:string)=>{
+      if(name==='comment') return diagnostic('reply',false)
+      if(!['open_chat','read_chat','message'].includes(name)) return
+      if(/IdentityUnknown|Mismatch/i.test(issue)) await diagnostic('recipient',false)
+      else if(/editor|button|click|control|obstructed|unverified/i.test(issue)) await diagnostic('control',false)
+      else if(/chatUnavailable|inboxOnly|timeout|SITE_CHANGED/i.test(issue)) await diagnostic('chat',false)
+    }
     try {
       const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
-      const target=(data as Result).target
-      if(!this.stopping && !this.closed && target && ['open_chat','read_chat','message'].includes(name)) {
-        const diagnostic=async(kind:'recipient'|'chat'|'control'|'receipt',verified:boolean)=>
-          report({type:'diagnostic',target,kind,verified})
-        const issue=String(r.receipt?.skip||r.receipt?.code||r.skip||r.code||'')
-        if(r.result==='unknown') await diagnostic('receipt',false)
-        else if(r.result==='confirmed') await diagnostic('receipt',true)
-        else if(r.opened||r.matched||r.identityVerified) {
-          await diagnostic('chat',true)
-          await diagnostic('recipient',true)
-          if(r.sendVisible) await diagnostic('control',true)
-        } else if(/IdentityUnknown|Mismatch/i.test(issue)) await diagnostic('recipient',false)
-        else if(/editor|button|click|control|obstructed/i.test(issue)) await diagnostic('control',false)
-        else if(/chatUnavailable|timeout/i.test(issue)) await diagnostic('chat',false)
+      if(r.result==='unknown' && ['message','comment'].includes(name))
+        await diagnostic(name==='message'?'receipt':'reply',false)
+      else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
+        await diagnostic('chat',true)
+        await diagnostic('recipient',true)
+        if(r.sendVisible||r.matched) await diagnostic('control',true)
+      } else if(name==='read_comments' && r.comments?.some((x:Result)=>x.user_id && x.replyable===true)) {
+        const c=r.comments.find((x:Result)=>x.user_id && x.replyable===true)
+        if(status.diagnostics?.includes('reply')) await report({type:'diagnostic',target:c.user_id,kind:'reply',verified:true})
+      } else if(r.result==='notSubmitted' || r.skip) {
+        const issue=String(r.receipt?.skip||r.receipt?.code||r.skip||r.code||r.detail||'')
+        if(!/history|draft$|no_entry|alreadyAnswered|commentClosed/i.test(issue)) await classify(issue)
       }
       return r
+    } catch(e) {
+      if(e instanceof ActionFailure) await classify(e.code)
+      throw e
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+this.stopping})
     }

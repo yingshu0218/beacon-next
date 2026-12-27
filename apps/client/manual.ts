@@ -10,7 +10,7 @@ import { createTool, digest } from '../../packages/runtime/ego.ts'
 import { OperationJournal } from '../../packages/runtime/operation-journal.ts'
 import { actionCatalog, TaskTools } from '../../packages/runtime/task-tools.ts'
 import type { Agent } from './agent.ts'
-import { deliveryDirectory, manualFiles, saveDelivery, type Delivery } from './delivery.ts'
+import { deliveryDirectory, manualFiles, saveDelivery, taskProject, cleanDelivery, type Delivery } from './delivery.ts'
 import { dshProjectFolder, prepareRun } from './workspace.ts'
 import { saveText } from './handbook.ts'
 import { localIdentity } from './liepin.ts'
@@ -46,8 +46,17 @@ export class ManualDesk {
     this.delivered = ids && new Set(ids)
     if (cleared?.length && this.agent.state.inbox?.length) {
       const ids=new Set(cleared)
-      const keep=this.agent.state.inbox.filter(item=>!ids.has(item.workspace.orderId) || ongoing(item) ||
-        this.agent.state.outbox.some(e=>e.id===item.workspace.orderId))
+      const protectedIds=new Set(this.journal.pending().map(r=>r.binding.id))
+      const keep=this.agent.state.inbox.filter(item=>{
+        const id=item.workspace.orderId
+        if(!ids.has(id) || protectedIds.has(id) || ongoing(item) || this.pending.has(item.workspace.attemptId) ||
+            this.agent.state.outbox.some(e=>e.id===id)) return true
+        if(item.protocol===2 && !item.manual?.stats.unresolved && !item.manual?.stats.uncertain) {
+          try { cleanDelivery(item) }
+          catch { this.agent.log('已清理单据的本机过程文件未移除，请核对目录归属') }
+        }
+        return false
+      })
       if (keep.length !== this.agent.state.inbox.length) {
         this.agent.state.inbox=keep
         this.agent.save()
@@ -309,7 +318,7 @@ export class ManualDesk {
           result=await this.report(item,{type:'proof',proof,correction:args.correction})
         } else {
           if(!item.collection && !ongoing(item) && ['finish','interrupt','progress'].includes(action)) {
-            if(action==='progress' && args.message) await this.report(item,{type:'summary',message:args.message})
+            if(args.message) await this.report(item,{type:'summary',message:args.message})
             return {orderId,attemptId,...ack,stopped:true,settled:true,queued:false}
           }
           requireFact(ongoing(item) && live && !ack.control,'本轮已停止或需在原会话重新连接')
@@ -329,7 +338,7 @@ export class ManualDesk {
             }
             case 'context': {
               const o=live.order
-              result={policy:o.policy,project:o.project,params:o.task.params,
+              result={policy:o.policy,project:taskProject(o),params:o.task.params,
                 documents:o.documents?.filter(d=>!args.documentId || args.documentId===d.id)
                   .map(d=>args.documentId?d:{id:d.id,title:d.title,version:d.version}),files:manualFiles(item)}
               break

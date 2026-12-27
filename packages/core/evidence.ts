@@ -38,12 +38,12 @@ function updateMutual(s:State,r:Operation,p:Proof) {
   const i=r.intent, id=r.legacyRecord??r.linked??r.id
   const rows=s.mutualRecords??=[]
   const row=rows.find(x=>x.id===id)
-  const result=r.status==='submitted'?'unknown':r.status==='notSubmitted'?'failed':r.status
+  if(r.status==='notSubmitted') return
+  const result=r.status==='submitted'?'unknown':r.status
   if(i.action==='message') {
     if(row) Object.assign(row,{message:result,messageDetail:p.detail,messageAt:p.at,text:i.text,messageId:p.receiptId})
     return
   }
-  if(r.status==='notSubmitted') return
   if(row) {
     Object.assign(row,{follow:result,followDetail:p.detail})
     if(result!=='confirmed') delete row.reciprocal

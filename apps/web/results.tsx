@@ -4,7 +4,7 @@ import { isMutual } from '../../packages/core/mutual'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { externalTender, isCommentDmTask, isCommentTask, manualLabels, nextManualAttempt, orderGoal, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { externalTender, isCommentDmTask, isCommentTask, manualLabels, nextManualAttempt, orderGoal, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -212,6 +212,7 @@ function OrderDetail({ o }: { o: Order }) {
   const latest = o.attempts.at(-1)
   const external = externalTender(o.task)
   const goal = orderGoal(o)
+  const quota=['抖音','小红书'].includes(o.account.platform) && o.write ? socialProgress(o) : undefined
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
@@ -243,7 +244,11 @@ function OrderDetail({ o }: { o: Order }) {
     discoveredJobs: '下拉岗位',
     mappedJobs: '已映射岗位',
     remainingJobs: '剩余岗位',
-    uncertain: '提交待核对',
+    uncertain: '需核实', unresolved:'未决操作',pendingQuota:'占用主目标额度', invitations:'待处置首信',
+    failedFollows:'关注失败',pendingFollows:'关注待核实',failedMessages:'私信失败',unknownMessages:'私信待核实',
+    notSubmitted:'明确未提交',skippedMessages:'跳过首信',followSlots:'前置关注剩余额度',
+    explicitIntent:'明确意向',potentialIntent:'潜在意向',surveyedComments:'已调查评论',
+    survey_partial:'部分调查',survey_done:'调查完成',survey_empty:'无有效目标',survey_technical:'调查异常',
   }
   return (
     <div className="stack">
@@ -426,6 +431,7 @@ function OrderDetail({ o }: { o: Order }) {
                 </p>
                 {attempt.policyHash&&<small>规范 {attempt.policyHash.slice(0,12)} · Skill {attempt.skillVersion} · EGO {attempt.egoVersion||'未使用'} · {attempt.model||attempt.manual?.agent}</small>}
                 {attempt.manual && attempt.end && <p className="round-summary">{attempt.logs.at(-1)?.message}</p>}
+                {attempt.summary && <p className="round-summary">补充说明 · {attempt.summary}</p>}
                 <details key={attempt.id} open={attempt.logs.length <= 10 || !attempt.end}>
                   <summary>{external ? '状态与回执' : '过程与回执'}（{attempt.logs.length}）</summary>
                   <div className="stack">
@@ -509,8 +515,14 @@ function OrderDetail({ o }: { o: Order }) {
           </div>
           <div className="box pad stack">
             <h3>业务结果</h3>
+            {quota && <>
+              <div className="bar">主目标完成<b>{goal.completed} / {goal.target}</b></div>
+              <div className="bar">可新增对象<b>{quota.newTargets}</b></div>
+              {quota.reason && <small>{quota.reason}</small>}
+              {!!o.stats.invitations && <small>原单内仍有待处理首信，处置无需再次关注。</small>}
+            </>}
             {Object.entries(o.stats)
-              .filter(([k, v]) => isMutual(o.task.kind) ? ['followed','sent'].includes(k) || v>0 : isCommentTask(o.task.kind) ? k === 'sent' || (k === 'uncertain' && v > 0) : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
+              .filter(([k, v]) => quota ? !['uncertain','quota'].includes(k) && (v>0 || k==='sent' || (k==='followed' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')) || k==='followSlots') : !(['sent', 'posted', 'followed', 'uncertain'].includes(k) && !v))
               .map(([k, n]) => (
                 <div className="bar" key={k}>
                   {counts[k] || k}
@@ -552,7 +564,7 @@ function Leads() {
         (!order || l.orderId === order) &&
         (!platform || l.platform === platform) &&
         (!sync || l.sync === sync) &&
-        (!query || (l.text + l.nickname + l.keyword).includes(query)),
+        (!query || [l.text,l.nickname,l.keyword,l.reason,l.parentText,...l.tags||[]].join(' ').includes(query)),
     )
     .sort((a, b) => b.found - a.found)
   const lead = rows.find((l) => l.id === route.id) || rows[0]
@@ -669,6 +681,9 @@ function Leads() {
                 <small>{dateTime(lead.found)}</small>
               </div>
               <h2>“{lead.text}”</h2>
+              {lead.dateText && <small>原评论时间 · {lead.dateText}</small>}
+              {lead.parentText && <p>上级评论 · {lead.parentText}</p>}
+              {!!lead.tags?.length && <p>{lead.tags.join(' · ')}</p>}
               <p>{lead.context}</p>
               <hr />
               <dl className="kv">

@@ -1,4 +1,5 @@
 import {z} from 'zod'
+import {ActionFailure} from './ego.ts'
 import {digestKey,requireFact} from '../core/operations.ts'
 import {isDyCommentTask,replyPool} from '../core/model.ts'
 import {action,type ActionContext,type Actions,type Observation} from './task-tools.ts'
@@ -33,13 +34,16 @@ function target(ctx:ActionContext,commentId:string) {
   requireFact(!o.dyAnswered?.[n.note_id]?.some(v=>v===key || v===id) && !o.xhsAnswered?.includes(id) &&
     !o.dyDmAnswered?.includes(id),'已有历史联系')
   const intent={noteId:n.note_id,commentId,target:id,recipient:r.nickname.slice(0,200),keyword:n.keyword}
-  const params={...detail(n),expectedUserId:id,expectedText:r.text,nickname:r.nickname,
+  const params={...detail(n),homeLabel:ctx.memory.get('comment-home:'+commentId),expectedUserId:id,expectedText:r.text,nickname:r.nickname,
     expectedParent:r.parent_comment_id||null,selfUserId:o.account.account,comment_id:commentId}
   const desc=String(n.desc||'').trim()
   const comment={noteTitle:String(n.title||'').slice(0,500),nickname:String(r.nickname).slice(0,200),
     commentText:String(r.text).slice(0,4000),...(desc && {noteText:desc.slice(0,32768)}),
     ...(desc.length>32768 && {noteTextTruncated:true as const}),
-    ...(r.parent_comment_id && {parentCommentId:ref.parse(r.parent_comment_id)})}
+    dateText:String(r.date||'').trim().slice(0,100)||undefined,
+    path:isDyCommentTask(o.task.kind)&&n.path?.replace(/\/$/,'')?.endsWith('/'+n.note_id)?n.path.replace(/\/$/,''):undefined,
+    ...(r.parent_comment_id && {parentCommentId:ref.parse(r.parent_comment_id),
+      parentText:n.comments.get(r.parent_comment_id)?.text?.slice(0,1500)})}
   return {params,intent,comment}
 }
 
@@ -51,11 +55,23 @@ const common:Actions={
     return {...r,notes:r.notes.map((n:Result)=>({...n,processed:ctx.order.processedNotes?.includes(n.note_id)}))}
   }),
   scroll_results:action('滚动当前结果',{},ctx=>ctx.read('scroll_results',{keyword:term(ctx)})),
-  open_note:action('核实作者和作品归属',{noteId:ref},async(ctx,{noteId})=>{
+  open_note:action('核实作者和作品归属。已调查作品再次查看须提供新依据',{noteId:ref,recheck:reason.optional()},async(ctx,{noteId,recheck})=>{
     card(ctx,noteId)
     const keyword=term(ctx)
-    const n=await ctx.read('open_note',{keyword,note_id:noteId})
-    requireFact(n.note_id===noteId && ref.safeParse(n.author_id).success,'无法核实作者或作品')
+    if(ctx.order.processedNotes?.includes(noteId)) requireFact(recheck,'已完成作品请说明复查依据')
+    requireFact(!ctx.memory.has('unavailable:'+noteId),'作者复核失败，本轮已跳过')
+    let n:Result
+    try {
+      n=await ctx.read('open_note',{keyword,note_id:noteId})
+      requireFact(n.note_id===noteId,'作品归属不符')
+      if(!ref.safeParse(n.author_id).success) throw new ActionFailure('authorUnknown')
+    } catch(e) {
+      if(!(e instanceof ActionFailure) || e.code!=='authorUnknown') throw e
+      ctx.memory.set('unavailable:'+noteId,true)
+      await ctx.report({type:'incident',kind:'author',key:noteId,message:'作品作者无法核实，跳过本作品'})
+      return {skipped:true,code:e.code}
+    }
+    await ctx.report({type:'verified',kind:'author'})
     ctx.memory.set('current',{...n,keyword,comments:new Map()})
     return n
   }),
@@ -67,9 +83,10 @@ const common:Actions={
     if(ctx.order.task.kind==='dy_leads') {
       requireFact(/^\/(video|note)\/(\d{1,22})\/?$/.exec(n.path)?.[2]===n.note_id && r.path===n.path &&
         r.author_id===n.author_id,'采集来源页不一致')
-      if(![...n.comments.values()].some(c=>c.comment_id && c.text)) return {...r,credited:false}
+      if(![...n.comments.values()].some(c=>c.comment_id && String(c.text||'').trim())) return {...r,credited:false}
       n.href='https://www.douyin.com'+n.path.replace(/\/$/,'')
-      await ctx.report({type:'read',key:n.href,summary:'核实作品及评论来源'})
+      r.credited=false
+      r.review='核实调查深度后用 survey 登记或用 retain 留存意向并登记'
       ctx.memory.set('video:'+n.note_id,n)
     } else await ctx.report({type:'read',key:n.note_id,summary:'核实作品及评论区'})
     n.read=true
@@ -83,34 +100,70 @@ const common:Actions={
   }),
   scroll_comments:action('滚动当前作品评论区',{},ctx=>ctx.read('scroll_comments',detail(current(ctx)))),
   close_note:action('关闭当前作品，已处理完毕可另用 processed 登记',{},async ctx=>{
-    const r=await ctx.read('close_note',detail(current(ctx)))
+    const note=current(ctx)
+    requireFact(!(await ctx.status()).pending.some(p=>p.noteId===note.note_id && p.action==='comment'),'保留未决回复现场')
+    const r=await ctx.read('close_note',detail(note))
     ctx.memory.delete('current')
     return r
   }),
-  processed:action('登记已处理的作品。关闭后须指定本轮已读的 noteId，未完成或预演不得登记',{reason,noteId:ref.optional()},async(ctx,{reason,noteId})=>{
+  processed:action('登记调查状态。partial 或 technical 允许继续调查，done 或 empty 完成处理',{reason,noteId:ref.optional(),
+      state:z.enum(['partial','technical','done','empty']).default('done')},async(ctx,{reason,noteId,state})=>{
     verified(ctx)
     const n=noteId?ctx.memory.get('inspected:'+noteId):current(ctx)
     requireFact(n,'本轮没有此作品的核实记录')
     requireFact(ctx.order.write && n.read,'仅允许登记已阅读的实发作品')
-    await ctx.report({type:'processed',noteId:n.note_id,reason})
-    ctx.memory.delete('inspected:'+n.note_id)
-    return {processed:n.note_id}
+    await ctx.report({type:'processed',noteId:n.note_id,reason,state,comments:n.comments.size})
+    if(['done','empty'].includes(state)) ctx.memory.delete('inspected:'+n.note_id)
+    return {noteId:n.note_id,state}
   }),
 }
 // 采集复用同一账号、作品和评论归属核验。仅导出只读动作。
 const {processed:markProcessed,...browse}=common
-export const leads:Actions={...browse,retain}
+export const leads:Actions={...browse,retain,
+  survey:action('提交真实调查依据。done 或 empty 计入作品目标，部分调查和异常可续查',{noteId:ref,reason,
+    state:z.enum(['partial','technical','done','empty'])},async(ctx,{noteId,reason,state})=>{
+      const n=ctx.memory.get('video:'+noteId)
+      requireFact(n?.read && n.comments.size,'缺少实际阅读的作品评论')
+      const ack=await ctx.report({type:'read',key:n.href,summary:reason,
+        survey:{state,author:n.author_id,comments:n.comments.size}})
+      return {state,stats:ack.stats}
+    }),
+}
 const sort=action('选择笔记排序',{sort:z.enum(['综合','最多评论','最新','最多点赞','最多收藏'])},async(ctx,{sort})=>{
   ctx.memory.delete('results')
   return ctx.read('sort_notes',{sort,keyword:term(ctx)})
 })
-async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number) {
+const tags=z.array(z.string().trim().min(1).max(32)).max(12).optional()
+async function session(ctx:ActionContext,commentId:string,view:'prepare'|'review'|'release') {
+  const {params,intent}=target(ctx,commentId)
+  const status=await ctx.status()
+  if(view==='release') requireFact(!status.pending.some(p=>p.target===intent.target),'保留未决现场')
+  if(view==='prepare' && ctx.order.task.kind==='xhs_comment_dm')
+    requireFact(status.invitations.some(x=>x.target===intent.target && x.commentId===commentId),'无本单待处理首信')
+  const r=await ctx.read('inspect_comment_user',{...params,view})
+  if(r.label) ctx.memory.set('comment-home:'+commentId,r.label)
+  if(r.closed) ctx.memory.delete('comment-home:'+commentId)
+  return r
+}
+const conversation:Actions={
+  open_chat:action('从原评论准备会话，不输入或提交',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'prepare')),
+  read_chat:action('复核原会话及本方消息，不发送',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'review')),
+  close_chat:action('无未决、无草稿时关闭已核实的会话与主页',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'release')),
+}
+async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number,labels?:string[]) {
   const {intent,params,comment}=target(ctx,commentId)
   const dy=isDyCommentTask(ctx.order.task.kind)
   const action=dm?'message':'comment'
   const relation=dm && !dy?'followed' as const:undefined
   const {target:id,noteId}=intent
-  return ctx.write({...intent,action,text,reason,template,relation},dm?'dm_comment_user':'reply_comment',
+  if(dm && (await ctx.status()).pending.some(p=>p.target===id)) throw Error('未决用户只允许复核')
+  if(dm && dy && !params.homeLabel) {
+    const ready=await session(ctx,commentId,'prepare')
+    if(!ready.matched || ready.history || ready.draft) return {...ready,skipped:true,reason:ready.skip||'历史会话或草稿，禁止提交'}
+    params.homeLabel=ready.label
+  }
+  const context={...comment,tags:labels}
+  return ctx.write({...intent,context,action,text,reason,template,relation},dm?'dm_comment_user':'reply_comment',
     {...params,text,template,...(dm && !dy && {mode:'send'})},(r):Observation=>{
       if(r.rejected) return {result:'failed',observed:'rejected',detail:'平台拒收'}
       const valid=r.note_id===noteId && r.target?.comment_id===commentId && r.target?.user_id===id &&
@@ -124,30 +177,30 @@ async function contact(ctx:ActionContext,commentId:string,reason:string,text:str
         outgoing:true,receiptId:String(receipt),noteId,commentId,comment,text}
     })
 }
-const generated={commentId:ref,reason,text:z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/)}
+const generated={commentId:ref,reason,tags,text:z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/)}
 export const dyComments:Actions={...common,
-  comment:action('选择获批话术编号，定向回复原评论',{commentId:ref,reason,template:z.int().min(1).max(100)},(ctx,args)=>{
+  comment:action('选择获批话术编号，定向回复原评论',{commentId:ref,reason,tags,template:z.int().min(1).max(100)},(ctx,args)=>{
     const text=replyPool(ctx.order.project,'dy_comment')[args.template-1]
     requireFact(text,'话术不在本单批准范围')
-    return contact(ctx,args.commentId,args.reason,text,false,args.template)
+    return contact(ctx,args.commentId,args.reason,text,false,args.template,args.tags)
   }),
 }
 export const xhsComments:Actions={...common,sort,
-  comment:action('按笔记及真实需求现场生成定向回复',generated,(ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false)),
+  comment:action('按笔记及真实需求现场生成定向回复',generated,(ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false,undefined,r.tags)),
 }
 const message=action('核实评论上下文后发送 AI 生成私信，保护历史会话和草稿',generated,
-  (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,true))
-export const dyCommentMessages:Actions={...common,message}
-export const xhsCommentMessages:Actions={...common,sort,message,
+  (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags))
+export const dyCommentMessages:Actions={...common,...conversation,message}
+export const xhsCommentMessages:Actions={...common,...conversation,sort,message,
   inspect_comment_user:action('只读核实原评论用户和当前关注状态',{commentId:ref},(ctx,{commentId})=>
     ctx.read('inspect_comment_user',target(ctx,commentId).params)),
   follow:action('仅关注未关注的原评论用户并核实，不发送私信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{
-    const {intent,params}=target(ctx,commentId)
+    const {intent,params,comment}=target(ctx,commentId)
     const verify=()=>ctx.read('inspect_comment_user',params)
     const r=await verify()
     if(r.policy!=='follow' || r.target!==intent.target || r.after!=='unfollowed')
       return {skipped:true,reason:r.policy||r.skip||'用户状态不符'}
-    return ctx.write({...intent,action:'follow',reason,relation:'unfollowed'},'dm_comment_user',
+    return ctx.write({...intent,context:comment,action:'follow',reason,relation:'unfollowed'},'dm_comment_user',
       {...params,mode:'follow'},r=>followProof(intent.target,r,verify))
   }),
 }

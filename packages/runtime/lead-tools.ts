@@ -36,15 +36,20 @@ export function card(ctx:ActionContext,noteId:string) {
   return n
 }
 export const retain=action('根据真实需求选择已读评论，按原文和来源回传线索',{noteId:ref,
-    selections:z.array(z.strictObject({commentId:ref,reason})).min(1).max(100)},async(ctx,{noteId,selections})=>{
+    selections:z.array(z.strictObject({commentId:ref,reason,intent:z.enum(['明确意向','潜在意向']),
+      tags:z.array(z.string().trim().min(1).max(32)).max(11).optional()})).min(1).max(100)},async(ctx,{noteId,selections})=>{
     const n=ctx.memory.get('video:'+noteId)
     requireFact(n,'缺少本轮已核实的作品和评论')
-    const rows=selections.map(({commentId,reason})=>{
+    requireFact(new Set(selections.map(r=>r.commentId)).size===selections.length,'请合并同一评论的判断')
+    const rows=selections.map(({commentId,reason,intent,tags=[]})=>{
       const c=n.comments.get(commentId)
       requireFact(c?.text && c.user_id && !c.is_author && c.user_id!==n.author_id && c.user_id!==ctx.order.account.account,'评论未核实或来自本人')
-      return {commentId,reason,keyword:n.keyword,url:n.href,text:String(c.text).slice(0,4000),
+      return {commentId,reason,userId:c.user_id,dateText:c.date||undefined,
+        parentText:n.comments.get(c.parent_comment_id)?.text?.slice(0,1500),
+        tags:[...new Set([intent,...tags.filter(x=>!['明确意向','潜在意向'].includes(x))])],keyword:n.keyword,url:n.href,text:String(c.text).slice(0,4000),
         context:String(n.title||'').slice(0,500),nickname:String(c.nickname||'访客').slice(0,200)}
     })
-    const ack=await ctx.report({type:'read',key:n.href,summary:'核实意向评论 '+rows.length+' 条',leads:rows})
+    const ack=await ctx.report({type:'read',key:n.href,summary:'核实意向评论 '+rows.length+' 条',leads:rows,
+      survey:{state:'done',author:n.author_id,comments:n.comments.size}})
     return {leads:ack.stats.leads||0,duplicates:ack.stats.duplicates||0}
   })

@@ -333,9 +333,9 @@ export function socialProgress(o:Order,control?:string) {
   const pre=o.task.kind==='xhs_comment_dm'
   const followRemaining=pre?o.stats.followSlots??Math.max(0,target-(o.stats.followed||0)):undefined
   const faults=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
-  const reason=o.hold?'已触发安全停止':control||o.control||o.status!=='running'?'当前执行单不可写':
+  const reason=o.hold?'已触发安全停止':o.status==='done'?'已达目标':control||o.control||o.status!=='running'?'当前执行单不可写':
     !o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
-    faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available?'已达目标':
+    faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
   const canWrite=!control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain
   const open=canWrite && !faults.length?available:0
@@ -387,6 +387,7 @@ export type State = {
   orders: Order[]
   devices: Device[]
   pending: Pending[]
+  workSurveys?: Record<string,Record<string,{state:string;comments:number;at:number}>>
   leads: Lead[]
   tenders?: TenderLead[]
   mutualRecords?: import('./mutual.ts').MutualRecord[]

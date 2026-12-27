@@ -1,7 +1,8 @@
+import { commitFile } from '../../packages/runtime/atomic.ts'
 import { policyHash } from '../../packages/core/policy.ts'
 import { canonicalJson } from '../../packages/core/runbook.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { externalTender, orderGoal, templates, type Order } from '../../packages/core/model.ts'
 
@@ -14,7 +15,7 @@ const digest = (data: string | Buffer) => createHash('sha256').update(data).dige
 export function saveText(dir: string, name: string, text: string) {
   const path = join(dir, name), temp = path + '.' + randomUUID() + '.tmp'
   writeFileSync(temp, text, { mode: 0o600, flag: 'wx', flush: true })
-  renameSync(temp, path)
+  commitFile(temp, path)
 }
 export function checkedText(dir: string, name: string, expected: string) {
   const path = join(dir, name), stat = lstatSync(path)
