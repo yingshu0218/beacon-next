@@ -90,6 +90,8 @@ export class TaskTools {
   private stopping?:ReturnType<typeof stopKind>
   private closed=false
   private retained=false
+  private identityIssue=''
+  get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
   constructor(private port:Port){}
   private async guard() {
@@ -104,10 +106,23 @@ export class TaskTools {
   private async invoke(op:string,args:Result={}) {
     try {
       const result=await this.port.tool(op,args)
+      if(!stopKind(result) && (op==='check'||args.step==='check') && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind)){
+        const self=result.self_user_id||result.identity
+        if(!self) throw new ActionFailure('identityUncertain')
+        if(self!==this.port.order.account.account) throw new ActionFailure('accountMismatch')
+      }
       this.stopping??=stopKind(result)
       return result
     } catch(e) {
-      if(e instanceof ActionFailure) this.stopping??=stopKind({code:e.code})
+      if(e instanceof ActionFailure) {
+        this.stopping??=stopKind({code:e.code})
+        if(this.stopping==='identity') this.identityIssue=''
+        const checking=(op==='check'||args.step==='check') && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind)
+        if(e.code==='identityUncertain'||(checking && !this.stopping)){
+          this.identityIssue=e.message
+          if(args.finalCheck) this.stopping='identity'
+        }
+      }
       throw e
     }
   }
@@ -119,6 +134,7 @@ export class TaskTools {
   private write:ActionContext['write']=async(spec,op,args,observe)=>{
     const {binding,order,journal,reserve,report,local}=this.port
     const status=await this.guard()
+    requireFact(!this.identityIssue,'登录身份待核实，禁止写入')
     requireFact(status.allowed.includes(spec.action),'本轮没有当前写入权限')
     const intent=intentSchema.parse({...spec,account:order.account.account,profile:order.account.profile,operationId:crypto.randomUUID()})
     const row=journal.begin(order,binding,intent)
@@ -139,6 +155,7 @@ export class TaskTools {
       observation=notSubmitted(raw)?{result:'notSubmitted',detail:reason(raw.diagnostic||raw.code||'提交前取消')}:
         await observe(raw)
     } catch(e) {
+      if(e instanceof ActionFailure && e.code==='identityUncertain') raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
       observation={result:!invoked || (e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
     }
     const at=Date.now()
@@ -152,6 +169,8 @@ export class TaskTools {
     const {order,report}=this.port
     const actions:Actions={...generic,...adapters()[order.task.kind]}
     requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
+    if(this.identityIssue) requireFact(['check','observe','wait','read_chat'].includes(name),
+      '身份暂未确认，已冻结写入。只读复核后使用 check，一致才可继续，最终无法核实使用 check({final:true}) 或停止')
     const tool=actions[name]
     const data=tool.schema.parse(input)
     const status=await this.guard()
@@ -170,6 +189,7 @@ export class TaskTools {
     }
     try {
       const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      if(name==='check' && r.ok && this.memory.get('self')===order.account.account) this.identityIssue=''
       if(r.result==='unknown' && ['message','comment'].includes(name))
         await diagnostic(name==='message'?'receipt':'reply',false)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
@@ -188,12 +208,15 @@ export class TaskTools {
       if(e instanceof ActionFailure) await classify(e.code)
       throw e
     } finally {
-      if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+this.stopping})
+      if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+
+        (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:'确认登录身份不符'):this.stopping)})
+      else if(this.identityIssue && !this.closed && (name==='check'||name==='follow'||name==='message'))
+        await report({type:'progress',message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }
   async close() {
     if(this.closed) return
     this.closed=true
-    if(!this.retained && !this.stopping) await this.port.tool('end')
+    if(!this.retained && !this.stopping && !this.identityIssue) await this.port.tool('end')
   }
 }

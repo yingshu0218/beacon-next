@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -23,7 +23,7 @@ export class ScrollFailure extends Error {
 // 动作本身没有完成，但结果不会把它当作一次成功的业务提交。调用方可以按错误码决定是否
 // 让手动 Agent 重试；账号、风控、授权或提交未确认等不可逆状态不在此列。
 export class ActionFailure extends Error {
-  constructor(readonly code: string, message = code + '，请人工核对', readonly beforeSubmit = false) {
+  constructor(readonly code: string, message = code + '，请人工核对', readonly beforeSubmit = false, readonly chatLabel?:string) {
     super(message)
     this.name = 'ActionFailure'
   }
@@ -79,25 +79,52 @@ export function resultFrom(stdout: string, stderr: string): Result | undefined {
     }
   }
 }
+// 仅互关使用。技术开销与组件报告的拟人等待分别计时，不能延长授权、外层调用或取消信号。
+export function mutualBudget(technicalMs:number, waits:string, elapsed:number, hardLimit:number) {
+  const pacing=waits.split('\n').reduce((sum,value)=>{
+    const ms=Number(value)
+    return sum+(Number.isInteger(ms)&&ms>0&&ms<=300000?ms:0)
+  },0)
+  return Math.min(hardLimit,technicalMs+pacing)-elapsed
+}
+
 export function invokeEgo(
   source: string,
   work: string,
   signal: AbortSignal,
   executable?: string,
   timeout = 240000,
+  budget?: {file:string;deadline:number},
 ): Promise<Result> {
   const command = assertRunnableCommand(resolveEgoCommand(executable))
   return new Promise((resolve, reject) => {
     let stdout = '',
       stderr = '',
       tooLarge = false
+    const start=Date.now()
+    const controller=new AbortController()
+    const hardLimit=budget?Math.min(660000,budget.deadline-start):timeout
+    let timer:ReturnType<typeof setTimeout>
+    let ended=false
+    const arm=(ms:number)=>{
+      timer=setTimeout(async()=>{
+        const waits=budget?await readFile(budget.file,'utf8').catch(()=>''):''
+        if(ended) return
+        const left=mutualBudget(timeout,waits,Date.now()-start,hardLimit)
+        if(left>0) arm(left)
+        else controller.abort()
+      },Math.max(1,ms))
+      timer.unref()
+    }
     const child = spawn(command, ['nodejs'], {
       env: egoLaunchEnv(),
       cwd: work,
       windowsHide: true,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+      signal: AbortSignal.any([signal, budget ? controller.signal : AbortSignal.timeout(timeout)]),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    if(budget) arm(Math.min(timeout,hardLimit))
+    child.once('close',()=>{ended=true;clearTimeout(timer)})
     for (const stream of [child.stdout, child.stderr])
       stream.setEncoding('utf8').on('data', (chunk) => {
         if (stream === child.stdout) stdout += chunk
@@ -107,7 +134,9 @@ export function invokeEgo(
           child.kill()
         }
       })
-    child.on('error', () => reject(new ActionFailure('executorError', 'Ego 运行中断，请检查客户端与浏览器')))
+    child.on('error', () => reject(budget && controller.signal.aborted ?
+      new ActionFailure('technicalTimeout','EGO 技术等待或执行窗口已到，先核实现场及操作回执，禁止盲目重试') :
+      new ActionFailure('executorError', 'Ego 运行中断，请检查客户端与浏览器')))
     child.stdin.on('error', () => {})
     child.stdin.end(source + '\n')
     child.on('close', (code) => {
@@ -252,6 +281,9 @@ export async function createTool(
       cfg.origins=kind.startsWith('dy_')?['https://www.douyin.com']:kind.startsWith('xhs_')?
         ['https://www.xiaohongshu.com']:['https://h.liepin.com']
     }
+    const mutual=kind==='dy_mutual'||kind==='xhs_mutual'
+    const waitFile=mutual&&!closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
+    if(waitFile) cfg.waitFile=waitFile
     const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
     const raw = await invokeEgo(
       rendered,
@@ -259,7 +291,8 @@ export async function createTool(
       closing ? AbortSignal.timeout(15000) : signal,
       executable,
       kind === 'post' ? 600000 : 300000,
-    )
+      waitFile?{file:waitFile,deadline:o.deadline}:undefined,
+    ).finally(()=>waitFile?unlink(waitFile).catch(()=>{}):undefined)
     const result = raw
     if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
       session.previewJobs = [...(session.previewJobs || []), result.job]
@@ -268,6 +301,7 @@ export async function createTool(
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
+      if(kind==='dy_mutual' && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof
@@ -301,10 +335,11 @@ export async function createTool(
         }
         if (Object.hasOwn(reasons, code)) throw Error(reasons[code])
       }
-      const detail = isCommentTask(kind) ? actionErrorDetail(result) :
+      const detail = mutual && result.identityDetail ? String(result.identityDetail).slice(0,180) : isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
       if(o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
-      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result))
+      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
+        mutual && code==='identityUncertain' ? result.chatLabel : undefined)
     }
     return result
   }

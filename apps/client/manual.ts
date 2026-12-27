@@ -350,12 +350,18 @@ export class ManualDesk {
                 await this.report(item,{type:'incident',kind,message:String(args.event.message||args.event.reason||'智能体主动停止，原因待补充').slice(0,600).replace(/data:image\//ig,'').trim()||'主动停止'})
                 break
               }
+              requireFact(!live.tools?.needsIdentityReview,'登录身份待核实，只允许只读复核或主动停止')
               requireFact(['skip','experience','candidate'].includes(args.event?.type),'不允许的记录类型')
               await this.report(item,args.event)
               break
             case 'progress':
             case 'finish':
             case 'interrupt': {
+              if(action!=='progress' && live.tools?.needsIdentityReview){
+                live.tools.preserve()
+                await this.report(item,{type:'incident',kind:'identity',message:'最终无法核实登录身份，已保留现场'})
+                break
+              }
               if(action==='interrupt'&&args.cause==='stop') live.tools?.preserve()
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
               if(args.tenders && (item.collection || !Array.isArray(args.tenders) || args.tenders.length)) {
@@ -383,6 +389,7 @@ export class ManualDesk {
       const id=item.workspace.attemptId
       const order=this.sessions.get(id)?.order
       return {orderId,attemptId:id,project:item.project,write:item.write,...state,result,
+        ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
         stopped:!!state.control || !ongoing(item),queued:!!this.waiting(item)}

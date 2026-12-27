@@ -168,10 +168,12 @@ if (!gate.ok) {
   process.exit(0);
 }
 
-let pacing = null;
+let pacing = null, mutualNap;
 if (cfg.mutual === true || cfg.pacingStateFile) {
   const { createXhsPacer } = await import(`${SCRIPTS}/xhs-pacing.js`);
-  pacing = createXhsPacer({ stateFile: cfg.pacingStateFile || '' });
+  const nap=cfg.mutual && cfg.waitFile ? (await import(SCRIPTS+'/mutual-wait.js')).mutualWait(cfg.waitFile) : undefined
+  pacing = createXhsPacer({ stateFile: cfg.pacingStateFile || '',sleep:nap });
+  mutualNap=nap
 }
 const ctx = {
   task,
@@ -179,6 +181,8 @@ const ctx = {
   human,
   comments: true,
   mutual: cfg.mutual === true,
+  mutualNap,
+  expectedAccount: ACCOUNT,
   mutualWrite: cfg.mutualWrite === true,
   state,
   stopped: async () => Date.now() >= cfg.deadline || fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
@@ -262,7 +266,7 @@ if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true &
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }
-if (checkOp) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
+if (checkOp && !(cfg.mutual && out?.code==='identityUncertain')) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
 
 /* 成功的动作才记账；失败/跳过不占额度，避免一次网络抖动把当天额度吃掉 */
 let ledgerChanged = false;

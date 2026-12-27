@@ -37,6 +37,24 @@ function fixture() {
   return { location, info, img, anchor, card, tabs, document, evaluate, read }
 }
 
+test('互关登录识别分三态，复用身份时独立检测风险',()=>{
+  const f=fixture()
+  const cfg={mutual:true,checkedAvatar:'/test-id'}
+  assert.equal(f.read('identity',cfg).self_user_id,accountId)
+  f.img.src='https://img.example/changed'
+  assert.equal(f.read('identity',cfg).code,'identityUncertain')
+  f.anchor.pathname='/user/other'
+  assert.equal(f.read('identity',cfg).code,'accountMismatch')
+  const original=f.document.querySelectorAll
+  f.document.querySelectorAll=(s:string)=>s.startsWith('header a')?
+    [f.anchor,{...f.anchor,pathname:'/user/'+accountId}]:original(s)
+  assert.equal(f.read('identity',cfg).code,'identityUncertain')
+  assert.equal(f.read('risk',cfg).ok,true)
+  f.document.body.innerText='安全验证'
+  assert.equal(f.read('risk',cfg).code,'loginOrVerification')
+  assert.equal(f.read('identity',cfg).code,'loginOrVerification')
+})
+
 test('抖音 /user/self 不作为账号。绑定主页必须有本人标签，两个主页抖音号不同时禁止继续', async () => {
   const f = fixture()
   assert.equal(f.read('account').needsProfile, true)

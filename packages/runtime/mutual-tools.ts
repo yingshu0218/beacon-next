@@ -16,8 +16,21 @@ export function searchScope(o:Order,word:string) {
   const limits=o.policy!.limits
   requireFact(!limits.targets && (!limits.keywords || limits.keywords.includes(word)),'不在本单搜索范围')
 }
+// 仅允许复核本次回读中有平台依据的提示。防止以文本或任意 ID 豁免真实聊天。
+export function reviewedNotices(messages:Result[], ids:string[]) {
+  const unique=new Set(ids)
+  requireFact(ids.length>0 && unique.size===ids.length && messages.length===ids.length &&
+    new Set(messages.map(m=>m.id)).size===ids.length,'复核范围不一致，请重新 read_chat')
+  for(const m of messages) {
+    requireFact(m.id && unique.has(m.id) && m.text && !m.mine && !m.fromMe && !m.sender && !m.rejected &&
+      (m.system || m.notice || (m.text==='我们已互相关注，可以开始聊天了' &&
+        messages.some(other=>other.system && other.text==='你们已互相关注对方'))),
+      '存在历史沟通或提示依据不足，不可发送')
+  }
+  return messages.map(({id,text,system,notice,bubble})=>({id,text,system,notice,bubble}))
+}
 const closed=(e:unknown)=>e instanceof ActionFailure &&
-  /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|login|captcha|risk|rate_?limit|platformBlocked|stopped|expired|wrongSite|verification/i.test(e.code)
+  /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|identityUncertain|login|captcha|risk|rate_?limit|platformBlocked|stopped|expired|wrongSite|verification/i.test(e.code)
 
 function relationLabel(home:Result) {
   if(['互相关注','相互关注','朋友'].includes(home.followLabel)) return 'yes'
@@ -69,13 +82,12 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     return row
   }
   return {
-    check:action('核实授权账号、Profile 和空间',{},async ctx=>{
-      const r=await user(ctx,'check',{})
+    check:action('每轮首次完整核实。只读复核可不传参数完整重查，或指定本轮页面 label。最终核实传 final:true',
+      {label:z.string().regex(/^p\d+$/).optional(),final:z.boolean().optional()},async (ctx,{label,final})=>{
+      const prior=ctx.memory.get('self')===ctx.order.account.account
+      const r=await user(ctx,'check',{reviewLabel:prior?label:undefined,recheck:prior,finalCheck:!!final})
       const self=r.self_user_id||r.identity
-      if(self!==ctx.order.account.account) {
-        await ctx.report({type:'incident',kind:'identity',message:'登录身份不匹配或无法核实'})
-        throw Error('账号身份异常')
-      }
+      requireFact(self===ctx.order.account.account,'账号身份未核实')
       ctx.memory.set('self',self)
       return r
     }),
@@ -88,7 +100,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       ctx.memory.set('search',args)
       return r
     }),
-    scan:action('读取当前搜索结果',{},async ctx=>{
+    scan:action(xhs?'读取当前搜索结果。用户页 cards 提供可见原文和关注按钮文字，是否查历史或开主页自主决定':'读取当前搜索结果',{},async ctx=>{
       const args=search(ctx)
       const r=await query(ctx,'scan',args)
       ctx.memory.set('results',r)
@@ -183,7 +195,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=home(ctx,target)
       requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
       const r=await user(ctx,'leave_home',h.args)
-      ctx.memory.delete(homeKey(target))
+      if(r.closed!==false) ctx.memory.delete(homeKey(target))
       return r
     }),
     verify_follow:action('仅复核，不点击关注',{target:uid},async(ctx,{target})=>{
@@ -214,27 +226,44 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     }),
     read_chat:action('回读会话及本方消息，不触发发送',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
+      delete h.inspection
+      delete h.checkedDraft
       const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel})
-      if(result.target===target && (result.matched||result.identityVerified)) h.prepared=true
+      if(result.target===target && (result.matched||result.identityVerified)) {
+        h.prepared=true
+        if(!result.draft || result.draft===h.ownDraft) {
+          h.inspection=result.messages
+          h.checkedDraft=result.draft
+        }
+      }
       return result
     }),
-    message:action('按资料生成并自审首信。内容不合格传 rejected，允许重写一次',{target:uid,
-      text:z.string().max(4000).optional(),rejected:reason.optional()},async(ctx,{target,text,rejected})=>{
+    message:action('概括业务并邀请互关一下。纯系统提示须先 read_chat，再传 systemIds（本次全部消息 ID）及 reviewReason。未提交时才可复核。',{target:uid,
+      systemIds:z.array(z.string().min(1).max(200)).min(1).optional(),reviewReason:reason.optional(),
+      text:z.string().max(4000).optional(),rejected:reason.optional()},async(ctx,{target,text,rejected,systemIds,reviewReason})=>{
       const h=home(ctx,target)
       const pending=(await ctx.status()).invitations.find(r=>r.target===target)
       requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
       const lim=ctx.order.policy!.limits
       const draft=text?.trim()
-      if(rejected || !draft || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
+      if(rejected || !draft || !/互关|互相关注/.test(draft) || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
         clean(draft,400)===clean(ctx.order.task.params.message,400) ||
         /https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(draft) || lim.prohibited?.some(w=>draft.includes(w))) {
         await ctx.report({type:'draftRejected',followId:pending.operationId,reason:rejected||'首信未通过内容限制'})
         return {regenerate:!pending.rejectedDrafts,skipped:!!pending.rejectedDrafts}
       }
-      const data={...h.args,track:draft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
+      if(systemIds) requireFact(reviewReason?.trim() && h.inspection,'需要 read_chat 现场证据及提示判断理由')
+      const reviewed=systemIds?reviewedNotices(h.inspection,systemIds):undefined
+      const resumeDraft=h.ownDraft===draft && h.checkedDraft===draft && !!h.inspection
+      delete h.inspection
+      delete h.checkedDraft
+      if(reviewed) await ctx.report({type:'progress',message:'复核会话中 '+reviewed.length+' 条平台提示 · '+clean(reviewReason,160)})
+      const data={...h.args,track:draft,reviewed,resumeDraft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
       const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
         xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId,commentId:h.commentId}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
+      if(result.result==='notSubmitted' && result.receipt?.code==='identityUncertain') h.ownDraft=draft
+      else delete h.ownDraft
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
       if(result.result==='notSubmitted') result.reviewFirst=true
       return result
@@ -246,9 +275,9 @@ export const dyMutualActions:Actions={...mutual(false,dyRead,dyOpen),
     identity(ctx)
     const h=ctx.memory.get(homeKey(target)),status=await ctx.status()
     requireFact(h?.target===target && status.invitations.some(x=>x.target===target) &&
-      !status.pending.some(x=>x.target===target) && !h.dismissed,'仅限本单待办且可确认未提交的对象，每个主页最多一次')
+      !status.pending.some(x=>x.target===target),'仅限本单待办且可确认未提交的对象')
     const result=await ctx.read('dismiss_inbox',h.args)
-    if(result.dismissed) {h.dismissed=true;h.prepared=false}
+    if(result.dismissed) {h.prepared=false;delete h.inspection}
     return result
   }),
 }
@@ -280,6 +309,8 @@ export const xhsMutualActions:Actions={
     const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})
     if(r.closed) {
       delete h.chatLabel
+      delete h.inspection
+      delete h.ownDraft
       delete h.prepared
     }
     return r

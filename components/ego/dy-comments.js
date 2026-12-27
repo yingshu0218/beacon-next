@@ -35,13 +35,16 @@ export function readDouyin({ cfg, view, control, point }) {
       all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
     return { code: 'loginOrVerification' }
   // 作品页的 user-info 是作者。只用导航区识别登录者，/user/self 必须另行核对两个主页。
-  const mine = all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
+  if (view==='risk') return {ok:true}
+  const mine = cfg.reuseIdentity ? [] : all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
     .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
   const direct = mine.filter(a => uid(a) && uid(a) !== 'self')
   const pictures = mine.filter(a => uid(a) === 'self' && a.closest('header'))
     .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
     .map(img => new URL(img.src).pathname)
   const avatar = one([...new Set(pictures)])
+  const incomplete = cfg.mutual ? 'identityUncertain' : 'accountMismatch'
+  const evidence = {ids:new Set(direct.map(uid)).size,avatars:new Set(pictures).size}
   if (view === 'boundProfile' || view === 'ownProfile') {
     const id = view === 'boundProfile' ? cfg.accountId : 'self'
     const info = one(all(document, '[data-e2e="user-detail"] [data-e2e="user-info"]').filter(visible))
@@ -49,15 +52,16 @@ export function readDouyin({ cfg, view, control, point }) {
     const tabs = all(document, '[data-e2e="user-detail"] [role="tab"]').filter(visible).map(text)
     if (location.pathname !== '/user/' + id || direct.length || !avatar || !handle ||
         !tabs.includes('观看历史') || !tabs.includes('稍后再看'))
-      return { code: 'accountMismatch' }
+      return { code: incomplete, evidence }
     return { avatar, handle }
   }
   if (view === 'account' && !direct.length && avatar) return { needsProfile: true }
   // 未渲染、头像未加载与已读到不同账号分别处理。只有完全没有身份信息时允许短暂等待读取。
   if (view === 'identity' && !direct.length && !pictures.length) return { code: 'identityNotReady' }
-  const self = direct.length ? uniqueId(direct) :
+  const self = cfg.reuseIdentity ? cfg.accountId : direct.length ? uniqueId(direct) :
     avatar && avatar === cfg.checkedAvatar ? cfg.accountId : null
-  if (!self || self !== cfg.accountId) return { code: 'accountMismatch' }
+  if (!self) return cfg.mutual ? {code:incomplete,evidence} : {code:incomplete}
+  if (self !== cfg.accountId) return cfg.mutual ? {code:'accountMismatch',evidence} : {code:'accountMismatch'}
   if (view === 'account' || view === 'identity') return { self_user_id: self }
   if (view === 'searchForm') {
     const input = one(all(document, 'header input[data-e2e="searchbar-input"]').filter(visible))
@@ -280,11 +284,13 @@ export function readDouyinChat({ cfg, control, point }) {
   // 主页可能只弹出全局消息列表。列表中其他人的昵称、消息都不是目标身份凭据。
   if (!titles.length && !headers.length && !dialog.querySelector('[contenteditable="true"],[data-message-server-id]') &&
       all(dialog,'[data-e2e="conversation-item"]').some(visible)) {
-    const close=one(all(dialog,'svg.StackLayoutStackTitleBarcloseImPage').filter(visible))
+    const controls=all(dialog,'svg.StackLayoutStackTitleBarcloseImPage').filter(visible)
+    const close=one(controls)
     const r=close?.getBoundingClientRect()
     const center=r?{x:r.left+r.width/2,y:r.top+r.height/2}:null
     const hit=p=>!!(close && p && close.contains(document.elementFromPoint(p.x,p.y)))
-    return {code:'inboxOnly',dismiss:hit(center)?center:null,hit:control==='dismiss' && hit(point)}
+    return {code:'inboxOnly',dismiss:hit(center)?center:null,hit:control==='dismiss' && hit(point),
+      controls:controls.length,obstructed:!!center && !hit(center)}
   }
   const names = [...new Set(titles.map(el => {
     if (!el.querySelector('img[alt]')) return clean(text(el))
@@ -309,6 +315,8 @@ export function readDouyinChat({ cfg, control, point }) {
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
+      ...(cfg.mutual && {sender:!!el.querySelector('[data-sender-id],a[href*="/user/"],[class*="Avatar"]') ||
+        el.hasAttribute?.('data-sender-id')===true, bubble:!!body}),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
       text: clean((body || content || el).innerText),
       ...(rejected && { rejected: /对方设置了仅和他互关的人可发消息|对方仅接收互关/.test(text(el))
@@ -360,7 +368,7 @@ export async function prepareChatWindow(home,space,checkLive) {
 }
 
 export async function douyinComments(space, cfg) {
-  const home = space.page('p1')
+  const home = cfg.checkPage || space.page('p1')
   const limits = () => {
     need(Date.now() < cfg.deadline && !existsSync(cfg.stopFile), 'stopped')
     need(cfg.op === 'check' || cfg.identity === cfg.accountId, 'accountMismatch')
@@ -370,10 +378,14 @@ export async function douyinComments(space, cfg) {
     const { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, expectedUserId,
       expectedText, nickname, expectedParent, text } = cfg
     const state = await page.evaluate(readDouyin, {
-      cfg: { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
+      cfg: { accountId, mutual:cfg.mutualPreview, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
     })
-    if (state.code) throw Error(state.code)
+    if (state.code) {
+      if(cfg.mutualPreview && state.evidence) throw Object.assign(Error(state.code),
+        {identityDetail:view+' · 导航账号数 '+state.evidence.ids+' · 头像数 '+state.evidence.avatars})
+      throw Error(state.code)
+    }
     return state
   }
   async function open(page, path) {
@@ -394,7 +406,8 @@ export async function douyinComments(space, cfg) {
     const page = await space.newPage()
     const proof = bound || await readProfile(page, true)
     const self = await readProfile(page, false)
-    need(self.digest === proof.digest && self.avatar === proof.avatar, 'accountMismatch')
+    need(self.digest === proof.digest, 'accountMismatch')
+    need(self.avatar === proof.avatar, cfg.mutualPreview ? 'identityUncertain':'accountMismatch')
     await page.close()
     return proof
   }

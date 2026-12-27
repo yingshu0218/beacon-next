@@ -31,7 +31,8 @@ const REPLY_TEXT = '#content-textarea';
 const profileOf = (ctx, name) => ctx?.human?.profiles?.[name];
 
 async function pause(ctx, name = 'browse') {
-  await humanDelay(profileOf(ctx, name));
+  if (ctx?.mutualNap) await ctx.mutualNap(await humanDelay(profileOf(ctx,name),{noWait:true}));
+  else await humanDelay(profileOf(ctx, name));
 }
 
 function fail(op, code, extra = {}) {
@@ -168,10 +169,10 @@ export function budgetSnapshot(input = {}) {
 
 /* ---------------- 页面观察 ---------------- */
 
-async function probe(page) {
+async function probe(page, riskOnly=false) {
   const href = await page.url();
   const title = await page.title();
-  const dom = await page.evaluate(() => {
+  const dom = await page.evaluate(riskOnly => {
     const bodyText = (document.body?.innerText || '').slice(0, 1600);
     const toast = [...document.querySelectorAll('.reds-toast, [class*="toast"]')]
       .map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
@@ -179,12 +180,12 @@ async function probe(page) {
       readyState: document.readyState,
       bodyText,
       toast,
-      hasProfileLink: Boolean(document.querySelector('a[href^="/user/profile/"]')),
+      hasProfileLink: !riskOnly && Boolean(document.querySelector('a[href^="/user/profile/"]')),
       hasLoginContainer: Boolean(document.querySelector('.login-container, .login-modal, #login-btn')),
       hasCaptcha: Boolean(document.querySelector('#captcha, .captcha, iframe[src*="captcha"]')) ||
         /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || ''),
     };
-  });
+  },riskOnly);
   const risk = classifyRisk({ href, title, ...dom });
   return { href, title, ...dom, risk };
 }
@@ -855,6 +856,7 @@ async function check(page, params, ctx) {
       risk: p.risk, href: p.href, toast: p.toast, title: p.title,
     });
   }
+  if (ctx.mutual && !p.hasProfileLink) return fail('check','identityUncertain');
   if (!p.hasProfileLink) {
     return fail('check', 'loginRequired', { href: p.href, title: p.title });
   }
@@ -1150,6 +1152,16 @@ export const ACTIONS = {
   expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user, mutual_user,
 };
 
+// 导航证据不完整时冻结写入，不能从任意一个用户链接推断账号切换。
+export function mutualLogin(expected) {
+  const links=[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>
+    (a.closest('.side-bar,.sidebar,nav,.user.side-bar-component') || a.innerText?.trim()==='我') &&
+    !a.closest('.note-item,.comment-item,#noteContainer,.user-list-item') && a.getClientRects().length)
+  const ids=new Set(links.map(a=>a.pathname.match(/^\/user\/profile\/([\w-]+)\/?$/)?.[1]).filter(Boolean))
+  if(ids.size!==1) return {code:'identityUncertain',count:ids.size}
+  return {code:ids.has(expected)?undefined:'accountMismatch',count:ids.size}
+}
+
 export function readMutualHome(input) {
   const {target,action,point}=typeof input==='string'?{target:input}:input;
   if (location.origin !== 'https://www.xiaohongshu.com'
@@ -1207,7 +1219,7 @@ export function commentDmAfterFollowPolicy(profile) {
 // Current XHS opens a private chat in its own tab (/chat?openUid=<uid>).
 // Read only that tab, pin the URL to the target and require a clean composer.
 // Return no message text or identifiers.
-export function readMutualChat({target,action,point,track}) {
+export function readMutualChat({target,action,point,track,reviewed,mutual}) {
   const unknown={skip:'unverified'};
   if (location.origin!=='https://www.xiaohongshu.com') return unknown;
   let url;
@@ -1235,15 +1247,23 @@ export function readMutualChat({target,action,point,track}) {
   const clean=s=>String(s??'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim();
   const messages=[...list.querySelectorAll('.chat-item')].map(el=>{
     const text=[...el.querySelectorAll('.xhs-im-bubble__text')].map(x=>clean(x.innerText)).join('\n').trim();
-    return {id:el.getAttribute('data-message-id')||'', text,
+    const notice=!!el.matches?.('[data-message-type="system"],.chat-item--system,.chat-item--notice') ||
+      !!el.querySelector('.xhs-im-system-message,.chat-item__notice,[data-message-type="system"]');
+    const sender=!!el.getAttribute('data-sender-id') || !!el.querySelector('.chat-item__avatar,a[href*="/user/profile/"]');
+    return {id:el.getAttribute('data-message-id')||'', text:text||(mutual?clean(el.innerText):''),
+      ...(mutual && {notice,sender,bubble:!!text}),
       mine:Boolean(el.querySelector('.chat-item__bubble--me, .chat-item__content--right'))};
-  }).filter(m=>m.id && m.text);
+  }).filter(m=>mutual || (m.id && m.text));
+  const history=reviewed ? messages.length!==reviewed.length || messages.some((m,i)=>{
+    const old=reviewed[i];
+    return !m.notice||m.sender||m.mine||!old||m.id!==old.id||m.text!==old.text||m.bubble!==old.bubble;
+  }) : messages.length>0;
   const editor=root.querySelector('.xhs-im-input-bar-editor');
   if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return unknown;
   const text=clean(editor.innerText);
-  if (action==='inspect') return {matched:true,peer,history:messages.length>0,draft:text,messages,identitySource:'url+activeConversation',editorVisible:true};
+  if (action==='inspect') return {matched:true,peer,history,draft:text,messages,identitySource:'url+activeConversation',editorVisible:true};
   if (action==='editor') {
-    if (messages.length) return {skip:'history'};
+    if (history) return {skip:'history'};
     if (text) return {skip:'draft'};
     const value='.xhs-im-chat-window .xhs-im-input-bar-editor';
     const nth=[...document.querySelectorAll(value)].indexOf(editor);
@@ -1252,11 +1272,12 @@ export function readMutualChat({target,action,point,track}) {
     return {loc:{kind:'css',value,nth,preventScroll:true},focused:document.activeElement===editor,peer,count:messages.length};
   }
   if (action==='draft') {
+    if (mutual && history) return {skip:'history'};
     return {text, exact:clean(track)!=='' && text===clean(track), focused:document.activeElement===editor};
   }
   if (action==='receipt') {
     if (text) return unknown;
-    const hits=messages.filter(m=>m.mine && m.text===clean(track));
+    const hits=messages.filter(m=>m.id && m.mine && m.text===clean(track) && !reviewed?.some(old=>old.id===m.id));
     if (hits.length!==1 || /^(-|0+$)/.test(hits[0].id)) return unknown;
     return {confirmed:true,matched:true,outgoing:true,messageId:hits[0].id};
   }
@@ -1364,7 +1385,15 @@ export function readMutualList({ tab, keyword, self, confirmedEditor=false }) {
     const href = a.getAttribute('href');
     const value = scope + ' ' + selector + '[href=' + JSON.stringify(href) + ']'+suffix;
     const nth = [...document.querySelectorAll(value)].indexOf(region);
-    candidates.push({ id, value, nth });
+    // 仅返回卡片可见原文。关注关系最终仍在目标主页核实。
+    const text=(card.innerText||'').trim().slice(0,400);
+    const labels=users?[...new Set([...card.querySelectorAll('button,[role="button"],.follow-button,.follow-btn')]
+      .filter(el=>{
+        const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+        return r.width>0 && r.height>0 && r.top>=top && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
+          s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0';
+      }).map(el=>(el.innerText||'').trim()).filter(s=>/^(?:[+＋]?\s*关注|已关注|互相关注|相互关注|回关)$/.test(s)))]:[];
+    candidates.push({id,value,nth,text,followLabel:labels.length===1?labels[0]:undefined});
   }
   const end = /没有更多|已经到底|到底了|暂无相关|没有找到相关|(?:^|\n)\s*-?\s*THE END\s*-?\s*(?:$|\n)/i.test(document.body.innerText.slice(-250));
   const bottom = scrollY + innerHeight >= document.scrollingElement.scrollHeight - 2;
@@ -1393,10 +1422,10 @@ export async function previewMutual(page, cfg, ctx) {
     const control=await page.evaluate(readSearchControl).catch(()=>null);
     pageEvidence={...view,search:control?.kind??control?.stage};
   };
+  let identityDetail, maySubmit=false;
   const stop = (code, detail) => ({
-    ok:false, code, stage, timing,...stats,
-    ...((cfg.op==='message' && !['send','send_receipt'].includes(stage)) ||
-       (cfg.op==='follow_home' && (code==='followNotSubmitted' || !['follow','follow_receipt'].includes(stage))) ? {beforeSubmit:true} : {}),
+    ok:false, code, stage, timing,...stats,identityDetail,
+    ...(['message','follow_home'].includes(cfg.op) && !maySubmit ? {beforeSubmit:true} : {}),
     ...(detail ? {detail} : {}),
     ...(pageEvidence?{page:pageEvidence}:{}),
   });
@@ -1407,28 +1436,36 @@ export async function previewMutual(page, cfg, ctx) {
     if (day.format() !== cfg.date) throw Error('day');
     if (await ctx.stopped()) throw Error('stopped');
   };
-  const verify = async p => {
+  const verify = async (p,login=false) => {
     await current();
-    const view = await probe(p);
+    if(p.spaceId!==ctx.task.spaceId||p.openedBy==='unknown') return 'SPACE_UNAVAILABLE';
+    const view = await probe(p,true);
+    if (new URL(view.href).origin !== ORIGIN) return 'wrongSite';
     if (view.risk) return risk(view.risk);
-    if (new URL(view.href).origin !== ORIGIN) return 'SITE_CHANGED';
-    if (cfg.identity) {
-      const same = await p.evaluate(id => {
-        const links = [...document.querySelectorAll('a[href^="/user/profile/"]')];
-        const me = links.find(a => a.closest('.side-bar,.sidebar,nav,.user.side-bar-component'))
-          || links.find(a => a.innerText?.trim() === '我' && !a.closest('.note-item,.comment-item,#noteContainer'));
-        return me?.pathname?.replace(/\/$/,'') === '/user/profile/' + id;
-      },cfg.identity);
-      if (!same) return 'SESSION_UNAVAILABLE';
+    if(login) {
+      const proof=await p.evaluate(mutualLogin,ctx.expectedAccount);
+      identityDetail=stage+' · 导航账号数 '+proof.count;
+      return proof.code;
     }
   };
   try {
     await current();
     if (!ctx.human?.profiles?.browse) return stop('EXECUTOR_ERROR');
     if (cfg.op === 'check') {
+      if(cfg.reviewLabel && cfg.identity===ctx.expectedAccount) {
+        const p=(await ctx.task.pages()).find(p=>p.label===cfg.reviewLabel);
+        if(!p) return stop('identityUncertain');
+        await ctx.pace?.('account_check');
+        const code=await verify(p,true);
+        return code?stop(code):{ok:true,identity:ctx.expectedAccount,spaceId:ctx.task.spaceId,timing};
+      }
       const result = await measured('check', () => check(page,{},ctx));
-      if (!result.ok) return stop(result.code === 'loginRequired' ? 'LOGIN_EXPIRED' : risk(result.risk));
-      if (!result.self_user_id || !result.selfName) return stop('SESSION_UNAVAILABLE');
+      if (!result.ok) return stop(result.code==='identityUncertain'?'identityUncertain':
+        result.code === 'loginRequired' ? 'LOGIN_EXPIRED' : risk(result.risk));
+      if (!result.self_user_id || !result.selfName) return stop('identityUncertain');
+      const mismatch=await verify(page,true);
+      if(mismatch) return stop(mismatch);
+      if(result.self_user_id!==ctx.expectedAccount) return stop('identityUncertain');
       return {ok:true,spaceId:ctx.task.spaceId,identity:result.self_user_id,timing};
     }
     const directed=cfg.directed===true;
@@ -1436,10 +1473,14 @@ export async function previewMutual(page, cfg, ctx) {
     if (!cfg.identity || !directed || (cfg.op!=='observe' && !cfg.keyword)) return stop('EXECUTOR_ERROR');
     const guardedClick=async (p,read,input,loc) => {
       const beforePress=async point=>{
-        const code=await verify(p);
+        const writing=cfg.op==='follow_home' && input.action==='follow';
+        const code=await verify(p,writing);
         if (code) throw Object.assign(Error('interrupted'),{code});
         const checked=await p.evaluate(read,{...input,point});
-        return !!checked.loc && checked.loc.value===loc.value && checked.loc.nth===loc.nth;
+        if(!checked.loc || checked.loc.value!==loc.value || checked.loc.nth!==loc.nth) return false;
+        await current();
+        if(writing) maySubmit=true;
+        return true;
       };
       return humanClickLocator(p,loc,{...ctx.human.profiles.browse,beforePress});
     };
@@ -1451,7 +1492,9 @@ export async function previewMutual(page, cfg, ctx) {
     const followConfirmed=async(home,choice,state)=>{
       stage='follow';
       await ctx.pace?.('follow');
-      const pressed=await measured('follow',()=>guardedClick(home,readMutualHome,choice,state.loc));
+      const fresh=await home.evaluate(readMutualHome,choice);
+      if(!fresh.loc || fresh.relation!=='unfollowed') return stop('followNotSubmitted');
+      const pressed=await measured('follow',()=>guardedClick(home,readMutualHome,choice,fresh.loc));
       if (!pressed.ok) return stop('followNotSubmitted');
       stage='follow_receipt';
       await sleep(rint(...ctx.human.dwellMs.card));
@@ -1463,13 +1506,17 @@ export async function previewMutual(page, cfg, ctx) {
     };
     if (directed && cfg.op==='open_home' && (cfg.fromNote || cfg.direct)) {
       if ((!cfg.direct && ctx.state.opened?.id!==cfg.fromNote) || !/^[a-zA-Z0-9_-]{1,128}$/.test(cfg.target)) return stop('noteChanged');
-      const href=cfg.direct ? ORIGIN+'/user/profile/'+cfg.target : await page.evaluate(({target,note})=>{
+      const profileLink=async()=>cfg.direct ? ORIGIN+'/user/profile/'+cfg.target : await page.evaluate(({target,note})=>{
         if (!location.pathname.endsWith('/'+note)) return null;
         const links=[...document.querySelectorAll('#noteContainer a[href*="/user/profile/"]')];
         return links.find(a=>a.origin===location.origin && a.pathname.replace(/\/$/,'')==='/user/profile/'+target)?.href;
       },{target:cfg.target,note:cfg.fromNote});
+      const href=await profileLink();
       if (!href) return stop('profileLinkMissing');
       await ctx.pace?.('profile_open');
+      const issue=await verify(page);
+      if(issue) return stop(issue);
+      if((await profileLink())!==href) return stop('profileLinkMissing');
       const home=await ctx.task.newPage();
       if (!home || home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown' || !home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
       await home.goto(href,{waitUntil:'domcontentloaded',timeout:30000}).catch(()=>{});
@@ -1502,6 +1549,9 @@ export async function previewMutual(page, cfg, ctx) {
       if (cfg.op==='leave_home') {
         stage='return';
         await ctx.pace?.('profile_close');
+        const risk=await verify(home);
+        if(risk) return stop(risk);
+        if(!(await home.evaluate(readMutualHome,choice)).ok) return stop('SITE_CHANGED');
         await measured('back',()=>home.close());
         return {ok:true,target:cfg.target,timing};
       }
@@ -1516,20 +1566,22 @@ export async function previewMutual(page, cfg, ctx) {
       const home=await ownedHome(label);
       if (!home) return stop('SPACE_UNAVAILABLE', 'message home missing: ' + label);
       let chat=null;
-      const closeChat=async()=>{
-        await ctx.pace?.('message_close');
-        if (chat) await chat.close().catch(()=>{});
-        chat=null;
-      };
       const skip=async reason=>({ok:true,target,sent:false,skip:reason,timing,chatLabel:chat?.label});
       if (cfg.chatLabel) {
         chat=await ownedHome(cfg.chatLabel);
         if(!chat || chat.label===label) return stop('SPACE_UNAVAILABLE');
-        const view=await chat.evaluate(readMutualChat,{target,action:'inspect'});
+        const issue=await verify(chat);
+        if(issue) return stop(issue);
+        const view=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
         if (!view.matched) return skip('chatIdentityUnknown');
         if (cfg.op==='close_chat') {
           if(view.draft) return skip('draft');
-          await closeChat();
+          await ctx.pace?.('message_close');
+          const risk=await verify(chat);
+          if(risk) return stop(risk);
+          const again=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
+          if(!again.matched || again.draft) return skip(again.draft?'draft':'chatIdentityUnknown');
+          await chat.close();
           return {ok:true,target,closed:true};
         }
         if (['read_chat','open_chat'].includes(cfg.op)) return {ok:true,target,opened:true,chatLabel:chat.label,...view};
@@ -1541,17 +1593,19 @@ export async function previewMutual(page, cfg, ctx) {
       const state=await home.evaluate(readMutualHome,choice);
       if (!state.ok || state.relation!=='followed') return stop('SITE_CHANGED');
       if (!chat) {
-      if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
-      // Current XHS opens the chat in a fresh tab. Start listening before the
-      // click so the popup cannot be missed between the click and our read.
-      await ctx.pace?.('message_open');
-      const popup=home.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
-      const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,state.loc));
-      if (!open.ok) return stop('SITE_CHANGED');
-      chat=await popup;
-      if (!chat) return await skip('chatUnavailable');
-      if (chat.spaceId!==ctx.task.spaceId) return stop('SPACE_UNAVAILABLE', 'message popup spaceId mismatch');
-      if (chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE', 'message popup openedBy unknown');
+        if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
+        // Current XHS opens the chat in a fresh tab. Start listening before the
+        // click so the popup cannot be missed between the click and our read.
+        await ctx.pace?.('message_open');
+        const fresh=await home.evaluate(readMutualHome,choice);
+        if(!fresh.loc||fresh.relation!=='followed') return skip('entryChanged');
+        const popup=home.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
+        const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,fresh.loc));
+        if (!open.ok) return stop('SITE_CHANGED');
+        chat=await popup;
+        if (!chat) return await skip('chatUnavailable');
+        if (chat.spaceId!==ctx.task.spaceId) return stop('SPACE_UNAVAILABLE', 'message popup spaceId mismatch');
+        if (chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE', 'message popup openedBy unknown');
       }
       if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000))) {
         const risk=await verify(chat);
@@ -1560,7 +1614,9 @@ export async function previewMutual(page, cfg, ctx) {
       await pause(ctx);
       blocked=await verify(home);
       if (blocked) return stop(blocked);
-      const chatArg=action=>({target,track,action});
+      const chatRisk=await verify(chat);
+      if(chatRisk) return stop(chatRisk);
+      const chatArg=action=>({target,track,action,mutual:true,reviewed:cfg.reviewed});
       const read=action=>chat.evaluate(readMutualChat,chatArg(action));
       if (cfg.op==='open_chat') {
         const view=await read('inspect');
@@ -1568,30 +1624,40 @@ export async function previewMutual(page, cfg, ctx) {
         return {ok:true,opened:true,target,chatLabel:chat.label,...view};
       }
       stage='editor';
-      const editor=await read('editor');
-      if (!editor.loc) return await skip(editor.skip||'unverified');
-      await ctx.pace?.('message_focus');
-      const focus=await measured('editor',()=>guardedClick(chat,readMutualChat,chatArg('editor'),editor.loc));
-      if (!focus.ok) return stop('SITE_CHANGED');
-      await sleep(rint(300,600));
-      blocked=await verify(chat);
-      if (blocked) return stop(blocked);
-      const blank=await read('editor');
-      if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
-      stage='compose';
-      await ctx.pace?.('message_input');
-      await measured('compose',()=>chat.keyboard.type(track,{delay:rint(50,110)}));
-      await sleep(rint(...ctx.human.dwellMs.beforeSend));
-      blocked=await verify(chat);
-      if (blocked) return stop(blocked);
-      const draft=await read('draft');
-      if (!draft.exact || !draft.focused) return stop('SITE_CHANGED');
+      if(!cfg.resumeDraft) {
+        const editor=await read('editor');
+        if (!editor.loc) return await skip(editor.skip||'unverified');
+        await ctx.pace?.('message_focus');
+        const currentEditor=await read('editor');
+        if(!currentEditor.loc) return skip(currentEditor.skip||'unverified');
+        const focus=await measured('editor',()=>guardedClick(chat,readMutualChat,chatArg('editor'),currentEditor.loc));
+        if (!focus.ok) return stop('SITE_CHANGED');
+        await sleep(rint(300,600));
+        blocked=await verify(chat);
+        if (blocked) return stop(blocked);
+        const blank=await read('editor');
+        if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
+        stage='compose';
+        await ctx.pace?.('message_input');
+        blocked=await verify(chat);
+        if(blocked) return stop(blocked);
+        const readyEditor=await read('editor');
+        if(!readyEditor.loc || !readyEditor.focused) return skip(readyEditor.skip||'editorChanged');
+        await measured('compose',()=>chat.keyboard.type(track,{delay:rint(50,110)}));
+        await sleep(rint(...ctx.human.dwellMs.beforeSend));
+        blocked=await verify(chat);
+        if (blocked) return stop(blocked);
+        const draft=await read('draft');
+        if (!draft.exact || !draft.focused) return skip(draft.skip||'draftMismatch');
+      }
       stage='send';
       await ctx.pace?.('message_send');
-      blocked=await verify(chat);
-      if (blocked) return stop(blocked);
+      blocked=await verify(chat,true);
+      if (blocked) return {...stop(blocked),chatLabel:chat.label};
       const finalDraft=await read('draft');
-      if (!finalDraft.exact || !finalDraft.focused) return await skip('draftMismatch');
+      if (!finalDraft.exact || !finalDraft.focused) return await skip(finalDraft.skip||'draftMismatch');
+      await current();
+      maySubmit=true;
       await measured('send',()=>chat.keyboard.press('Enter'));
       stage='send_receipt';
       await sleep(rint(...ctx.human.dwellMs.afterSend));
@@ -1616,12 +1682,13 @@ export async function previewMutual(page, cfg, ctx) {
       await current();
       const loc = {kind:'css',value,nth,preventScroll:true};
       const beforePress = async point => {
-        await current();
+        const issue=await verify(page);
+        if(issue) throw Object.assign(Error('interrupted'),{code:issue});
         if (value.includes('header .input-box input') || value.includes('min-width-search-icon')) {
           const current=await page.evaluate(readSearchControl,{point});
           return current?.value===value && current.nth===nth;
         }
-        return page.evaluate(({point,loc}) => {
+        return page.evaluate(({point,loc,target}) => {
           if (location.origin !== 'https://www.xiaohongshu.com') return false;
           const nodes = document.querySelectorAll(loc.value);
           const el = loc.nth == null ? nodes.length === 1 && nodes[0] : nodes[loc.nth];
@@ -1632,10 +1699,10 @@ export async function previewMutual(page, cfg, ctx) {
           if (el.id === 'user') return el.innerText.trim() === '用户' && !!el.closest('#channel-container');
           if (loc.value.includes('.search-trigger')) return !el.disabled && !el.closest('form,[role="dialog"]');
           const link=el.tagName==='A'?el:el.matches('.avatar-container')?el.closest('.user-list-item a[href*="/user/profile/"]'):null;
-          return !!link && link.target === '_blank' && link.origin === location.origin
+          return !!link && (!target || link.pathname.replace(/\/$/,'')==='/user/profile/'+target) && link.target === '_blank' && link.origin === location.origin
             && /^\/user\/profile\/[a-zA-Z0-9_-]+\/?$/.test(link.pathname)
             && !hit.closest('button,[role="button"],.follow-button,.follow-btn');
-        }, {point,loc});
+        }, {point,loc,target:cfg.target});
       };
       return humanClickLocator(page,loc,{ ...ctx.human.profiles.browse,beforePress });
     };
@@ -1661,8 +1728,13 @@ export async function previewMutual(page, cfg, ctx) {
       stage='link';
       if (next.nth<0) return {issue:stop('SITE_CHANGED')};
       await ctx.pace?.('profile_open');
+      const issue=await verify(page);
+      if(issue) return {issue:stop(issue)};
+      const list=await readList();
+      const fresh=list.ok && list.candidates.find(c=>c.id===next.id);
+      if(!fresh || fresh.nth<0) return {issue:stop('SITE_CHANGED')};
       const popup=page.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
-      const pressed=await measured('profile',()=>click(next.value,next.nth));
+      const pressed=await measured('profile',()=>click(fresh.value,fresh.nth));
       if (!pressed.ok) return {issue:stop('SITE_CHANGED')};
       const home=await popup;
       if (!home) return {issue:stop('profilePopupMissing')};
@@ -1702,10 +1774,16 @@ export async function previewMutual(page, cfg, ctx) {
       const frame=await readList();
       if (!frame.ok) { stage=frame.stage||'list';return stop('SITE_CHANGED'); }
       if (cfg.op==='search_batch') return {ok:true,timing,page:pageEvidence};
-      if (cfg.op==='scan') return {ok:true,candidates:frame.candidates.filter(c=>c.nth>=0).map(c=>c.id),end:frame.end,timing,page:pageEvidence};
+      if (cfg.op==='scan') {
+        const cards=frame.candidates.filter(c=>c.nth>=0).map(({id,text,followLabel})=>({id,text,followLabel}));
+        return {ok:true,candidates:cards.map(c=>c.id),cards,end:frame.end,timing,page:pageEvidence};
+      }
       if (cfg.op==='scroll_results') {
         stage='scroll';
         await ctx.pace?.('results_scroll');
+        const risk=await verify(page);
+        if(risk) return stop(risk);
+        if(!(await readList()).ok) return stop('SITE_CHANGED');
         await measured('scroll',()=>scroll(page,{steps:1},ctx));
         await capturePage();
         const after=await readList();

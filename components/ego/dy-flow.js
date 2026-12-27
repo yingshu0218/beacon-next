@@ -31,7 +31,13 @@ async function action() {
   }
   if (cfg.mutualPreview === true) {
     const { douyinMutual } = await import(SCRIPTS + '/dy-mutual.js')
-    return {...await douyinMutual(space, cfg),spaceId:space.spaceId}
+    try {
+      return {...await douyinMutual(space, cfg),spaceId:space.spaceId}
+    } catch (error) {
+      if (cfg.op !== 'check') throw error
+      const code = error.message === 'identityNotReady' ? 'identityUncertain' : error.message
+      return {ok:false,code:/^\w+$/.test(code)?code:'siteChanged',identityDetail:error.identityDetail,spaceId:space.spaceId}
+    }
   }
   throw Error('unsupportedTemplate')
 }

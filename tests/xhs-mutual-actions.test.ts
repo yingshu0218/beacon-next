@@ -10,7 +10,7 @@ const TARGET = 'a'.repeat(24);
 const TRACK = '师傅您好，看到您分享的卡车生活，希望能互相关注下，以后多交流';
 const SELF = 'b'.repeat(24);
 
-function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean } = {}) {
+function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; notice?:boolean } = {}) {
   const msgs = opts.messages ?? [];
   const editor: any = {
     innerText: opts.draft ?? '',
@@ -23,6 +23,7 @@ function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean }
     querySelectorAll(sel: string) {
       if (sel !== '.chat-item') return [];
       return msgs.map((text, i) => ({
+        matches: () => opts.notice,
         getAttribute: (name: string) => name === 'data-message-id' ? 'message-' + i : null,
         querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' ? [{ innerText: text }] : [],
         querySelector: (s: string) => s.includes('chat-item__bubble--me') || s.includes('chat-item__content--right')
@@ -62,6 +63,52 @@ function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean }
   };
   return { world, editor, document };
 }
+
+test('小红书搜索只补充卡片可见事实，已关注者仍可自主打开，冲突时不猜关系',()=>{
+  const rect=()=>({width:50,height:40,top:100,bottom:140,left:60,right:110})
+  const labels=['已关注']
+  const location=new URL('https://www.xiaohongshu.com/search_result?keyword=abc')
+  const avatar={getBoundingClientRect:rect,contains:()=>true}
+  const link={href:location.origin+'/user/profile/'+TARGET,target:'_blank',contains:()=>true,
+    getAttribute:()=>'/user/profile/'+TARGET,querySelector:(s:string)=>s==='.avatar-container'?avatar:{}}
+  const card={querySelector:()=>link,innerText:'账号甲 运输行业 已关注',
+    querySelectorAll:()=>labels.map(innerText=>({innerText,getBoundingClientRect:rect}))}
+  const document={title:'abc',body:{innerText:''},scrollingElement:{scrollHeight:1500},elementFromPoint:()=>avatar,
+    querySelector:(s:string)=>s==='#channel-container #user.active'?{}:null,
+    querySelectorAll:(s:string)=>s==='.user-list-item'?[card]:s.endsWith('.avatar-container')?[avatar]:[]}
+  const scan=()=>(runInPage(actions.readMutualList,{tab:'user',keyword:'abc',self:SELF},
+    {URL,location,document,innerWidth:1200,innerHeight:900,scrollY:0,getComputedStyle:()=>({})}) as any).candidates
+  assert.equal(scan()[0].id,TARGET)
+  assert.equal(scan()[0].text,card.innerText)
+  assert.equal(scan()[0].followLabel,'已关注')
+  labels.push('回关')
+  assert.equal(scan()[0].followLabel,undefined)
+})
+
+test('互关仅复用同一批经复核的系统提示，真实气泡和草稿仍受保护',()=>{
+  const opts={messages:['已互相关注'],mine:false,notice:true}
+  const args={target:TARGET,mutual:true}
+  const {world}=chatWorld(opts)
+  const inspect=runInPage(actions.readMutualChat,{...args,action:'inspect'},world) as any
+  const enter={...args,action:'editor',reviewed:inspect.messages}
+  assert.equal((runInPage(actions.readMutualChat,enter,world) as any).loc.kind,'css')
+  for(const change of [{mine:true},{notice:false},{messages:['你好']},{messages:['已互相关注','你好']}]) {
+    const changed=chatWorld({...opts,...change})
+    assert.equal((runInPage(actions.readMutualChat,enter,changed.world) as any).skip,'history')
+    assert.equal((runInPage(actions.readMutualChat,{...enter,action:'draft'},changed.world) as any).skip,'history')
+  }
+  assert.equal((runInPage(actions.readMutualChat,enter,chatWorld({...opts,draft:'旧草稿'}).world) as any).skip,'draft')
+})
+
+test('互关只用可见导航登录证据判断三态',()=>{
+  const verify=(...ids:string[])=>runInPage(actions.mutualLogin,SELF,{document:{querySelectorAll:()=>ids.map(id=>({
+    pathname:'/user/profile/'+id,closest:(s:string)=>s.includes('.side-bar,'),getClientRects:()=>[{}]
+  }))}}) as any
+  assert.equal(verify(SELF,SELF).code,undefined)
+  assert.equal(verify().code,'identityUncertain')
+  assert.equal(verify(SELF,TARGET).code,'identityUncertain')
+  assert.equal(verify(TARGET).code,'accountMismatch')
+})
 
 test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () => {
   const { world } = chatWorld();

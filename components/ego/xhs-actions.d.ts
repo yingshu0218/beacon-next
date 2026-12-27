@@ -18,10 +18,12 @@ export type XhsAction = (
 ) => Promise<Record<string, unknown>>;
 
 export const ACTIONS: Record<string, XhsAction>;
+export function readMutualList(input:{tab:string;keyword:string;self:string;confirmedEditor?:boolean}): unknown;
+export function mutualLogin(expected:string): {code?:'identityUncertain'|'accountMismatch';count:number};
 export function readMutualHome(target:string): unknown;
 export function readSearchControl(input?:{keyword?:string;point?:{x:number;y:number};comments?:boolean}): unknown;
 export { readSearchControl as readMutualSearch };
-export function readMutualChat(input:{target:string;action:string;track?:string;point?:{x:number;y:number}}): unknown;
+export function readMutualChat(input:{target:string;action:string;track?:string;mutual?:boolean;reviewed?:{id:string;text:string;bubble?:boolean}[];point?:{x:number;y:number}}): unknown;
 export function commentDmFollowPolicy(profile: unknown): string;
 export function commentDmAfterFollowPolicy(profile: unknown): string;
 export function waitForSameAccount(target: unknown, self: string, opts?: {attempts?: number; intervalMs?: number}): Promise<boolean>;
