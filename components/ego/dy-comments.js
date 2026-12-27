@@ -1,4 +1,5 @@
 // 抖音采集、留言、私信及互关共用核验。页面函数只读取 DOM，所有输入和点按均在 Ego 侧执行。
+import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { humanClick, humanMove } from './human.js'
@@ -377,9 +378,13 @@ export async function douyinComments(space, cfg) {
     limits()
     const { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, expectedUserId,
       expectedText, nickname, expectedParent, text } = cfg
-    const state = await page.evaluate(readDouyin, {
-      cfg: { accountId, mutual:cfg.mutualPreview, reviewIdentity:cfg.reviewIdentity, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
+    const state = await Promise.resolve(page.evaluate(readDouyin, {
+      cfg: { accountId, reuseIdentity:cfg.reviewIdentity && cfg.op!=='check' && view!=='identity' && cfg.identity===accountId,
+        mutual:cfg.mutualPreview, reviewIdentity:cfg.reviewIdentity, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
+    })).catch(error=>{
+      if(!cfg.reviewIdentity || view!=='identity' || /stopped|accountMismatch|spaceUnavailable|wrongSite|loginOrVerification|takeover|blocked/i.test(error.message)) throw error
+      throw Object.assign(Error('identityUncertain'),{identityDetail:'导航身份未能读取'})
     })
     if (state.code) {
       if(cfg.reviewIdentity && state.code==='identityNotReady')
@@ -404,8 +409,26 @@ export async function douyinComments(space, cfg) {
     const { handle, avatar } = await read(page, bound ? 'boundProfile' : 'ownProfile')
     return { avatar, digest: createHash('sha256').update(handle).digest('hex') }
   }
-  async function verifyProfile(bound) {
-    const page = await space.newPage()
+  async function withPage(stage,run,temporary=false) {
+    let page,retain=false
+    try {
+      if(cfg.reviewIdentity) await checkPageRoom(space)
+      page=await space.newPage()
+      if(cfg.reviewIdentity) need(page.spaceId===space.spaceId && page.openedBy!=='unknown','spaceUnavailable')
+      const result=await run(page)
+      retain=!temporary
+      return result
+    } catch(error) {
+      if(!cfg.reviewIdentity) throw error
+      retain=/stopped|expired|accountMismatch|spaceUnavailable|wrongSite|loginOrVerification|takeover|blocked/.test(error.message)
+      const fault=await pageFailure(space,stage,error)
+      throw Object.assign(Error(fault.code),fault)
+    } finally {
+      if(page && !retain && cfg.reviewIdentity && await cleanPage(page,space).catch(()=>false))
+        await page.close().catch(()=>{})
+    }
+  }
+  async function profileProof(page,bound) {
     const proof = bound || await readProfile(page, true)
     const self = await readProfile(page, false)
     if(cfg.reviewIdentity && self.digest!==proof.digest)
@@ -414,9 +437,10 @@ export async function douyinComments(space, cfg) {
     if(cfg.reviewIdentity && self.avatar!==proof.avatar)
       throw Object.assign(Error('identityUncertain'),{identityDetail:'本人主页 · 抖音号一致，头像路径变化'})
     need(self.avatar === proof.avatar, cfg.mutualPreview ? 'identityUncertain':'accountMismatch')
-    await page.close()
+    if(!cfg.reviewIdentity) await page.close()
     return proof
   }
+  const verifyProfile=bound=>withPage('identityOpen',page=>profileProof(page,bound),true)
   let pressed = false
   async function click(page, view, control, before) {
     const target = need((await read(page, view, control)).point, 'controlUnavailable')
@@ -453,19 +477,19 @@ export async function douyinComments(space, cfg) {
   }
   if (cfg.op === 'check') {
     if(cfg.reviewIdentity && cfg.recheck && cfg.identity===cfg.accountId) {
-      if(cfg.reviewLabel) {
-        const page=(await space.pages()).find(p=>p.label===cfg.reviewLabel)
-        need(page,'identityUncertain')
+      const page=(await space.pages()).find(p=>p.label===(cfg.reviewLabel||'p1'))
+      if(cfg.reviewLabel) need(page,'identityUncertain')
+      if(page) {
         need(page.spaceId===space.spaceId && page.openedBy!=='unknown','spaceUnavailable')
-        const state=await read(page,'identity')
-        return {ok:true,...state,identity:state.self_user_id,spaceId:space.spaceId}
+        try {
+          const state=await read(page,'identity')
+          return {ok:true,...state,reusedPage:page.label,identity:state.self_user_id,spaceId:space.spaceId}
+        } catch(error) {
+          if(cfg.reviewLabel || error.message!=='identityUncertain') throw error
+        }
       }
-      // 不导航或关闭正在使用的搜索页、作品、会话和草稿。
-      const page=await space.newPage()
-      need(page.spaceId===space.spaceId && page.openedBy!=='unknown','spaceUnavailable')
-      const result=await douyinComments(space,{...cfg,recheck:false,checkPage:page,commentMessage:false,profileProof:undefined})
-      await page.close()
-      return result
+      return withPage('identityOpen',p=>douyinComments(space,{...cfg,recheck:false,checkPage:p,
+        commentMessage:false,profileProof:undefined}),true)
     }
     await open(home, '/')
     await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
@@ -501,9 +525,11 @@ export async function douyinComments(space, cfg) {
   }
   if (cfg.op === 'list_notes') return { ok: true, ...await read(home, 'search') }
   if (cfg.op === 'scroll_results') return scroll(home, 'search')
-  if (cfg.op === 'open_note') {
+  if (cfg.op === 'open_note' && !(cfg.reviewIdentity && cfg.reuseNote)) {
     const card = need((await read(home, 'search')).notes.find(c => c.note_id === cfg.note_id), 'cardChanged')
-    const page = await space.newPage()
+    return withPage('noteOpen',page=>openNote(page,card))
+  }
+  async function openNote(page,card) {
     await open(page, card.path)
     await page.waitForFunction(() => !!document.querySelector('[data-e2e="comment-list"],[data-e2e="comment-item"],[data-e2e="feed-comment-icon"],[data-e2e="detail-comment-icon"],.comment-item'),
       undefined, { timeout: 9000 }).catch(() => {})
@@ -542,12 +568,16 @@ export async function douyinComments(space, cfg) {
     need(state.ready && state.author_id === detail.author_id, 'commentUnavailable')
     return { ...state, ok: true, detailLabel: page.label }
   }
-  const page = need((await space.pages()).find(p => p.label === cfg.detailLabel &&
+  const existing=cfg.reviewIdentity && cfg.op==='inspect_comment_user' && cfg.homeLabel && ['review','release'].includes(cfg.view)
+  const page = existing?null:need((await space.pages()).find(p => p.label === cfg.detailLabel &&
     p.label !== home.label && p.openedBy !== 'unknown'), 'detailUnavailable')
+  if(cfg.reviewIdentity && page) need(page.spaceId===space.spaceId,'spaceUnavailable')
+  if(cfg.reviewIdentity && cfg.op==='open_note') return {...await read(page,'close'),ok:true,detailLabel:page.label}
   if (cfg.op === 'close_note') {
     await read(page, 'close')
+    if(cfg.reviewIdentity) need(await cleanPage(page,space),'reviewRequired')
     await page.close()
-    await read(home, 'search')
+    if(!cfg.reviewIdentity) await read(home, 'search')
     return { ok: true }
   }
   if (cfg.op === 'read_comments') return { ok: true, ...await read(page, 'comments') }
@@ -572,23 +602,25 @@ export async function douyinComments(space, cfg) {
     const checkLive = () => { limits(); if (stopped()) throw Error(Date.now() >= cfg.deadline ? 'expired' : 'stopped') }
     const beforeSkip = new Set(['targetChanged', 'commentUnavailable', 'authorUnknown', 'wrongWork',
       'ambiguousComments', 'commentIdUnavailable', 'ambiguousComment', 'profileLinkMissing', 'alreadyAnswered'])
-    let home = null, pressed = false
+    let home = null, pressed = false, stage='commentRead', created=false, sessionReady=false
     try {
       checkLive()
       let before
-      try { before = await read(page, 'dm', 'avatar') } catch (error) {
+      try { if(!existing) before = await read(page, 'dm', 'avatar') } catch (error) {
         const code = error instanceof Error ? error.message : ''
         if (beforeSkip.has(code)) return skip(code)
         throw error
       }
-      if (cfg.profileProof) await verifyProfile(cfg.profileProof)
+      stage='profileOpen'
       if (cfg.homeLabel) {
-        home=(await space.pages()).find(p=>p.label===cfg.homeLabel && p.label!=='p1' && p.label!==page.label)
-        need(home && home.spaceId===space.spaceId && home.openedBy!=='unknown','spaceUnavailable')
+        home=(await space.pages()).find(p=>p.label===cfg.homeLabel && p.label!=='p1' && p.label!==cfg.detailLabel)
+        need(home,'pageMissing')
+        need(home.spaceId===space.spaceId && home.openedBy!=='unknown','spaceUnavailable')
       } else {
       if(inspect && ['review','release'].includes(cfg.view)) return skip('noSession')
       need(before?.point, 'avatarNotVisible')
 
+      if(cfg.reviewIdentity) await checkPageRoom(space)
       const popup = page.waitForEvent('popup', { timeout: 12000 }).catch(() => null)
       const avatarTap = await humanClick(page, before.point, { beforePress: async point => {
         if (stopped()) return false
@@ -598,16 +630,18 @@ export async function douyinComments(space, cfg) {
         }
       } })
       home = await popup
+      created=!!home
       if (!avatarTap.ok) {
         checkLive()
         return skip('profileOpenFailed', { detail: avatarTap.code })
       }
-      if (!home) return skip('profileOpenFailed')
+      if (!home) throw Error('profileOpenFailed')
       if (home.spaceId !== space.spaceId || home.openedBy==='unknown') {
         throw Error('spaceUnavailable')
       }
 
       }
+      stage='profileRead'
       let profile = null
       for (let i = 0; i < 40 && !profile; i++) {
         if (i) await sleep(250)
@@ -618,11 +652,13 @@ export async function douyinComments(space, cfg) {
       if (!profile) throw Error('profileUnavailable')
       if (norm(profile.nickname) !== norm(cfg.nickname)) throw Error('profileNicknameMismatch')
 
+      stage='chatRead'
       const chatCfg={expectedUserId:targetUser,expectedNickname:profile.nickname}
       if(inspect && cfg.view==='release') {
         const drawer=await home.evaluate(readDouyinChat,{cfg:chatCfg})
         if(drawer.code==='loginOrVerification'||drawer.code==='wrongSite') throw Error(drawer.code)
         if(drawer.code!=='chatUnavailable' && (!drawer.ok||drawer.editor?.text||norm(drawer.nickname)!==norm(profile.nickname))) return skip('reviewRequired')
+        if(!await cleanPage(home,space)) return skip('reviewRequired')
         await home.close()
         return {ok:true,target:targetUser,closed:true}
       }
@@ -675,6 +711,7 @@ export async function douyinComments(space, cfg) {
         throw Error(headerMismatch ? 'targetMismatch' : 'chatUnavailable')
       }
 
+      sessionReady=true
       let chat
       try { chat = inspect && cfg.view==='review'?await waitChat(3000):await openChat() } catch (error) {
         if (['targetMismatch','chatUnavailable','inboxOnly'].includes(error.message)) return skip(error.message,{label:home.label})
@@ -699,10 +736,11 @@ export async function douyinComments(space, cfg) {
       let state = await home.evaluate(readDouyinChat, { cfg:chatCfg })
       if (!state.ok || !state.editor?.focused || state.editor.text) return skip('editorFocusFailed')
 
+      stage='draft'
       await home.keyboard.insertText(text)
       await sleep(450)
       state = await home.evaluate(readDouyinChat, { cfg:chatCfg })
-      if (!state.ok) throw Error(state.code || 'chatUnavailable')
+      if (!state.ok) throw Error(state.code || 'pageAccessFailed')
       if (norm(state.nickname) !== norm(chat.nickname)) throw Error('targetMismatch')
       if (!state.editor?.focused) throw Error('focusLost')
       if (state.editor.text !== text) throw Error('draftMismatch')
@@ -711,6 +749,7 @@ export async function douyinComments(space, cfg) {
       const known = new Set(state.messages.map(m => m.id).filter(Boolean))
       const beforeSend = state
 
+      stage='send'
       const sendTap = await humanClick(home, state.sendPoint, { beforePress: async point => {
         if (stopped()) return false
         if(cfg.reviewIdentity) {
@@ -755,8 +794,11 @@ export async function douyinComments(space, cfg) {
         target: { comment_id: commentId, user_id: targetUser },
       }
     } catch(error) {
-      return {ok:false,code:/^[\w]+$/.test(error.message)?error.message:'chatUnavailable',beforeSubmit:!pressed,
-        mayHaveSubmitted:pressed,identityDetail:error.identityDetail}
+      if(/loginOrVerification|wrongSite|stopped|expired|accountMismatch|spaceUnavailable/.test(error.message)) created=false
+      return {ok:false,...await pageFailure(space,stage,error),beforeSubmit:!pressed,mayHaveSubmitted:pressed,
+        ...(sessionReady && {homeLabel:home.label})}
+    } finally {
+      if(created && !sessionReady && await cleanPage(home,space).catch(()=>false)) await home.close().catch(()=>{})
     }
   }
   need(cfg.op === 'reply_comment' && cfg.armed && !cfg.dryRun && cfg.selfUserId === cfg.accountId &&

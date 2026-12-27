@@ -130,6 +130,7 @@ function validateIntent(o:Order,i:Intent) {
   const k=o.task.kind,p=o.task.params
   const policy=o.policy
   requireFact(policy && policy.allowed.includes(i.action),'规范未授权当前动作')
+  if(k==='dy_comment_dm'||k==='xhs_comment_dm') requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
   const limits=policy.limits
   requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
     '目标超出名单或受到保护')

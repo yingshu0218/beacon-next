@@ -25,7 +25,7 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('diagnostic'),kind:faultKind,target:ref,verified:z.boolean()}),
   z.strictObject({type:z.literal('candidate'),target:ref,reason:detail,noteId:ref.optional(),commentId:ref.optional(),source:ref.optional(),keyword:ref.optional()}),
   z.strictObject({type:z.literal('summary'),message:detail}),
-  z.strictObject({type:z.literal('progress'),message:detail}),
+  z.strictObject({type:z.literal('progress'),message:detail,identityReview:z.boolean().optional()}),
   z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
   z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional()}),
   z.strictObject({type:z.literal('draftRejected'),followId:z.uuid(),reason:detail}),
@@ -79,7 +79,9 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const social=['抖音','小红书'].includes(o.account.platform)
   const progress=socialProgress(o,control)
   const invitations=unfinishedInvitations(ops)
-  const allowed=control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
+  const dm=o.task.kind==='dy_comment_dm'||o.task.kind==='xhs_comment_dm'
+  const reviewing=dm && !!a.identityReview && o.status==='running' && !control
+  const allowed=reviewing || control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
     if(progress.faults.some(x=>x==='reply'?action==='comment':action==='message' || action==='follow')) return false
     if(action==='follow') return progress.newTargets>0
@@ -87,7 +89,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
       return !!invitations.length && (isMutual(o.task.kind)||progress.available>0)
     return progress.available>0
   })
-  return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
+  return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    message:reviewing?progress.reason:o.message,...(dm&&{identityReview:reviewing}),
     allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),pending:ops.filter(openOperation).map(summary),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
@@ -237,7 +240,11 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       }
       break
     }
-    case 'progress': log(event.message); break
+    case 'progress':
+      if(event.identityReview!==undefined && (o.task.kind==='dy_comment_dm'||o.task.kind==='xhs_comment_dm'))
+        a.identityReview=event.identityReview
+      log(event.message)
+      break
     case 'experience': proposeExperience(s,o,event.data,now); break
     case 'proof': {
       const original=s.operations?.find(r=>r.id===event.proof.operationId)

@@ -17,8 +17,9 @@ function fixture(kind:string) {
       calls.push({op,...args})
       if(mock.fault) throw new ActionFailure(mock.fault,mock.fault,!mock.submitted)
       if(op==='check') return {ok:true,self_user_id:mock.self}
-      if(op==='search') return {notes:[{note_id:noteId}]}
-      if(op==='open_note') return {note_id:noteId,author_id:'author',title:'作品'}
+      if(op==='search') return {notes:[{note_id:noteId},{note_id:'2345'}]}
+      if(op==='open_note') return {note_id:args.note_id,author_id:'author',title:'作品',detailLabel:args.note_id===noteId?'p2':'p4'}
+      if(op==='observe') return {pages:['p1','p2','p3','p4']}
       if(op==='read_comments') return {note_id:noteId,comments:[{comment_id:commentId,user_id:target,nickname:'用户',text:'咨询'}]}
       if(op==='inspect_comment_user') return {ok:true,opened:true,matched:true,target,label:'p3'}
       return {ok:true,note_id:noteId,target:{comment_id:commentId,user_id:target},sent:true,message_id:'456',message_text:args.text}
@@ -52,9 +53,30 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm']){
     await run('check',{label:'p3'})
     assert.equal(calls.at(-1)?.reviewLabel,'p3')
     assert.equal(tools.needsIdentityReview,false)
+    assert.equal(events.at(-1)?.identityReview,false)
+    assert.match(events.at(-1)?.message,/复核一致/)
     assert.equal((await send()).result,'confirmed')
     assert.equal(calls.filter(t=>t.op==='dm_comment_user').length,1)
     assert.equal(events.some(e=>e.type==='incident'),false)
+  })
+  test(kind+' 在原会话复核或关闭时无需重新打开已释放作品',async()=>{
+    const {open,run,calls,events,mock}=fixture(kind)
+    await open()
+    assert.equal((await run('open_note',{noteId})).reused,true)
+    if(kind==='dy_comment_dm') await run('open_note',{noteId:'2345'})
+    const list=await run('list_pages')
+    assert.equal(list.chats[0].commentId,commentId)
+    await run('close_note',{noteId})
+    assert.equal(calls.at(-1)?.detailLabel,'p2')
+    if(kind==='dy_comment_dm') assert.equal((await run('list_pages')).notes[0].current,true)
+    mock.fault='pageOpenFailed'
+    await assert.rejects(run('read_chat',{commentId}),/pageOpenFailed/)
+    assert.ok(!events.some(e=>e.type==='diagnostic'))
+    mock.fault=''
+    await run('read_chat',{commentId})
+    await run('close_chat',{commentId})
+    assert.equal(calls.at(-1)?.homeLabel,'p3')
+    assert.equal(calls.filter(c=>c.op==='check').length,1)
   })
   test(kind+' 初次无身份、重新核实、提交前后未决保护',async()=>{
     const {run,open,send,tools,mock,events}=fixture(kind)

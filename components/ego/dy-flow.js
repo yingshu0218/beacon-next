@@ -32,8 +32,9 @@ async function action() {
       return {...await douyinComments(space, cfg),spaceId:space.spaceId}
     } catch (error) {
       // 首次 check 也可能证据不足。保留原空间，否则下次会被误判为占用。
-      return {ok:false,code:/^\w+$/.test(error.message)?error.message:'siteChanged',
-        identityDetail:error.identityDetail,spaceId:space.spaceId}
+      const { pageFailure }=await import(SCRIPTS+'/comment-pages.js')
+      const fault=error.detail?error:await pageFailure(space,cfg.op,error)
+      return {ok:false,code:fault.code,detail:fault.detail,identityDetail:fault.identityDetail,spaceId:space.spaceId}
     }
   }
   if (cfg.mutualPreview === true) {

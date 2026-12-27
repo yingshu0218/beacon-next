@@ -12,6 +12,7 @@
  *   - 失败即返回结构化失败码，由调用方决定跳过还是停，动作本身不猜、不重试。
  */
 
+import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js';
 import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
@@ -943,8 +944,18 @@ async function dm_comment_user(page, params, ctx) {
       : now.target.parent_comment_id === params.expectedParent) &&
     norm(now.target.comment_text) === norm(params.expectedText) &&
     norm(now.target.nickname) === norm(params.nickname);
-  const sameAccount = async target => {
+  let stage='commentRead';
+  const sameAccount = async (target,press=false) => {
     if(!ctx.reviewIdentity) return waitForSameAccount(target,self);
+    if(target.spaceId!==ctx.task.spaceId || target.openedBy==='unknown') throw Error('SPACE_UNAVAILABLE');
+    if(!ctx.selfUserId) throw Error('identityUncertain');
+    if(ctx.selfUserId!==self || self!==ctx.expectedAccount) throw Error('accountMismatch');
+    if(!press) {
+      const view=await probe(target,true);
+      if(new URL(view.href).origin!==ORIGIN) throw Error('wrongSite');
+      if(view.risk) throw Error(riskCode(view.risk)||'blocked');
+      return true;
+    }
     const proof=await commentLogin(target,self,ctx);
     if(proof.code) throw Object.assign(Error(proof.code),{loginProof:proof});
     return true;
@@ -952,9 +963,13 @@ async function dm_comment_user(page, params, ctx) {
   try {
     if (await ctx.stopped()) return failure('stopped', { stop: true });
     if (Date.now() >= params.deadline) return failure('expired');
-    const before = await page.evaluate(readReplySnapshot, { commentId, selfUserId: self });
-    if (!before) return skip('commentMissing');
-    if (!sameTarget(before)) return skip('targetChanged');
+    let before;
+    if(!ctx.reviewIdentity || !['review','release'].includes(mode)) {
+      before = await page.evaluate(readReplySnapshot, { commentId, selfUserId: self });
+      if (!before) return skip('commentMissing');
+      if (!sameTarget(before)) return skip('targetChanged');
+    }
+    stage='profileOpen';
 
     // 仅复用本轮、同笔记与原评论的页面，不按昵称或当前活动标签找人。
     const key=[params.expectedNoteId,commentId,expectedUser].join(':');
@@ -962,7 +977,8 @@ async function dm_comment_user(page, params, ctx) {
     const session=sessions[key]??={};
     const owned=async label=>{
       const p=(await ctx.task.pages()).find(p=>p.label===label);
-      if (!p || p.label==='p1' || p.spaceId!==ctx.task.spaceId || p.openedBy==='unknown') return null;
+      if (!p) throw Error('pageMissing');
+      if (p.label==='p1' || p.spaceId!==ctx.task.spaceId || p.openedBy==='unknown') return null;
       return p;
     };
     if (session.home) {
@@ -984,6 +1000,7 @@ async function dm_comment_user(page, params, ctx) {
     }, { commentId, expectedUser });
     if (!anchor) return skip('profileLinkMissing');
 
+    if(ctx.reviewIdentity) await checkPageRoom(ctx.task);
     await ctx.pace?.('commenter_open');
     const profilePopup = page.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
     const clicked = await humanClickLocator(page, {
@@ -1008,14 +1025,16 @@ async function dm_comment_user(page, params, ctx) {
       },
     });
     if (!clicked.ok) {
-      await profilePopup;
+      const unused=await profilePopup;
+      if(await cleanPage(unused,ctx.task).catch(()=>false)) await unused.close().catch(()=>{});
       return skip(clicked.code === 'targetChanged' ? 'targetChanged' : 'profileLinkMissing', { detail: clicked.code });
     }
     home = await profilePopup;
-    if (!home || home.spaceId !== ctx.task.spaceId || home.openedBy === 'unknown')
-      return failure('SPACE_UNAVAILABLE');
+    if (!home) throw Error('profileOpenFailed');
+    if (home.spaceId !== ctx.task.spaceId || home.openedBy === 'unknown') return failure('SPACE_UNAVAILABLE');
     session.home=home.label;
     }
+    stage='profileRead';
     await home.waitForURL(new RegExp('/user/profile/' + expectedUser + '/?(?:[?#]|$)'), { timeout: 12_000 }).catch(() => {});
     let homeUrl;
     try { homeUrl = new URL(await home.url()); } catch { homeUrl = null; }
@@ -1039,10 +1058,16 @@ async function dm_comment_user(page, params, ctx) {
         const view=await chat.evaluate(readMutualChat,{target:expectedUser,action:'inspect'});
         if(!view.matched || view.draft || !(await sameAccount(chat))) return skip('reviewRequired');
         await ctx.pace?.('message_close');
+        if(await ctx.stopped()) return failure('stopped',{stop:true});
+        const last=await chat.evaluate(readMutualChat,{target:expectedUser,action:'inspect'});
+        if(!last.matched || last.draft || !(await sameAccount(chat))) return skip('reviewRequired');
         await chat.close();
         delete session.chat;
       }
       await ctx.pace?.('profile_close');
+      if(await ctx.stopped()) return failure('stopped',{stop:true});
+      if(!await sameAccount(home) || !(await home.evaluate(readMutualHome,{target:expectedUser})).ok ||
+          !await cleanPage(home,ctx.task)) return skip('reviewRequired');
       await home.close();
       delete sessions[key];
       return {ok:true,target:expectedUser,closed:true};
@@ -1061,7 +1086,7 @@ async function dm_comment_user(page, params, ctx) {
     const followed = await humanClickLocator(home, follow.loc, {
       ...profileOf(ctx, 'browse'),
       beforePress: async point => {
-        if (await ctx.stopped() || !(await sameAccount(home))) return false;
+        if (await ctx.stopped() || !(await sameAccount(home,true))) return false;
         const now = await home.evaluate(readMutualHome, { target: expectedUser, action: 'follow', point });
         submitted=!!now.loc && now.loc.value === follow.loc.value && now.loc.nth === follow.loc.nth;
         return submitted;
@@ -1089,6 +1114,8 @@ async function dm_comment_user(page, params, ctx) {
     if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
     if (afterFollow !== 'send') return skip(afterFollow, { followed: true });
 
+    stage='chatOpen';
+    if(ctx.reviewIdentity) await checkPageRoom(ctx.task);
     await ctx.pace?.('message_open');
     const chatPopup = home.waitForEvent('popup', { timeout: 12_000 }).catch(() => null);
     const opened = await humanClickLocator(home, profile.loc, {
@@ -1100,18 +1127,20 @@ async function dm_comment_user(page, params, ctx) {
       },
     });
     if (!opened.ok) {
-      await chatPopup;
+      const unused=await chatPopup;
+      if(await cleanPage(unused,ctx.task).catch(()=>false)) await unused.close().catch(()=>{});
       return skip('entryChanged', { detail: opened.code, followed: true });
     }
     chat = await chatPopup;
-    if (!chat || chat.spaceId !== ctx.task.spaceId || chat.openedBy === 'unknown')
-      return failure('SPACE_UNAVAILABLE');
+    if (!chat) throw Error('chatOpenFailed');
+    if (chat.spaceId !== ctx.task.spaceId || chat.openedBy === 'unknown') return failure('SPACE_UNAVAILABLE');
     session.chat=chat.label;
     }
+    stage='chatRead';
     await chat.waitForURL(/\/chat(?:\?openUid=|\/)/, { timeout: 12_000 }).catch(() => {});
     if (!(await waitVisible(chat, '.xhs-im-chat-window .xhs-im-input-bar-editor', 12_000))) {
       const p = await probe(chat);
-      return failure(riskCode(p.risk) || 'chatUnavailable', p.risk ? { risk: p.risk, toast: p.toast } : {});
+      return failure(riskCode(p.risk) || 'chatUnavailable', {homeLabel:home.label,...(p.risk && {risk:p.risk,toast:p.toast})});
     }
     await pause(ctx);
     blocked = await probe(chat);
@@ -1123,7 +1152,7 @@ async function dm_comment_user(page, params, ctx) {
     if(mode==='prepare'||mode==='review'){
       const view=await read('inspect');
       if(!view.matched) return skip('chatIdentityUnknown',{chatLabel:chat.label});
-      return {ok:true,target:expectedUser,opened:true,chatLabel:chat.label,...view};
+      return {ok:true,target:expectedUser,opened:true,label:home.label,chatLabel:chat.label,...view};
     }
     if(mode!=='send') return failure('badParams');
     const editor = await read('editor');
@@ -1153,7 +1182,8 @@ async function dm_comment_user(page, params, ctx) {
 
     await ctx.pace?.('message_send');
     if(await ctx.stopped()) return failure('stopped',{stop:true});
-    if(!(await sameAccount(chat))) return failure('accountMismatch');
+    stage='send';
+    if(!(await sameAccount(chat,true))) return failure('accountMismatch');
     const ready=await read('draft');
     if(!ready.exact || !ready.focused) return failure('draftMismatch');
     submitted=true;
@@ -1180,7 +1210,8 @@ async function dm_comment_user(page, params, ctx) {
   } catch(error) {
     if(error.loginProof) return failure(error.loginProof.code,{risk:error.loginProof.risk,
       identityDetail:mode+' · 导航账号数 '+(error.loginProof.count??'未取得')});
-    return failure(error.message==='stopped'?'stopped':'contactInterrupted');
+    const fault=await pageFailure(ctx.task,stage,error);
+    return failure(fault.code,{...fault,homeLabel:home?.label});
   }
 }
 

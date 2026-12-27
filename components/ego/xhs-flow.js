@@ -153,9 +153,9 @@ if (!gate.ok) {
     now, startedAt: state.startedAt, ops: state.ops || 0,
     writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
   });
-  // 预算类停止顺手收空间，避免下一单接着撞同一个旧计数
+  // 评论私信保留原会话及草稿，预算停止不能清理未决现场。
   let closed = false;
-  try {
+  if(!cfg.reviewIdentity) try {
     const spaces = await listTaskSpaces().catch(() => []);
     const entry = spaces.find((row) => row.id === task.spaceId);
     if (entry && entry.ownership === 'agent') {
@@ -214,14 +214,16 @@ if (!checkOp && await page.evaluate(() => {
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};
-if (!skip && ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP)) {
+const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);
+const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
+if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
 if (!skip && (OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
     !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
     !(state.opened?.sent < cfg.perNoteLimit) || !((state.writes || 0) < cfg.maxReplies))) skip = {code:'notAllowed'};
-if (!skip && (OP === 'search' || OP === 'open_note')) {
+if (!skip && !reuseNote && (OP === 'search' || OP === 'open_note')) {
   const field = OP === 'search' ? 'searches' : 'noteOpens';
   const usage = usageGate(ledger, { accountId: ACCOUNT, field, limits: LIMITS, now: Date.now() });
   if (!usage.ok) skip = { code: usage.code, detail: usage.detail };
@@ -245,7 +247,10 @@ if (typeof action !== 'function') {
   try {
     out = await action(page, cfg, ctx);
   } catch (e) {
-    out = { op: OP, ok: false, code: 'exception', message: String(e && e.message ? e.message : e).slice(0, 400) };
+    if(cfg.reviewIdentity) {
+      const {pageFailure}=await import(SCRIPTS+'/comment-pages.js');
+      out={op:OP,ok:false,...await pageFailure(task,OP,e)};
+    } else out = { op: OP, ok: false, code: 'exception', message: String(e && e.message ? e.message : e).slice(0, 400) };
   }
 }
 
@@ -274,7 +279,7 @@ if (checkOp && !((cfg.mutual || cfg.reviewIdentity) && out?.code==='identityUnce
 let ledgerChanged = false;
 if (out && (out.ok || out.code === 'submitUnconfirmed')) {
   if (OP === 'search') { bumpUsage(ledger, { accountId: ACCOUNT, field: 'searches', now: Date.now() }); ledgerChanged = true; }
-  if (OP === 'open_note') { bumpUsage(ledger, { accountId: ACCOUNT, field: 'noteOpens', now: Date.now() }); ledgerChanged = true; }
+  if (OP === 'open_note' && !reuseNote) { bumpUsage(ledger, { accountId: ACCOUNT, field: 'noteOpens', now: Date.now() }); ledgerChanged = true; }
 }
 if (ledgerChanged) await saveLedger(ledger);
 

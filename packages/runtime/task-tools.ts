@@ -173,20 +173,22 @@ export class TaskTools {
   }
   async execute(name:string,input:unknown) {
     const {order,report}=this.port
+    const dm=order.task.kind==='dy_comment_dm'||order.task.kind==='xhs_comment_dm'
     const actions:Actions={...generic,...adapters()[order.task.kind]}
     requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
-    if(this.identityIssue) requireFact(['check','observe','wait','read_chat'].includes(name),
+    if(this.identityIssue) requireFact(['check','observe','wait','read_chat','list_pages'].includes(name),
       '身份暂未确认，已冻结写入。只读复核后使用 check，一致才可继续，最终无法核实使用 check({final:true}) 或停止')
     const tool=actions[name]
     const data=tool.schema.parse(input)
     const status=await this.guard()
     const args=data as Result
-    const target=args.target||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
+    const target=args.target||(dm && this.memory.get('session:'+args.commentId)?.user)||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
     const diagnostic=async(kind:'recipient'|'chat'|'control'|'receipt'|'reply',verified:boolean)=>{
       if(!target || this.stopping || this.closed || (verified && !status.diagnostics?.includes(kind))) return
       await report({type:'diagnostic',target,kind,verified})
     }
     const classify=async(issue:string)=>{
+      if(dm && (this.identityIssue || /^(page|profileOpen|contactInterrupted|timeout|site_?changed)/i.test(issue))) return
       if(name==='comment') return diagnostic('reply',false)
       if(!['open_chat','read_chat','message'].includes(name)) return
       if(/IdentityUnknown|Mismatch/i.test(issue)) await diagnostic('recipient',false)
@@ -195,7 +197,10 @@ export class TaskTools {
     }
     try {
       const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
-      if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) this.identityIssue=''
+      if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
+        if(dm && this.identityIssue) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
+        this.identityIssue=''
+      }
       if(r.result==='unknown' && ['message','comment'].includes(name))
         await diagnostic(name==='message'?'receipt':'reply',false)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
@@ -218,7 +223,7 @@ export class TaskTools {
         (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping)})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
-        await report({type:'progress',message:'暂停写入，等待只读复核 · '+this.identityIssue})
+        await report({type:'progress',...(dm && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }
   async close() {

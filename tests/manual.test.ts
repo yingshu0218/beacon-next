@@ -5,7 +5,7 @@ import { composePolicy,editPolicy } from '../packages/core/policy.ts'
 import { actionCatalog } from '../packages/runtime/task-tools.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {endRound,handleIncident} from '../packages/core/settlement.ts'
-import {taskEvent,taskIntent,reportTask} from '../packages/core/task-protocol.ts'
+import {taskEvent,taskIntent,reportTask,taskStatus} from '../packages/core/task-protocol.ts'
 import {protectionKeys,type Intent} from '../packages/core/operations.ts'
 
 function prepare(kind:Kind='dy_mutual',write=true) {
@@ -39,6 +39,25 @@ for(const kind of Object.keys(templates) as Kind[])test(kind+' 只读工具禁�
     assert.equal(Object.hasOwn(entries,op),false)
   if(kind==='tender_research')assert.deepEqual(entries,{})
   else assert.ok(Object.keys(entries).length)
+})
+for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const)test(kind+' 身份待复核与恢复同步更新实际权限和当前状态',()=>{
+  const {s,b,o}=prepare(kind)
+  const status=()=>taskStatus(s,'pc',b,4)
+  const initial=status().allowed
+  assert.ok(initial.length)
+  const change=(seq:number,identityReview:boolean,message:string)=>
+    reportTask(s,'pc',{...b,seq,event:{type:'progress',identityReview,message}},4)
+  change(1,true,'暂停写入，身份不明')
+  assert.equal(status().identityReview,true)
+  assert.equal(status().progress?.canWrite,false)
+  assert.equal(status().progress?.newTargets,0)
+  assert.deepEqual(status().allowed,[])
+  change(2,false,'登录身份复核一致')
+  assert.equal(status().identityReview,false)
+  assert.equal(status().message,'登录身份复核一致')
+  assert.deepEqual(status().allowed,initial)
+  assert.equal(status().progress?.canWrite,true)
+  assert.equal(o.attempts[0].logs[0].message,'暂停写入，身份不明')
 })
 for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注不重复计量，受保护的私信单独结算',()=>{
   const {s,o,b,intent}=prepare(kind)

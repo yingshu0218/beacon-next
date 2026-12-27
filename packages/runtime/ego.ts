@@ -302,12 +302,12 @@ export async function createTool(
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
-      if((kind==='dy_mutual'||kind==='dy_comment_dm') && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
+      if((kind==='dy_mutual'||(kind==='dy_comment_dm'&&!result.reusedPage)) && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof
       }
-      if (op === 'open_note' && result.ok) session.detailLabel = result.detailLabel
+      if (op === 'open_note' && result.ok && kind!=='dy_comment_dm') session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
     if (isXhsCommentTask(kind) && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
@@ -340,7 +340,7 @@ export async function createTool(
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
       if(o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
       throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
-        mutual && code==='identityUncertain' ? result.chatLabel : undefined)
+        mutual && code==='identityUncertain' ? result.chatLabel : cfg.reviewIdentity ? result.homeLabel : undefined)
     }
     return result
   }

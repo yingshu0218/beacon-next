@@ -76,6 +76,15 @@ async function list_notes(page, cfg) {
 
 async function open_note(page, cfg, ctx) {
   if (!validId(cfg.note_id)) return fail('badParams');
+  if(ctx.reviewIdentity && cfg.reuseNote) {
+    const author=await page.evaluate(()=>{
+      const a=document.querySelector('#noteContainer .author-wrapper a.name');
+      return a?.getAttribute('data-user-id') || a?.getAttribute('href')?.match(/^\/user\/profile\/([\w-]+)/)?.[1];
+    });
+    if(!author || author!==cfg.expectedAuthor || author!==ctx.state.opened?.author ||
+        ctx.state.opened.id!==cfg.note_id) return fail('noteChanged');
+    return {ok:true,note_id:cfg.note_id,author_id:author};
+  }
   const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id });
   const card = await lookup();
   if (!card) return fail('cardChanged');
@@ -152,6 +161,10 @@ async function close_note(page, cfg, ctx) {
     if (still) return fail('draftPresent');
   }
   await ctx?.pace?.('note_close');
+  if(ctx.reviewIdentity && (await ctx.stopped() || !await page.evaluate(id=>
+    location.pathname.split('/').filter(Boolean).at(-1)===id && !!document.querySelector('#noteContainer') &&
+    ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el=>el.innerText.trim()),old.id)))
+    return fail('reviewRequired');
   await page.keyboard.press('Escape');
   try {
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 2000 });
@@ -167,6 +180,10 @@ async function close_note(page, cfg, ctx) {
     if (!blank) return fail('closeFailed');
     await page.mouse.click(blank.x, blank.y);
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 3000 });
+  }
+  if(ctx.reviewIdentity) {
+    delete ctx.state.opened;
+    return {ok:true,closed:true};
   }
   for (let i = 0; i < 10; i++) {
     const card = await page.evaluate(readResults, { keyword: old.keyword, id: old.id });
