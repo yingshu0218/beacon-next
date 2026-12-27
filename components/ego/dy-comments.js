@@ -43,7 +43,7 @@ export function readDouyin({ cfg, view, control, point }) {
     .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
     .map(img => new URL(img.src).pathname)
   const avatar = one([...new Set(pictures)])
-  const incomplete = cfg.mutual ? 'identityUncertain' : 'accountMismatch'
+  const incomplete = cfg.mutual || cfg.reviewIdentity ? 'identityUncertain' : 'accountMismatch'
   const evidence = {ids:new Set(direct.map(uid)).size,avatars:new Set(pictures).size}
   if (view === 'boundProfile' || view === 'ownProfile') {
     const id = view === 'boundProfile' ? cfg.accountId : 'self'
@@ -60,8 +60,8 @@ export function readDouyin({ cfg, view, control, point }) {
   if (view === 'identity' && !direct.length && !pictures.length) return { code: 'identityNotReady' }
   const self = cfg.reuseIdentity ? cfg.accountId : direct.length ? uniqueId(direct) :
     avatar && avatar === cfg.checkedAvatar ? cfg.accountId : null
-  if (!self) return cfg.mutual ? {code:incomplete,evidence} : {code:incomplete}
-  if (self !== cfg.accountId) return cfg.mutual ? {code:'accountMismatch',evidence} : {code:'accountMismatch'}
+  if (!self) return cfg.mutual || cfg.reviewIdentity ? {code:incomplete,evidence} : {code:incomplete}
+  if (self !== cfg.accountId) return cfg.mutual || cfg.reviewIdentity ? {code:'accountMismatch',evidence} : {code:'accountMismatch'}
   if (view === 'account' || view === 'identity') return { self_user_id: self }
   if (view === 'searchForm') {
     const input = one(all(document, 'header input[data-e2e="searchbar-input"]').filter(visible))
@@ -371,18 +371,20 @@ export async function douyinComments(space, cfg) {
   const home = cfg.checkPage || space.page('p1')
   const limits = () => {
     need(Date.now() < cfg.deadline && !existsSync(cfg.stopFile), 'stopped')
-    need(cfg.op === 'check' || cfg.identity === cfg.accountId, 'accountMismatch')
+    need(cfg.op === 'check' || cfg.identity === cfg.accountId, cfg.reviewIdentity && !cfg.identity?'identityUncertain':'accountMismatch')
   }
   async function read(page, view, control, point) {
     limits()
     const { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, expectedUserId,
       expectedText, nickname, expectedParent, text } = cfg
     const state = await page.evaluate(readDouyin, {
-      cfg: { accountId, mutual:cfg.mutualPreview, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
+      cfg: { accountId, mutual:cfg.mutualPreview, reviewIdentity:cfg.reviewIdentity, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
     })
     if (state.code) {
-      if(cfg.mutualPreview && state.evidence) throw Object.assign(Error(state.code),
+      if(cfg.reviewIdentity && state.code==='identityNotReady')
+        throw Object.assign(Error('identityUncertain'),{identityDetail:view+' · 导航未就绪'})
+      if((cfg.mutualPreview || cfg.reviewIdentity) && state.evidence) throw Object.assign(Error(state.code),
         {identityDetail:view+' · 导航账号数 '+state.evidence.ids+' · 头像数 '+state.evidence.avatars})
       throw Error(state.code)
     }
@@ -406,7 +408,11 @@ export async function douyinComments(space, cfg) {
     const page = await space.newPage()
     const proof = bound || await readProfile(page, true)
     const self = await readProfile(page, false)
+    if(cfg.reviewIdentity && self.digest!==proof.digest)
+      throw Object.assign(Error('accountMismatch'),{identityDetail:'本人主页 · 已核实的抖音号与绑定不符'})
     need(self.digest === proof.digest, 'accountMismatch')
+    if(cfg.reviewIdentity && self.avatar!==proof.avatar)
+      throw Object.assign(Error('identityUncertain'),{identityDetail:'本人主页 · 抖音号一致，头像路径变化'})
     need(self.avatar === proof.avatar, cfg.mutualPreview ? 'identityUncertain':'accountMismatch')
     await page.close()
     return proof
@@ -446,6 +452,21 @@ export async function douyinComments(space, cfg) {
     return { ok: true, end: keys(start) === keys(after) }
   }
   if (cfg.op === 'check') {
+    if(cfg.reviewIdentity && cfg.recheck && cfg.identity===cfg.accountId) {
+      if(cfg.reviewLabel) {
+        const page=(await space.pages()).find(p=>p.label===cfg.reviewLabel)
+        need(page,'identityUncertain')
+        need(page.spaceId===space.spaceId && page.openedBy!=='unknown','spaceUnavailable')
+        const state=await read(page,'identity')
+        return {ok:true,...state,identity:state.self_user_id,spaceId:space.spaceId}
+      }
+      // 不导航或关闭正在使用的搜索页、作品、会话和草稿。
+      const page=await space.newPage()
+      need(page.spaceId===space.spaceId && page.openedBy!=='unknown','spaceUnavailable')
+      const result=await douyinComments(space,{...cfg,recheck:false,checkPage:page,commentMessage:false,profileProof:undefined})
+      await page.close()
+      return result
+    }
     await open(home, '/')
     await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
       document.querySelector('header a[href*="/user/self"] img')?.naturalWidth, undefined, { timeout: 5000 }).catch(() => {})
@@ -571,7 +592,10 @@ export async function douyinComments(space, cfg) {
       const popup = page.waitForEvent('popup', { timeout: 12000 }).catch(() => null)
       const avatarTap = await humanClick(page, before.point, { beforePress: async point => {
         if (stopped()) return false
-        try { return !!(await read(page, 'dm', 'avatar', point)).point } catch { return false }
+        try { return !!(await read(page, 'dm', 'avatar', point)).point } catch(error) {
+          if(cfg.reviewIdentity && !beforeSkip.has(error.message)) throw error
+          return false
+        }
       } })
       home = await popup
       if (!avatarTap.ok) {
@@ -689,6 +713,10 @@ export async function douyinComments(space, cfg) {
 
       const sendTap = await humanClick(home, state.sendPoint, { beforePress: async point => {
         if (stopped()) return false
+        if(cfg.reviewIdentity) {
+          await read(home,'identity')
+          checkLive()
+        }
         const now = await home.evaluate(readDouyinChat, { cfg:chatCfg, control: 'send', point })
         if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
             now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system)) return false
@@ -728,7 +756,7 @@ export async function douyinComments(space, cfg) {
       }
     } catch(error) {
       return {ok:false,code:/^[\w]+$/.test(error.message)?error.message:'chatUnavailable',beforeSubmit:!pressed,
-        mayHaveSubmitted:pressed}
+        mayHaveSubmitted:pressed,identityDetail:error.identityDetail}
     }
   }
   need(cfg.op === 'reply_comment' && cfg.armed && !cfg.dryRun && cfg.selfUserId === cfg.accountId &&

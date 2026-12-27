@@ -181,6 +181,7 @@ const ctx = {
   human,
   comments: true,
   mutual: cfg.mutual === true,
+  reviewIdentity: cfg.reviewIdentity === true,
   mutualNap,
   expectedAccount: ACCOUNT,
   mutualWrite: cfg.mutualWrite === true,
@@ -205,7 +206,7 @@ state.ops = (state.ops || 0) + 1;
 // 仅保留按账号累计的搜索和打开用量。用户去重和提交回执由客户端按项目、笔记维护。
 const ledger = await loadLedger();
 let skip = null;
-if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:'accountMismatch'};
+if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
 if (!checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
   return location.origin !== 'https://www.xiaohongshu.com' ||
@@ -213,14 +214,14 @@ if (!checkOp && await page.evaluate(() => {
     !!document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container') ||
     /请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings);
 })) skip = {code:'blocked'};
-if (['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP)) {
+if (!skip && ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP)) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
-if ((OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
+if (!skip && (OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
     !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
     !(state.opened?.sent < cfg.perNoteLimit) || !((state.writes || 0) < cfg.maxReplies))) skip = {code:'notAllowed'};
-if (OP === 'search' || OP === 'open_note') {
+if (!skip && (OP === 'search' || OP === 'open_note')) {
   const field = OP === 'search' ? 'searches' : 'noteOpens';
   const usage = usageGate(ledger, { accountId: ACCOUNT, field, limits: LIMITS, now: Date.now() });
   if (!usage.ok) skip = { code: usage.code, detail: usage.detail };
@@ -257,6 +258,7 @@ if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
 
 // 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
 const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun', 'submitUnconfirmed']);
+if (cfg.reviewIdentity) skipFailures.add('identityUncertain');
 if (out && out.ok) state.failures = 0;
 else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
 if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)
@@ -266,7 +268,7 @@ if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true &
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }
-if (checkOp && !(cfg.mutual && out?.code==='identityUncertain')) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
+if (checkOp && !((cfg.mutual || cfg.reviewIdentity) && out?.code==='identityUncertain')) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
 
 /* 成功的动作才记账；失败/跳过不占额度，避免一次网络抖动把当天额度吃掉 */
 let ledgerChanged = false;

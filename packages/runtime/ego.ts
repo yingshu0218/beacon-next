@@ -221,6 +221,7 @@ export async function createTool(
     }
     if (isCommentTask(kind) || kind==='dy_leads') {
       cfg.comments = true
+      cfg.reviewIdentity = kind==='dy_comment_dm' || kind==='xhs_comment_dm'
       cfg.commentMessage = kind==='dy_comment_dm' && o.write
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.attempts.at(-1)?.manual?.base ?? o.stats?.sent ?? 0)
@@ -301,7 +302,7 @@ export async function createTool(
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
-      if(kind==='dy_mutual' && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
+      if((kind==='dy_mutual'||kind==='dy_comment_dm') && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof
@@ -335,7 +336,7 @@ export async function createTool(
         }
         if (Object.hasOwn(reasons, code)) throw Error(reasons[code])
       }
-      const detail = mutual && result.identityDetail ? String(result.identityDetail).slice(0,180) : isCommentTask(kind) ? actionErrorDetail(result) :
+      const detail = (mutual||cfg.reviewIdentity) && result.identityDetail ? String(result.identityDetail).slice(0,180) : isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
       if(o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
       throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),

@@ -190,8 +190,17 @@ export const xhsComments:Actions={...common,sort,
 }
 const message=action('核实评论上下文后发送 AI 生成私信，保护历史会话和草稿',generated,
   (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags))
-export const dyCommentMessages:Actions={...common,...conversation,message}
-export const xhsCommentMessages:Actions={...common,...conversation,sort,message,
+const checkLogin=action('首次完整核实登录。身份存疑时只读复核，可指定本轮页面 label，最终核实传 final:true',
+  {label:z.string().regex(/^p\d+$/).optional(),final:z.boolean().optional()},async(ctx,{label,final})=>{
+    const account=ctx.order.account.account
+    const prior=ctx.memory.get('identity')===account
+    const r=await ctx.read('check',{recheck:prior,reviewLabel:prior?label:undefined,finalCheck:!!final})
+    requireFact(r.ok && (r.self_user_id||r.identity)===account,'未核实登录账号')
+    ctx.memory.set('identity',account)
+    return r
+  })
+export const dyCommentMessages:Actions={...common,check:checkLogin,...conversation,message}
+export const xhsCommentMessages:Actions={...common,check:checkLogin,...conversation,sort,message,
   inspect_comment_user:action('只读核实原评论用户和当前关注状态',{commentId:ref},(ctx,{commentId})=>
     ctx.read('inspect_comment_user',target(ctx,commentId).params)),
   follow:action('仅关注未关注的原评论用户并核实，不发送私信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{

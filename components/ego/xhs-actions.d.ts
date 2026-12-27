@@ -20,6 +20,8 @@ export type XhsAction = (
 export const ACTIONS: Record<string, XhsAction>;
 export function readMutualList(input:{tab:string;keyword:string;self:string;confirmedEditor?:boolean}): unknown;
 export function mutualLogin(expected:string): {code?:'identityUncertain'|'accountMismatch';count:number};
+export function commentLogin(target:unknown,self:string,ctx:{task:{spaceId:string};stopped:()=>Promise<boolean>},
+  attempts?:number,intervalMs?:number):Promise<{code?:string;count?:number;risk?:string}>;
 export function readMutualHome(target:string): unknown;
 export function readSearchControl(input?:{keyword?:string;point?:{x:number;y:number};comments?:boolean}): unknown;
 export { readSearchControl as readMutualSearch };

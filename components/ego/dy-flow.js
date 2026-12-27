@@ -27,7 +27,14 @@ async function action() {
   }
   if (cfg.comments) {
     const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')
-    return douyinComments(space, cfg)
+    if (!cfg.reviewIdentity) return douyinComments(space, cfg)
+    try {
+      return {...await douyinComments(space, cfg),spaceId:space.spaceId}
+    } catch (error) {
+      // 首次 check 也可能证据不足。保留原空间，否则下次会被误判为占用。
+      return {ok:false,code:/^\w+$/.test(error.message)?error.message:'siteChanged',
+        identityDetail:error.identityDetail,spaceId:space.spaceId}
+    }
   }
   if (cfg.mutualPreview === true) {
     const { douyinMutual } = await import(SCRIPTS + '/dy-mutual.js')

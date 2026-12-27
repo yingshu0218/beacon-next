@@ -91,6 +91,7 @@ export class TaskTools {
   private closed=false
   private retained=false
   private identityIssue=''
+  private mismatchDetail=''
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
   constructor(private port:Port){}
@@ -104,11 +105,14 @@ export class TaskTools {
     return status
   }
   private async invoke(op:string,args:Result={}) {
+    const checking=(op==='check'||args.step==='check') &&
+      ['dy_mutual','xhs_mutual','dy_comment_dm','xhs_comment_dm'].includes(this.port.order.task.kind)
     try {
       const result=await this.port.tool(op,args)
-      if(!stopKind(result) && (op==='check'||args.step==='check') && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind)){
+      if(!stopKind(result) && checking){
         const self=result.self_user_id||result.identity
-        if(!self) throw new ActionFailure('identityUncertain')
+        if(!result.ok || !self || (result.self_user_id && result.identity && result.self_user_id!==result.identity))
+          throw new ActionFailure('identityUncertain')
         if(self!==this.port.order.account.account) throw new ActionFailure('accountMismatch')
       }
       this.stopping??=stopKind(result)
@@ -116,8 +120,10 @@ export class TaskTools {
     } catch(e) {
       if(e instanceof ActionFailure) {
         this.stopping??=stopKind({code:e.code})
-        if(this.stopping==='identity') this.identityIssue=''
-        const checking=(op==='check'||args.step==='check') && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind)
+        if(this.stopping==='identity') {
+          this.identityIssue=''
+          if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
+        }
         if(e.code==='identityUncertain'||(checking && !this.stopping)){
           this.identityIssue=e.message
           if(args.finalCheck) this.stopping='identity'
@@ -189,7 +195,7 @@ export class TaskTools {
     }
     try {
       const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
-      if(name==='check' && r.ok && this.memory.get('self')===order.account.account) this.identityIssue=''
+      if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) this.identityIssue=''
       if(r.result==='unknown' && ['message','comment'].includes(name))
         await diagnostic(name==='message'?'receipt':'reply',false)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
@@ -209,8 +215,9 @@ export class TaskTools {
       throw e
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+
-        (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:'确认登录身份不符'):this.stopping)})
-      else if(this.identityIssue && !this.closed && (name==='check'||name==='follow'||name==='message'))
+        (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
+          '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping)})
+      else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
         await report({type:'progress',message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }

@@ -844,7 +844,13 @@ async function screenshot(page, params) {
 
 async function check(page, params, ctx) {
   await ctx.pace?.('account_check');
+  if(ctx.reviewIdentity && params.reviewLabel && params.recheck) {
+    page=(await ctx.task.pages()).find(p=>p.label===params.reviewLabel);
+    if(!page) return fail('check','identityUncertain',{identityDetail:'复核页面不存在'});
+    if(page.spaceId!==ctx.task.spaceId || page.openedBy==='unknown') return fail('check','SPACE_UNAVAILABLE');
+  }
   let p = await probe(page);
+  if(ctx.reviewIdentity && params.recheck && new URL(p.href).origin!==ORIGIN) return fail('check','wrongSite');
   // 新空间默认停在 chrome://new-tab-page，先落到发现页再判断登录/风控
   if (!/xiaohongshu\.com/.test(p.href)) {
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000, waitUntil: 'domcontentloaded' });
@@ -855,6 +861,12 @@ async function check(page, params, ctx) {
     return fail('check', riskCode(p.risk) || 'blocked', {
       risk: p.risk, href: p.href, toast: p.toast, title: p.title,
     });
+  }
+  if(ctx.reviewIdentity) {
+    if(new URL(p.href).origin!==ORIGIN) return fail('check','wrongSite');
+    const proof=await page.evaluate(mutualLogin,ctx.expectedAccount);
+    if(proof.code) return fail('check',proof.code,{identityDetail:'check · 导航账号数 '+proof.count});
+    return {op:'check',ok:true,loggedIn:true,self_user_id:ctx.expectedAccount,risk:null,href:p.href};
   }
   if (ctx.mutual && !p.hasProfileLink) return fail('check','identityUncertain');
   if (!p.hasProfileLink) {
@@ -887,6 +899,24 @@ export async function waitForSameAccount(target, self, { attempts = 48, interval
   return false;
 }
 
+// 只等待证据不足的情况，明确不符、工作空间变化或平台风险不能用后续成功覆盖。
+export async function commentLogin(target, self, ctx, attempts=48, intervalMs=250) {
+  if(target.spaceId!==ctx.task.spaceId || target.openedBy==='unknown') return {code:'SPACE_UNAVAILABLE'};
+  let proof;
+  for(let i=0;i<attempts;i++) {
+    if(await ctx.stopped()) return {code:'stopped'};
+    try {
+      const view=await probe(target,true);
+      if(new URL(view.href).origin!==ORIGIN) return {code:'wrongSite'};
+      if(view.risk && view.risk!=='network') return {code:riskCode(view.risk)||'blocked',risk:view.risk};
+      proof=view.risk ? undefined : await target.evaluate(mutualLogin,self);
+      if(proof && proof.code!=='identityUncertain') return proof;
+    } catch { proof=undefined; }
+    if(i+1<attempts) await sleep(intervalMs);
+  }
+  return {code:'identityUncertain',count:proof?.count};
+}
+
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
   const mode=params.mode;
@@ -913,7 +943,12 @@ async function dm_comment_user(page, params, ctx) {
       : now.target.parent_comment_id === params.expectedParent) &&
     norm(now.target.comment_text) === norm(params.expectedText) &&
     norm(now.target.nickname) === norm(params.nickname);
-  const sameAccount = target => waitForSameAccount(target, self);
+  const sameAccount = async target => {
+    if(!ctx.reviewIdentity) return waitForSameAccount(target,self);
+    const proof=await commentLogin(target,self,ctx);
+    if(proof.code) throw Object.assign(Error(proof.code),{loginProof:proof});
+    return true;
+  };
   try {
     if (await ctx.stopped()) return failure('stopped', { stop: true });
     if (Date.now() >= params.deadline) return failure('expired');
@@ -1117,7 +1152,8 @@ async function dm_comment_user(page, params, ctx) {
     if (!draft.exact || !draft.focused) return failure('draftMismatch');
 
     await ctx.pace?.('message_send');
-    if(await ctx.stopped() || !(await sameAccount(chat))) return failure('accountMismatch');
+    if(await ctx.stopped()) return failure('stopped',{stop:true});
+    if(!(await sameAccount(chat))) return failure('accountMismatch');
     const ready=await read('draft');
     if(!ready.exact || !ready.focused) return failure('draftMismatch');
     submitted=true;
@@ -1142,6 +1178,8 @@ async function dm_comment_user(page, params, ctx) {
       target: { comment_id: commentId, user_id: expectedUser },
     };
   } catch(error) {
+    if(error.loginProof) return failure(error.loginProof.code,{risk:error.loginProof.risk,
+      identityDetail:mode+' · 导航账号数 '+(error.loginProof.count??'未取得')});
     return failure(error.message==='stopped'?'stopped':'contactInterrupted');
   }
 }

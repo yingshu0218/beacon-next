@@ -37,9 +37,9 @@ function fixture() {
   return { location, info, img, anchor, card, tabs, document, evaluate, read }
 }
 
-test('互关登录识别分三态，复用身份时独立检测风险',()=>{
+for (const mode of [{mutual:true},{reviewIdentity:true}]) test('抖音登录识别三态及独立风险检测 '+Object.keys(mode)[0],()=>{
   const f=fixture()
-  const cfg={mutual:true,checkedAvatar:'/test-id'}
+  const cfg={...mode,checkedAvatar:'/test-id'}
   assert.equal(f.read('identity',cfg).self_user_id,accountId)
   f.img.src='https://img.example/changed'
   assert.equal(f.read('identity',cfg).code,'identityUncertain')
@@ -53,6 +53,27 @@ test('互关登录识别分三态，复用身份时独立检测风险',()=>{
   f.document.body.innerText='安全验证'
   assert.equal(f.read('risk',cfg).code,'loginOrVerification')
   assert.equal(f.read('identity',cfg).code,'loginOrVerification')
+})
+
+test('评论私信复核使用独立页面，保留原会话，明确账号冲突不放行',async()=>{
+  const f=fixture()
+  f.anchor.pathname='/user/'+accountId
+  let closed=0
+  const page={spaceId:'space',label:'p3',openedBy:'agent',evaluate:f.evaluate,
+    waitForFunction:async()=>{},goto:async(url:string)=>{f.location.href=url},close:async()=>{closed++}}
+  const space={spaceId:'space',page:()=>({}),pages:async()=>[page],newPage:async()=>page}
+  const cfg={op:'check',reviewIdentity:true,recheck:true,identity:accountId,accountId,deadline:Date.now()+15000,stopFile:''}
+  assert.equal((await douyinComments(space,cfg)).identity,accountId)
+  assert.equal(closed,1)
+  const label={...cfg,reviewLabel:'p3'}
+  assert.equal((await douyinComments(space,label)).identity,accountId)
+  f.anchor.pathname='/user/self'
+  await assert.rejects(douyinComments(space,label),/identityUncertain/)
+  f.anchor.pathname='/user/another'
+  await assert.rejects(douyinComments(space,label),/accountMismatch/)
+  page.spaceId='other'
+  await assert.rejects(douyinComments(space,label),/spaceUnavailable/)
+  assert.equal(closed,1)
 })
 
 test('抖音 /user/self 不作为账号。绑定主页必须有本人标签，两个主页抖音号不同时禁止继续', async () => {

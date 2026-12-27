@@ -235,6 +235,25 @@ test('评论区私信先看关注状态：已关注跳过，未关注须关注�
   assert.equal(actions.commentDmAfterFollowPolicy({ ...base, relation: 'followed', loc: undefined }), 'unverified');
 });
 
+test('评论私信只等待身份暂不明确，确认不符、验证码和归属变化立即返回',async()=>{
+  const ctx={task:{spaceId:'s'},stopped:async()=>false}
+  let reads=0,code:string|undefined='identityUncertain',captcha=false
+  const page={spaceId:'s',openedBy:'agent',title:async()=>'',url:async()=>'https://www.xiaohongshu.com/explore',
+    evaluate:async(fn:Function)=>fn===actions.mutualLogin?{code:++reads===3?undefined:code,count:1}:{hasCaptcha:captcha}}
+  const probe=()=>actions.commentLogin(page,SELF,ctx,3,1)
+  assert.equal((await probe()).code,undefined)
+  assert.equal(reads,3)
+  assert.equal((await probe()).code,'identityUncertain')
+  code='accountMismatch'
+  assert.equal((await probe()).code,'accountMismatch')
+  assert.equal(reads,7)
+  captcha=true
+  assert.equal((await probe()).code,'blocked')
+  page.spaceId='foreign'
+  assert.equal((await probe()).code,'SPACE_UNAVAILABLE')
+  assert.equal(reads,7)
+})
+
 test('资料页侧栏账号链接延迟渲染时等待，不把加载中误判为 accountMismatch', async () => {
   let reads = 0;
   const late = { evaluate: async () => { reads++; return reads >= 3; } };
