@@ -17,6 +17,12 @@ description: 在用户已授权的 Beacon 2.0 本机任务中查单、领取、�
 
 可能已提交时只读核实，禁止重发。技术超时单独记录。补证用 beacon_task_evidence，proof 包含原 operationId、新 eventId、account、target、at 毫秒时间、result、detail 和对应凭据。消息须核对发出方向、原文、真实回执和拒收状态。纠正另附 correction 及原判错误依据。后来关系变化不能冲销历史事实。
 
+## 社交获客
+
+分开核对项目业务资料、本单筛选要求与话术权限。首次联系仅以建立联系为目的，概括业务方向，禁止具体品牌、产品、参数、用途、服务细节及承诺。需求时间、意向强弱、历史互动和转化概率可作标签，不降低标准凑数。明确业务限制优先。
+
+按 status 的 progress、allowed、pending 和 invitations 核对可用额度、未决及待处理首信。history 可查目标的双端保护和本单暂存候选。临时候选可用 record 的 candidate 事件保存 target 和 reason。续领后可用 resume_home 恢复待处理对象。新关注额度为零时仍需处置本单首信。用 open_chat 或 read_chat 核对对象、历史和草稿。明确未提交仍保留待办，诊断后决定继续或明确记录 skip。已提交失败或不明禁止再发，保留未决现场。发现风险立即停止，异常说明允许事后补充。连续三个不同对象同类异常时只读复核，无法排除即停本轮。
+
 ## 回报与接续
 
 beacon_task_progress 汇报过程。已处理作品和只读线索通过授权的 EGO 工具核实并登记。用 beacon_task_record 的 event 提交未发送原因（type 为 skip，附 followId 和 reason）、异常（incident）或脱敏经验（experience）。经验 data 含 kind、phenomenon、evidence、advice、scope、reason、result。禁止包含账号、私人资料或凭据。

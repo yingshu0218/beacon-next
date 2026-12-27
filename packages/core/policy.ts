@@ -110,6 +110,11 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     {nature:'required',title:'业务目标',body:defaults[k]},
     {nature:'required',title:'验收与保护',body:acceptance},
   ]
+  if(site==='抖音'||site==='小红书') {
+    rules.push({nature:'required',title:'业务判断与线索',body:'结合通用规范、项目业务资料与本单独立要求判断，遵守明确限制。意向强弱、需求早晚、历史互动、成交概率只作标签，不单独排除有意向线索。保留原始需求和判断依据，不为达标降低筛选标准。允许如实未达标。'})
+    if(write) rules.push({nature:'required',title:'首次联系边界',body:'自动获客仅建立联系。只可概括业务方向，不提具体品牌、产品、参数、用途、服务细节或商业承诺，后续专业沟通由真人接手。此限制优先于项目资料和语义参考。按本单话术模式自审，固定库无合规选项就跳过，不自行改写。'})
+    rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。'})
+  }
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}

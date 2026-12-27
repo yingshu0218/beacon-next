@@ -239,6 +239,8 @@ export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound
   readKeys?: string[]
+  faults?: Partial<Record<'recipient'|'chat'|'control'|'receipt'|'reply',string[]>>
+  summary?: string
   unavailable?: string[]
   /** 领取时固定下来的操作手册版本与 sha256；后续发布新版不影响本轮。 */
   runbook?: RunbookRef
@@ -251,6 +253,8 @@ export type Order = {
   hold?: string
   windowClosed?: boolean
   failures?: { home: number; author: number }
+  candidates?: {target:string;noteId?:string;commentId?:string;reason:string;source?:string;keyword?:string}[]
+  surveys?: Record<string,{state:string;reason:string;comments:number;at:number}>
   coverage?: string
   workDir?: string
   id: string
@@ -294,6 +298,10 @@ export type Order = {
   tenderProcessed?: string[]
 }
 export type Lead = {
+  tags?:string[]
+  dateText?:string
+  parentText?:string
+  userId?:string
   id: string
   projectId: string
   orderId: string
@@ -317,6 +325,22 @@ export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
 export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
   const metric = goalMetric(o), target = o.task.limit, completed = o.stats[metric] ?? 0
   return { metric, target, completed, remaining: Math.max(0, target - completed) }
+}
+// 主指标的差额与当前可新增的人数不同。续领只读原单已累计的数据。
+export function socialProgress(o:Order,control?:string) {
+  const {remaining,target}=orderGoal(o)
+  const held=o.stats.pendingQuota||0, available=Math.max(0,remaining-held)
+  const pre=o.task.kind==='xhs_comment_dm'
+  const followRemaining=pre?o.stats.followSlots??Math.max(0,target-(o.stats.followed||0)):undefined
+  const faults=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
+  const reason=o.hold?'已触发安全停止':control||o.control||o.status!=='running'?'当前执行单不可写':
+    !o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
+    faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available?'已达目标':
+    pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
+  const canWrite=!control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain
+  const open=canWrite && !faults.length?available:0
+  const newTargets=Math.min(open,followRemaining??open)
+  return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite}
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
 export function nextManualAttempt(o: Order, now: number) {

@@ -113,7 +113,12 @@ export class ManualDesk {
       stats:ack.stats,updated:Date.now()})
     if(!item.collection) item.goal=ack.goal
     item.nextAttempt=ack.nextAttempt
-    if(!ongoing(item)) this.release(binding(item).attempt)
+    if(!ongoing(item)) {
+      const id=binding(item).attempt
+      if(ack.hold||ack.stats.unresolved||ack.status==='paused'||ack.status==='review'||ack.status==='stopped')
+        this.sessions.get(id)?.tools?.preserve()
+      this.release(id)
+    }
     this.publish(item)
     this.agent.save()
     return ack
@@ -303,15 +308,25 @@ export class ManualDesk {
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
           result=await this.report(item,{type:'proof',proof,correction:args.correction})
         } else {
+          if(!item.collection && !ongoing(item) && ['finish','interrupt','progress'].includes(action)) {
+            if(action==='progress' && args.message) await this.report(item,{type:'summary',message:args.message})
+            return {orderId,attemptId,...ack,stopped:true,settled:true,queued:false}
+          }
           requireFact(ongoing(item) && live && !ack.control,'本轮已停止或需在原会话重新连接')
           this.local(item,live.order)
           switch(action) {
             case 'ego':
               result=await (await this.tools(item,live)).execute(args.op,args.args??{})
               break
-            case 'history':
-              result=await this.agent.request('device/task/history',{...binding(item),target:args.target,operationId:args.operationId})
+            case 'history': {
+              const history=await this.agent.request('device/task/history',{...binding(item),target:args.target,operationId:args.operationId})
+              if(history.protection && args.target) {
+                const local=this.journal.protection(live.order,args.target)
+                for(const k of ['follow','message']) if(local[k]) Object.assign(history.protection[k],{blocked:true,local:local[k]})
+              }
+              result=history
               break
+            }
             case 'context': {
               const o=live.order
               result={policy:o.policy,project:o.project,params:o.task.params,
@@ -320,12 +335,19 @@ export class ManualDesk {
               break
             }
             case 'record':
-              requireFact(['skip','experience','incident'].includes(args.event?.type),'不允许的记录类型')
+              if(args.event?.type==='incident') {
+                live.tools?.preserve()
+                const kind=['identity','workspace','platform','login','captcha','takeover','user'].includes(args.event.kind)?args.event.kind:'platform'
+                await this.report(item,{type:'incident',kind,message:String(args.event.message||args.event.reason||'智能体主动停止，原因待补充').slice(0,600).replace(/data:image\//ig,'').trim()||'主动停止'})
+                break
+              }
+              requireFact(['skip','experience','candidate'].includes(args.event?.type),'不允许的记录类型')
               await this.report(item,args.event)
               break
             case 'progress':
             case 'finish':
             case 'interrupt': {
+              if(action==='interrupt'&&args.cause==='stop') live.tools?.preserve()
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
               if(args.tenders && (item.collection || !Array.isArray(args.tenders) || args.tenders.length)) {
                 requireFact(item.collection && action!=='interrupt','非公告回传')

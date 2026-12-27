@@ -568,7 +568,7 @@ export async function douyinMutual(space, cfg) {
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
     const chat = async (point, control) => {
-      const cur = await page.evaluate(readDouyinChat, { cfg: { mutual: true }, control, point })
+      const cur = await page.evaluate(readDouyinChat, { cfg: { mutual: true,expectedUserId:target,expectedNickname:profile.nickname }, control, point })
       if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
       return cur
     }
@@ -595,8 +595,9 @@ export async function douyinMutual(space, cfg) {
     let state = null
     if(op==='read_chat') {
       const cur=await chat()
-      if(!cur.ok || norm(cur.nickname)!==norm(profile.nickname)) return skip('chatIdentityUnknown')
-      return {ok:true,target,messages:cur.messages,draft:cur.editor?.text,sendVisible:!!cur.sendPoint}
+      if(!cur.ok || norm(cur.nickname)!==norm(profile.nickname)) return skip(cur.code||'targetMismatch',
+        {titleCount:cur.titleCount,profileLinks:cur.profileLinks,linked:cur.linked})
+      return {ok:true,target,identityVerified:true,linked:cur.linked,messages:cur.messages,draft:cur.editor?.text,sendVisible:!!cur.sendPoint}
     }
     for (let attempt = 0; attempt < 2 && !state; attempt++) {
       await pace('message_open')

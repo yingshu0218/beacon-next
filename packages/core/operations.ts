@@ -18,11 +18,11 @@ const ref = z.string().trim().min(1).max(256).regex(/^[\w.:-]+$/)
 const plain = z.string().trim().min(1).max(400).refine(s => !/data:image\//i.test(s))
 const source = mutualReceipt.shape.source
 const commentInfo = contactReceipt.pick({noteTitle:true,nickname:true,commentText:true,noteText:true,
-  noteTextTruncated:true,parentCommentId:true})
+  noteTextTruncated:true,parentCommentId:true,parentText:true,dateText:true,path:true,tags:true})
 export const intentSchema = z.strictObject({
   operationId:z.uuid(), action:z.enum(['follow','message','comment','greet','followUp','send','publish','company']),
   target:ref, account:z.string().min(1).max(200), profile:z.string().min(1).max(200),
-  reason:plain, keyword:z.string().max(120).optional(), source:source.optional(),
+  context:commentInfo.optional(),reason:plain, keyword:z.string().max(120).optional(), source:source.optional(),
   noteId:ref.optional(), commentId:ref.optional(), template:z.int().positive().optional(),
   text:z.string().trim().min(1).max(4000).optional(), job:plain.optional(), quota:z.int().nonnegative().optional(),
   recipient:plain.optional(), relation:z.enum(['followed','unfollowed']).optional(),
@@ -103,7 +103,10 @@ function checkLegacy(o:Order,s:State,i:Intent) {
     if (action==='message') requireFact(!s.operations?.some(r=>r.account===i.account && r.platform===platform &&
       r.intent.action==='message' && r.intent.target===target && !['skipped','notSubmitted'].includes(r.status)),
       '当前执行账号已有私信历史')
-    if (isMutual(kind)) return
+    if (isMutual(kind)) {
+      if(action==='follow') requireFact(!protectedActions(s,o,target).message.blocked,'该账号已存在私信历史或保护')
+      return
+    }
   }
   if (!isCommentTask(kind)) return
   requireFact(noteId && commentId,'缺少目标作品或原评论')
@@ -173,12 +176,18 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!rows.some(r=>r.id===i.operationId),'操作编号已登记，只能查询原操作')
   const mine=rows.filter(r=>r.orderId===o.id)
   requireFact(!mine.some(blocksOrder) && !o.stats.uncertain && !o.dyPending,'存在未决操作，先核实')
+  const faults=o.attempts.at(-1)?.faults
+  if(faults && Object.values(faults).some(ids=>ids.length>=3)) {
+    const affected=i.action==='message'||i.action==='comment'||i.action==='follow'
+    requireFact(!affected,'连续异常，须先只读复核受影响的操作')
+  }
   const keySet=protectionKeys(o,i)
   requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
     '操作已经占用、提交或尚待核实')
   checkLegacy(o,s,i)
   const metric=outcomeMetric(o.task.kind,i.action)
   const primary=metric===goalMetric(o)
+  if(kFollowLimit(o,i.action)) requireFact(followSlots(o,mine)>0,'前置关注人数已达本单上限')
   const parent=i.action==='followUp'?'greet':
     i.action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')?'follow':undefined
   const linked=parent ? mine.find(r=>r.intent.action===parent && r.intent.target===i.target && r.status==='confirmed' &&
@@ -191,6 +200,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   if(primary || !parent) requireFact(orderGoal(o).remaining>mine.filter(r=>r.primary && openOperation(r)).length,
     '目标已达成或剩余额度由未决操作占用')
   if (o.task.kind==='screen' && i.action==='greet') requireFact(!o.stats.quotaUnknown && o.stats.quota!==0,'沟通额度耗尽或待核实')
+  if(i.context?.path) requireFact(i.context.path.split('/').at(-1)===i.noteId,'来源作品与链接不一致')
   const op:Operation={id:i.operationId,orderId:o.id,taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,
     projectId:o.project.id,attemptId:a.id,agent:m.agent,deviceId:a.deviceId,platform:o.account.platform,account:i.account,
     at:now,deadline:o.deadline,intent:i,keys:keySet,status:'pending',evidence:[],metric,primary,linked:linked?.id,policy:o.policy?.hash}
@@ -198,8 +208,30 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   recalculate(s,o)
   return op
 }
+export function protectedActions(s:State,o:Order,target:string) {
+  const account=o.account.account, platform=o.account.platform
+  const same=(r:{account:string;platform:string})=>r.account===account && r.platform===platform
+  const rows=(s.operations??[]).filter(r=>same(r)&&r.intent.target===target)
+  const legacy=s.legacyMutualReceipts?.[platform+'|'+account]??[]
+  const results=(action:'follow'|'message')=>{
+    const r=rows.findLast(x=>x.intent.action===action && !['notSubmitted','skipped'].includes(x.status))
+    if(r) return {blocked:true,status:r.status,sameOrder:r.orderId===o.id}
+    if(legacy.includes(digestKey(action+'|'+target))) return {blocked:true,status:'legacy'}
+    const history=mutualHistory(s,o)
+    if(history[action].includes(target)) return {blocked:true,status:'history'}
+    return {blocked:false}
+  }
+  return {follow:results('follow'),message:results('message')}
+}
+export function kFollowLimit(o:Order,action:Action) {
+  return o.task.kind==='xhs_comment_dm' && action==='follow'
+}
+export function followSlots(o:Order,rows:Operation[]) {
+  const used=new Set(rows.filter(r=>r.intent.action==='follow' && (r.status==='confirmed'||openOperation(r))).map(r=>r.intent.target))
+  return Math.max(0,o.task.limit-(o.carried?.followed||0)-used.size)
+}
 export function unfinishedInvitations(rows:Operation[]) {
-  return rows.filter(r=>!r.legacyRecord && isMutual(r.kind) && r.intent.action==='follow' && r.status==='confirmed' &&
+  return rows.filter(r=>!r.legacyRecord && (isMutual(r.kind)||r.kind==='xhs_comment_dm') && r.intent.action==='follow' && r.status==='confirmed' &&
     !rows.some(x=>x.linked===r.id && x.status!=='notSubmitted'))
 }
 export function skipInvitation(s:State,o:Order,id:string,reason:string,now:number) {
@@ -220,6 +252,13 @@ export function recalculate(s:State,o:Order) {
   const carried=o.carried??={}
   for(const k of ['sent','followed','posted','companies','followUps']) {
     o.stats[k]=(carried[k]||0)+rows.filter(r=>r.metric===k && r.status==='confirmed').length
+  }
+  if(o.task.kind==='xhs_comment_dm') o.stats.followSlots=followSlots(o,rows)
+  if(isCommentTask(o.task.kind)||isMutual(o.task.kind)) {
+    o.stats.notSubmitted=rows.filter(r=>r.status==='notSubmitted').length
+    o.stats.unknownMessages=rows.filter(r=>r.intent.action==='message' && openOperation(r)).length
+    o.stats.failedFollows=rows.filter(r=>r.intent.action==='follow' && r.status==='failed').length
+    o.stats.pendingFollows=rows.filter(r=>r.intent.action==='follow' && openOperation(r)).length
   }
   o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
   o.stats.uncertain=Number(rows.some(blocksOrder) ||

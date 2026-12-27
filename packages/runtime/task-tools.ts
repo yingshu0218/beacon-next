@@ -89,6 +89,8 @@ export class TaskTools {
   private memory=new Map<string,any>()
   private stopping?:ReturnType<typeof stopKind>
   private closed=false
+  private retained=false
+  preserve() { this.retained=true }
   constructor(private port:Port){}
   private async guard() {
     const {check,local,signal,order}=this.port
@@ -154,7 +156,23 @@ export class TaskTools {
     const data=tool.schema.parse(input)
     await this.guard()
     try {
-      return await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      const target=(data as Result).target
+      if(!this.stopping && !this.closed && target && ['open_chat','read_chat','message'].includes(name)) {
+        const diagnostic=async(kind:'recipient'|'chat'|'control'|'receipt',verified:boolean)=>
+          report({type:'diagnostic',target,kind,verified})
+        const issue=String(r.receipt?.skip||r.receipt?.code||r.skip||r.code||'')
+        if(r.result==='unknown') await diagnostic('receipt',false)
+        else if(r.result==='confirmed') await diagnostic('receipt',true)
+        else if(r.opened||r.matched||r.identityVerified) {
+          await diagnostic('chat',true)
+          await diagnostic('recipient',true)
+          if(r.sendVisible) await diagnostic('control',true)
+        } else if(/IdentityUnknown|Mismatch/i.test(issue)) await diagnostic('recipient',false)
+        else if(/editor|button|click|control|obstructed/i.test(issue)) await diagnostic('control',false)
+        else if(/chatUnavailable|timeout/i.test(issue)) await diagnostic('chat',false)
+      }
+      return r
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+this.stopping})
     }
@@ -162,6 +180,6 @@ export class TaskTools {
   async close() {
     if(this.closed) return
     this.closed=true
-    await this.port.tool('end')
+    if(!this.retained && !this.stopping) await this.port.tool('end')
   }
 }

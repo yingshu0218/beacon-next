@@ -30,7 +30,7 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
       x.evidence.some(ev=>ev.accepted==='confirmed' && ev.receiptId===p.receiptId)) ||
       s.contacts.some(c=>c.platform===r.platform && c.account===r.account && c.id!==r.id && c.replyId===p.receiptId)) return 'unknown'
   }
-  if(!isMutual(r.kind) && ['message','comment'].includes(i.action) && !p.comment) return 'unknown'
+  if(!isMutual(r.kind) && ['message','comment'].includes(i.action) && !p.comment && !i.context) return 'unknown'
   return 'confirmed'
 }
 
@@ -44,11 +44,15 @@ function updateMutual(s:State,r:Operation,p:Proof) {
     return
   }
   if(r.status==='notSubmitted') return
-  if(row) Object.assign(row,{follow:result,followDetail:p.detail})
+  if(row) {
+    Object.assign(row,{follow:result,followDetail:p.detail})
+    if(result!=='confirmed') delete row.reciprocal
+    else row.reciprocal??='pending'
+  }
   else rows.unshift({id,projectId:r.projectId,taskId:r.taskId,taskName:r.taskName,orderId:r.orderId,
     attemptId:r.attemptId,account:r.account,platform:r.platform,userId:i.target,nickname:i.recipient!,
     profile:p.profile,region:p.region,source:i.source!,keyword:i.keyword||'',noteId:i.noteId,reason:i.reason,
-    at:p.at,followAt:p.at,follow:result,followDetail:p.detail,reciprocal:'pending'})
+    at:p.at,followAt:p.at,follow:result,followDetail:p.detail,reciprocal:result==='confirmed'?'pending':undefined})
 }
 
 function projectContact(s:State,r:Operation,p:Proof,now:number) {
@@ -59,7 +63,7 @@ function projectContact(s:State,r:Operation,p:Proof,now:number) {
     if(previous) previous.corrected=true
     return
   }
-  const raw={...p.comment,noteId:i.noteId,commentId:i.commentId,keyword:i.keyword||'',userId:i.target,
+  const raw={...(i.context??p.comment),noteId:i.noteId,commentId:i.commentId,keyword:i.keyword||'',userId:i.target,
     replyId:p.receiptId,...(i.template?{template:i.template}:{replyText:i.text}),confirmedAt:p.at}
   const receipt=(isDyCommentTask(r.kind)?dyContactReceipt:contactReceipt).parse(raw)
   // 已按原单快照验证过话术，补证时不能依赖可能已经改版的项目。
@@ -69,6 +73,7 @@ function projectContact(s:State,r:Operation,p:Proof,now:number) {
     account:{account:r.account}},r.attemptId,previous?.ordinal??1+s.contacts.filter(c=>c.orderId===r.orderId).length,
     receipt,now)
   row.id=r.id
+  row.reason=i.reason
   if(previous) Object.assign(previous,row,{corrected:false})
   else s.contacts.unshift(row)
 }

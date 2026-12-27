@@ -16,7 +16,7 @@ async function basic() {
   const state=await page.evaluate(()=>{
     const text=document.body?.innerText||''
     return {origin:location.origin,path:location.pathname,title:document.title,width:innerWidth,height:innerHeight,
-      risk:/请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(text),
+      risk:/扫码验证身份|请进行身份验证|请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(text),
       text:text.slice(0,12000)}
   })
   if(!cfg.origins.includes(state.origin)) return {ok:false,code:'wrongSite'}

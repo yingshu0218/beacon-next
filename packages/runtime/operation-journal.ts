@@ -31,6 +31,14 @@ export class OperationJournal {
     mkdirSync(this.locks,{recursive:true,mode:0o700})
   }
   private path(id:string) { return join(this.dir,z.uuid().parse(id)+'.json') }
+  protection(o:Order,target:string) {
+    const account=join(this.folder,'receipts',digestKey(o.account.platform+'|'+o.account.account))
+    return Object.fromEntries((['follow','message'] as const).map(action=>{
+      const legacy=existsSync(join(account,digestKey(action+'|'+target)))
+      const key=digestKey(JSON.stringify([o.account.platform,o.account.account,action,target]))
+      return [action,legacy?'legacy':existsSync(join(this.locks,key))?'protected':undefined]
+    }))
+  }
   private checkLegacy(o:Order,i:Intent) {
     const receipts=join(this.folder,'receipts')
     const account=join(receipts,digestKey(o.account.platform+'|'+o.account.account))

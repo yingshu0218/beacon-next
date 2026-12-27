@@ -52,7 +52,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     return h
   }
   const primary=(h:Result)=>({target:h.target,recipient:clean(h.nickname),keyword:h.args.keyword,
-    source:h.source,noteId:h.noteId,reason:h.reason})
+    source:h.source,noteId:h.noteId,reason:h.reason,context:h.context,commentId:h.commentId})
   const search=(ctx:ActionContext)=>{
     identity(ctx)
     const last=ctx.memory.get('search')
@@ -122,6 +122,16 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       ctx.memory.delete('note')
       return r
     }),
+    resume_home:action('凭本单已验收关注恢复待处理首信的主页，不再次关注',{target:uid},async(ctx,{target})=>{
+      identity(ctx)
+      const item=(await ctx.status()).invitations.find(x=>x.target===target)
+      requireFact(item,'本单没有对应的待处理首信')
+      const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user'}
+      const p=await open(ctx,'open_home',args)
+      requireFact(p.target===target && p.label,'无法确认原目标')
+      ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId})
+      return p
+    }),
     open_home:action('核实来源并打开主页，允许恢复一次',{target:uid,source:z.enum(['用户搜索','指定名单','作品作者','作品评论']),
       commentId:uid.optional()},async(ctx,{target,source,commentId})=>{
       identity(ctx)
@@ -163,11 +173,15 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const state=relationLabel(profile)
       if(state && o.mutualHistory?.follow.includes(target)) await ctx.report({type:'relation',target,state,at:Date.now()})
       await ctx.report({type:'read',key:target,summary:'已核实目标主页'})
-      m.set(homeKey(target),{...profile,args:{target,label:profile.label,keyword:word},source,noteId:n?.note_id})
+      const c=comment?n.comments.find((v:Result)=>v.comment_id===commentId):undefined
+      const context=c?.text?{commentText:clean(c.text,4000),nickname:clean(c.nickname||profile.nickname),
+        noteTitle:clean(n.title,500),dateText:clean(c.date,100)||undefined}:undefined
+      m.set(homeKey(target),{...profile,commentId,context,args:{target,label:profile.label,keyword:word},source,noteId:n?.note_id})
       return profile
     }),
     leave_home:action('关闭本轮指定主页',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
+      requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
       const r=await user(ctx,'leave_home',h.args)
       ctx.memory.delete(homeKey(target))
       return r
@@ -193,13 +207,16 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     open_chat:action('在已关注的主页准备会话，只检查历史、草稿及编辑器',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
       requireFact((await ctx.status()).invitations.some(r=>r.target===target),'本单无待发首信')
-      const r=await user(ctx,'open_chat',h.args)
-      if(r.opened && r.target===target) {h.prepared=true;h.chatLabel=r.chatLabel}
+      const r=await user(ctx,'open_chat',{...h.args,chatLabel:h.chatLabel})
+      if(r.target===target && r.chatLabel) h.chatLabel=r.chatLabel
+      if(r.opened && r.target===target) h.prepared=true
       return r
     }),
     read_chat:action('回读会话及本方消息，不触发发送',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
-      return user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel})
+      const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel})
+      if(result.target===target && (result.matched||result.identityVerified)) h.prepared=true
+      return result
     }),
     message:action('按资料生成并自审首信。内容不合格传 rejected，允许重写一次',{target:uid,
       text:z.string().max(4000).optional(),rejected:reason.optional()},async(ctx,{target,text,rejected})=>{
@@ -218,8 +235,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
         xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
-      if(result.result==='notSubmitted' && (await ctx.status()).status==='running')
-        await ctx.report({type:'skip',followId:pending.operationId,reason:result.detail})
+      // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
+      if(result.result==='notSubmitted') result.reviewFirst=true
       return result
     }),
   }
@@ -249,6 +266,7 @@ export const xhsMutualActions:Actions={
   close_chat:action('核实并关闭独立聊天页，保留主页',{target:uid},async(ctx,{target})=>{
     const h=ctx.memory.get(homeKey(target))
     requireFact(h?.chatLabel,'没有可关闭的已核实聊天页')
+    requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
     const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})
     delete h.chatLabel
     delete h.prepared

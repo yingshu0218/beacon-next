@@ -273,8 +273,22 @@ export function readDouyinChat({ cfg, control, point }) {
     return { code: 'loginOrVerification' }
   const dialog = one(all(document, '[data-e2e="im-dialog"]').filter(visible))
   if (!dialog) return { code: 'chatUnavailable' }
-  const nickname = one([...new Set(all(dialog, '.StackLayoutStackChatHeadertitle').filter(visible).map(text).filter(Boolean))])
-  if (!nickname) return { code: 'chatIdentityUnknown' }
+  const headers = all(dialog, '[class*="ChatHeader" i], [data-e2e="chat-header"], [data-e2e="im-chat-header"]').filter(visible)
+  const titles = all(dialog, '.StackLayoutStackChatHeadertitle,[class*="ChatHeader" i] [class*="title" i],[data-e2e="chat-header-title"],[data-e2e="im-chat-header"] [data-e2e="nickname"]').filter(visible)
+  const names = [...new Set(titles.map(el => {
+    if (!el.querySelector('img[alt]')) return clean(text(el))
+    const copy=el.cloneNode(true)
+    for (const img of copy.querySelectorAll('img[alt]')) img.replaceWith(img.alt)
+    return clean(copy.textContent)
+  }).filter(Boolean))]
+  const ids=[...new Set(headers.flatMap(h=>all(h,'a[href*="/user/"]').filter(visible)).map(a=>{
+    const url=new URL(a.href)
+    return url.origin===location.origin && url.pathname.match(/^\/user\/([\w-]+)\/?$/)?.[1]
+  }).filter(Boolean))]
+  const linked=ids.length===1 && ids[0]===cfg.expectedUserId
+  const nickname=one(names) || (!names.length && linked && cfg.expectedNickname)
+  if (!nickname || (cfg.expectedUserId && ids.length && !linked))
+    return {code:'chatIdentityUnknown',titleCount:names.length,profileLinks:ids.length,linked:!!linked}
   const messages = all(dialog, '[data-message-server-id]').filter(visible).map(el => {
     const c = typeof el.className === 'string' ? el.className : ''
     // 消息容器还包含“刚刚/几分钟前”的时间标签；正文只在内部消息项里，回执比对必须先去掉时间。
@@ -304,6 +318,7 @@ export function readDouyinChat({ cfg, control, point }) {
   return {
     ok: true,
     nickname,
+    linked:!!linked,
     messages,
     editor: editor ? {
       text: clean(editor.innerText),

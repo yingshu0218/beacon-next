@@ -39,6 +39,10 @@ export function clearOrders(s:State, ids:Set<string>, historical=false) {
           messageDetail:'已确认',messageId:c.replyId,text:c.replyText,reciprocal:'pending'})
     }
   }
+  // 只有原客户端明确证明未提交的社交动作才随过程释放，保留脱敏总数和真实动作。
+  if(s.operations) s.operations=s.operations.filter(r=>!(ids.has(r.orderId) &&
+    ['抖音','小红书'].includes(r.platform) && r.status==='notSubmitted' &&
+    r.evidence.some(p=>p.accepted==='notSubmitted') && !r.evidence.some(p=>p.outgoing || p.receiptId)))
   s.orders=s.orders.filter(o=>!ids.has(o.id))
 }
 

@@ -16,6 +16,10 @@ export const contactReceipt = z.strictObject({
   nickname: z.string().min(1).max(200),
   commentId: ref,
   parentCommentId: ref.optional(),
+  parentText:z.string().max(1500).optional(),
+  dateText:z.string().max(100).optional(),
+  path:z.string().regex(/^\/(video|note)\/\d{1,22}$/).optional(),
+  tags:z.array(z.string().trim().min(1).max(32)).max(12).optional(),
   commentText: z.string().min(1).max(4000),
   template: z.int().min(1).max(100).optional(),
   replyText: z.string().trim().min(1).max(300).optional(),
@@ -26,6 +30,7 @@ export const dyWorkId = /^\d{1,22}$/
 export const dyContactReceipt = contactReceipt.extend({ noteId: z.string().regex(dyWorkId) })
 export type ContactReceipt = z.infer<typeof contactReceipt>
 export type Contact = ContactReceipt & {
+  reason?:string
   corrected?: boolean
   id: string
   ordinal: number

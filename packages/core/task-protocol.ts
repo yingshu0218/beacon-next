@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { externalTender, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, type Order, type State } from './model.ts'
+import { externalTender, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
-  unfinishedInvitations, writes } from './operations.ts'
+  protectedActions, unfinishedInvitations, writes } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
@@ -15,10 +15,15 @@ export const taskBinding=z.strictObject({id,attempt:id,owner:z.string().regex(/^
 export type TaskBinding=z.infer<typeof taskBinding>
 const detail=z.string().trim().min(1).max(600).refine(s=>!/data:image\//i.test(s))
 const ref=z.string().trim().min(1).max(250)
-const readLead=z.strictObject({commentId:ref,nickname:ref,text:z.string().min(1).max(4000),
+const faultKind=z.enum(['recipient','chat','control','receipt','reply'])
+const tagList=z.array(z.string().trim().min(1).max(32)).max(12).optional()
+const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:ref.optional(),dateText:ref.optional(),parentText:z.string().max(1500).optional(),text:z.string().min(1).max(4000),
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
 
 export const eventBody=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('diagnostic'),kind:faultKind,target:ref,verified:z.boolean()}),
+  z.strictObject({type:z.literal('candidate'),target:ref,reason:detail,noteId:ref.optional(),commentId:ref.optional(),source:ref.optional(),keyword:ref.optional()}),
+  z.strictObject({type:z.literal('summary'),message:detail}),
   z.strictObject({type:z.literal('progress'),message:detail}),
   z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
   z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional()}),
@@ -28,7 +33,7 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
   z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
   z.strictObject({type:z.literal('read'),key:ref,summary:detail,leads:z.array(readLead).max(100).optional()}),
-  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail}),
+  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,state:z.enum(['partial','done','empty','technical']).optional(),comments:z.int().nonnegative().optional()}),
   z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
   z.strictObject({type:z.literal('notice'),packet:tenderReceipt,message:detail}),
   z.strictObject({type:z.literal('end'),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
@@ -70,10 +75,21 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
     rejectedDrafts:r.rejectedDrafts})
+  const social=['抖音','小红书'].includes(o.account.platform)
+  const progress=socialProgress(o,control)
+  const invitations=unfinishedInvitations(ops)
+  const allowed=control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
+    if(!social) return true
+    if(progress.faults.length) return false
+    if(action==='follow') return progress.newTargets>0
+    if(action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm'))
+      return !!invitations.length && (isMutual(o.task.kind)||progress.available>0)
+    return progress.available>0
+  })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),message:o.message,control,
-    allowed:control || !o.write || o.stats.uncertain?[]:o.policy?.allowed??[],pending:ops.filter(openOperation).map(summary),
+    allowed,...(social&&{progress}),pending:ops.filter(openOperation).map(summary),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
-    invitations:unfinishedInvitations(ops).map(summary),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
+    invitations:invitations.map(r=>({...summary(r),noteId:r.intent.noteId,commentId:r.intent.commentId,source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
 
@@ -103,7 +119,12 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
   const ops=(s.operations||[]).filter(r=>r.projectId===o.project.id && r.account===o.account.account &&
     r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
     (target?r.intent.target===target:operationId || r.orderId===o.id))
-  return {operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
+  const protection=target&&(isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')?protectedActions(s,o,target):undefined
+  const candidates=[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
+    const {target,noteId,commentId,reason,source,keyword}=r.intent
+    return {target,noteId,commentId,reason,source,keyword}
+  })].filter(c=>(!target||c.target===target)&&!ops.some(r=>r.intent.target===c.target && r.status!=='notSubmitted'))
+  return {protection,candidates:Array.from(new Map(candidates.map(c=>[c.target,c])).values()),surveys:o.surveys,operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
     action:r.intent.action,target:r.intent.target,status:r.status,noteId:r.intent.noteId,commentId:r.intent.commentId,
     ...(operationId && {intent:r.intent,evidence:r.evidence})})),
     ...(target && {history:s.contacts.filter(c=>c.projectId===o.project.id && c.platform===o.account.platform &&
@@ -161,7 +182,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   }
   requireFact(seq===receipts.length+1,'回传序号不连续')
   const live=a===o.attempts.at(-1) && a.status==='running' && o.status==='running'
-  requireFact(live || event.type==='proof','本轮已经结束，只能补证')
+  requireFact(live || event.type==='proof'||event.type==='summary','本轮已经结束，只能补证')
   const log=(message:string)=>{
     o.message=message
     a.logs.push({at:now,step:0,message,phase:'running'})
@@ -169,6 +190,26 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   switch(event.type) {
+    case 'summary':
+      a.summary=event.message
+      break
+    case 'candidate': {
+      requireFact(o.write && (isMutual(o.task.kind)||isCommentTask(o.task.kind)) && event.target!==o.account.account,'仅限本单候选')
+      const {type,...row}=event
+      o.candidates=[...(o.candidates??[]).filter(x=>x.target!==row.target),row]
+      break
+    }
+    case 'diagnostic': {
+      requireFact(isMutual(o.task.kind)||isCommentTask(o.task.kind),'非社交任务')
+      const groups=a.faults??={}
+      const ids=groups[event.kind]??=[]
+      if(event.verified) groups[event.kind]=[]
+      else if(!ids.includes(event.target)&&ids.length<3) {
+        ids.push(event.target)
+        if(ids.length===3) log('连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
+      }
+      break
+    }
     case 'progress': log(event.message); break
     case 'experience': proposeExperience(s,o,event.data,now); break
     case 'proof': {
@@ -222,7 +263,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(o.failures) o.failures[event.kind]=0
       break
     case 'processed':
-      processed(s,o,event.noteId)
+      requireFact(a.readKeys?.includes(digestKey(o.id+'|'+event.noteId)),'本轮未核实此作品')
+      if(!event.state||['done','empty'].includes(event.state)) processed(s,o,event.noteId)
+      ;(o.surveys??={})[event.noteId]={state:event.state||'done',reason:event.reason,comments:event.comments??0,at:now}
       log(event.reason)
       break
     case 'read':

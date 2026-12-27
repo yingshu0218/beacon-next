@@ -1496,12 +1496,12 @@ export async function previewMutual(page, cfg, ctx) {
         chat=await ownedHome(cfg.chatLabel);
         if(!chat || chat.label===label) return stop('SPACE_UNAVAILABLE');
         const view=await chat.evaluate(readMutualChat,{target,action:'inspect'});
-        if (!view.matched) return stop('chatIdentityUnknown');
+        if (!view.matched) return skip('chatIdentityUnknown');
         if (cfg.op==='close_chat') {
           await closeChat();
           return {ok:true,target,closed:true};
         }
-        if (cfg.op==='read_chat') return {ok:true,target,...view};
+        if (['read_chat','open_chat'].includes(cfg.op)) return {ok:true,target,opened:true,chatLabel:chat.label,...view};
       } else if (['read_chat','close_chat'].includes(cfg.op)) return stop('chatUnavailable');
       await pause(ctx);
       let blocked=await verify(home);
@@ -1522,8 +1522,10 @@ export async function previewMutual(page, cfg, ctx) {
       if (chat.spaceId!==ctx.task.spaceId) return stop('SPACE_UNAVAILABLE', 'message popup spaceId mismatch');
       if (chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE', 'message popup openedBy unknown');
       }
-      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000)))
-        return stop('SITE_CHANGED');
+      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000))) {
+        const risk=await verify(chat);
+        return risk?stop(risk):skip('editorUnavailable');
+      }
       await pause(ctx);
       blocked=await verify(home);
       if (blocked) return stop(blocked);
