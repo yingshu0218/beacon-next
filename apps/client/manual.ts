@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { z } from 'zod'
 import type { ManualEvent } from '../../packages/core/domain.ts'
-import { agentNames, manualLabels, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
+import { agentNames, isCommentOutreach, manualLabels, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
 import { type TaskEvent, type TaskEventBody, taskEvent, type taskStatus } from '../../packages/core/task-protocol.ts'
 import { proofSchema, requireFact } from '../../packages/core/operations.ts'
 import { createTool, digest } from '../../packages/runtime/ego.ts'
@@ -351,6 +351,7 @@ export class ManualDesk {
                 break
               }
               requireFact(!live.tools?.needsIdentityReview,'登录身份待核实，只允许只读复核或主动停止')
+              requireFact(args.event?.type!=='candidate' || !isCommentOutreach(live.order.task.kind),'评论区私信不暂存候选，请在原作品处理')
               requireFact(['skip','experience','candidate'].includes(args.event?.type),'不允许的记录类型')
               await this.report(item,args.event)
               break

@@ -1,7 +1,7 @@
 import {z} from 'zod'
 import {ActionFailure} from './ego.ts'
 import {digestKey,requireFact} from '../core/operations.ts'
-import {isDyCommentTask,replyPool} from '../core/model.ts'
+import {isCommentOutreach,isDyCommentTask,replyPool} from '../core/model.ts'
 import {action,type ActionContext,type Actions,type Observation} from './task-tools.ts'
 import {card,check,reason,ref,search,verified,retain} from './lead-tools.ts'
 import type {Result} from './ego.ts'
@@ -54,6 +54,7 @@ function target(ctx:ActionContext,commentId:string,existing=false) {
   return {params,intent,comment}
 }
 
+const workState=z.enum(['partial','technical','done','empty'])
 const common:Actions={
   check,search,
   list_notes:action('读取当前作品和建议词',{},async ctx=>{
@@ -63,7 +64,7 @@ const common:Actions={
   }),
   scroll_results:action('滚动当前结果',{},ctx=>ctx.read('scroll_results',{keyword:term(ctx)})),
   open_note:action('核实作者和作品归属。已调查作品再次查看须提供新依据',{noteId:ref,recheck:reason.optional()},async(ctx,{noteId,recheck})=>{
-    const dm=['dy_comment_dm','xhs_comment_dm'].includes(ctx.order.task.kind)
+    const dm=isCommentOutreach(ctx.order.task.kind)
     if(dm) {
       verified(ctx)
       const prior=works(ctx).get(noteId)
@@ -130,7 +131,7 @@ const common:Actions={
     return r
   }),
   processed:action('登记调查状态。partial 或 technical 允许继续调查，done 或 empty 完成处理',{reason,noteId:ref.optional(),
-      state:z.enum(['partial','technical','done','empty']).default('done')},async(ctx,{reason,noteId,state})=>{
+      state:workState.default('done')},async(ctx,{reason,noteId,state})=>{
     verified(ctx)
     const n=noteId?ctx.memory.get('inspected:'+noteId):current(ctx)
     requireFact(n,'本轮没有此作品的核实记录')
@@ -176,6 +177,8 @@ async function session(ctx:ActionContext,commentId:string,view:'prepare'|'review
   return r
 }
 const conversation:Actions={
+  processed:action('调查结束且意向用户均已处理才用 done，确无有效目标用 empty。待联系、首信待办或未决用 partial，技术中断用 technical。关页不等于完成。',
+    {reason,noteId:ref.optional(),state:workState},markProcessed.run),
   list_pages:action('列出本轮页面、已打开的作品和会话。open_note 可按作品编号切回',{},async ctx=>{
     verified(ctx)
     const {pages}=await ctx.read('observe',{label:'p1'})
@@ -249,9 +252,9 @@ const checkLogin=action('首次完整核实登录。身份存疑时只读复核�
   })
 export const dyCommentMessages:Actions={...common,check:checkLogin,...conversation,message}
 export const xhsCommentMessages:Actions={...common,check:checkLogin,...conversation,sort,message,
-  inspect_comment_user:action('只读核实原评论用户和当前关注状态',{commentId:ref},(ctx,{commentId})=>
+  inspect_comment_user:action('只读核实对象与关注状态，不复筛意向。可直接用 follow，工具会核实关系',{commentId:ref},(ctx,{commentId})=>
     session(ctx,commentId,'inspect')),
-  follow:action('仅关注未关注的原评论用户并核实，不发送私信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{
+  follow:action('核实原评论用户与关系，仅关注未关注者。确认后立即处理首信，本动作不发信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{
     const {intent,params,comment}=target(ctx,commentId)
     const verify=()=>session(ctx,commentId,'inspect')
     const r=await verify()

@@ -65,8 +65,8 @@ export type Kind = keyof typeof templates
 export const isXhsCommentTask = (kind?: Kind) =>
   kind === 'xhs_leads' || kind === 'xhs_comment_dm' || kind === 'xhs_mutual'
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
-export const isCommentDmTask = (kind?: Kind) =>
-  kind === 'xhs_comment_dm' || kind === 'dy_comment_dm' || kind === 'xhs_mutual'
+export const isCommentOutreach = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
+export const isCommentDmTask = (kind?: Kind) => isCommentOutreach(kind) || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
 export const replyPool = (project: Pick<Project,'dyReplies'|'xhsReplies'>, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []

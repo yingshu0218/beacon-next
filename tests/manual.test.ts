@@ -5,7 +5,7 @@ import { composePolicy,editPolicy } from '../packages/core/policy.ts'
 import { actionCatalog } from '../packages/runtime/task-tools.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {endRound,handleIncident} from '../packages/core/settlement.ts'
-import {taskEvent,taskIntent,reportTask,taskStatus} from '../packages/core/task-protocol.ts'
+import {taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
 import {protectionKeys,type Intent} from '../packages/core/operations.ts'
 
 function prepare(kind:Kind='dy_mutual',write=true) {
@@ -58,6 +58,54 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const)test(kind+' 身份
   assert.deepEqual(status().allowed,initial)
   assert.equal(status().progress?.canWrite,true)
   assert.equal(o.attempts[0].logs[0].message,'暂停写入，身份不明')
+})
+for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const) {
+  test(kind+' 原作品即办，不暂存或恢复未联系候选，保留操作和首信',()=>{
+    const {s,o,b,intent}=prepare(kind)
+    const now=Date.now()
+    o.deadline=now+60000
+    s.devices[0].lastSeen=now
+    const rules=o.policy!.rules.filter(r=>r.nature==='required').map(r=>r.body).join(' ')
+    assert.match(rules,/潜在业务意向.*不做二次筛选.*不暂存候选.*立即在原作品/)
+    const processed=actionCatalog(o).processed
+    assert.match(processed.description,/done.*empty.*partial.*technical/)
+    assert.ok(processed.input.required?.includes('state'))
+    const row={target:'old',reason:'历史候选'}
+    assert.throws(()=>reportTask(s,'pc',{...b,seq:1,event:{type:'candidate',...row}},now),/不暂存候选/)
+    assert.equal(o.candidates,undefined)
+    assert.equal(o.attempts[0].receipts!.length,0)
+    o.candidates=[row]
+    s.operations=[{id:intent.operationId,kind,projectId:o.project.id,orderId:o.id,taskId:o.task.id,
+      taskName:o.task.name,attemptId:b.attempt,deviceId:'pc',agent:'DSH',at:now,deadline:o.deadline,
+      platform:o.account.platform,account:o.account.account,intent:{...intent,action:'message',commentId:'c'},
+      keys:[],status:'notSubmitted',evidence:[],primary:true}]
+    const history=taskHistory(s,'pc',b)
+    assert.deepEqual(history.candidates,[])
+    assert.deepEqual(taskHistory(s,'pc',{...b,target:intent.target}).candidates,[])
+    assert.equal(history.operations[0].status,'notSubmitted')
+    if(kind==='xhs_comment_dm') {
+      s.operations.push({...s.operations[0],id:crypto.randomUUID(),intent:{...intent,commentId:'c'},status:'confirmed',primary:false})
+      assert.equal(taskStatus(s,'pc',b,now).invitations[0].commentId,'c')
+    }
+  })
+  test(kind+' 未完成和技术中断不写入已处理作品',()=>{
+    const {s,o,b}=prepare(kind)
+    const noteId=kind==='dy_comment_dm'?'1234':'a'.repeat(24)
+    const done=()=> (kind==='dy_comment_dm'?s.dyDmHistory:s.xhsDmHistory)?.[o.project.id]??[]
+    reportTask(s,'pc',{...b,seq:1,event:{type:'read',key:noteId,summary:'读取原评论'}},2)
+    for(const [index,state] of ['partial','technical','done'].entries()) {
+      reportTask(s,'pc',{...b,seq:index+2,event:{type:'processed',noteId,state,reason:'调查进度'}},3+index)
+      assert.equal(done().includes(noteId),state==='done')
+    }
+  })
+}
+for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 保留本单候选暂存与查询',()=>{
+  const {s,o,b}=prepare(kind)
+  s.devices[0].lastSeen=Date.now()
+  o.deadline=Date.now()+60000
+  const row={target:'user',reason:'相关行业'}
+  reportTask(s,'pc',{...b,seq:1,event:{type:'candidate',...row}})
+  assert.deepEqual(taskHistory(s,'pc',b).candidates,[row])
 })
 for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注不重复计量，受保护的私信单独结算',()=>{
   const {s,o,b,intent}=prepare(kind)

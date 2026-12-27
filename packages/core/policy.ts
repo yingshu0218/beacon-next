@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
+import { isCommentOutreach, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
 import { canonicalJson, pickRunbookForClaim } from './runbook.ts'
 import { digestKey, requireFact, writes, type Action } from './operations.ts'
 
@@ -57,7 +57,7 @@ const defaults:Record<Kind,string>={
   xhs_mutual:'以新增关注为目标，首信前核实本次关注、聊天页归属和历史会话。',
   dy_leads:'只读采集。核实作品、作者、来源与有效原评论后，自主判断调查深度，用 survey 或 retain 提交依据。完成调查或确认无有效目标计入作品数。留存明确意向和潜在意向两级线索并去重。禁止联系。',
   dy_comment:'仅定向回复有实际需求的评论。按项目获批编号选择原文，不改写、不发一级评论。',
-  dy_comment_dm:'依据作品、原评论和上下文判断实际需求并生成私信。无关注或公开留言权限。',
+  dy_comment_dm:'依据作品、原评论和上下文判断明确或潜在业务意向并现场生成私信。无关注或公开留言权限。',
   xhs_leads:'结合笔记、项目与评论现场生成回复。明确拒绝、同行招揽或无关评论不回复。',
   xhs_comment_dm:'跳过既有关注，只允许本单经核实的新增关注跨轮次接续私信。按私信验收，关注另记。',
   post:'按批准的企业与岗位资料发布，禁止改动业务事实。提交待审核与实际已上架分别核验。',
@@ -116,9 +116,14 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。'})
   }
   if(k==='xhs_comment_dm') rules.push({nature:'required',title:'前置关注',body:'以私信成功人数为目标，新增关注上限等于目标，原单跨轮次累计。仅可联系本单已核实的新增关注。达到关注上限时停止新增关注，处置全部首信后按实结算。'})
-  if(k==='dy_comment_dm'||k==='xhs_comment_dm') rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
-  if(k==='dy_comment_dm'||k==='xhs_comment_dm') rules.push({nature:'recommendation',title:'评论调查与页面管理',
+  if(isCommentOutreach(k)) rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
+  if(isCommentOutreach(k)) rules.push(
+    {nature:'required',title:'评论意向与联系',body:'依据作品、原评论和上下文，有明确或潜在业务意向即可入选。遵守明确排除条件，不要求具体采购计划、职业、地域或购买力证明。主页仅用于核实对象、关系和联系，不做二次筛选。不暂存候选，不攒名单。'+
+      (write?'发现意向立即在原作品按原评论核对历史、授权、额度和未决，符合条件即联系并核实结果，再处理下一人。受限则说明原因，结果不明只读核实，不重发。':'只读预演，禁止关注和私信。')},
+    {nature:'recommendation',title:'评论调查与页面管理',
     body:'保留搜索结果，一次调查一篇作品、处理一名客户。在原作品完成去重、核实、联系与回读，及时关闭用完的主页和会话。换作品或重新搜索前确认现场，必要时关闭详情，回到结果页重新读取卡片。保留真实草稿、风险和未决现场。遵守 EGO，根据可见评论、页面提示和滚动前后变化自主决定是否继续、调查深度和结束时机。'})
+  if(write && isCommentOutreach(k)) rules.push({nature:'required',title:'作品完成时机',
+    body:'自主决定调查深度。调查结束且已发现的意向用户均有明确处置结果才登记 done，确无有效目标才用 empty。仍有人待处理、待发首信或结果未决用 partial，技术中断用 technical。仅看过主页、额度用完或关闭作品不代表完成。'})
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}

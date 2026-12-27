@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { externalTender, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
+import { externalTender, isCommentOutreach, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations, writes } from './operations.ts'
@@ -124,7 +124,7 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
     r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
     (target?r.intent.target===target:operationId || r.orderId===o.id))
   const protection=target&&(isMutual(o.task.kind)||isCommentDmTask(o.task.kind))?protectedActions(s,o,target):undefined
-  const candidates=[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
+  const candidates=isCommentOutreach(o.task.kind)?[]:[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
     const {target,noteId,commentId,reason,source,keyword}=r.intent
     return {target,noteId,commentId,reason,source,keyword}
   })].filter(c=>(!target||c.target===target)&&!ops.some(r=>r.intent.target===c.target && r.status!=='notSubmitted'))
@@ -224,6 +224,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       a.summary=event.message
       break
     case 'candidate': {
+      requireFact(!isCommentOutreach(o.task.kind),'评论区私信不暂存候选，请在原作品处理')
       requireFact(o.write && (isMutual(o.task.kind)||isCommentTask(o.task.kind)) && event.target!==o.account.account,'仅限本单候选')
       const {type,...row}=event
       o.candidates=[...(o.candidates??[]).filter(x=>x.target!==row.target),row]

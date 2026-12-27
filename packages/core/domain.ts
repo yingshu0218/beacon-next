@@ -16,6 +16,7 @@ import {
   agentNames,
   externalTender,
   isCommentDmTask,
+  isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
   isXhsCommentTask,
@@ -759,6 +760,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   const runbook = runbookByRef(s, runbookRef)
   if (runbookRef && !runbook) return
   if (isMutual(o.task.kind)) return { ...o, component, mutualHistory: mutualHistory(s, o) }
+  if (isCommentOutreach(o.task.kind) && o.candidates) o = { ...o, candidates: undefined }
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (isXhsCommentTask(o.task.kind)) {
     const dm = isCommentDmTask(o.task.kind)
