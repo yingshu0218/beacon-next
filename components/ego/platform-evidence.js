@@ -1,0 +1,121 @@
+// EGO 每次调用独享进程。只在受管空间的对应站点截取视口，不读取用户自有标签页。
+import { xhsRestriction } from './xhs-restriction.js'
+let active
+
+function owned(page) {
+  return active && page && page.spaceId===active.space.spaceId && page.openedBy!=='unknown' && /^p\d+$/.test(page.label)
+}
+async function inspect(page) {
+  if(!owned(page)) return
+  const view=await page.evaluate(xhsRestriction,{inspect:true,origin:active.origin})
+  if(!view?.route) return
+  return {...view,label:page.label,at:Date.now()}
+}
+
+async function capture(page,view) {
+  if(!view || !owned(page)) return
+  const {width,height,left=0,top=0,path,...snapshot}=view
+  const result={...snapshot}
+  try {
+    // 不截浏览器外壳或长页面。导航时丢弃跨站、跨页面截图。
+    const url=await page.url()
+    if(new URL(url).origin!==active.origin || new URL(url).pathname!==path) return {...snapshot,missing:'navigation'}
+    const clip={x:left,y:top,width,height,scale:Math.min(1,1440/width,1000/height)}
+    const take=quality=>page.cdp('Page.captureScreenshot',{format:'jpeg',quality,clip,captureBeyondViewport:false},{timeout:3000})
+    let shot=await take(72)
+    if(shot?.data?.length>300000 && await page.url()===url) {
+      clip.scale*=0.65
+      shot=await take(55)
+    }
+    if(await page.url()!==url) return {...snapshot,missing:'navigation'}
+    if(shot?.data?.startsWith('/9j/') && shot.data.length<=300000) result.image=shot.data
+    else result.missing='size'
+  } catch { result.missing='capture' }
+  active.paths.set(result,path)
+  return result
+}
+
+export async function beginEvidence(cfg,space) {
+  active=undefined
+  if(!cfg.evidence || cfg.op==='end') return
+  const label=cfg.chatLabel || cfg.reviewLabel || cfg.label || 'p1'
+  active={space,paths:new WeakMap(),origin:cfg.mutual?'https://www.xiaohongshu.com':'https://www.douyin.com',label}
+  const page=(await space.pages().catch(()=>[])).find(p=>p.label===label)
+  if(!owned(page)) return
+  active.page=page
+  // 新建空间的空白页可能不允许脚本访问，原登录检查仍须继续。
+  const view=await inspect(page).catch(()=>undefined)
+  active.before=await capture(page,view)
+  if(view?.restriction) {
+    active.trigger=active.before
+    return view.restriction
+  }
+}
+
+// 关注或发送的最终复核之前重新取基线。截图后仍由原动作核对账号、焦点和目标。
+export async function beforeWrite(page) {
+  if(!owned(page)) return
+  const view=await inspect(page)
+  if(!view) return 'wrongSite'
+  active.page=page
+  active.before=await capture(page,view)
+  if(view.restriction) active.trigger=active.before
+  return view.restriction
+}
+
+export async function pageRestriction(page) {
+  if(!active) return page.evaluate(xhsRestriction)
+  const view=await inspect(page)
+  if(view?.restriction && !active.trigger) active.trigger=await capture(page,view)
+  return view?.restriction
+}
+export async function checkRestrictions(task) {
+  for(const page of await task.pages()){
+    if(page.spaceId!==task.spaceId || page.openedBy==='unknown') continue
+    const issue=await pageRestriction(page)
+    if(issue) return issue
+  }
+}
+
+export function trackPage(page) {
+  if(owned(page)) active.page=page
+}
+export async function closingPage(page) {
+  if(!owned(page) || active.page?.label!==page.label) return
+  const view=await inspect(page)
+  active.closed=await capture(page,view)
+}
+
+function problem(result) {
+  if(result.uncertain || result.needs_check) return 'submitUnconfirmed'
+  if(!result.ok || result.skipped || result.risk || result.stop || result.rejected) return result.code||result.skip||'platformError'
+  if(result.skip && !/^(history|draft|no_entry|alreadyFollowed)$/.test(result.skip)) return result.skip
+  if(result.after==='unknown') return 'unknownRelation'
+}
+
+// 只带出异常时的图片。正常操作结束后丢弃内存中的基线。取证失败不能改变已提交结果。
+export async function finishEvidence(result) {
+  if(!active) return result
+  try {
+    const {page,before,trigger,closed}=active
+    const view=await inspect(page).catch(()=>undefined)
+    const restriction=trigger?.restriction || view?.restriction || closed?.restriction
+    const code=restriction || result.platformAlert || problem(result) ||
+      (view?.notice && view.notice!=='none'?view.notice:view?.hint?'unverifiedText':undefined)
+    if(!code) return result
+    const stage=trigger && trigger===before?'before':'after'
+    const after=stage==='before'?undefined:trigger || await capture(page,view) || closed
+    const samePage=!!(before && after && before.label===after.label && active.paths.has(before) &&
+      active.paths.get(before)===active.paths.get(after))
+    if(restriction) {
+      if(result.sent || result.after==='followed') result.platformAlert=restriction
+      else if(!/^(accountMismatch|wrongSite|spaceUnavailable|expired|stopped)$/i.test(result.code||'')) {
+        result.ok=false
+        result.code=restriction
+      }
+    }
+    result.__evidence={code:/^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(code)?code:'platformError',
+      before,after,samePage,stage:closed && after===closed?'closing':stage}
+    return result
+  } finally { active=undefined }
+}

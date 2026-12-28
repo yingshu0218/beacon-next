@@ -19,7 +19,7 @@ const labels:Record<string,string>={
   motion:'指针与按键节奏',relationStable:'关注稳定性复核',chatReady:'会话就绪',receiptPoll:'回执轮询',receiptStable:'回执稳定性复核',
   technicalWait:'显式技术等待',operation:'页面操作',sleep:'技术停顿',hover:'悬停',scroll_view:'视口滚动',dismiss_inbox:'收起列表',
   'dsh.stream':'模型响应流','dsh.schedule':'等待工具执行','plugin.transport':'本机传输','client.prepare':'调用前处理',
-  'client.finish':'回执与收尾','client.execute':'本机处理','client.wait':'指定等待','page.reload':'刷新主页',
+  'client.finish':'回执与收尾','client.execute':'本机处理','client.wait':'指定等待','page.reload':'刷新主页','page.Page.captureScreenshot':'视口截图',
   'page.waitForURL':'等待跳转','page.waitForSelector':'等待元素','page.Input.dispatchMouseEvent':'鼠标事件',
   ok:'完成',error:'异常',interrupted:'中断',skipped:'跳过',
 }
@@ -126,7 +126,7 @@ export function PlatformTimes({order}:{order:Order}){
         const wait=b.steps.filter(t=>t.method==='wait').reduce((n,t)=>n+t.end-t.start,0)
         return <details key={b.call}>
           <summary>{b.layer==='tool'?'工具':'浏览器'} · 第 {number(b.attempt)} 轮 · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}</summary>
-          <small>结束 {at(b.end)} · {b.op} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
+          <small>结束 {at(b.end)} · {b.op} · 调用 {b.call.slice(0,8)} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
           <div className="table-wrap"><table><thead><tr>{['序号','动作','计时原因','方法','开始','结束','间隔 ms','抽取等待','耗时','状态'].map(t=><th key={t}>{t}</th>)}</tr></thead>
             <tbody>{b.steps.map((t,i)=><tr key={t.seq}><td>{t.seq}</td><td>{label(t.phase||b.op)}</td><td>{label(t.reason||'–')}</td><td title={t.method}>{label(t.method)}</td>
               <td>{at(t.start).slice(11)}</td><td>{at(t.end).slice(11)}</td><td>{i?t.start-b.steps[i-1].end:'–'}</td><td>{t.planned===undefined?'–':ms(t.planned)}</td>

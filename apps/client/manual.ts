@@ -1,5 +1,7 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
-import { TimingQueue } from './timing-queue.ts'
+import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
+import { sealEvidence } from './evidence.ts'
+import { TimingQueue, UploadQueue } from './timing-queue.ts'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -41,6 +43,8 @@ export class ManualDesk {
   private pending = new Set<string>()
   private delivered?: Set<string>
   readonly timings=new TimingQueue(()=>this.agent.folder,b=>this.agent.request('device/task/times',b),m=>this.agent.log(m))
+  readonly evidence=new UploadQueue<EvidenceUpload>(()=>this.agent.folder,b=>this.agent.request('device/task/incidents',b),
+    m=>this.agent.log(m),'evidence-outbox',evidenceUpload,b=>b.at+'-'+b.call,'异常截图与记录')
   makeTool = createTool
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
@@ -274,7 +278,13 @@ export class ManualDesk {
     const scripts=await this.agent.ensure(order.component)
     const {config,folder}=this.agent
     const tool=await this.makeTool(order,folder,scripts,ctrl.signal,config.ego,item.workspace,localIdentity(config,order.account),
-      batch=>{ this.timings.add(session.clock?.browser(batch)??batch); void this.timings.flush() })
+      batch=>{ this.timings.add(session.clock?.browser(batch)??batch); void this.timings.flush() },
+      (info,event)=>{
+        try {
+          this.evidence.add(sealEvidence(folder,info,event))
+          void this.evidence.flush()
+        } catch { this.agent.log('异常证据未能入队，请检查本机存储') }
+      })
     session.tools=new TaskTools({onWait:(start,end,ms)=>session.clock?.wait(start,end,ms),binding:binding(item),order,journal:this.journal,signal:ctrl.signal,
       local:()=>this.local(item,order),check:()=>this.check(item),report:body=>this.report(item,body),
       reserve:intent=>this.agent.request('device/task/intent',{...binding(item),intent}),tool})

@@ -1,4 +1,5 @@
 // 每次 EGO 调用独享进程。仅写方法名、规范动作与时间，不读取参数、正文或页面内容。
+import { trackPage, closingPage } from './platform-evidence.js'
 import { appendFileSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 const reasonScope=new AsyncLocalStorage()
@@ -60,11 +61,17 @@ export function clockSpace(space, path, op='operation', started=false) {
       if (key==='page' || key==='userPage') return (...args)=>wrap(prop.apply(value,args),'page')
       if (key==='then') return prop.bind(value)
       return async (...args)=>{
-        const event=key==='cdp' && ['Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.insertText'].includes(args[0]) ? args[0] : key
+        if(type==='page' && ['goto','reload','click','waitForURL','waitForSelector'].includes(key)) trackPage(proxy)
+        if(type==='page' && key==='close') await closingPage(proxy).catch(()=>{})
+        const event=key==='cdp' && ['Page.captureScreenshot','Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.insertText'].includes(args[0]) ? args[0] : key
         const result = await measure(type+'.'+event,()=>prop.apply(value,args))
         if (key==='pages') return result.map(p=>wrap(p,'page'))
         if (key==='tabs') return result.map(tab=>({...tab,page:wrap(tab.page,'page')}))
-        if (key==='newPage' || (key==='waitForEvent' && args[0]==='popup')) return wrap(result,'page')
+        if (key==='newPage' || (key==='waitForEvent' && args[0]==='popup')) {
+          const page=wrap(result,'page')
+          trackPage(page)
+          return page
+        }
         return result
       }
     }})

@@ -13,7 +13,8 @@
  */
 
 import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js';
-import { xhsRestriction, checkRestrictions } from './xhs-restriction.js';
+import { xhsRestriction } from './xhs-restriction.js';
+import { beforeWrite, checkRestrictions, pageRestriction } from './platform-evidence.js';
 import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
@@ -113,7 +114,7 @@ export function classifyRisk(input = {}) {
   const href = String(input.href || '');
   const text = norm(`${input.title || ''} ${input.bodyText || ''} ${input.toast || ''}`);
   const onXhs = /xiaohongshu\.com/.test(href);
-  const restriction=onXhs && xhsRestriction(input);
+  const restriction=onXhs && !input.visibleProbe && xhsRestriction(input);
   if(restriction) return restriction;
 
   if (onXhs && (input.hasCaptcha || /captcha|安全验证|滑动验证|拖动滑块|请完成验证/i.test(href + ' ' + text))) {
@@ -188,7 +189,11 @@ async function probe(page, riskOnly=false) {
         /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || ''),
     };
   },riskOnly);
-  const risk = classifyRisk({ href, title, ...dom });
+  // 正文或隐藏 toast 不构成封禁证据，限制由独立的可见性探针核对。
+  // 共享的非互关入口也须复核疑似限制的可见性。互关的 riskOnly 入口已单独核对并留证。
+  const restriction=!riskOnly && /封禁|封停|禁言|处罚|冻结|限制/.test((dom.bodyText||'')+(dom.toast||''))
+    ? await page.evaluate(xhsRestriction) : null;
+  const risk = restriction || classifyRisk({ href, title, ...dom, visibleProbe:true });
   return { href, title, ...dom, risk };
 }
 
@@ -1538,7 +1543,7 @@ export async function previewMutual(page, cfg, ctx) {
     await current();
     if(p.spaceId!==ctx.task.spaceId||p.openedBy==='unknown') return 'SPACE_UNAVAILABLE';
     if(ctx.mutual && !login) {
-      const restriction=await p.evaluate(xhsRestriction);
+      const restriction=await pageRestriction(p);
       if(restriction) return restriction;
     }
     if(login && ctx.mutual) {
@@ -1580,7 +1585,7 @@ export async function previewMutual(page, cfg, ctx) {
     const guardedClick=async (p,read,input,loc) => {
       const beforePress=async point=>{
         const writing=cfg.op==='follow_home' && input.action==='follow';
-        const code=await verify(p,writing);
+        const code=(writing && await beforeWrite(p)) || await verify(p,writing);
         if (code) throw Object.assign(Error('interrupted'),{code});
         const checked=await p.evaluate(read,{...input,point});
         if(!checked.loc || checked.loc.value!==loc.value || checked.loc.nth!==loc.nth) return false;
@@ -1768,7 +1773,7 @@ export async function previewMutual(page, cfg, ctx) {
       }
       stage='send';
       await ctx.pace?.('message_send');
-      blocked=await verify(chat,true);
+      blocked=await beforeWrite(chat) || await verify(chat,true);
       if (blocked) return {...stop(blocked),chatLabel:chat.label};
       const finalDraft=await read('draft');
       if (!finalDraft.exact || !finalDraft.focused) return await skip(finalDraft.skip||'draftMismatch');

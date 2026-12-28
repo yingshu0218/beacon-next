@@ -1,3 +1,4 @@
+import { screenshotKey } from './evidence.ts'
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { deliveryDirectory, handbookView, manualPrompt, tenderConnector } from './delivery.ts'
@@ -116,6 +117,13 @@ export function start(folder: string, version: string, ready: () => void, macTes
             detail:'中台原绑定将无法派单。不会退出 Ego、清空登录状态或删除历史记录。',
           })
           if (answer.response === 1) agent.forgetProfile(String(body))
+        }
+        if (action === 'copy-evidence-key') {
+          const id=String(body).trim()
+          if(!/^[0-9a-f-]{36}$/i.test(id)) throw Error('请输入中台显示的完整执行单编号')
+          const key=screenshotKey(folder,id).toString('base64')
+          clipboard.writeText(key)
+          setTimeout(()=>{if(clipboard.readText()===key) clipboard.clear()},90000).unref()
         }
         if (action === 'logs') await shell.openPath(folder)
         if (action === 'open-workspace') {

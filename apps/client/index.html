@@ -156,6 +156,11 @@
       <h2>本机日志<button data-close>关闭</button></h2>
       <pre id="logText"></pre>
       <button id="folder">打开数据目录</button>
+      <details><summary>异常截图查看码</summary>
+        <p>从中台异常记录复制执行单编号。查看码仅用于该单，请勿外传。</p>
+        <input id="evidenceOrder" autocomplete="off" maxlength="36" placeholder="完整执行单编号">
+        <button id="copyEvidence">复制查看码</button><small id="evidenceStatus"></small>
+      </details>
     </dialog>
     <script src="ui.js"></script>
   </body>

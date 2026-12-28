@@ -590,6 +590,7 @@ export class Agent {
       this.env.env['招投标研判'] = this.tenderAccess ? '已授权 ' + this.tenderAccess.projects.length + ' 个项目' :
         this.config.tenderAccess ? '模型不可用' : '未开启'
       void this.manual.timings.flush()
+      void this.manual.evidence.flush()
       const receiptProblem = await this.flush()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))

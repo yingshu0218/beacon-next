@@ -1,5 +1,6 @@
 // 抖音互关单项工具。来自搜索、作品或名单的目标都须核实本轮空间及主页。
 // 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
+import { beforeWrite, pageRestriction } from './platform-evidence.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { humanClick, humanMove } from './human.js'
@@ -205,6 +206,11 @@ export async function douyinMutual(space, cfg) {
     await pacer.wait(key)
     checkLive()
   }
+  const alert=async(page,write=false)=>{
+    if(!cfg.evidence) return
+    const issue=write?await beforeWrite(page):await pageRestriction(page)
+    if(issue) throw Error(issue)
+  }
   const readProfile = async (page, target, arg = {}) => {
     const p = await page.evaluate(readDyMutualProfile, { target, ...arg })
     if (p.code === 'loginOrVerification' || p.code === 'wrongSite') throw Error(p.code)
@@ -214,6 +220,7 @@ export async function douyinMutual(space, cfg) {
   const guardPage = async (page,write=false) => {
     checkLive()
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
+    await alert(page,write)
     const result=await page.evaluate(readDouyin,{view:write?'identity':'risk',
       cfg:{mutual:true,accountId:cfg.accountId,checkedAvatar:cfg.profileProof?.avatar}})
     if(write && ['identityNotReady','identityUncertain'].includes(result.code)) {
@@ -229,6 +236,7 @@ export async function douyinMutual(space, cfg) {
     let previous = '', since = 0, seenFollowed = false
     while (Date.now() < end) {
       checkLive()
+      await alert(page)
       const cur = await feedback(()=>readProfile(page,target),'relationStable')
       if (cur.code === 'targetMismatch') throw Error('profileChanged')
       const relation = cur.ok ? cur.relation : 'unknown'
@@ -809,6 +817,7 @@ export async function douyinMutual(space, cfg) {
     let fresh = null
     for (let i = 0; i < 20 && !fresh; i++) {
       await sleep(500,'receiptPoll')
+      await alert(page)
       const cur = await feedback(()=>chat(),'receiptPoll')
       if (!cur.ok) continue
       if (norm(cur.nickname) !== norm(profile.nickname)) break

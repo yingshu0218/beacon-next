@@ -1,6 +1,7 @@
 import {PolicyDetails,actions} from './policy-preview'
 import { currentOrder } from '../../packages/core/history'
 import { isMutual } from '../../packages/core/mutual'
+import { PlatformIncidents } from './platform-incidents'
 import { PlatformTimes } from './platform-times'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
@@ -397,6 +398,7 @@ function OrderDetail({ o }: { o: Order }) {
             {o.policy?<details><summary>规范快照 · {o.policy.hash.slice(0,12)}</summary><PolicyDetails snapshot={o.policy}/></details>:<small>首次领取时固定版本</small>}
             <a href={'#data/'+o.id+'/evidence'}>查看业务操作与证据</a>
           </section>}
+          {isMutual(o.task.kind) && <PlatformIncidents key={'incident-'+o.id} order={o}/>}
           {isMutual(o.task.kind) && <PlatformTimes key={o.id} order={o}/>}
           {rounds.length > 0 && <section className="box pad stack">
             <div className="bar"><h2>领取记录</h2><small>{external ? '回传 ' + goal.completed + ' 份公告' :

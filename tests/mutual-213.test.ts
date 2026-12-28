@@ -120,7 +120,9 @@ test('小红书已就绪的用户标签不补点，未选中只等待一次，�
 })
 
 test('小红书限制按明确主语归属，文章讨论不自动判罚',()=>{
-  const risk=(bodyText:string)=>classifyRisk({href:'https://www.xiaohongshu.com/user/profile/target',bodyText})
+  const href='https://www.xiaohongshu.com/user/profile/target'
+  const risk=(toast:string)=>classifyRisk({href,toast})
+  assert.equal(classifyRisk({href,bodyText:'账号封禁说明'}),null)
   assert.equal(risk('账号封禁说明\n因违反社区公约，目前账号处于封禁状态，请使用小红书APP申诉'),'restrictedUnknown')
   assert.equal(risk('您的账号已被处罚，无法关注'),'restrictedSelf')
   assert.equal(risk('该用户已被封禁'),'restrictedTarget')

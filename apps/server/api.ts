@@ -1,3 +1,4 @@
+import { evidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { timingBatch } from '../../packages/core/step-times.ts'
 import { isMutual } from '../../packages/core/mutual.ts'
 import Fastify, { type FastifyRequest } from 'fastify'
@@ -538,6 +539,28 @@ export function makeServer(opts: Options) {
         version: d.windowsTest ? d.version : d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
       }
     })
+  })
+  api.post('/api/device/task/incidents',async r=>{
+    const deviceId=device(r)
+    const packet=evidenceUpload.parse(r.body)
+    const order=db.data.state.orders.find(o=>o.id===packet.id)
+    const attempt=order?.attempts.find(a=>a.id===packet.attempt)
+    if(!order || !isMutual(order.task.kind) || !attempt?.manual || attempt.deviceId!==deviceId)
+      fail('异常证据与执行轮次不符',400)
+    db.saveIncident(packet)
+    return {ok:true}
+  })
+  api.post('/api/orders/incidents',async r=>{
+    webAccess(r)
+    const {id,before}=z.strictObject({id:z.uuid(),before:z.int().positive().optional()}).parse(r.body)
+    return db.incidents(id,before)
+  })
+  api.post('/api/orders/incident-photos',async r=>{
+    webAccess(r)
+    const {id,attempt,call}=z.strictObject({id:z.uuid(),attempt:z.uuid(),call:z.uuid()}).parse(r.body)
+    const sealed=db.incidentPhotos(id,attempt,call)
+    if(!sealed) fail('没有对应截图',404)
+    return {sealed}
   })
   api.post('/api/device/task/times', async r=>{
     const deviceId=device(r)

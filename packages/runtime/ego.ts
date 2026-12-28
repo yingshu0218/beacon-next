@@ -1,3 +1,4 @@
+import { localEvidence, type LocalEvidence, type Incident } from '../core/platform-evidence.ts'
 import { parseSteps, type TimingBatch } from '../core/step-times.ts'
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
@@ -174,6 +175,7 @@ export async function createTool(
   workspace?: Workspace,
   liepinIdentity?: string,
   timings?: (batch:TimingBatch)=>void,
+  evidence?: (info:Pick<Incident,'id'|'attempt'|'call'|'op'|'at'>,event:LocalEvidence)=>void,
 ): Promise<Tool> {
   const attempt = o.attempts.at(-1)!.id
   // 浏览器中间文件按尝试隔离。所有 Agent 的工作目录和共享路径保持一致。
@@ -291,6 +293,7 @@ export async function createTool(
     const start=Date.now()
     const trace=mutual && timings ? join(work,'steps-'+call+'.jsonl') : undefined
     if(trace) cfg.trace=trace
+    if(mutual && evidence && !closing) cfg.evidence=true
     const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
     let raw:Result|undefined
     try {
@@ -304,10 +307,22 @@ export async function createTool(
       )
     } finally {
       const end=Date.now()
+      const opName=op==='mutual_user'?String(params.step):op
+      const privateEvent=raw?.__evidence
+      if(raw) delete raw.__evidence
+      if(cfg.evidence && evidence) {
+        try {
+          const parsed=localEvidence.safeParse(privateEvent)
+          if(parsed.success || !raw || !raw.ok || raw.skipped || raw.uncertain || privateEvent) {
+            const code=typeof raw?.code==='string' && /^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(raw.code)?raw.code:
+              !raw?'interrupted':'captureUnavailable'
+            evidence({id:o.id,attempt,call,op:opName,at:end},parsed.data??{code,stage:'unavailable'})
+          }
+        } catch { console.warn('异常证据记录失败') }
+      }
       if(waitFile) await unlink(waitFile).catch(()=>{})
       if(trace && timings) {
         const steps=parseSteps(await readFile(trace,'utf8').catch(()=>''),end)
-        const opName=op==='mutual_user'?String(params.step):op
         // 进程启动和收尾不归入用户动作或页面轮询。保留中断的最后一步。
         if(steps.length) {
           const first=steps[0].start,last=steps.reduce((t,s)=>Math.max(t,s.end),start)

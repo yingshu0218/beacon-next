@@ -80,9 +80,9 @@ function permitted(order:Order,name:string) {
 const platformStops:Record<string,string>={
   followReverted:'抖音关注关系回退，已冻结写入。复核关注及对应首信，禁止补点或重发',
   followUnverified:'抖音无法复核已关注关系，已冻结写入，请核对目标主页',
-  restrictedSelf:'小红书限制提示明确指向当前账号，已冻结写入，请在官方客户端核实',
-  restrictedTarget:'小红书限制提示指向对方，已冻结写入，请复核目标与登录账号',
-  restrictedUnknown:'小红书封禁或处罚提示归属不明确，已冻结写入，请分别核实登录账号和目标主页',
+  restrictedSelf:'可见限制提示指向当前账号，已冻结写入，请在官方客户端核实',
+  restrictedTarget:'可见限制提示指向对方，已冻结写入，请复核目标与登录账号',
+  restrictedUnknown:'可见限制提示归属不明确，已冻结写入，请分别核实登录账号和目标主页',
 }
 function stopKind(result:Result) {
   const code=String(result.code||'')
@@ -126,6 +126,11 @@ export class TaskTools {
         if(!result.ok || !self || (result.self_user_id && result.identity && result.self_user_id!==result.identity))
           throw new ActionFailure('identityUncertain')
         if(self!==this.port.order.account.account) throw new ActionFailure('accountMismatch')
+      }
+      // 已取得业务回执时保留验收证据，同时冻结后续动作。
+      if(Object.hasOwn(platformStops,result.platformAlert)) {
+        this.stopping='platform'
+        this.stopDetail=platformStops[result.platformAlert]
       }
       this.stopping??=stopKind(result)
       if(Object.hasOwn(platformStops,result.code)) {

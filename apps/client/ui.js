@@ -403,6 +403,12 @@ get('buddyCopy').onclick = async () => {
   }
 }
 get('folder').onclick = () => act('logs')
+get('copyEvidence').onclick = async () => {
+  try {
+    await window.beacon('copy-evidence-key',get('evidenceOrder').value)
+    label('evidenceStatus','已复制，90 秒后清除剪贴板中的查看码')
+  } catch { label('evidenceStatus','本机未找到查看码，请检查执行单编号及执行设备') }
+}
 for (const name of ['pause', 'refresh', 'stop']) get(name).onclick = () => act(name)
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()))
 document.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => act('open', b.dataset.go)))

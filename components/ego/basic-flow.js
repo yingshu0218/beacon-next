@@ -3,6 +3,7 @@ const cfg=__BEACON_OP__
 const scripts='__BEACON_SCRIPTS_URL__'
 const {humanMove,humanDelay}=await import(scripts+'/human.js')
 const {scroll}=await import(scripts+'/ops.js')
+const evidence=cfg.evidence && await import(scripts+'/platform-evidence.js')
 async function basic() {
   const api=cfg.trace ? (await import(scripts+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
   const matches=(await api.list()).filter(s=>s.name===cfg.spaceName)
@@ -15,7 +16,11 @@ async function basic() {
   const page=pages.find(p=>p.label===cfg.label)
   if(!page) return {ok:true,pages:pages.map(p=>p.label),missing:true}
   if(page.spaceId!==space.spaceId || page.openedBy==='unknown') return {ok:false,code:'spaceUnavailable'}
-  const restrictions=cfg.mutual ? (await import(scripts+'/xhs-restriction.js')).checkRestrictions : null
+  if(evidence) {
+    const issue=await evidence.beginEvidence(cfg,space)
+    if(issue) return {ok:false,code:issue}
+  }
+  const restrictions=cfg.mutual ? (await import(scripts+'/platform-evidence.js')).checkRestrictions : null
   const issue=restrictions && await restrictions(space)
   if(issue) return {ok:false,code:issue}
   const inspect=()=>page.evaluate(()=>{
@@ -60,4 +65,9 @@ async function basic() {
   } else await humanDelay()
   return {ok:true}
 }
-console.log(JSON.stringify(await basic()))
+const output=await basic().catch(error=>{
+  if(!evidence) throw error
+  return {ok:false,code:'pageUnavailable'}
+})
+if(evidence) await evidence.finishEvidence(output)
+console.log(JSON.stringify(output))

@@ -1,4 +1,5 @@
 import type { TimingBatch } from '../../packages/core/step-times.ts'
+import type { Incident, EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import {upgrade} from '../../packages/core/migration.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
@@ -59,6 +60,25 @@ export function openStore(folder: string, deliveryOnly = false) {
     return {rows:rows.slice(0,40).map(row=>JSON.parse(String(row.data)) as TimingBatch),
       before:rows.length>40?Number(rows[39].n):undefined}
   }
+  // 证据独立存放，列表查询不加载截图，重传不覆盖原始证据。
+  db.exec(`CREATE TABLE IF NOT EXISTS platform_incidents(
+    n INTEGER PRIMARY KEY, source_order TEXT NOT NULL,attempt TEXT NOT NULL, call TEXT NOT NULL,
+    summary TEXT NOT NULL, sealed TEXT, UNIQUE(source_order,attempt,call));
+    CREATE INDEX IF NOT EXISTS incidents_by_order ON platform_incidents(source_order,n);`)
+  const insertEvidence=db.prepare('INSERT OR IGNORE INTO platform_incidents(source_order,attempt,call,summary,sealed) VALUES(?,?,?,?,?)')
+  function saveIncident(packet:EvidenceUpload) {
+    const {sealed,...row}=packet
+    insertEvidence.run(row.id,row.attempt,row.call,JSON.stringify(row),sealed??null)
+  }
+  function incidents(id:string,before=Number.MAX_SAFE_INTEGER) {
+    const rows=db.prepare('SELECT n,summary FROM platform_incidents WHERE source_order=? AND n<? ORDER BY n DESC LIMIT 21').all(id,before)
+    return {rows:rows.slice(0,20).map(row=>JSON.parse(String(row.summary)) as Incident),
+      before:rows.length>20?Number(rows[19].n):undefined}
+  }
+  function incidentPhotos(id:string,attempt:string,call:string) {
+    const row=db.prepare('SELECT sealed FROM platform_incidents WHERE source_order=? AND attempt=? AND call=?').get(id,attempt,call)
+    return typeof row?.sealed==='string'?row.sealed:undefined
+  }
   const row = db.prepare('SELECT data FROM workspace WHERE id=1').get()
   let live: Store = row
     ? JSON.parse(row.data as string)
@@ -110,7 +130,7 @@ export function openStore(folder: string, deliveryOnly = false) {
     return result
   }
   return {
-    tx, tenderReports, saveTime, times,
+    tx, tenderReports, saveTime, times, saveIncident, incidents, incidentPhotos,
     get data() {
       return live
     },

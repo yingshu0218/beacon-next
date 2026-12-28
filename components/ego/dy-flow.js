@@ -1,6 +1,7 @@
 /* 抖音单步执行入口。只接受 Beacon 已校验的动作，在本执行单的独立空间运行。 */
 const cfg = __BEACON_OP__
 const SCRIPTS = '__BEACON_SCRIPTS_URL__'
+const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js')
 const need = (x, code) => {
   if (!x) throw Error(code)
   return x
@@ -27,6 +28,10 @@ async function action() {
     await space.finish({ keep: [] })
     return { ok: true }
   }
+  if(evidence) {
+    const issue=await evidence.beginEvidence(cfg,space)
+    if(issue) return {ok:false,code:issue,beforeSubmit:true}
+  }
   if (cfg.comments) {
     const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')
     if (!cfg.reviewIdentity) return douyinComments(space, cfg)
@@ -51,9 +56,12 @@ async function action() {
   }
   throw Error('unsupportedTemplate')
 }
+let output
 try {
-  console.log(JSON.stringify(await action()))
+  output=await action()
 } catch (error) {
   const fallback = cfg.mutualPreview && cfg.op === 'open_note' ? 'noteSetupFailed' : 'siteChanged'
-  console.log(JSON.stringify({ ok: false, code: /^[\w]+$/.test(error.message) ? error.message : fallback }))
+  output={ok:false,code:/^[\w]+$/.test(error.message)?error.message:fallback}
 }
+if(evidence) await evidence.finishEvidence(output)
+console.log(JSON.stringify(output))

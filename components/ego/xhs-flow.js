@@ -15,6 +15,7 @@ const ROOT = "__BEACON_WORKSPACE__";
 const STATE = "__BEACON_STATE__";
 const SCRIPTS = "__BEACON_SCRIPTS_URL__";
 const cfg = __BEACON_OP__;
+const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js');
 const OP = cfg && cfg.op ? String(cfg.op) : '';
 
 const { ACTIONS, budgetGate, budgetSnapshot } = await import(`${SCRIPTS}/xhs-actions.js`);
@@ -209,8 +210,9 @@ state.ops = (state.ops || 0) + 1;
 const ledger = await loadLedger();
 let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
-const restrictions=cfg.mutual ? (await import(SCRIPTS+'/xhs-restriction.js')).checkRestrictions : null;
-const restricted=restrictions && await restrictions(task);
+const restrictions=cfg.mutual ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
+const prior=evidence && await evidence.beginEvidence(cfg,task);
+const restricted=prior || (restrictions && !checkOp && await restrictions(task));
 if(restricted) skip={code:restricted};
 const pageRisk=!restricted && !checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
@@ -240,8 +242,9 @@ if (skip) {
     now: Date.now(), startedAt: state.startedAt, ops: state.ops,
     writes: state.writes || 0, config: budgetConfig,
   });
-  emit({ op: OP, ok: true, skipped: true, beforeSubmit: true, exhausted: skip.code === 'dailyLimit',
-    code: skip.code, detail: skip.detail, budget });
+  const skipped={op:OP,ok:true,skipped:true,beforeSubmit:true,exhausted:skip.code==='dailyLimit',code:skip.code,detail:skip.detail,budget};
+  if(evidence) await evidence.finishEvidence(skipped);
+  emit(skipped);
   await saveState();
   process.exit(0);
 }
@@ -266,7 +269,8 @@ if (typeof action !== 'function') {
 // 共享的笔记、评论、滚动动作也可能触发平台提示。
 if(restrictions && !out?.code?.startsWith('restricted')) {
   const issue=await restrictions(task).catch(()=>null);
-  if(issue) out={...out,ok:false,code:issue,risk:undefined,stop:undefined};
+  if(issue) out=out.sent || out.after==='followed' ? {...out,platformAlert:issue}
+    : {...out,ok:false,code:issue,risk:undefined,stop:undefined};
 }
 
 // 进入编辑器后，必须核实已取消且仍在原账号和笔记上，才可跳过单条。
@@ -298,4 +302,5 @@ out.budget = budgetSnapshot({
 });
 await saveState();
 out.spaceId=task.spaceId;
+if(evidence) await evidence.finishEvidence(out);
 emit(out);
