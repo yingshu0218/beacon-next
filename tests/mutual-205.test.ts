@@ -31,6 +31,20 @@ test('拟人等待不占技术时间，仍受授权和外层时限约束',()=>{
   assert.equal(mutualBudget(300000,'300000\n',20000,20000),0)
   assert.equal(mutualBudget(300000,'NaN\n-1\n1e8\n',300000,660000),0)
 })
+test('平台限制和关系回退立即冻结后续写入，保留现场与归属说明',async()=>{
+  for(const code of ['restrictedUnknown','restrictedSelf','restrictedTarget','followReverted','followUnverified']){
+    const {open,follow,tools,mock,events,calls}=setup(code.startsWith('restricted')?'xhs_mutual':'dy_mutual')
+    await open()
+    mock.fault=code
+    await follow()
+    assert.equal(events.at(-1)?.kind,'platform')
+    assert.match(events.at(-1)?.message,/冻结写入/)
+    if(code==='restrictedUnknown')assert.match(events.at(-1)?.message,/归属不明确/)
+    await assert.rejects(follow(),/暂停或结束/)
+    await tools.close()
+    assert.equal(calls.length,3)
+  }
+})
 function setup(kind:string) {
   const events:Result[]=[], calls:Result[]=[]
   const mock={fault:'',draft:'',messages:[] as Result[]}

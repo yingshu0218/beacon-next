@@ -15,21 +15,47 @@ const labels:Record<string,string>={
   'page.evaluate':'读取页面','page.goto':'导航加载','page.waitForFunction':'等待页面条件','page.waitForEvent':'等待事件',
   'page.close':'关页','page.click':'点击','keyboard.type':'键入','keyboard.press':'按键','mouse.click':'鼠标点击',
   'mouse.move':'鼠标移动','mouse.wheel':'滚轮','space.newPage':'新建页面','space.pages':'检查页面',
+  actionInterval:'动作间隔',model:'模型请求',dispatch:'工具调度',pageLoad:'页面加载',resultPoll:'结果轮询',
+  motion:'指针与按键节奏',relationStable:'关注稳定性复核',chatReady:'会话就绪',receiptPoll:'回执轮询',receiptStable:'回执稳定性复核',
+  technicalWait:'显式技术等待',operation:'页面操作',sleep:'技术停顿',hover:'悬停',scroll_view:'视口滚动',dismiss_inbox:'收起列表',
+  'dsh.stream':'模型响应流','dsh.schedule':'等待工具执行','plugin.transport':'本机传输','client.prepare':'调用前处理',
+  'client.finish':'回执与收尾','client.execute':'本机处理','client.wait':'指定等待','page.reload':'刷新主页',
+  'page.waitForURL':'等待跳转','page.waitForSelector':'等待元素','page.Input.dispatchMouseEvent':'鼠标事件',
   ok:'完成',error:'异常',interrupted:'中断',skipped:'跳过',
 }
 const label=(s:string)=>labels[s]||s
 const at=(n:number)=>new Date(n+28800000).toISOString().slice(0,23).replace('T',' ')
 const ms=(n:number)=>Math.max(0,n).toLocaleString('zh-CN')+' ms'
+// 同类并发区间只计一次，例如监听弹窗的同时正在点击入口。
+function breakdown(rows:TimingBatch[]){
+  const groups=new Map<string,{ms:number,count:number}>()
+  for(const row of rows){
+    const until=new Map<string,number>()
+    for(const t of row.steps) {
+      if(!t.reason) continue
+      const key=['relationStable','chatReady','receiptPoll','receiptStable'].includes(t.reason)?'resultPoll':t.reason
+      const item=groups.get(key)??{ms:0,count:0}
+      item.ms+=Math.max(0,t.end-Math.max(t.start,until.get(key)??0))
+      item.count++
+      until.set(key,Math.max(t.end,until.get(key)??0))
+      groups.set(key,item)
+    }
+  }
+  return [...groups].sort((a,b)=>b[1].ms-a[1].ms)
+}
 function exportTimes(order:Order,list:TimingBatch[]){
-  const rows=[['执行单','平台','轮次','调用编号','操作','调用开始北京时间','调用结束北京时间','调用耗时ms','调用状态','错误码','步骤','动作','方法','开始北京时间','结束北京时间','耗时ms','抽取等待ms','状态','距上次调用结束ms','距上一步结束ms（负值表示重叠）']]
-  let last=0,attempt=''
+  const rows=[['执行单','平台','轮次','调用编号','操作','调用开始北京时间','调用结束北京时间','调用耗时ms','调用状态','错误码','步骤','动作','方法','开始北京时间','结束北京时间','耗时ms','抽取等待ms','状态','距上次调用结束ms','距上一步结束ms（负值表示重叠）','层级','工具调用编号','业务操作编号','计时原因']]
+  const last=new Map<string,number>()
   for(const b of [...list].reverse()){
     const base=[order.id,order.account.platform,b.attempt,b.call,b.op,at(b.start),at(b.end),String(b.end-b.start),b.status,b.code||'']
-    const gap=last && b.attempt===attempt?String(b.start-last):''
-    if(!b.steps.length)rows.push([...base,'','','','','','','','',gap,''])
-    for(const [i,t] of b.steps.entries())rows.push([...base,String(t.seq),t.phase,t.method,at(t.start),at(t.end),String(t.end-t.start),String(t.planned??''),t.status,t.seq===1?gap:'',i?String(t.start-b.steps[i-1].end):''])
-    last=b.end
-    attempt=b.attempt
+    const layer=b.layer==='tool'?'工具':'浏览器'
+    const link=b.parent||b.call
+    const extra=[layer,link,b.operationId||'']
+    const prior=last.get(b.attempt+layer)
+    const gap=prior?String(b.start-prior):''
+    if(!b.steps.length)rows.push([...base,'','','','','','','','',gap,'',...extra,''])
+    for(const [i,t] of b.steps.entries())rows.push([...base,String(t.seq),t.phase,t.method,at(t.start),at(t.end),String(t.end-t.start),String(t.planned??''),t.status,t.seq===1?gap:'',i?String(t.start-b.steps[i-1].end):'',...extra,t.reason||''])
+    last.set(b.attempt+layer,b.end)
   }
   const file=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
   const a=document.createElement('a')
@@ -40,6 +66,7 @@ function exportTimes(order:Order,list:TimingBatch[]){
 }
 export function PlatformTimes({order}:{order:Order}){
   const [all,set]=useState<TimingBatch[]>(),[busy,working]=useState(false),[error,fail]=useState('')
+  const [layer,choose]=useState('')
   const [round,pick]=useState(''),[op,select]=useState(''),[page,go]=useState(0)
   async function load(){
     working(true)
@@ -56,14 +83,19 @@ export function PlatformTimes({order}:{order:Order}){
         }
         before=data.before
       }while(before)
-      for(const item of calls.values())item.steps.sort((a,b)=>a.seq-b.seq)
+      for(const item of calls.values()){
+        item.steps.sort((a,b)=>a.seq-b.seq)
+        if(item.parent) item.operationId=calls.get(item.parent)?.operationId
+      }
       set([...calls.values()].sort((a,b)=>b.start-a.start))
       go(0)
     }catch(e){fail((e as Error).message)}
     finally{working(false)}
   }
-  const rows=all?.filter(b=>(!round||b.attempt===round)&&(!op||b.op===op))??[]
-  const totals=rows.map(b=>b.end-b.start).sort((a,b)=>a-b)
+  const linked=new Set(all?.filter(b=>b.layer==='tool' && b.op===op).map(b=>b.call))
+  const rows=all?.filter(b=>(!layer||(b.layer??'browser')===layer)&&(!round||b.attempt===round)&&(!op||b.op===op||!!b.parent&&linked.has(b.parent)))??[]
+  const groups=breakdown(rows)
+  const totals=rows.filter(b=>layer==='tool'||b.layer!=='tool').map(b=>b.end-b.start).sort((a,b)=>a-b)
   const percentile=(q:number)=>ms(totals[Math.ceil(q*totals.length)-1])
   const number=(id:string)=>order.attempts.find(a=>a.id===id)?.manual?.number??'–'
   return <section className="box pad stack">
@@ -77,22 +109,26 @@ export function PlatformTimes({order}:{order:Order}){
         <select aria-label="筛选轮次" value={round} onChange={e=>{pick(e.target.value);go(0)}}>
           <option value="">全部轮次</option>{order.attempts.filter(a=>a.manual).map(a=><option key={a.id} value={a.id}>第 {number(a.id)} 轮</option>)}
         </select>
+        <select aria-label="计时层级" value={layer} onChange={e=>{choose(e.target.value);go(0)}}>
+          <option value="">全部层级</option><option value="tool">工具请求</option><option value="browser">浏览器调用</option>
+        </select>
         <select aria-label="筛选操作" value={op} onChange={e=>{select(e.target.value);go(0)}}>
           <option value="">全部操作</option>{[...new Set(all.map(b=>b.op))].map(k=><option key={k} value={k}>{label(k)}</option>)}
         </select>
         <button disabled={!rows.length} onClick={()=>exportTimes(order,rows)}>导出明细 CSV</button>
       </div>
-      <small>{rows.length} 次调用 · {rows.reduce((n,b)=>n+b.steps.length,0)} 步 · 异常或中断 {rows.filter(b=>['error','interrupted'].includes(b.status)).length} 次
-        {!!rows.length && <> · 调用耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
-      <small>北京时间，耗时包含动作等待。负间隔表示步骤重叠。调用间隔含模型、网络和调度时间。关注和私信结果以操作证据为准。</small>
+      <small>工具请求 {rows.filter(b=>b.layer==='tool').length} 次 · 浏览器调用 {rows.filter(b=>b.layer!=='tool').length} 次 · {rows.reduce((n,b)=>n+b.steps.length,0)} 步 · 异常或中断 {rows.filter(b=>['error','interrupted'].includes(b.status)).length} 次
+        {!!totals.length && <> · {layer==='tool'?'工具':'浏览器'}耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
+      {!!groups.length && <div className="bar">{groups.map(([key,v])=><span key={key}>{label(key)} {ms(v.ms)} · {v.count} 步</span>)}</div>}
+      <small>北京时间。模型请求含网络，按 DSH 响应流计时，缺少事件时不估算。工具调度已扣除浏览器调用和显式等待。两层耗时及并行步骤会重叠，请勿相加。旧记录无分类。</small>
       {rows.slice(page*15,page*15+15).map(b=>{
-        const prev=all[all.indexOf(b)+1]
+        const prev=all.slice(all.indexOf(b)+1).find(p=>p.attempt===b.attempt && (p.layer==='tool')===(b.layer==='tool'))
         const wait=b.steps.filter(t=>t.method==='wait').reduce((n,t)=>n+t.end-t.start,0)
         return <details key={b.call}>
-          <summary>第 {number(b.attempt)} 轮 · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 等待 {ms(wait)}</summary>
-          <small>结束 {at(b.end)} · {b.op} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
-          <div className="table-wrap"><table><thead><tr>{['序号','动作','方法','开始','结束','间隔 ms','抽取等待','耗时','状态'].map(t=><th key={t}>{t}</th>)}</tr></thead>
-            <tbody>{b.steps.map((t,i)=><tr key={t.seq}><td>{t.seq}</td><td>{label(t.phase||b.op)}</td><td title={t.method}>{label(t.method)}</td>
+          <summary>{b.layer==='tool'?'工具':'浏览器'} · 第 {number(b.attempt)} 轮 · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}</summary>
+          <small>结束 {at(b.end)} · {b.op} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
+          <div className="table-wrap"><table><thead><tr>{['序号','动作','计时原因','方法','开始','结束','间隔 ms','抽取等待','耗时','状态'].map(t=><th key={t}>{t}</th>)}</tr></thead>
+            <tbody>{b.steps.map((t,i)=><tr key={t.seq}><td>{t.seq}</td><td>{label(t.phase||b.op)}</td><td>{label(t.reason||'–')}</td><td title={t.method}>{label(t.method)}</td>
               <td>{at(t.start).slice(11)}</td><td>{at(t.end).slice(11)}</td><td>{i?t.start-b.steps[i-1].end:'–'}</td><td>{t.planned===undefined?'–':ms(t.planned)}</td>
               <td>{ms(t.end-t.start)}</td><td>{label(t.status)}</td></tr>)}</tbody></table></div>
         </details>

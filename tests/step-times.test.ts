@@ -36,6 +36,21 @@ test('双平台计时保留原始对象、弹窗、等待与异常，排除输�
     timingBatch.parse({...batch(),steps:rows})
   }
 })
+test('空间、页面加载、技术轮询和动作等待按原因分开，轮询不污染之后的页面读取',async()=>{
+  const file=join(dir(),'steps')
+  const {clockApi,feedback,sleep}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const raw={page:()=>({evaluate:async()=>true,reload:async()=>{}})}
+  const api=clockApi({op:'verify_follow',trace:file},async()=>[],async()=>raw)
+  await api.list()
+  const page=(await api.open()).page('p1')
+  await page.reload()
+  await feedback(()=>page.evaluate(),'relationStable')
+  await sleep(1,'receiptPoll')
+  await page.evaluate()
+  const rows=parseSteps(readFileSync(file,'utf8'),Date.now())
+  assert.deepEqual(rows.map(r=>r.reason),['operation','operation','pageLoad','relationStable','receiptPoll','operation'])
+  assert.ok(rows.every((r,i)=>r.phase==='verify_follow' && r.seq===i+1))
+})
 test('断网保留计时，重启重传去重，分片分页，不进入心跳快照',async()=>{
   const folder=dir(), data=batch()
   assert.throws(()=>timingBatch.parse({...data,text:'private'}))

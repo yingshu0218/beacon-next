@@ -91,28 +91,29 @@ if (OP === 'end' && !state.spaceId && !cfg.spaceId) {
 
 if (!cfg.profileId || !cfg.spaceName || !cfg.accountId) throw Error('missing account binding');
 const checkOp = OP === 'check' || (OP === 'mutual_user' && cfg.step === 'check');
+const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
 let task;
 if (state.spaceId) {
-  const entry = (await listTaskSpaces()).find(s => s.id === state.spaceId);
+  const entry = (await api.list()).find(s => s.id === state.spaceId);
   if (!entry || entry.name !== cfg.spaceName || entry.ownership !== 'agent' || state.profileId !== cfg.profileId || (entry.profileId && entry.profileId !== cfg.profileId)) {
     emit({ op: OP, ok: false, code: 'spaceUnavailable' });
     process.exit(0);
   }
-  task = await taskSpace(state.spaceId);
+  task = await api.open(state.spaceId);
 } else {
   if (!checkOp) throw Error('missing task space');
-  if (cfg.projectSpace && (await listTaskSpaces()).some(space => space.name === cfg.spaceName)) {
+  if (cfg.projectSpace && (await api.list()).some(space => space.name === cfg.spaceName)) {
     emit({ op: OP, ok: false, code: 'SPACE_UNAVAILABLE' });
     process.exit(0);
   }
-  task = await taskSpace(cfg.spaceName, { profileId: cfg.profileId });
+  task = await api.open(cfg.spaceName, { profileId: cfg.profileId });
   state = { spaceId: task.spaceId, profileId: cfg.profileId };
   await saveState();
 }
 
-if (cfg.trace) task=(await import(SCRIPTS+'/step-clock.js')).clockSpace(task,cfg.trace)
+
 if (OP === 'end') {
-  const spaces = await listTaskSpaces().catch(() => []);
+  const spaces = await api.list().catch(() => []);
   const entry = spaces.find((row) => row.id === task.spaceId);
   let closed = false;
   let error = null;
@@ -155,7 +156,7 @@ if (!gate.ok) {
   // 评论私信保留原会话及草稿，预算停止不能清理未决现场。
   let closed = false;
   if(!cfg.reviewIdentity) try {
-    const spaces = await listTaskSpaces().catch(() => []);
+    const spaces = await api.list().catch(() => []);
     const entry = spaces.find((row) => row.id === task.spaceId);
     if (entry && entry.ownership === 'agent') {
       await task.finish({ keep: [] });
@@ -194,6 +195,8 @@ if (pacing) {
     if (await ctx.stopped()) throw Error('stopped');
     if (Date.now() >= cfg.deadline) throw Error('expired');
     const result = await pacing.wait(key);
+    const issue=restrictions && await restrictions(task);
+    if(issue) throw Object.assign(Error('interrupted'),{code:issue});
     if (await ctx.stopped()) throw Error('stopped');
     if (Date.now() >= cfg.deadline) throw Error('expired');
     return result;
@@ -206,7 +209,10 @@ state.ops = (state.ops || 0) + 1;
 const ledger = await loadLedger();
 let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
-const pageRisk=!checkOp && await page.evaluate(() => {
+const restrictions=cfg.mutual ? (await import(SCRIPTS+'/xhs-restriction.js')).checkRestrictions : null;
+const restricted=restrictions && await restrictions(task);
+if(restricted) skip={code:restricted};
+const pageRisk=!restricted && !checkOp && await page.evaluate(() => {
   const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
   if (location.origin !== 'https://www.xiaohongshu.com') return 'wrongSite';
   if (/扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || '') ||
@@ -248,11 +254,19 @@ if (typeof action !== 'function') {
   try {
     out = await action(page, cfg, ctx);
   } catch (e) {
-    if(cfg.reviewIdentity) {
+    if(cfg.mutual && e.code?.startsWith?.('restricted')) {
+      out={op:OP,ok:false,code:e.code,beforeSubmit:true};
+    } else if(cfg.reviewIdentity) {
       const {pageFailure}=await import(SCRIPTS+'/comment-pages.js');
       out={op:OP,ok:false,...await pageFailure(task,OP,e)};
     } else out = { op: OP, ok: false, code: 'exception', message: String(e && e.message ? e.message : e).slice(0, 400) };
   }
+}
+
+// 共享的笔记、评论、滚动动作也可能触发平台提示。
+if(restrictions && !out?.code?.startsWith('restricted')) {
+  const issue=await restrictions(task).catch(()=>null);
+  if(issue) out={...out,ok:false,code:issue,risk:undefined,stop:undefined};
 }
 
 // 进入编辑器后，必须核实已取消且仍在原账号和笔记上，才可跳过单条。

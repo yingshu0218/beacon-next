@@ -6,7 +6,7 @@ import { humanClick, humanMove } from './human.js'
 import { searchDouyinKeyword } from './dy-search.js'
 
 const base = 'https://www.douyin.com'
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+import { sleep } from './step-clock.js'
 const need = (value, code) => {
   if (!value) throw Error(code)
   return value

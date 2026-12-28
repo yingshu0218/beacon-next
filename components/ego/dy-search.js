@@ -3,7 +3,7 @@
 import { humanClick } from './human.js'
 
 const BASE = 'https://www.douyin.com'
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+import { sleep } from './step-clock.js'
 
 export function readDouyinSearchPage(keyword) {
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
@@ -162,7 +162,7 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
     // 首页 / 会异步跳到精选，搜索框焦点会在跳转中丢失；统一在稳定的 /user/self 上输入。
     await pace('search_open')
     await page.goto(BASE + '/user/self', { waitUntil: 'domcontentloaded', timeout: 45000 })
-    await sleep(2200)
+    await sleep(2200,'pageLoad')
     state = await page.evaluate(readDouyinSearchPage, keyword)
     if (state.code) throw Error(state.code)
     let box = await page.evaluate(searchBoxPoint)
@@ -220,7 +220,7 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
       if (state.keywordMatch && state.tab === targetTab) break
     }
     if (!state.keywordMatch || state.tab !== targetTab) throw Error('searchTabChanged')
-    await sleep(800)
+    await sleep(800,'pageLoad')
   }
   // 等目标标签对应的结果或明确的空状态出现；不把加载中的空列表当空结果。
   let view = null

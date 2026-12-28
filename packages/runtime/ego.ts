@@ -308,6 +308,16 @@ export async function createTool(
       if(trace && timings) {
         const steps=parseSteps(await readFile(trace,'utf8').catch(()=>''),end)
         const opName=op==='mutual_user'?String(params.step):op
+        // 进程启动和收尾不归入用户动作或页面轮询。保留中断的最后一步。
+        if(steps.length) {
+          const first=steps[0].start,last=steps.reduce((t,s)=>Math.max(t,s.end),start)
+          if(first>start) {
+            for(const step of steps) step.seq++
+            steps.unshift({seq:1,phase:opName,method:'ego.start',reason:'dispatch',start,end:first,status:'ok'})
+          }
+          if(last<end) steps.push({seq:steps.at(-1)!.seq+1,phase:opName,method:'ego.finish',
+            reason:'dispatch',start:last,end,status:raw?'ok':'interrupted'})
+        }
         const status=!raw?'interrupted':!raw.ok?'error':raw.skip||raw.skipped?'skipped':'ok'
         const code=typeof raw?.code==='string' && /^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(raw.code)?raw.code:undefined
         try {

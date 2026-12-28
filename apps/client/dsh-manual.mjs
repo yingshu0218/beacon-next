@@ -53,7 +53,29 @@ export const taskTools=rounds.map(([suffix,description,fields={},required=[]])=>
     required:suffix==='list'?[]:['orderId','attemptId',...required],additionalProperties:false},
 }))
 export const manualTools=taskTools
+// DSH 流事件覆盖请求到最后一块响应（含网络）。只读取边界，绝不保存 chunk。
+export function streamClock(ctx) {
+  const streams=new WeakMap()
+  ctx.on?.('agent/assistant-stream',({agent,frame})=>{
+    if(!agent?.session || !frame || frame.type==='chunk') return
+    const key=agent.session
+    if(frame.type==='start') streams.set(key,{id:frame.attemptId,start:Date.now()})
+    if(frame.type==='end') {
+      const row=streams.get(key)
+      if(!row || row.id!==frame.attemptId) return
+      if(frame.outcome?.kind==='committed' && frame.outcome.eventType==='assistant/message') row.end=Date.now()
+      else streams.delete(key)
+    }
+  })
+  return session=>{
+    const row=streams.get(session)
+    if(!row?.end) return
+    streams.delete(session) // 同一模型回复中的多个工具只记一次
+    return {start:row.start,end:row.end}
+  }
+}
 export function apply(ctx, config = {}) {
+  const takeStream=streamClock(ctx)
   const folder = config.folder || join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Beacon')
   for (const { name, description, inputSchema } of manualTools) {
     ctx.tools.register({
@@ -64,13 +86,14 @@ export function apply(ctx, config = {}) {
         const session = exec.agent?.session
         const cwd = session?.header?.cwd
         if (!session?.id || !cwd) throw Error('请在 DSH 项目对话中使用')
+        const clock={entered:Date.now(),model:takeStream(session)}
         const { url, token } = JSON.parse(readFileSync(join(folder, 'manual-mcp.json'), 'utf8'))
         if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(url) || !/^[a-f0-9]{64}$/.test(token)) throw Error('请重新连接 Beacon')
         const res = await fetch(url, { method: 'POST', redirect: 'error',
           signal: AbortSignal.any([exec.signal, AbortSignal.timeout(680000)].filter(Boolean)),
           headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: { name, arguments: args || {}, context: { session: session.id, cwd } } }),
+            params: { name, arguments: args || {}, context: { session: session.id, cwd, ...(name==='beacon_task_ego' && {clock}) } } }),
         })
         if (!res.ok) throw Error('请检查本机 Beacon 是否在线，禁止改用其他接单工具')
         const { result } = await res.json()

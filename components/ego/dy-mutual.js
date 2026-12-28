@@ -9,7 +9,7 @@ import { createDyPacer } from './dy-pacing.js'
 import { readDouyinSearchPage, readDouyinSearchUsers, readDouyinSearchNotes, searchDouyinKeyword } from './dy-search.js'
 
 const BASE = 'https://www.douyin.com'
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+import { sleep, feedback } from './step-clock.js'
 const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
 
 // 在主页新标签里读取：目标 ID、昵称、抖音号、简介、近期作品、我方关注状态和私信入口。
@@ -197,7 +197,7 @@ export async function douyinMutual(space, cfg) {
   const stopped = () => (typeof cfg.deadline === 'number' && Date.now() >= cfg.deadline) || (cfg.stopFile && existsSync(cfg.stopFile))
   const checkLive = () => { if (stopped()) throw Error(Date.now() >= Number(cfg.deadline) ? 'expired' : 'stopped') }
   const pacer = createDyPacer({
-    sleep: mutualWait(cfg.waitFile),
+    sleep: mutualWait(cfg.waitFile, cfg.op==='dismiss_inbox'?'dismiss_inbox':undefined),
     stateFile: cfg.pacingStateFile || (cfg.workspace?.runDir ? join(cfg.workspace.runDir, 'dy-pacing-last.json') : ''),
   })
   const pace = async key => {
@@ -226,24 +226,34 @@ export async function douyinMutual(space, cfg) {
   }
   const stableRelation = async (page, target, confirming) => {
     const end = Date.now() + (confirming ? 15000 : 9000)
-    let previous = '', since = 0
+    let previous = '', since = 0, seenFollowed = false
     while (Date.now() < end) {
       checkLive()
-      const cur = await readProfile(page, target)
+      const cur = await feedback(()=>readProfile(page,target),'relationStable')
       if (cur.code === 'targetMismatch') throw Error('profileChanged')
       const relation = cur.ok ? cur.relation : 'unknown'
+      if (relation==='followed') seenFollowed=true
+      if (confirming && seenFollowed && relation==='unfollowed') throw Error('followReverted')
       if (previous !== relation) { previous = relation; since = Date.now() }
       if ((relation === 'followed' || relation === 'requested' || (!confirming && relation === 'unfollowed')) &&
           Date.now() - since >= 2000) {
         await guardPage(page)
-        const latest = await readProfile(page, target)
+        const latest = await feedback(()=>readProfile(page,target),'relationStable')
         if (latest.ok && latest.relation === relation) return relation
+        if(confirming && seenFollowed && latest.relation==='unfollowed') throw Error('followReverted')
         previous = ''
       }
-      await sleep(400)
+      await sleep(400,'relationStable')
     }
     await guardPage(page)
     return 'unknown'
+  }
+  const refreshRelation = async (page,target) => {
+    await guardPage(page)
+    await page.reload({ waitUntil:'load',timeout:30000 })
+    await pageFor(space,cfg.label,target)
+    await guardPage(page)
+    return stableRelation(page,target,false)
   }
   const op = String(cfg.op || '')
 
@@ -348,6 +358,11 @@ export async function douyinMutual(space, cfg) {
       if (cur.ok) p = cur
     }
     if (!p?.ok) { await page.close().catch(() => {}); throw Error('profileUnavailable') }
+    if(cfg.expectFollowed && p.relation!=='followed') {
+      const stable=await stableRelation(page,target,false)
+      if(stable!=='followed') throw Error(stable==='unfollowed'?'followReverted':'followUnverified')
+      p=await readProfile(page,target)
+    }
     if (p.morePoint) {
       await pace('profile_expand')
       const tap = await humanClick(page, p.morePoint, { beforePress: async point => {
@@ -361,6 +376,7 @@ export async function douyinMutual(space, cfg) {
         if (again.ok) p = again
       }
     }
+    if(cfg.expectFollowed && p.relation!=='followed') throw Error(p.relation==='unfollowed'?'followReverted':'followUnverified')
     return {
       ok: true, target, label: page.label, relation: p.relation, nickname: p.nickname,
       handle: p.handle, ip: p.ip, infoText: p.infoText, works: p.works, followLabel:p.followLabel,
@@ -543,6 +559,8 @@ export async function douyinMutual(space, cfg) {
     let url
     try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
     if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
+    const before=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
+    if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')
     await guardPage(page)
     await pageFor(space,cfg.label,target)
@@ -554,12 +572,9 @@ export async function douyinMutual(space, cfg) {
   if (op === 'verify_follow') {
     const target = String(cfg.target || '')
     const page = await pageFor(space, cfg.label, target)
-    await guardPage(page)
-    // 只刷新同一目标的主页一次。不能在这一步补点关注。
-    await page.reload({ waitUntil: 'load', timeout: 30000 })
-    await pageFor(space, cfg.label, target)
-    await guardPage(page)
-    return { ok: true, target, after: await stableRelation(page, target, false) }
+    const after=await refreshRelation(page,target)
+    if(cfg.expectFollowed && after==='unfollowed') throw Error('followReverted')
+    return { ok: true, target, after }
   }
   if (op === 'follow') {
     checkLive()
@@ -568,6 +583,10 @@ export async function douyinMutual(space, cfg) {
     try {
       const page = await pageFor(space, cfg.label, target)
       await guardPage(page)
+      const before=await readProfile(page,target)
+      if(before.code) throw Error(before.code)
+      if(before.relation==='followed') throw Error('alreadyFollowed')
+      if(before.relation!=='unfollowed' || !before.followPoint) throw Error('followNotSubmitted')
       await pace('follow')
       await guardPage(page)
       const p = await readProfile(page, target)
@@ -585,7 +604,14 @@ export async function douyinMutual(space, cfg) {
       } })
       if (!tap.ok && !mayHaveClicked) throw Error('followNotSubmitted')
       if (await stableRelation(page, target, true) !== 'followed') throw Error('followNotConfirmed')
-      return { ok: true, target, after: 'followed', relation: 'followed' }
+      // 首屏按钮可能只反映本地乐观状态。重新加载同一目标并独立取得稳定证据。
+      const after=await refreshRelation(page,target).catch(error=>{
+        if(/loginOrVerification|wrongSite|spaceUnavailable|stopped|expired/.test(error.message)) throw error
+        throw Error('followUnverified')
+      })
+      if(after==='unfollowed') throw Error('followReverted')
+      if(after==='unknown') throw Error('followUnverified')
+      return { ok:true,target,after,relation:after }
     } catch (error) {
       if (mayHaveClicked) throw error
       return { ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'followNotSubmitted', identityDetail:error.identityDetail, beforeSubmit: true }
@@ -602,6 +628,14 @@ export async function douyinMutual(space, cfg) {
     await guardPage(page)
     const profile = await readProfile(page, target)
     if (profile.code) return { ok: false, code: profile.code,beforeSubmit:true }
+    if (profile.relation==='unfollowed' && (op!=='read_chat'||cfg.expectFollowed)) throw Error('followReverted')
+    const confirmRelation=async (arg={})=>{
+      const now=await readProfile(page,target,arg)
+      if(now.relation==='unfollowed') throw Error('followReverted')
+      if(!now.ok || now.relation!=='followed' || norm(now.nickname)!==norm(profile.nickname))
+        throw Error(now.code||'followUnverified')
+      return now
+    }
     if (profile.relation !== 'followed' && op!=='read_chat') return { ok: false, code: 'messageNotAllowed',beforeSubmit:true }
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
@@ -621,8 +655,7 @@ export async function douyinMutual(space, cfg) {
       const tap=await humanClick(page,fresh.dismiss,{beforePress:async point=>{
         checkLive()
         await guardPage(page)
-        const now=await readProfile(page,target)
-        if (!now.ok || now.relation!=='followed' || norm(now.nickname)!==norm(profile.nickname)) return false
+        await confirmRelation()
         const panel=await chat(point,'dismiss')
         return panel.code==='inboxOnly' && panel.hit
       }})
@@ -642,7 +675,7 @@ export async function douyinMutual(space, cfg) {
       let matchedSince = 0
       for (;;) {
         if (stopped()) throw Error('stopped')
-        const cur = await chat()
+        const cur = await feedback(()=>chat(),'chatReady')
         // 抽屉先挂载编辑器，异步替换上一个会话的标题。只等待，不操作未匹配的会话。
         if (cur.ok && cur.editor && norm(cur.nickname) === norm(profile.nickname)) {
           if (!matchedSince) matchedSince = Date.now()
@@ -653,7 +686,7 @@ export async function douyinMutual(space, cfg) {
           else if (['chatIdentityUnknown','inboxOnly'].includes(cur.code)) reason = cur.code
         }
         if (Date.now() >= end) return null
-        await sleep(250)
+        await sleep(250,'chatReady')
       }
     }
     let state = null
@@ -665,25 +698,30 @@ export async function douyinMutual(space, cfg) {
       return {ok:true,target,identityVerified:true,linked:cur.linked,messages:cur.messages,draft:cur.editor?.text,sendVisible:!!cur.sendPoint}
     }
     for (let attempt = 0; attempt < 2 && !state; attempt++) {
-      await pace('message_open')
+      // 在抽取入口等待前先判断会话是否已经存在。等待后再核对，避免覆盖延迟到达的抽屉。
       await guardPage(page)
-      // 首次点击可能延迟打开。已出现会话时绝不再点击其下方的主页。
-      const existing = await chat()
+      let existing = await chat()
+      if(existing.code==='chatUnavailable') {
+        if(cfg.prepared && op==='message') return skip('preparedChatMissing')
+        const before=await confirmRelation()
+        if(!before.messagePoint) return skip(before.hasMessageEntry?'messageEntryObstructed':'no_entry')
+        await pace('message_open')
+        await guardPage(page)
+        existing=await chat()
+      }
+      const now=await confirmRelation()
       if (existing.code==='inboxOnly') return skip('inboxOnly',{canDismiss:!!existing.dismiss})
       if (existing.ok || existing.code === 'chatIdentityUnknown') {
         if (!attempt && !cfg.prepared && op==='message') return skip('existingChat')
         state = await waitChat(3000)
         break
       }
-      const now = await readProfile(page, target)
-      if (!now.ok) throw Error(now.code || 'profileUnavailable')
-      if (now.relation !== 'followed') return skip('followStateChanged')
-      if (norm(now.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+      if(existing.code!=='chatUnavailable') return skip(existing.code||'chatIdentityUnknown')
       if (!now.messagePoint) return skip(now.hasMessageEntry ? 'messageEntryObstructed' : 'no_entry')
       const tap = await humanClick(page, now.messagePoint, { beforePress: async point => {
         if (stopped()) return false
         await guardPage(page)
-        const checked = await readProfile(page, target, { on: 'message', point })
+        const checked = await confirmRelation({ on: 'message', point })
         return !!(checked.ok && checked.relation === 'followed' && checked.hit &&
           norm(checked.nickname) === norm(profile.nickname))
       } })
@@ -697,6 +735,7 @@ export async function douyinMutual(space, cfg) {
       state = await waitChat(attempt === 0 ? 16000 : 10000)
       if (reason === 'targetMismatch'||reason==='inboxOnly') break
     }
+    await confirmRelation()
     if (!state) {
       const panel=await chat()
       return skip(reason,{panel:panel.ok?'conversation':panel.code,canDismiss:!!panel.dismiss,controls:panel.controls,obstructed:panel.obstructed})
@@ -710,6 +749,7 @@ export async function douyinMutual(space, cfg) {
     if(!resume) {
       if (!state.editor || state.editor.text) return skip(state.editor ? 'draft' : 'editorUnavailable')
 
+      if(!state.editorPoint) return skip('editorUnavailable')
       await pace('message_focus')
       await guardPage(page)
       state = await chat()
@@ -732,6 +772,7 @@ export async function douyinMutual(space, cfg) {
       if (!state.ok || !state.editor?.focused || state.editor.text || norm(state.nickname) !== norm(profile.nickname) ||
           history(state.messages)) return skip('chatChangedBeforeInput')
       checkLive()
+      await confirmRelation()
       await page.keyboard.insertText(text)
       await sleep(450)
       state = await chat()
@@ -753,6 +794,7 @@ export async function douyinMutual(space, cfg) {
     const sent = await humanClick(page, ready.sendPoint, { beforePress: async point => {
       if (stopped()) return false
       await guardPage(page,true)
+      await confirmRelation()
       const now = await chat(point, 'send')
       if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
           now.nickname !== beforeSend.nickname || history(now.messages)) return false
@@ -766,8 +808,8 @@ export async function douyinMutual(space, cfg) {
     }
     let fresh = null
     for (let i = 0; i < 20 && !fresh; i++) {
-      await sleep(500)
-      const cur = await chat()
+      await sleep(500,'receiptPoll')
+      const cur = await feedback(()=>chat(),'receiptPoll')
       if (!cur.ok) continue
       if (norm(cur.nickname) !== norm(profile.nickname)) break
       const added = cur.messages.filter(m => m.id && !known.has(m.id) && !m.system)

@@ -13,13 +13,14 @@
  */
 
 import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js';
+import { xhsRestriction, checkRestrictions } from './xhs-restriction.js';
 import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
 const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
 const { resolve } = await import(`${SCRIPTS}locate.js`);
 
-const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+import { sleep, feedback } from './step-clock.js';
 const rnd = (min, max) => min + Math.random() * (max - min);
 const rint = (min, max) => Math.round(rnd(min, max));
 const norm = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -32,6 +33,8 @@ const REPLY_TEXT = '#content-textarea';
 const profileOf = (ctx, name) => ctx?.human?.profiles?.[name];
 
 async function pause(ctx, name = 'browse') {
+  // 互关统一由动作表计时，读取、进入页面后的复核不再叠加浏览间隔。
+  if (ctx?.mutual) return;
   if (ctx?.mutualNap) await ctx.mutualNap(await humanDelay(profileOf(ctx,name),{noWait:true}));
   else await humanDelay(profileOf(ctx, name));
 }
@@ -110,6 +113,8 @@ export function classifyRisk(input = {}) {
   const href = String(input.href || '');
   const text = norm(`${input.title || ''} ${input.bodyText || ''} ${input.toast || ''}`);
   const onXhs = /xiaohongshu\.com/.test(href);
+  const restriction=onXhs && xhsRestriction(input);
+  if(restriction) return restriction;
 
   if (onXhs && (input.hasCaptcha || /captcha|安全验证|滑动验证|拖动滑块|请完成验证/i.test(href + ' ' + text))) {
     return 'captcha';
@@ -123,6 +128,7 @@ export function classifyRisk(input = {}) {
 }
 
 export function riskCode(risk) {
+  if(risk?.startsWith('restricted')) return risk;
   if (risk === 'login') return 'loginRequired';
   if (risk === 'captcha' || risk === 'rate') return 'blocked';
   if (risk === 'noteUnavailable') return 'notFound';
@@ -169,7 +175,7 @@ async function probe(page, riskOnly=false) {
   const href = await page.url();
   const title = await page.title();
   const dom = await page.evaluate(riskOnly => {
-    const bodyText = (document.body?.innerText || '').slice(0, 1600);
+    const bodyText = (document.body?.innerText || '').slice(0,1600);
     const toast = [...document.querySelectorAll('.reds-toast, [class*="toast"]')]
       .map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
     return {
@@ -313,6 +319,17 @@ export function readSearchControl({keyword,point,comments=false,commentDM=false}
 
 export { readSearchControl as readMutualSearch };
 
+// 已经就绪时不睡眠。每次只重读指定的条件，不重做触发该条件的动作。
+async function pollReady(read,ready,limit,reason='resultPoll') {
+  const end=Date.now()+limit;
+  let state=await feedback(read,reason);
+  while(!ready(state) && Date.now()<end) {
+    await sleep(150,reason);
+    state=await feedback(read,reason);
+  }
+  return state;
+}
+
 async function search(page, params, ctx) {
   const keyword = String(params.keyword || '').trim();
   if (!keyword) return fail('search', 'badParams');
@@ -321,7 +338,7 @@ async function search(page, params, ctx) {
   if (!ctx?.comments && (!/xiaohongshu\.com\/explore/.test(before) || /search_result/.test(before))) {
     await ctx?.pace?.('search_open');
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000 });
-    await sleep(rint(700, 1400));
+    if(!ctx?.mutual) await sleep(rint(700, 1400),'pageLoad');
   }
   const comments=!!ctx?.comments;
   const control = (options={}) => page.evaluate(readSearchControl, {comments,commentDM:!!ctx?.reviewIdentity,...options});
@@ -349,8 +366,7 @@ async function search(page, params, ctx) {
       await ctx.pace?.('search_open');
       const expanded=await measured('expand',()=>click(box.value,box.nth));
       if (!expanded.ok) return fail('search','searchInputMissing',{stage:'expand'});
-      await pause(ctx);
-      box=await control();
+      box=await pollReady(control,b=>b.kind==='input',2500,'pageLoad');
     }
     if (box.kind!=='input') return fail('search','searchInputMissing',{stage:box.stage});
   }
@@ -358,24 +374,30 @@ async function search(page, params, ctx) {
   await ctx.pace?.('search_focus');
   const focus = await measured('focus', () => click(box.value,box.nth));
   if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
-  await sleep(rint(900, 1500));
+  if(!ctx?.mutual) await sleep(rint(900, 1500));
 
   // 聚焦时页面可能把首页输入框切换为顶部输入框，只允许当前唯一搜索框接收键盘操作。
-  if (!(await control()).focused) return fail('search', 'searchFocusFailed');
+  const focused=ctx?.mutual?await pollReady(control,b=>b.focused,1500):await control();
+  if (!focused.focused) return fail('search', 'searchFocusFailed');
   await ctx.pace?.('search_input');
   const typedInSearch = await measured('type', async () => {
+    if(ctx?.mutual && !(await control()).focused) return false;
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-    await sleep(rint(250, 450));
+    if(!ctx?.mutual) await sleep(rint(250, 450));
     if (!(await control()).focused) return false;
     await page.keyboard.type(keyword, { delay: rint(90, 150) });
     return true;
   });
   if (!typedInSearch) return fail('search', 'searchFocusFailed');
 
-  await sleep(rint(1200, 1800));
-  const typed=await control({keyword});
+  if(!ctx?.mutual) await sleep(rint(1200, 1800));
+  const typed=ctx?.mutual?await pollReady(()=>control({keyword}),b=>b.matches||!b.focused,1800):await control({keyword});
   if (!typed.focused || !typed.matches) return fail('search', 'valueNotStuck');
   await ctx.pace?.('search_submit');
+  if(ctx?.mutual) {
+    const final=await control({keyword});
+    if(!final.focused || !final.matches) return fail('search','valueNotStuck');
+  }
   await measured('enter', () => page.keyboard.press('Enter'));
   const resultsRoute = /^https:\/\/www\.xiaohongshu\.com\/search_result(?:_ai)?\/?(?:[?#]|$)/;
   const arrived = await page.waitForURL(resultsRoute, { timeout: 20_000 }).then(() => true, () => false);
@@ -388,9 +410,11 @@ async function search(page, params, ctx) {
       return fail('search', riskCode(risk) || state.code);
     }
   }
-  if (!(await waitVisible(page, 'section.note-item >> nth=0', 20_000))
-      && !(ctx?.mutual && await page.evaluate(()=>/^\/search_result(?:_ai)?\/?$/.test(location.pathname) &&
-        !!document.querySelector('section.note-item, #channel-container #user')))) {
+  const loaded=ctx?.mutual && params.tab==='user'
+    ? await page.waitForFunction(()=>/^\/search_result(?:_ai)?\/?$/.test(location.pathname) &&
+      !!document.querySelector('#channel-container #user'),undefined,{timeout:20_000}).then(()=>true,()=>false)
+    : await waitVisible(page,'section.note-item >> nth=0',20_000);
+  if (!loaded) {
     const p = await probe(page);
     if (ctx?.comments && !p.risk && /暂无相关|没有找到|没有相关/.test(p.bodyText))
       return { op:'search', ok:true, empty:true };
@@ -398,11 +422,12 @@ async function search(page, params, ctx) {
   }
 
   if (params.tab && ['all', 'image', 'video', 'user'].includes(params.tab)) {
-    if (ctx?.previewClick) await pause(ctx);
+    if (ctx?.mutual && params.tab==='user' && await page.evaluate(()=>!!document.querySelector('#channel-container #user.active,#channel-container #user .channel-content.active')))
+      return {op:'search',ok:true,keyword,url:await page.url()};
     await ctx.pace?.('search_tab');
     const tab = await measured('tab', () => click(`#channel-container #${params.tab}`));
     if (ctx?.previewClick && !tab.ok) return fail('search', 'tabMissing');
-    if (tab.ok) await sleep(rint(1200, 2000));
+    if (tab.ok && !ctx?.mutual) await sleep(rint(1200, 2000),'pageLoad');
   }
 
   if (!comments) await pause(ctx, 'browse');
@@ -858,7 +883,7 @@ async function check(page, params, ctx) {
   // 新空间默认停在 chrome://new-tab-page，先落到发现页再判断登录/风控
   if (!/xiaohongshu\.com/.test(p.href)) {
     await page.goto(`${ORIGIN}/explore`, { timeout: 30_000, waitUntil: 'domcontentloaded' });
-    await sleep(rint(800, 1500));
+    await sleep(rint(800, 1500),'pageLoad');
     p = await probe(page);
   }
   if (p.risk) {
@@ -1316,16 +1341,20 @@ export function readMutualChat({target,action,point,track,reviewed,mutual}) {
   const clean=s=>String(s??'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim();
   const messages=[...list.querySelectorAll('.chat-item')].map(el=>{
     const text=[...el.querySelectorAll('.xhs-im-bubble__text')].map(x=>clean(x.innerText)).join('\n').trim();
-    const notice=!!el.matches?.('[data-message-type="system"],.chat-item--system,.chat-item--notice') ||
+    const explicit=!!el.matches?.('[data-message-type="system"],.chat-item--system,.chat-item--notice') ||
       !!el.querySelector('.xhs-im-system-message,.chat-item__notice,[data-message-type="system"]');
     const sender=!!el.getAttribute('data-sender-id') || !!el.querySelector('.chat-item__avatar,a[href*="/user/profile/"]');
-    return {id:el.getAttribute('data-message-id')||'', text:text||(mutual?clean(el.innerText):''),
-      ...(mutual && {notice,sender,bubble:!!text}),
+    const content=text||(mutual?clean(el.innerText):'');
+    const bubble=!!text || !!el.querySelector('.xhs-im-bubble,.chat-item__bubble,.chat-item__content--left,.chat-item__content--right,img,video,audio');
+    const tip=!sender && !bubble && /^(?:对方关注或回复你之前，只能发送1条消息|我们已相互关注，开始聊天吧)[。！]?$/.test(content);
+    const notice=!sender && (explicit || tip);
+    return {id:el.getAttribute('data-message-id')||'', text:content,
+      ...(mutual && {notice,sender,bubble}),
       mine:Boolean(el.querySelector('.chat-item__bubble--me, .chat-item__content--right'))};
   }).filter(m=>mutual || (m.id && m.text));
   const history=reviewed ? messages.length!==reviewed.length || messages.some((m,i)=>{
     const old=reviewed[i];
-    return !m.notice||m.sender||m.mine||!old||m.id!==old.id||m.text!==old.text||m.bubble!==old.bubble;
+    return !m.notice||m.sender||m.mine||!old||m.notice!==old.notice||m.id!==old.id||m.text!==old.text||m.bubble!==old.bubble;
   }) : messages.length>0;
   const editor=root.querySelector('.xhs-im-input-bar-editor');
   if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return unknown;
@@ -1498,7 +1527,7 @@ export async function previewMutual(page, cfg, ctx) {
     ...(detail ? {detail} : {}),
     ...(pageEvidence?{page:pageEvidence}:{}),
   });
-  const risk = value => ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
+  const risk = value => value?.startsWith('restricted') ? value : ({login:'LOGIN_EXPIRED',captcha:'RISK_CONTROL',rate:'RATE_LIMITED',
     network:'NETWORK_ERROR'})[value] || 'SITE_CHANGED';
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' });
   const current = async () => {
@@ -1508,6 +1537,14 @@ export async function previewMutual(page, cfg, ctx) {
   const verify = async (p,login=false) => {
     await current();
     if(p.spaceId!==ctx.task.spaceId||p.openedBy==='unknown') return 'SPACE_UNAVAILABLE';
+    if(ctx.mutual && !login) {
+      const restriction=await p.evaluate(xhsRestriction);
+      if(restriction) return restriction;
+    }
+    if(login && ctx.mutual) {
+      const restriction=await checkRestrictions(ctx.task);
+      if(restriction) return restriction;
+    }
     const view = await probe(p,true);
     if (new URL(view.href).origin !== ORIGIN) return 'wrongSite';
     if (view.risk) return risk(view.risk);
@@ -1558,6 +1595,17 @@ export async function previewMutual(page, cfg, ctx) {
       const home=(await ctx.task.pages()).find(p=>p.label===label);
       if (home && home.spaceId===ctx.task.spaceId && home.openedBy!=='unknown') return home;
     };
+    // 页面就绪立即返回，只有骨架屏才轮询。遇到限制保留原页。
+    const loadHome=async(home,target)=>{
+      const end=Date.now()+8000;
+      for(;;){
+        const issue=await verify(home);
+        if(issue) throw Object.assign(Error('interrupted'),{code:issue});
+        const state=await feedback(()=>home.evaluate(readMutualHome,{target,action:'follow'}),'pageLoad');
+        if((state.ok && state.relation!=='unknown') || Date.now()>=end) return state;
+        await sleep(250,'pageLoad');
+      }
+    };
     const followConfirmed=async(home,choice,state)=>{
       stage='follow';
       await ctx.pace?.('follow');
@@ -1566,12 +1614,16 @@ export async function previewMutual(page, cfg, ctx) {
       const pressed=await measured('follow',()=>guardedClick(home,readMutualHome,choice,fresh.loc));
       if (!pressed.ok) return stop('followNotSubmitted');
       stage='follow_receipt';
-      await sleep(rint(...ctx.human.dwellMs.card));
-      const blocked=await verify(home);
-      if (blocked) return stop(blocked);
-      const after=await home.evaluate(readMutualHome,choice.target);
-      if (!after.ok || after.relation!=='followed') return stop('followNotConfirmed');
-      return {ok:true,target:choice.target,before:state.relation,after:after.relation,timing};
+      const end=Date.now()+ctx.human.dwellMs.card[1];
+      do {
+        const blocked=await verify(home);
+        if (blocked) return stop(blocked);
+        const after=await feedback(()=>home.evaluate(readMutualHome,choice.target),'relationStable');
+        if(after.ok && after.relation==='followed')
+          return {ok:true,target:choice.target,before:state.relation,after:after.relation,timing};
+        await sleep(250,'relationStable');
+      } while(Date.now()<end);
+      return stop('followNotConfirmed');
     };
     if (directed && cfg.op==='open_home' && (cfg.fromNote || cfg.direct)) {
       if ((!cfg.direct && ctx.state.opened?.id!==cfg.fromNote) || !/^[a-zA-Z0-9_-]{1,128}$/.test(cfg.target)) return stop('noteChanged');
@@ -1589,10 +1641,9 @@ export async function previewMutual(page, cfg, ctx) {
       const home=await ctx.task.newPage();
       if (!home || home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown' || !home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
       await home.goto(href,{waitUntil:'domcontentloaded',timeout:30000}).catch(()=>{});
-      await pause(ctx);
       const blocked=await verify(home);
       if (blocked) return stop(blocked);
-      const state=await home.evaluate(readMutualHome,{target:cfg.target,action:'follow'});
+      const state=await loadHome(home,cfg.target);
       if (!state.ok) { await home.close(); return stop('profileUnavailable'); }
       const profile=await home.evaluate(readMutualProfile,cfg.target);
       return {ok:true,target:cfg.target,label:home.label,relation:state.relation,followLabel:state.followLabel,
@@ -1604,13 +1655,12 @@ export async function previewMutual(page, cfg, ctx) {
       const home=await ownedHome(cfg.label);
       if (!home && cfg.op==='leave_home' && !(await ctx.task.pages()).some(p=>p.label===cfg.label)) return {ok:true,target:cfg.target};
       if (!home) return stop('SPACE_UNAVAILABLE');
-      await pause(ctx);
       const blocked=await verify(home);
       if (blocked) return stop(blocked);
       const choice={target:cfg.target,action:'follow'};
       const state=await home.evaluate(readMutualHome,choice);
       if (!state.ok) return stop('SITE_CHANGED');
-      if (cfg.op==='verify_follow') { await sleep(1200); const issue=await verify(home); if (issue) return stop(issue); }
+      if (cfg.op==='verify_follow') { await sleep(1200,'relationStable'); const issue=await verify(home); if (issue) return stop(issue); }
       if (cfg.op==='verify_follow') {
         const again=await home.evaluate(readMutualHome,choice);
         return {ok:true,target:cfg.target,after:again.ok?again.relation:'unknown'};
@@ -1655,7 +1705,6 @@ export async function previewMutual(page, cfg, ctx) {
         }
         if (['read_chat','open_chat'].includes(cfg.op)) return {ok:true,target,opened:true,chatLabel:chat.label,...view};
       } else if (['read_chat','close_chat'].includes(cfg.op)) return stop('chatUnavailable');
-      await pause(ctx);
       let blocked=await verify(home);
       if (blocked) return stop(blocked);
       const choice={target,action:'chat'};
@@ -1676,11 +1725,10 @@ export async function previewMutual(page, cfg, ctx) {
         if (chat.spaceId!==ctx.task.spaceId) return stop('SPACE_UNAVAILABLE', 'message popup spaceId mismatch');
         if (chat.openedBy==='unknown') return stop('SPACE_UNAVAILABLE', 'message popup openedBy unknown');
       }
-      if (!(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000))) {
+      if (!cfg.chatLabel && !(await waitVisible(chat,'.xhs-im-chat-window .xhs-im-input-bar-editor',12_000))) {
         const risk=await verify(chat);
         return risk?stop(risk):skip('editorUnavailable');
       }
-      await pause(ctx);
       blocked=await verify(home);
       if (blocked) return stop(blocked);
       const chatRisk=await verify(chat);
@@ -1701,10 +1749,9 @@ export async function previewMutual(page, cfg, ctx) {
         if(!currentEditor.loc) return skip(currentEditor.skip||'unverified');
         const focus=await measured('editor',()=>guardedClick(chat,readMutualChat,chatArg('editor'),currentEditor.loc));
         if (!focus.ok) return stop('SITE_CHANGED');
-        await sleep(rint(300,600));
         blocked=await verify(chat);
         if (blocked) return stop(blocked);
-        const blank=await read('editor');
+        const blank=await pollReady(()=>read('editor'),v=>v.focused||!v.loc,600);
         if (!blank.loc || !blank.focused) return await skip(blank.skip||'unverified');
         stage='compose';
         await ctx.pace?.('message_input');
@@ -1713,10 +1760,10 @@ export async function previewMutual(page, cfg, ctx) {
         const readyEditor=await read('editor');
         if(!readyEditor.loc || !readyEditor.focused) return skip(readyEditor.skip||'editorChanged');
         await measured('compose',()=>chat.keyboard.type(track,{delay:rint(50,110)}));
-        await sleep(rint(...ctx.human.dwellMs.beforeSend));
+        // 发送前的唯一动作间隔由 message_send 提供。
         blocked=await verify(chat);
         if (blocked) return stop(blocked);
-        const draft=await read('draft');
+        const draft=await pollReady(()=>read('draft'),v=>v.exact||!v.focused,1500);
         if (!draft.exact || !draft.focused) return skip(draft.skip||'draftMismatch');
       }
       stage='send';
@@ -1729,19 +1776,24 @@ export async function previewMutual(page, cfg, ctx) {
       maySubmit=true;
       await measured('send',()=>chat.keyboard.press('Enter'));
       stage='send_receipt';
-      await sleep(rint(...ctx.human.dwellMs.afterSend));
+      // 立即轮询回执，保留原有最长反馈窗口。
       blocked=await verify(chat);
       if (blocked) return stop(blocked);
       let receipt=null;
-      for (let i=0;i<25;i++) {
-        receipt=await read('receipt');
+      const receiptDeadline=Date.now()+7500+ctx.human.dwellMs.afterSend[1];
+      do {
+        blocked=await verify(chat);
+        if(blocked) return stop(blocked);
+        receipt=await feedback(()=>read('receipt'),'receiptPoll');
         if (receipt.confirmed) break;
-        await sleep(300);
-      }
+        await sleep(300,'receiptPoll');
+      } while(Date.now()<receiptDeadline);
       if (!receipt?.confirmed) return {ok:true,target,uncertain:true,chatLabel:chat.label};
       // 互关任务不刷新回读：当前会话里唯一一条本方新增、正文一致的消息就是回执。
-      await sleep(rint(800,1300));
-      const finalReceipt=await read('receipt');
+      await sleep(rint(800,1300),'receiptStable');
+      blocked=await verify(chat);
+      if(blocked) return stop(blocked);
+      const finalReceipt=await feedback(()=>read('receipt'),'receiptStable');
       if (!finalReceipt?.confirmed || finalReceipt.messageId!==receipt.messageId)
         return {ok:true,target,uncertain:true,chatLabel:chat.label};
       return {ok:true,target,sent:true,message_text:track,chatLabel:chat.label,...finalReceipt,timing};
@@ -1810,13 +1862,11 @@ export async function previewMutual(page, cfg, ctx) {
       if (home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown') return {issue:stop('SPACE_UNAVAILABLE')};
       stage='profile';
       await home.waitForURL(/\/user\/profile\//,{timeout:12_000}).catch(()=>{});
-      await pause(ctx);
       const blocked=await verify(home);
       if (blocked) return {issue:stop(blocked)};
       return {home};
     };
     stage = 'identity';
-    await pause(ctx);
     let problem = await verify(page);
     if (problem) return stop(problem);
     stage = 'search';
@@ -1840,7 +1890,7 @@ export async function previewMutual(page, cfg, ctx) {
     if (directed) {
       stage='list_site';
       await capturePage();
-      const frame=await readList();
+      const frame=cfg.op==='search_batch'?await pollReady(readList,v=>v.ok,5000,'pageLoad'):await readList();
       if (!frame.ok) { stage=frame.stage||'list';return stop('SITE_CHANGED'); }
       if (cfg.op==='search_batch') return {ok:true,timing,page:pageEvidence};
       if (cfg.op==='scan') {
@@ -1866,7 +1916,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (opened.issue) return opened.issue;
       const home=opened.home;
       if (!home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
-      const state=await home.evaluate(readMutualHome,{target:next.id,action:'follow'});
+      const state=await loadHome(home,next.id);
       if (!state.ok) { await home.close(); return stop('profileUnavailable'); }
       const profile=await home.evaluate(readMutualProfile,next.id);
       return {ok:true,target:next.id,label:home.label,relation:state.relation,followLabel:state.followLabel,entrance:state.entrance,
@@ -1886,7 +1936,6 @@ async function mutual_user(page, params, ctx) {
   if (!['check','search_batch','scan','scroll_results','open_home','leave_home','follow_home','verify_follow','message','open_chat','read_chat','close_chat'].includes(step))
     return fail('mutual_user', 'badParams');
   const { step: _step, ...rest } = params;
-  if (step === 'search_batch' && rest.tab === 'note') await ctx.pace?.('search_tab');
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
   const result = await previewMutual(page, {
     ...rest,

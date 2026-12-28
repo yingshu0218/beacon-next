@@ -18,7 +18,8 @@ export const TIMING = {
   retries: 2,
 };
 
-export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+import { motionDelay as sleep } from './step-clock.js';
+export { sleep };
 const rnd = (min, max) => min + Math.random() * (max - min);
 const pick = range => rnd(range[0], range[1]);
 

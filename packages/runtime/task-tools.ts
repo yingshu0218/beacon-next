@@ -25,10 +25,12 @@ export type Port={
   reserve:(intent:Intent)=>Promise<Permission>
   report:(body:TaskEventBody)=>Promise<Status>
   tool:Tool
+  onWait?:(start:number,end:number,planned:number)=>void
 }
 export type ActionContext={
   order:Order
   memory:Map<string,any>
+  onWait?:Port['onWait']
   read:Tool
   report:Port['report']
   status:Port['check']
@@ -46,9 +48,11 @@ const generic:Actions={
   hover:action('移动到已核实的视口位置并停留',point,({read},args)=>read('hover',args)),
   scroll_view:action('在视口指定位置按 EGO 参数滚动',{...point,direction:z.enum(['up','down'])},
     ({read},args)=>read('scroll_view',args)),
-  wait:action('附加技术等待，不改变 EGO 强制间隔',{ms:z.int().min(100).max(30000)},async({order},{ms})=>{
-    await delay(Math.min(ms,Math.max(0,order.deadline-Date.now())))
-    return {waited:ms}
+  wait:action('附加技术等待，不改变 EGO 强制间隔',{ms:z.int().min(100).max(30000)},async({order,onWait},{ms})=>{
+    const start=Date.now(),planned=Math.min(ms,Math.max(0,order.deadline-start))
+    await delay(planned)
+    onWait?.(start,Date.now(),planned)
+    return {waited:planned}
   }),
 }
 function adapters():Partial<Record<Order['task']['kind'],Actions>> {
@@ -73,13 +77,20 @@ function permitted(order:Order,name:string) {
   return !Object.hasOwn(guarded,name) || !!(order.write && order.policy?.allowed.includes(guarded[name]))
 }
 
+const platformStops:Record<string,string>={
+  followReverted:'抖音关注关系回退，已冻结写入。复核关注及对应首信，禁止补点或重发',
+  followUnverified:'抖音无法复核已关注关系，已冻结写入，请核对目标主页',
+  restrictedSelf:'小红书限制提示明确指向当前账号，已冻结写入，请在官方客户端核实',
+  restrictedTarget:'小红书限制提示指向对方，已冻结写入，请复核目标与登录账号',
+  restrictedUnknown:'小红书封禁或处罚提示归属不明确，已冻结写入，请分别核实登录账号和目标主页',
+}
 function stopKind(result:Result) {
   const code=String(result.code||'')
   if(/spaceBusy|spaceUnavailable|spaceMismatch|profileMismatch|wrongSpace|wrongSite|ownership/i.test(code.replaceAll('_',''))) return 'workspace'
   if(/accountMismatch|wrongAccount|identityMismatch|accountChanged|identityChanged|SESSION_UNAVAILABLE/i.test(code)) return 'identity'
   if(/captcha|verification/i.test(code)) return 'captcha'
   if(/login|loggedOut/i.test(code)) return 'login'
-  if(result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^blocked$|^stopped$|takeover/i.test(code)) return 'platform'
+  if(Object.hasOwn(platformStops,code) || result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^blocked$|^stopped$|takeover/i.test(code)) return 'platform'
 }
 const reason=(e:unknown)=>String(e instanceof Error?e.message:e).slice(0,300)||'技术异常'
 const blockedRead=new Set(['end','publish','company','send','greetById','followUp','follow','message','reply_comment','dm_comment_user'])
@@ -87,6 +98,7 @@ const blockedRead=new Set(['end','publish','company','send','greetById','followU
 // 所有参数都从已编译的单项动作生成。协议不提供任意脚本、任意点击、文件名或空间选择。
 export class TaskTools {
   private memory=new Map<string,any>()
+  private stopDetail=''
   private stopping?:ReturnType<typeof stopKind>
   private closed=false
   private retained=false
@@ -116,10 +128,15 @@ export class TaskTools {
         if(self!==this.port.order.account.account) throw new ActionFailure('accountMismatch')
       }
       this.stopping??=stopKind(result)
+      if(Object.hasOwn(platformStops,result.code)) {
+        this.stopDetail=platformStops[result.code]
+        throw new ActionFailure(result.code,this.stopDetail,notSubmitted(result))
+      }
       return result
     } catch(e) {
       if(e instanceof ActionFailure) {
         this.stopping??=stopKind({code:e.code})
+        if(Object.hasOwn(platformStops,e.code)) this.stopDetail=platformStops[e.code]
         if(this.stopping==='identity') {
           this.identityIssue=''
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
@@ -196,7 +213,7 @@ export class TaskTools {
       else if(/chatUnavailable|inboxOnly|timeout|SITE_CHANGED/i.test(issue)) await diagnostic('chat',false)
     }
     try {
-      const r=await tool.run({order,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      const r=await tool.run({order,onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
         if(dm && this.identityIssue) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityIssue=''
@@ -220,8 +237,8 @@ export class TaskTools {
       throw e
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,message:'EGO 已强制停止 · '+
-        (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
-          '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping)})
+        (this.stopDetail || (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
+          '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
         await report({type:'progress',...(dm && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }

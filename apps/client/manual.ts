@@ -1,3 +1,4 @@
+import { ToolTimes, pluginClock } from './tool-times.ts'
 import { TimingQueue } from './timing-queue.ts'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -18,7 +19,7 @@ import { localIdentity } from './liepin.ts'
 import { atomic } from './updates.ts'
 
 type Ack=ReturnType<typeof taskStatus> & {accepted?:string}
-type Session={order:Order;ctrl:AbortController;tools?:TaskTools}
+type Session={order:Order;ctrl:AbortController;tools?:TaskTools;clock?:ToolTimes}
 export type ManualRecord = {
   owner: string; phase: ManualPhase; seq: number; step: number; stats: Record<string, number>
   message: string; updated: number; reportNo: number; lastReport?: string
@@ -29,7 +30,7 @@ export function ongoing(item: Delivery): item is Bound {
   return !!item.manual && ['claimed', 'running', 'blocked', 'ready'].includes(item.manual.phase)
 }
 const target = z.object({ orderId: z.string().min(1), attemptId: z.string().min(1).optional() })
-const context = z.object({ session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH'),
+const context = z.object({ clock:pluginClock,session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH'),
   tenderTask: z.strictObject({ projectId: z.string().min(1), taskId: z.string().min(1) }).optional() })
 
 const binding = (item: Bound) => ({ id:item.workspace.orderId,attempt:item.workspace.attemptId,owner:item.manual.owner })
@@ -273,14 +274,15 @@ export class ManualDesk {
     const scripts=await this.agent.ensure(order.component)
     const {config,folder}=this.agent
     const tool=await this.makeTool(order,folder,scripts,ctrl.signal,config.ego,item.workspace,localIdentity(config,order.account),
-      batch=>{ this.timings.add(batch); void this.timings.flush() })
-    session.tools=new TaskTools({binding:binding(item),order,journal:this.journal,signal:ctrl.signal,
+      batch=>{ this.timings.add(session.clock?.browser(batch)??batch); void this.timings.flush() })
+    session.tools=new TaskTools({onWait:(start,end,ms)=>session.clock?.wait(start,end,ms),binding:binding(item),order,journal:this.journal,signal:ctrl.signal,
       local:()=>this.local(item,order),check:()=>this.check(item),report:body=>this.report(item,body),
       reserve:intent=>this.agent.request('device/task/intent',{...binding(item),intent}),tool})
     return session.tools
   }
   async call(name:string,data:unknown,source:unknown) {
-    const {session,cwd,agent,tenderTask}=context.parse(source)
+    const received=Date.now()
+    const {session,cwd,agent,tenderTask,clock}=context.parse(source)
     requireFact(name.startsWith('beacon_task_'),'请使用 2.0 任务工具')
     const action=name.slice('beacon_task_'.length)
     const allowed=(row:Delivery)=>row.protocol===2 && (!tenderTask || (row.collection?.taskId===tenderTask.taskId &&
@@ -306,9 +308,16 @@ export class ManualDesk {
     const owner=digest(JSON.stringify([agent,session,tenderTask?.projectId,tenderTask?.taskId,tenderTask?orderId:null]))
     requireFact(!this.pending.has(attemptId),'本轮动作尚未返回，禁止重复提交')
     this.pending.add(attemptId)
+    let timed:Session|undefined, completed=false, operationId:string|undefined, skipped=false
     try {
       let item=action==='claim'?await this.claim(row,owner,agent,attemptId):row as Bound
       requireFact(item.manual?.owner===owner && item.manual.agent===agent,'请在原对话操作')
+      const current=this.sessions.get(attemptId)
+      if(action==='ego' && current && ['dy_mutual','xhs_mutual'].includes(current.order.task.kind)){
+        timed=current
+        const op=typeof args.op==='string' && Object.hasOwn(actionCatalog(current.order),args.op)?args.op:'invalid'
+        timed.clock=new ToolTimes(op,received,agent==='DSH'?clock:undefined)
+      }
       let result:unknown
       if(action!=='status' && action!=='claim') {
         await this.drain(item)
@@ -329,6 +338,11 @@ export class ManualDesk {
           switch(action) {
             case 'ego':
               result=await (await this.tools(item,live)).execute(args.op,args.args??{})
+              if(timed && result && typeof result==='object'){
+                const r=result as Record<string,unknown>
+                operationId=z.uuid().safeParse(r.operationId).data
+                skipped=!!(r.skip||r.skipped||r.result==='notSubmitted')
+              }
               break
             case 'history': {
               const history=await this.agent.request('device/task/history',{...binding(item),target:args.target,operationId:args.operationId})
@@ -392,12 +406,20 @@ export class ManualDesk {
       const state=await this.check(item)
       const id=item.workspace.attemptId
       const order=this.sessions.get(id)?.order
+      completed=true
       return {orderId,attemptId:id,project:item.project,write:item.write,...state,result,
         ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
         stopped:!!state.control || !ongoing(item),queued:!!this.waiting(item)}
     } finally {
+      if(timed?.clock) {
+        try {
+          this.timings.add(timed.clock.finish(orderId,attemptId,Date.now(),!completed?'error':skipped?'skipped':'ok',operationId))
+          void this.timings.flush()
+        } catch { this.agent.log('工具计时未入队') }
+        delete timed.clock
+      }
       this.pending.delete(attemptId)
       if(this.ending.has(attemptId)) void this.flush().catch(()=>this.agent.log('待传停止回执'))
     }

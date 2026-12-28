@@ -2,7 +2,7 @@
 import { humanClickLocator, humanMove } from './human.js';
 
 const fail = (code) => ({ ok: false, code });
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+import { sleep as delay } from './step-clock.js';
 const validId = (id) => /^[a-f0-9]{24}$/.test(id);
 
 export function readResults({ keyword, id, checkOnly = false, reportReason = false }) {

@@ -10,7 +10,7 @@ const TARGET = 'a'.repeat(24);
 const TRACK = '师傅您好，看到您分享的卡车生活，希望能互相关注下，以后多交流';
 const SELF = 'b'.repeat(24);
 
-function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; notice?:boolean } = {}) {
+function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; notice?:boolean; plain?:boolean; sender?:boolean } = {}) {
   const msgs = opts.messages ?? [];
   const editor: any = {
     innerText: opts.draft ?? '',
@@ -23,9 +23,10 @@ function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; 
     querySelectorAll(sel: string) {
       if (sel !== '.chat-item') return [];
       return msgs.map((text, i) => ({
+        innerText:text,
         matches: () => opts.notice,
-        getAttribute: (name: string) => name === 'data-message-id' ? 'message-' + i : null,
-        querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' ? [{ innerText: text }] : [],
+        getAttribute: (name: string) => name === 'data-message-id' ? 'message-' + i : name==='data-sender-id' && opts.sender?'peer':null,
+        querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' && !opts.plain ? [{ innerText: text }] : [],
         querySelector: (s: string) => s.includes('chat-item__bubble--me') || s.includes('chat-item__content--right')
           ? (opts.mine !== false ? {} : null) : null,
       }));
@@ -98,6 +99,21 @@ test('互关仅复用同一批经复核的系统提示，真实气泡和草稿�
     assert.equal((runInPage(actions.readMutualChat,{...enter,action:'draft'},changed.world) as any).skip,'history')
   }
   assert.equal((runInPage(actions.readMutualChat,enter,chatWorld({...opts,draft:'旧草稿'}).world) as any).skip,'draft')
+})
+
+test('小红书无发送者的固定提示可复核，冒充提示的气泡、头像和新消息仍拦截',()=>{
+  const args={target:TARGET,mutual:true}
+  for(const text of ['对方关注或回复你之前，只能发送1条消息','我们已相互关注，开始聊天吧']){
+    const opts={mine:false,plain:true,messages:[text]}
+    const {world}=chatWorld(opts)
+    const view=runInPage(actions.readMutualChat,{...args,action:'inspect'},world) as any
+    assert.equal(view.messages[0].notice,true)
+    const enter={...args,action:'editor',reviewed:view.messages}
+    assert.equal((runInPage(actions.readMutualChat,enter,world) as any).loc.kind,'css')
+    for(const delta of [{sender:true},{plain:false},{mine:true},{messages:[text,'你好']},{messages:['你好']}]){
+      assert.equal((runInPage(actions.readMutualChat,enter,chatWorld({...opts,...delta}).world) as any).skip,'history')
+    }
+  }
 })
 
 test('互关只用可见导航登录证据判断三态',()=>{

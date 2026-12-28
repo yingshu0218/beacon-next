@@ -6,7 +6,8 @@ const need = (x, code) => {
   return x
 }
 async function action() {
-  const spaces = (await listTaskSpaces()).filter((s) => s.name === cfg.spaceName)
+  const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
+  const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
   if (cfg.op === 'end' && !spaces.length) return { ok: true }
   const existing = spaces[0]
   if (cfg.op === 'check' && !cfg.spaceId) need(!existing, 'spaceBusy')
@@ -19,9 +20,9 @@ async function action() {
       'spaceUnavailable',
     )
   let space = existing
-    ? await taskSpace(existing.id)
-    : await taskSpace(cfg.spaceName, { profileId: cfg.profileId })
-  if (cfg.trace) space=(await import(SCRIPTS+'/step-clock.js')).clockSpace(space,cfg.trace)
+    ? await api.open(existing.id)
+    : await api.open(cfg.spaceName, { profileId: cfg.profileId })
+
   if (cfg.op === 'end') {
     await space.finish({ keep: [] })
     return { ok: true }

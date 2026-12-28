@@ -27,7 +27,7 @@
 
 import { resolve } from "./locate.js";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+import { motionDelay as sleep } from './step-clock.js';
 
 /* ---------------- 默认参数 ---------------- */
 

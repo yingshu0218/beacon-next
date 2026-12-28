@@ -4,16 +4,20 @@ const scripts='__BEACON_SCRIPTS_URL__'
 const {humanMove,humanDelay}=await import(scripts+'/human.js')
 const {scroll}=await import(scripts+'/ops.js')
 async function basic() {
-  const matches=(await listTaskSpaces()).filter(s=>s.name===cfg.spaceName)
+  const api=cfg.trace ? (await import(scripts+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
+  const matches=(await api.list()).filter(s=>s.name===cfg.spaceName)
   const entry=matches[0]
   if(matches.length!==1 || entry.ownership!=='agent' || entry.id!==cfg.spaceId ||
     (entry.profileId && entry.profileId!==cfg.profileId)) return {ok:false,code:'spaceUnavailable'}
-  let space=await taskSpace(entry.id)
-  if(cfg.trace) space=(await import(scripts+'/step-clock.js')).clockSpace(space,cfg.trace)
+  let space=await api.open(entry.id)
+
   const pages=await space.pages()
   const page=pages.find(p=>p.label===cfg.label)
   if(!page) return {ok:true,pages:pages.map(p=>p.label),missing:true}
   if(page.spaceId!==space.spaceId || page.openedBy==='unknown') return {ok:false,code:'spaceUnavailable'}
+  const restrictions=cfg.mutual ? (await import(scripts+'/xhs-restriction.js')).checkRestrictions : null
+  const issue=restrictions && await restrictions(space)
+  if(issue) return {ok:false,code:issue}
   const inspect=()=>page.evaluate(()=>{
     const text=document.body?.innerText||''
     return {origin:location.origin,path:location.pathname,title:document.title,width:innerWidth,height:innerHeight,
@@ -44,10 +48,14 @@ async function basic() {
   if(cfg.op==='scroll_view') await scroll(page,{by:cfg.direction==='up'?-1:1,at:{x,y}})
   // 页面重绘导致读数丢失，也必须完成这次滚轮操作的 EGO 间隔。
   const after=reportScroll ? await Promise.resolve().then(position).catch(()=>null) : undefined
+  if(restrictions) {
+    const code=await restrictions(space)
+    if(code) return {ok:false,code}
+  }
   if (cfg.waitFile) {
     const {mutualWait}=await import(scripts+'/mutual-wait.js')
     const waitMs=await humanDelay(undefined,{noWait:true})
-    await mutualWait(cfg.waitFile)(waitMs)
+    await mutualWait(cfg.waitFile)(waitMs,cfg.op)
     if(reportScroll) return {ok:true,direction:cfg.direction,before,after,waitMs}
   } else await humanDelay()
   return {ok:true}

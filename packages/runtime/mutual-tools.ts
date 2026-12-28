@@ -30,7 +30,7 @@ export function reviewedNotices(messages:Result[], ids:string[]) {
   return messages.map(({id,text,system,notice,bubble})=>({id,text,system,notice,bubble}))
 }
 const closed=(e:unknown)=>e instanceof ActionFailure &&
-  /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|identityUncertain|login|captcha|risk|rate_?limit|platformBlocked|stopped|expired|wrongSite|verification/i.test(e.code)
+  /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|identityUncertain|login|captcha|risk|rate_?limit|platformBlocked|restricted|followReverted|followUnverified|stopped|expired|wrongSite|verification/i.test(e.code)
 
 function relationLabel(home:Result) {
   if(['互相关注','相互关注','朋友'].includes(home.followLabel)) return 'yes'
@@ -57,7 +57,7 @@ type Advanced=(ctx:ActionContext,op:string,args:Result)=>Promise<Result>
 const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
 const dyOpen:Advanced=(ctx,op,args)=>ctx.read(op,args)
 function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
-  const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',h.args)
+  const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',{...h.args,...(!xhs && h.relation==='followed' && {expectFollowed:true})})
   function home(ctx:ActionContext,target:string) {
     identity(ctx)
     const h=ctx.memory.get(homeKey(target))
@@ -138,7 +138,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       identity(ctx)
       const item=(await ctx.status()).invitations.find(x=>x.target===target)
       requireFact(item,'本单没有对应的待处理首信')
-      const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user'}
+      const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user',...(!xhs && {expectFollowed:true})}
       const p=await open(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
       ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId,commentId:item.commentId})
@@ -228,7 +228,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=home(ctx,target)
       delete h.inspection
       delete h.checkedDraft
-      const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel})
+      const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel,...(!xhs && {expectFollowed:h.relation==='followed'})})
       if(result.target===target && (result.matched||result.identityVerified)) {
         h.prepared=true
         if(!result.draft || result.draft===h.ownDraft) {
