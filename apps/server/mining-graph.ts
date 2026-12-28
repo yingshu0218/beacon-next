@@ -11,11 +11,13 @@ const mobile = /(?:^|\D)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)/
 const field = z.string().trim().max(240).default('')
 const reportSchema = z.strictObject({
   summary: z.string().trim().min(1).max(4000),
+  omitSeedContacts: z.array(ref).max(100).optional(),
   works: z.array(z.strictObject({
     name: text, refs: z.array(ref).min(1).max(100), note: z.string().trim().min(1).max(1600), level,
   })).min(1).max(100),
   findings: z.array(z.strictObject({
     ref, company: field, role: field, related: z.string().trim().max(400).default(''), person: field,
+    companyOnly: z.boolean().optional(),
     department: field, channel: field, title: text, date: z.union([z.iso.date(), z.literal('')]).optional(),
     links: z.array(link).min(1).max(6), detail: z.string().trim().min(1).max(1600), level,
   })).max(300),
@@ -33,9 +35,25 @@ export function snapshot(t: TenderLead, ref: number): MiningSeed {
 }
 const valid = (v = '') => /^(?:无|[-—/]+|暂无|不详|未知|未披露|未明确|待核实|见原文|[（(]?(?:原文|公告)?未(?:列|公开|提供|载明|披露).*)$/u.test(v.trim()) ? '' : v.trim()
 
+function participant(row: MiningSeed, company: string) {
+  const known = [row.buyer, row.agency, row.supplier, ...row.parties?.map(p => p.name) || [],
+    ...row.contacts?.map(c => c.company) || [], ...candidates(row)]
+  return known.some(v => v && valid(v) && companyKey(v) === companyKey(company))
+}
+
+// 新增参与单位至少要有同一公告、采购编号或完整项目名的线索，不能只因同类业务就挂入本项目。
+function supports(row: MiningSeed, f: MiningReport['findings'][number]) {
+  if (!f.company || participant(row, f.company)) return true
+  if (row.url && f.links.some(u => sourceKey(u) === sourceKey(row.url))) return true
+  const proof = companyKey(f.title + ' ' + f.detail)
+  return [row.code, row.projectName].some(v => v && valid(v).length >= 6 && proof.includes(companyKey(v)))
+}
+
 // 一轮回报必须覆盖且仅覆盖冻结范围。外延项目必须由本条资料中的参与单位串联。
-export function checkReport(input: unknown, seeds: MiningSeed[]) {
+export function checkReport(input: unknown, seeds: MiningSeed[], review = false) {
   const report = reportSchema.parse(input)
+  if (report.omitSeedContacts && (!review || report.omitSeedContacts.some(i => !seeds[i-1])))
+    throw Error('仅复核时可排除本批次内未核实的原始联系渠道')
   const ids = report.works.flatMap(w => w.refs)
   if (ids.length !== seeds.length || new Set(ids).size !== seeds.length || ids.some(i => !seeds[i-1]))
     throw Error('工程分组需要覆盖本任务全部线索，每个 ref 恰好一次')
@@ -49,12 +67,9 @@ export function checkReport(input: unknown, seeds: MiningSeed[]) {
     if (!row) throw Error('证据引用超出任务范围')
     if ((f.channel || f.person || f.department || f.role || f.related) && !valid(f.company))
       throw Error('联系渠道、角色和扩展工程必须关联具体单位')
-    if (f.related) {
-      const known = [row.buyer, row.agency, row.supplier, ...row.parties?.map(p => p.name) || [],
-        ...row.contacts?.map(c => c.company) || []]
-      if (!known.some(v => v && companyKey(v) === companyKey(f.company)) && !companyKey(row.candidates || '').includes(companyKey(f.company)))
-        throw Error('扩展工程须以引用线索中已有的参与单位为依据，ref ' + f.ref)
-    }
+    if (f.companyOnly && (!valid(f.company) || f.related)) throw Error('单位通用渠道不能同时关联其他工程')
+    if ((f.related || f.companyOnly) && !participant(row, f.company))
+      throw Error('扩展工程和通用渠道须以引用线索中已有的参与单位为依据，ref ' + f.ref)
     const urls = new Map(f.links.map(u => [sourceKey(u), u]))
     f.links = [...urls.values()]
     if (f.level === 'cross' && new Set(f.links.map(u => new URL(u).hostname.replace(/^www\./, ''))).size < 2)
@@ -94,7 +109,8 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
     if (role === '招标代理机构') role = '代理机构'
     person = valid(person)
     channel = valid(channel)
-    const contact = person || channel ? key(company, person, department, channel || evidence.lead, role) : undefined
+    const contact = person || channel ? key(company, person, department, channel || evidence.links[0] || evidence.lead,
+      role, w.id ? 'project' : 'company') : undefined
     const id = key(w.id, company, role, contact || '', evidence.lead, evidence.origin, evidence.detail, ...evidence.links)
     if (!edges.has(id)) edges.set(id, { work: w.id, company, role, person, channel, department, contact, evidence })
   }
@@ -108,14 +124,17 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
       const first = rows[0]
       const id = key(group.name, ...rows.map(t => t.id).sort())
       const w = work(id, group.name, first.region)
-      w.notes.push({ job: job.id, at, lead: first.id, title: '工程归组依据', origin: 'seed', level: group.level,
+      w.notes.push({ job: job.id, at: job.review?.at || at, lead: first.id, title: '工程归组依据',
+        origin: job.review ? 'review' : 'seed', level: group.level,
         detail: group.note, links: [...new Set(rows.map(t => t.url).filter(Boolean))] })
       for (const t of rows) {
         leadWorks.set(t.id, w)
         const code = valid(t.code), buyer = valid(t.buyer), lot = valid(t.lot)
-        const purchaseId = key(id, buyer, code || t.projectName || t.title, lot, !code && !buyer ? t.id : '')
+        const sameSource = !lot && t.url && rows.some(r => r.url === t.url && r.lot === '全标段' && r.buyer === t.buyer && r.code === t.code)
+        const packageName = sameSource ? '全标段' : lot
+        const purchaseId = key(id, buyer, code || t.projectName || t.title, packageName, !code && !buyer ? t.id : '')
         if (!purchases.has(purchaseId)) {
-          const item = { code, buyer, lot, notices: [] }
+          const item = { code, buyer, lot: packageName, notices: [] }
           w.purchases.push(item)
           purchases.set(purchaseId, item)
         }
@@ -124,10 +143,12 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
         const e: Evidence = { job: job.id, at, lead: t.id, title, date: published, detail: [tenderKinds[kind], code, lot].filter(Boolean).join(' · '),
           origin: 'seed', level: url ? 'verified' : 'pending', links: url ? [url] : [] }
         connect(w, e, buyer, '采购方')
-        connect(w, e, t.agency, '代理机构')
+        if (valid(t.agency) !== buyer) connect(w, e, t.agency, '代理机构')
         if (kind === 'award') connect(w, e, t.supplier, '中标方')
         for (const c of candidates(t)) connect(w, e, c, '候选人')
         for (const p of t.parties || []) connect(w, e, p.name, p.role || '参与单位')
+        // 原公告保留。复核时发现跨工程沿用的号码，不再投影为本工程联系人。
+        if (report.omitSeedContacts?.includes(t.ref)) continue
         for (const c of t.contacts || []) {
           const role = c.role || '业务联系'
           const company = valid(c.company) || (/代理/.test(role) ? t.agency : /招标人|采购人/.test(role) ? buyer : '')
@@ -139,8 +160,16 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
       const t = seeds[f.ref-1]
       const parent = leadWorks.get(t.id)!
       const w = f.related ? work(key('related', f.related, f.company), f.related, job.region, parent.id) : parent
-      const evidence: Evidence = { job: job.id, at, lead: t.id, title: f.title, date: f.date, detail: f.detail,
-        origin: 'web', level: f.level, links: f.links }
+      const evidence: Evidence = { job: job.id, at: job.review?.at || at, lead: t.id, title: f.title, date: f.date, detail: f.detail,
+        origin: job.review ? 'review' : 'web', level: f.level, links: f.links }
+      if (f.companyOnly) {
+        connect({ ...parent, id: '' }, evidence, f.company, f.role || '单位联系', f.person, f.channel, f.department)
+        continue
+      }
+      if (!supports(t, f)) {
+        w.notes.push({ ...evidence, level: 'pending', detail: '未核实与本工程的关系，未纳入参与单位。' + f.detail })
+        continue
+      }
       if (!w.notes.some(n => n.detail === f.detail && n.lead === t.id && n.links.join() === f.links.join())) w.notes.push(evidence)
       connect(w, evidence, f.company, f.role || '相关单位', f.person, f.channel, f.department)
     }

@@ -38,8 +38,8 @@
 }
 .mining-tags > span:first-child, .mining-level.cross { color: #4339ad; background: var(--selection) }
 .mining-tags > span:nth-child(2), .mining-level.verified { color: #106b62; background: #e3f6f2 }
-.mining-level.pending { color: #875008; background: #fff2d7 }
-.mining-level.conflict { color: var(--bad); background: #fff0f3 }
+.mining-level.pending, .mining-tags .mining-level.pending { color: #875008; background: #fff2d7 }
+.mining-level.conflict, .mining-tags .mining-level.conflict { color: var(--bad); background: #fff0f3 }
 .mining-filter label { position: relative; min-width: min(100%, 17rem) }
 .mining-filter label svg { position: absolute; top: .7rem; left: .7rem; color: var(--muted) }
 .mining-filter input { width: 100%; padding-left: 2.5rem }

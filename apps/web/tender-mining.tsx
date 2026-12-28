@@ -87,6 +87,7 @@ export function StartMining({ project, rows, refresh }: { project: Project; rows
           <div className="pad stack">
             <Field label="任务名称"><input required maxLength={160} name="name" defaultValue={project.name + ' · 线索深度挖掘'} /></Field>
             <Field label="执行智能体"><input required maxLength={100} name="agent" defaultValue={miningAgent} /></Field>
+            <small>「招标线索」只负责首轮采集。请将本次连接文件交给负责深度挖掘的智能体。</small>
             <div className="cols">
               <Field label="重点区域"><input name="region" maxLength={100} required defaultValue={rows[0]?.region.match(/^.{2,5}?[省市区]/)?.[0] || '全国'} /></Field>
               <Field label="历史追溯（月）"><input name="months" type="number" required min={1} max={60} defaultValue="24" /></Field>
@@ -125,6 +126,10 @@ function byKey(edges: Association[], key: (a: Association) => string | undefined
   return groups
 }
 const personLabel = (a: Association) => a.person || a.department || a.company + ' · 单位渠道'
+const roleLabel = (a: Association) => ['pending','conflict'].includes(a.evidence.level)
+  ? a.role + '（' + miningLevels[a.evidence.level] + '）' : a.role
+const contactHint = (a: Association) => a.channel ? /^https?:\/\//.test(a.channel) ? '公开入口' : a.channel
+  : a.evidence.date ? a.evidence.date + ' 公告' : '见来源'
 function indexGraph(data: MiningGraph) {
   return { works: new Map(data.works.map(w => [w.id, w])), jobs: new Map(data.jobs.map(j => [j.id, j])),
     orgs: byKey(data.associations, a => companyKey(a.company)), people: byKey(data.associations, a => a.contact),
@@ -135,15 +140,17 @@ type Row = { focus: Focus; name: string; tags: string[]; extra: string; search: 
 function directory(index: Index, tab: Tab): Row[] {
   if (tab === 'tenders-mining') return [...index.jobs.values()].map(j => ({
     focus: { type: 'job', id: j.id }, name: j.name, tags: [miningStates[j.state], j.agent, j.region, j.count + ' 条原始线索'],
-    extra: stamp(j.created), search: j.summary || '', count: j.created,
+    extra: stamp(j.created), search: [j.summary, j.review?.summary].join(' '), count: j.created,
   }))
   if (tab === 'tenders-works') return [...index.works.values()].map(w => {
     const notices = w.purchases.flatMap(p => p.notices)
     const edges = index.roles.get(w.id) || []
     return { focus: { type: 'work', id: w.id }, name: w.name,
-      tags: unique([w.relatedTo ? '延伸工程' : w.region, ...notices.map(n => tenderKinds[n.kind]), w.notes.some(n => n.level === 'conflict') ? '存在冲突' : '']),
+      tags: unique([w.relatedTo ? '延伸工程' : w.region, ...notices.map(n => tenderKinds[n.kind]),
+        ...w.notes.filter(n => n.level === 'pending' || n.level === 'conflict').map(n => miningLevels[n.level])]),
       extra: unique(edges.map(a => a.company)).length + ' 家单位 · ' + (notices.length ? notices.length + ' 条线索' : w.notes.length + ' 条证据'),
-      search: [...edges.map(a => a.company), ...w.purchases.flatMap(p => [p.code, p.lot]), ...notices.map(n => n.title)].join(' '),
+      search: [...edges.flatMap(a => [a.company, a.person, a.role]), ...w.purchases.flatMap(p => [p.code, p.lot]),
+        ...notices.map(n => n.title), ...w.notes.flatMap(n => [n.title, n.detail])].join(' '),
       count: notices.length } satisfies Row
   }).sort((a,b) => b.count - a.count)
   const isPerson = tab === 'tenders-people'
@@ -151,8 +158,8 @@ function directory(index: Index, tab: Tab): Row[] {
     const a = group[0], works = unique(group.map(r => r.work))
     const channels = unique(group.map(r => r.contact))
     return { focus: { type: isPerson ? 'contact' : 'company', id }, name: isPerson ? personLabel(a) : a.company,
-      tags: unique([...(isPerson && a.person ? [a.company] : []), ...group.map(e => e.role)]),
-      extra: works.length + ' 项工程 · ' + (isPerson ? a.channel || '见来源' : channels.length + ' 个联系入口'),
+      tags: unique([...(isPerson && a.person ? [a.company] : []), ...group.map(roleLabel)]),
+      extra: (works.length ? works.length + ' 项工程' : '单位通用') + ' · ' + (isPerson ? contactHint(a) : channels.length + ' 个联系入口'),
       search: [a.company, ...works.map(k => index.works.get(k)?.name), ...group.flatMap(e => [e.person, e.channel])].join(' '),
       count: works.length }
   }).sort((a,b) => b.count - a.count)
@@ -161,7 +168,7 @@ function directory(index: Index, tab: Tab): Row[] {
 function Source({ item }: { item: Evidence }) {
   return <div className="mining-source">
     <div className="tools"><span className={'mining-level ' + item.level}>{miningLevels[item.level]}</span>
-      <small>{item.origin === 'web' ? '联网挖掘' : '库内资料'}{item.date && ' · ' + item.date}　{day(item.at)} 收录</small>
+      <small>{item.origin === 'review' ? '来源复核' : item.origin === 'web' ? '联网挖掘' : '库内资料'}{item.date && ' · ' + item.date}　{day(item.at)} 收录</small>
     </div>
     <p>{item.detail}</p>
     {item.links.map((url,i) => <External key={url} href={url}>{i ? '来源 ' + (i + 1) : item.title}</External>)}
@@ -177,10 +184,10 @@ function WorkDetail({ w, index, visit, view }: { w: EngineeringWork; index: Inde
     {w.notes.slice(0,1).map(n => <Source item={n} key={n.lead} />)}
     <h3>参与单位 · {orgs.size}</h3>
     {[...orgs].map(([id, edges]) => <button className="mining-related" key={id} onClick={() => visit({type:'company', id})}>
-      <span>{edges[0].company}<small>{unique(edges.map(a => a.role)).join(' · ')}</small></span><ChevronRight /></button>)}
+      <span>{edges[0].company}<small>{unique(edges.map(roleLabel)).join(' · ')}</small></span><ChevronRight /></button>)}
     {!!contacts.size && <><h3>联系人与渠道 · {contacts.size}</h3>
       {[...contacts].map(([id,[a]]) => <button className="mining-related" key={id} onClick={() => visit({type:'contact',id})}>
-        <span>{personLabel(a)}<small>{a.role}　{a.channel}</small></span><ChevronRight /></button>)}</>}
+        <span>{personLabel(a)}<small>{roleLabel(a)}　{contactHint(a)}</small></span><ChevronRight /></button>)}</>}
     {w.purchases.map((p,i) => <section className="mining-purchase" key={i}>
       <h3>{[p.code || '采购事项 ' + (i+1), p.lot].filter(Boolean).join(' · ')}</h3>
       {p.buyer && <p>{p.buyer}</p>}
@@ -208,15 +215,15 @@ function ProfileDetail({ group, index, isPerson, visit }: {
   return <>
     {isPerson && <div className="stack">
       <button className="link" onClick={() => visit({ type:'company',id:companyKey(org.company) })}>{org.company}<ChevronRight /></button>
-      <p>{[org.department, org.role, org.channel].filter(Boolean).join(' · ')}</p>
+      <p>{[org.department, roleLabel(org), org.channel].filter(Boolean).join(' · ')}</p>
       {!org.person && <small>公开单位渠道，未指认具体个人。</small>}
     </div>}
-    <h3>关联工程 · {works.size}</h3>
+    {works.size ? <h3>关联工程 · {works.size}</h3> : <small>仅用于该单位的公开业务咨询，未指定具体工程。</small>}
     {[...works].map(([id, edges]) => <button key={id} className="mining-related" onClick={() => visit({type:'work', id})}>
-      <span>{index.works.get(id)?.name}<small>{unique(edges.map(a => a.role)).join(' · ')}</small></span><ChevronRight /></button>)}
+      <span>{index.works.get(id)?.name}<small>{unique(edges.map(roleLabel)).join(' · ')}</small></span><ChevronRight /></button>)}
     {!isPerson && !!contacts.size && <><h3>联系人与渠道 · {contacts.size}</h3>
       {[...contacts].map(([id,[a]]) => <button className="mining-related" key={id} onClick={() => visit({type:'contact', id})}>
-        <span>{personLabel(a)}<small>{a.role}　{a.channel}</small></span><ChevronRight /></button>)}</>}
+        <span>{personLabel(a)}<small>{roleLabel(a)}{!a.work && ' · 单位通用'}　{contactHint(a)}</small></span><ChevronRight /></button>)}</>}
     <h3>关联依据 · {proof.size}</h3>
     {[...proof.values()].sort((a,b) => b.origin.localeCompare(a.origin)).map((v,i) => <Source item={v} key={i} />)}
   </>
@@ -231,8 +238,15 @@ function JobDetail({ job, index, visit, stop, isolate }: { job: MiningJob; index
     <p>{[miningStates[job.state], job.agent, job.region, '近 ' + job.months + ' 个月'].join(' · ')}</p>
     <small>创建于 {stamp(job.created)}{job.started && '　领取于 ' + stamp(job.started)}{job.ended && '　结束于 ' + stamp(job.ended)}</small>
     {job.summary && <>
-      <b>{job.count} 条线索 · {job.works} 项工程 · {job.findings} 条外部资料 · {job.sources} 个来源</b>
-      <p className="mining-summary">{job.summary}</p>
+      <b>{job.count} 条线索 · {job.review?.works ?? job.works} 个工程分组 · {job.review?.findings ?? job.findings} 条查证记录</b>
+      <p className="mining-summary">{job.review?.summary || job.summary}</p>
+      {job.review && <>
+        <div className="mining-source"><b>复核记录 · {stamp(job.review.at)}</b><p>{job.review.reason}</p></div>
+        <details><summary>智能体原始报告 · 复核前</summary>
+          <small>{job.works} 组 · {job.findings} 条外部资料 · {job.sources} 个来源</small>
+          <p className="mining-summary">{job.summary}</p>
+        </details>
+      </>}
       <button className="btn" onClick={isolate}>只查看本批档案</button>
       {works.map(w => <button className="mining-related" key={w.id} onClick={() => visit({type:'work', id:w.id})}>
         <span>{w.name}</span><ChevronRight /></button>)}
@@ -308,9 +322,10 @@ export function MiningWorkspace({ project, rows, tab }: { project: Project; rows
           {unique(list.flatMap(r => r.tags)).map(v => <option key={v}>{v}</option>)}
         </select>
       </div>
-      {tab === 'tenders-people' && <small>{named} 条具名联系记录 · {list.length - named} 条单位渠道。以公告原文披露的工作用途为准。</small>}
+      {tab === 'tenders-people' && <small>{named} 条有姓名或称呼的工作联系记录 · {list.length - named} 条单位渠道。同名记录须按公告核对身份。</small>}
       <div>{matches.map(r => <button className="mining-row" key={r.focus.id} onClick={() => visit(r.focus)}>
-        <span className="grow"><b>{r.name}</b><span className="mining-tags">{r.tags.map(t => <span key={t}>{t}</span>)}</span></span>
+        <span className="grow"><b>{r.name}</b><span className="mining-tags">{r.tags.map(t => <span key={t}
+          className={t === '待核实' ? 'mining-level pending' : t === '存在冲突' ? 'mining-level conflict' : undefined}>{t}</span>)}</span></span>
         <small>{r.extra}</small><ChevronRight />
       </button>)}</div>
     </>}

@@ -239,6 +239,11 @@ export function makeServer(opts: Options) {
     webAccess(r)
     return db.mining.stop(db.data.state, r.body)
   })
+  api.post('/api/tenders/mining/review', async r => {
+    webAccess(r)
+    rate(r, 12)
+    return db.mining.review(db.data.state, r.body)
+  })
   api.post('/api/tenders/mining/agent', async r => {
     rate(r, 90)
     return db.mining.agent(db.data.state, bearer(r), r.body)

@@ -8,6 +8,7 @@ import { checkReport, miningGraph, snapshot, type MiningRecord, type MiningRepor
 
 const id = z.string().trim().min(1).max(100)
 const scope = z.strictObject({ projectId: id, jobId: id.optional() })
+const review = scope.required().extend({ version: z.int().nonnegative(), reason: z.string().trim().min(1).max(1400), report: z.unknown() })
 const start = z.strictObject({
   projectId: id, leadIds: z.array(id).min(1).max(100), name: z.string().trim().min(1).max(160),
   region: id, months: z.int().min(1).max(60), agent: id, token: z.string().regex(/^[a-f0-9]{64}$/),
@@ -28,7 +29,9 @@ const expired = (job: MiningJob) => !job.ended && Date.now() - job.created > 48 
 export function openMining(db: DatabaseSync) {
   db.exec('CREATE TABLE IF NOT EXISTS tender_mining(id TEXT PRIMARY KEY, project TEXT NOT NULL, token TEXT UNIQUE NOT NULL, ' +
     'created INTEGER NOT NULL, info TEXT NOT NULL, seeds TEXT NOT NULL, report TEXT);' +
-    'CREATE INDEX IF NOT EXISTS tender_mining_project ON tender_mining(project,created)')
+    'CREATE INDEX IF NOT EXISTS tender_mining_project ON tender_mining(project,created);' +
+    'CREATE TABLE IF NOT EXISTS tender_mining_reviews(job TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, ' +
+    'reason TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY(job,version))')
   const byKey = db.prepare('SELECT id,project,info,seeds,report FROM tender_mining WHERE token=?')
   const update = db.prepare('UPDATE tender_mining SET info=?,report=? WHERE id=? AND report IS NULL')
   const amend = (job: MiningJob, report?: MiningReport) => {
@@ -36,12 +39,21 @@ export function openMining(db: DatabaseSync) {
       throw Error('任务已结束')
     return job
   }
-  function records(projectId: string, jobId?: string) {
+  const latest = db.prepare('SELECT version,at,reason,report FROM tender_mining_reviews WHERE job=? ORDER BY version DESC LIMIT 1')
+  function records(projectId: string, jobId?: string, original = false) {
     const data = db.prepare('SELECT info,seeds,report FROM tender_mining WHERE project=? AND (? IS NULL OR id=?) ORDER BY created DESC')
       .all(projectId, jobId ?? null, jobId ?? null)
     return data.map(row => {
       const record = unpack(row as Entry)
       if (expired(record.job)) record.job.state = 'expired'
+      if (record.report && !original) {
+        const r = latest.get(record.job.id)
+        if (r) {
+          record.report = JSON.parse(String(r.report)) as MiningReport
+          record.job.review = { version: Number(r.version), at: Number(r.at), reason: String(r.reason),
+            works: record.report.works.length, findings: record.report.findings.length, summary: record.report.summary }
+        }
+      }
       return record
     })
   }
@@ -49,6 +61,8 @@ export function openMining(db: DatabaseSync) {
     create(state: State, input: unknown) {
       const { projectId, leadIds, name, agent, months, region, token } = start.parse(input)
       tenderProject(state, projectId)
+      if (/^@?(?:招标线索|xiansuo-zhaobiao)$/i.test(agent))
+        throw Error('该智能体负责首轮采集。请将本批交给“招标线索深度挖掘”。')
       if (new Set(leadIds).size !== leadIds.length) throw Error('请选择不同的线索')
       const hash = digest(token)
       const old = byKey.get(hash)
@@ -71,9 +85,22 @@ export function openMining(db: DatabaseSync) {
       return job
     },
     read(state: State, input: unknown) {
-      const { projectId, jobId } = scope.parse(input)
+      const { projectId, jobId, original } = scope.extend({ original: z.boolean().optional() }).parse(input)
       tenderProject(state, projectId)
-      return miningGraph(records(projectId, jobId))
+      return miningGraph(records(projectId, jobId, original))
+    },
+    // 管理端复核只追加版本。领取令牌不能修改报告，也不派发新的执行任务。
+    review(state: State, input: unknown) {
+      const { projectId, jobId, version, reason, report } = review.parse(input)
+      tenderProject(state, projectId)
+      const record = records(projectId, jobId)[0]
+      if (!record?.report || record.job.state !== 'done') throw Error('只能复核本项目已完成的挖掘报告')
+      if ((record.job.review?.version || 0) !== version) throw Error('档案已有新版本，请重新核对')
+      const data = checkReport(report, record.seeds, true)
+      miningGraph([{ ...record, report: data }])
+      db.prepare('INSERT INTO tender_mining_reviews(job,version,at,reason,report) VALUES(?,?,?,?,?)')
+        .run(jobId, version + 1, Date.now(), reason, JSON.stringify(data))
+      return { jobId, version: version + 1, works: data.works.length, findings: data.findings.length }
     },
     stop(state: State, input: unknown) {
       const { projectId, jobId } = scope.required().parse(input)

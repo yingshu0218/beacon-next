@@ -40,9 +40,33 @@ test('工程归组保留采购、标包和阶段，匿名渠道按单位合并�
   assert.deepEqual(graph.associations.filter(e=>e.company==='施工单位').map(e=>e.role),['中标方','合同乙方'])
   assert.equal(graph.associations.filter(e=>e.contact&&e.person).length,1)
 })
+test('合并公示保留两个阶段，单位通用渠道及无关案例不进入本工程参与名单',()=>{
+  const rows=[seeds[0],{...seeds[1],lot:'全标段',url:seeds[0].url},seeds[2],seeds[3]]
+  const report=checkReport({summary:'完成',works:[work],findings:[
+    {...finding,related:'',company:'无关单位',role:'采购方'},
+    {...finding,related:'',companyOnly:true,role:'入库咨询',person:'示例联系人'},
+    {...finding,related:'',company:'实际代理',role:'代理机构',links:[lead.url]},
+  ]},rows)
+  const g=miningGraph([{job,seeds:rows,report}])
+  assert.equal(g.works[0].purchases.length,3)
+  assert.equal(g.works[0].purchases[0].notices.length,2)
+  assert.equal(g.works[0].purchases[0].lot,'全标段')
+  assert.equal(g.associations.find(e=>e.person==='示例联系人')?.work,'')
+  assert.ok(g.associations.some(e=>e.company==='实际代理'&&e.work))
+  assert.ok(!g.associations.some(e=>e.company==='无关单位'))
+  assert.ok(g.works[0].notes.some(n=>n.level==='pending'&&n.detail.includes('未核实与本工程')))
+  const patch={...report,omitSeedContacts:[1,2]}
+  assert.throws(()=>checkReport(patch,rows))
+  assert.throws(()=>checkReport({...patch,omitSeedContacts:[5]},rows,true))
+  const inspected=miningGraph([{job,seeds:rows,report:checkReport(patch,rows,true)}])
+  assert.ok(!inspected.associations.some(e=>e.company==='养护公司'&&e.channel))
+  assert.ok(inspected.associations.some(e=>e.company==='养护公司'&&e.person==='示例联系人'))
+  assert.ok(rows[0].contacts?.[0].channel)
+})
 test('挖掘报告拒绝范围错位、候选冒充中标、跨单位扩展、重复证据、私人手机和未知写指令',()=>{
   for (const refs of [[1],[1,2,2,4],[1,2,3,5]]) assert.throws(()=>checkReport({summary:'测试',works:[{...work,refs}],findings:[]},seeds))
   for (const patch of [{ref:7},{company:'无关公司'}, {role:'中标方',title:'候选人公示'}, {level:'cross',links:[...finding.links,...finding.links]},
+    {companyOnly:true},{companyOnly:true,related:'',company:'无关公司'},
     {channel:'13800000000'},{links:['javascript:alert(1)']},{op:'task'}])
     assert.throws(()=>checkReport({summary:'测试',works:[work],findings:[{...finding,...patch}]},seeds))
   assert.equal(snapshot({...lead,contacts:[{channel:'13800000000'}]},1).contacts![0].channel,'')
@@ -67,6 +91,8 @@ test('中台独立领取、项目隔离、只读快照、停止、结果幂等�
   const token='a'.repeat(64)
   const start={projectId,leadIds:[seed.id],name:'首轮',agent:'深度挖掘',months:24,region:'福建',token}
   assert.equal((await mine('start',{...start,projectId:other})).statusCode,400)
+  for (const agent of ['招标线索','@xiansuo-zhaobiao'])
+    assert.equal((await mine('start',{...start,agent})).statusCode,400)
   const j=(await mine('start',start)).json()
   assert.equal(j.state,'waiting')
   assert.equal((await mine('start',start)).json().id,j.id)
@@ -91,6 +117,24 @@ test('中台独立领取、项目隔离、只读快照、停止、结果幂等�
   const stored=(await mine('read',{projectId})).json()
   assert.equal(stored.works.length,2)
   assert.equal(JSON.stringify(stored).includes(token),false)
+  const scope={projectId,jobId:j.id}
+  const review={...scope,version:0,reason:'复核入库公告，仅关联到单位',report:{...report,summary:'复核完成',
+    findings:[{...finding,related:'',companyOnly:true,person:'示例称呼',role:'入库咨询'}]}}
+  assert.equal((await mine('review',review,token)).statusCode,401)
+  assert.equal((await mine('review',{...review,projectId:other})).statusCode,400)
+  assert.equal((await mine('review',{...review,report:{...report,works:[work]}})).statusCode,400)
+  assert.equal((await mine('review',review)).json().version,1)
+  assert.equal((await mine('review',review)).statusCode,400)
+  assert.equal((await agent('report',{report})).json().state,'done')
+  await app.close()
+  app=makeServer(opts)
+  await login()
+  const reviewed=(await mine('read',scope)).json()
+  assert.equal(reviewed.jobs[0].review.version,1)
+  assert.equal(reviewed.jobs[0].review.summary,'复核完成')
+  assert.equal(reviewed.works.length,1)
+  assert.equal(reviewed.associations.filter((e:{work:string})=>!e.work).length,1)
+  assert.deepEqual((await mine('read',{...scope,original:true})).json(),stored)
   const t2='b'.repeat(64)
   const next=(await mine('start',{...start,token:t2})).json()
   assert.equal((await mine('stop',{projectId,jobId:next.id})).json().state,'stopped')
