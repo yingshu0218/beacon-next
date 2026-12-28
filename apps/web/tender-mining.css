@@ -1,0 +1,70 @@
+.mining-nav {
+  display: flex;
+  gap: .25rem;
+  flex-wrap: wrap;
+  background: var(--soft);
+  border-radius: var(--radius);
+  padding: .32rem;
+}
+.mining-nav button {
+  flex: 1 0 auto;
+  padding: .55rem .65rem;
+  border-radius: 6px;
+  color: var(--muted);
+  font-weight: 550;
+  font-size: .96rem;
+}
+.mining-nav button:hover { color: var(--primary) }
+.mining-nav button[aria-pressed=true] { background: white; color: var(--primary); box-shadow: 0 1px 4px #25245520 }
+.mining-row, .mining-related {
+  width: 100%;
+  padding: 1.05rem 0;
+  text-align: left;
+  justify-content: space-between;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.mining-row > small { max-width: 34%; text-align: right }
+.mining-row b { font-size: 1.08rem }
+.mining-row svg, .mining-related svg { color: var(--muted) }
+.mining-row:hover, .mining-related:hover { color: var(--primary); background: var(--soft) }
+.mining-tags { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .45rem }
+.mining-tags > span, .mining-level {
+  border-radius: 99px;
+  font-size: max(.88rem,12px);
+  background: var(--rail);
+  color: #4b5971;
+  padding: .22em .75em;
+}
+.mining-tags > span:first-child, .mining-level.cross { color: #4339ad; background: var(--selection) }
+.mining-tags > span:nth-child(2), .mining-level.verified { color: #106b62; background: #e3f6f2 }
+.mining-level.pending { color: #875008; background: #fff2d7 }
+.mining-level.conflict { color: var(--bad); background: #fff0f3 }
+.mining-filter label { position: relative; min-width: min(100%, 17rem) }
+.mining-filter label svg { position: absolute; top: .7rem; left: .7rem; color: var(--muted) }
+.mining-filter input { width: 100%; padding-left: 2.5rem }
+.mining-filter select { max-width: min(100%, 16rem) }
+.mining-choice { max-height: 35dvh; overflow: auto; border-block: 1px solid var(--rule) }
+.mining-choice label { display: flex; align-items: start; gap: .7rem; padding: .6rem .2rem; cursor: pointer; overflow-wrap: anywhere }
+.mining-choice input { flex-shrink: 0; margin-top: .3rem }
+.mining-choice small, .mining-related small { display: block; margin-top: .3rem }
+.mining-detail { overflow-wrap: anywhere }
+.drawer:has(.mining-detail) { overflow-y: auto }
+.mining-detail > h2 { font-size: 1.3rem; line-height: 1.5 }
+.mining-detail > .link, .mining-detail a, .mining-event .link { text-align: left; justify-content: start }
+.mining-detail .mining-related { margin-top: -.7rem; padding: .75rem 0 }
+.mining-detail > h3 { margin-top: .4rem }
+.mining-source { background: var(--soft); border-radius: var(--radius); padding: .95rem }
+.mining-source p { margin: .5rem 0; color: var(--ink) }
+.mining-source a { font-size: .92rem; margin-right: .75rem }
+.mining-event { position: relative; border-left: 2px solid var(--rule); padding: .35rem 0 .6rem 1.2rem; margin: .7rem 0 0 .3rem }
+.mining-event::before { content: ''; position: absolute; top: .65rem; left: -.35rem; width: .55rem; height: .55rem; background: var(--primary); border-radius: 50% }
+.mining-event small { display: block; margin-bottom: .4rem }
+.mining-event p, .mining-event a { font-size: .92rem; margin-top: .4rem }
+.mining-summary, .mining-source p { white-space: pre-wrap }
+@media (max-width: 600px) {
+  .mining-nav button { padding-inline: .38rem; flex-basis: 29% }
+  .mining-row { display: grid; grid-template-columns: minmax(0, 1fr) auto }
+  .mining-row > small { grid-area: 2 / 1; max-width: 100%; text-align: left }
+  .mining-row > svg { grid-column: 2; grid-row: 1 / 3 }
+}

@@ -124,11 +124,11 @@ export function Projects() {
             <Tabs
               items={{ overview: '概览', accounts: '平台与账号', docs: '项目资料',
                 tenders: '招投标线索' + (counts.has(p.id) ? ' · ' + counts.get(p.id) : ''), orders: '执行历史' }}
-              value={tab === 'search' ? 'tenders' : tab}
+              value={tab === 'search' || tab.startsWith('tenders-') ? 'tenders' : tab}
               change={(v) => go('projects', p.id, v)}
             />
-            {(tab === 'search' || tab === 'tenders') && (
-              <TenderWorkspace key={JSON.stringify([p.id, p.tenderIndustry, p.tenderProvince, p.keywords])} project={p} saved={tab === 'tenders'} />
+            {(tab === 'search' || tab === 'tenders' || tab.startsWith('tenders-')) && (
+              <TenderWorkspace key={JSON.stringify([p.id, p.tenderIndustry, p.tenderProvince, p.keywords])} project={p} saved={tab !== 'search'} />
             )}
             {tab === 'overview' && (
               <>

@@ -10,6 +10,7 @@ import type { TenderReport } from '../../packages/core/tenders.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
 import { legacyContacts } from '../../packages/core/contacts.ts'
+import { openMining } from './tender-mining.ts'
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('hex')
 export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
@@ -130,7 +131,7 @@ export function openStore(folder: string, deliveryOnly = false) {
     return result
   }
   return {
-    tx, tenderReports, saveTime, times, saveIncident, incidents, incidentPhotos,
+    tx, tenderReports, mining: openMining(db), saveTime, times, saveIncident, incidents, incidentPhotos,
     get data() {
       return live
     },

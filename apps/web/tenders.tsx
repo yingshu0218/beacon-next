@@ -10,6 +10,8 @@ import { DataTabs } from './contacts'
 import { day, Empty, External, Field, go, Heading, useApp } from './ui'
 import { loadTenderEntry, TenderEditor, type TenderEntry } from './tender-editor'
 import { TenderReports } from './tender-reports'
+import { MiningNav, MiningWorkspace, StartMining } from './tender-mining'
+import { miningTabs } from '../../packages/core/tender-mining'
 import './tenders.css'
 
 export function ProvinceOptions() {
@@ -25,7 +27,7 @@ function initialQuery(project: Project): TenderQuery {
 }
 
 export function TenderWorkspace({ project, saved }: { project: Project; saved: boolean }) {
-  const { s, edit } = useApp()
+  const { s, edit, route } = useApp()
   const [q, setQuery] = useState(() => initialQuery(project))
   const [results, setResults] = useState<TenderResults>()
   const [entry, open] = useState<TenderEntry>()
@@ -58,8 +60,12 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
     setLoading('')
   }
   const paste = <button className="btn" disabled={!!loading} onClick={() => open({})}><ClipboardPaste />粘贴公告</button>
+  const tab = route.tab || ''
+  if (saved && tab !== 'tenders' && Object.hasOwn(miningTabs, tab))
+    return <MiningWorkspace project={project} rows={rows} tab={tab as keyof typeof miningTabs} />
   return (
     <section className="stack tenders">
+      {saved && <MiningNav project={project} />}
       <div className="bar">
         <h3>{saved ? '招投标线索 · ' + rows.length : '全国公共资源交易平台'}</h3>
         <div className="tools">
@@ -69,6 +75,7 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
           {saved ? <button className="btn" onClick={() => edit({ type: 'task', kind: 'tender_research', projectId: project.id })}>
             <Plus />新建收集任务
           </button> : paste}
+          {saved && <StartMining project={project} rows={rows} />}
         </div>
       </div>
       {saved ? (
