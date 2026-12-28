@@ -1,6 +1,6 @@
 import { build } from 'esbuild'
 import { build as vite } from 'vite'
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { deflateSync, crc32 } from 'node:zlib'
 import { createHash, sign, verify } from 'node:crypto'
 import { publicKey } from '../packages/core/trust.ts'
@@ -131,6 +131,8 @@ if (winTest) {
     throw Error('Windows 测试包需使用独立的 x.y.z-wintest 版本')
   const root = 'dist/app-windows-test'
   const hashes = {}
+  // 每次重新生成独立测试包，不能把上版已删除的文件带进安装器。
+  rmSync(root, {recursive:true, force:true})
   mkdirSync(root + '/component', { recursive: true })
   for (const [name, value] of Object.entries(files)) {
     const bytes = Buffer.from(value, 'base64')

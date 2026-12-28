@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -53,7 +54,14 @@ function windows() {
   if (native) sh('7z.exe', ['x', '-bso0', '-bsp0', '-o' + dir, archive])
   else sh('unzip', ['-q', archive, '-d', dir])
   renameSync(join(dir, 'electron.exe'), join(dir, 'Beacon.exe'))
-  cpSync(app, join(dir, 'resources/app'), { recursive: true })
+  const packaged = join(dir, 'resources/app')
+  cpSync(app, packaged, { recursive: true })
+  if (winTest) {
+    const manifest = JSON.parse(readFileSync('release/windows-test/' + version + '.json', 'utf8'))
+    assert.equal(manifest.version, version)
+    assert.deepEqual(readdirSync(packaged).sort(), ['component', 'main.cjs', 'package.json'])
+    assert.deepEqual(readdirSync(join(packaged,'component')).sort(), manifest.files.sort(), '安装包文件与组件清单不符')
+  }
   if (native) sh('7z.exe', ['a', '-bso0', '-bsp0', '-tzip', '-mx=3', join(build, 'client.zip'), '.'], dir)
   else sh('zip', ['-q', '-r', '-3', join(build, 'client.zip'), '.'], dir)
   copyFileSync('scripts/windows/main.go', join(build, 'main.go'))
