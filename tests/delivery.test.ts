@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Agent, defaults } from '../apps/client/agent.ts'
-import { deliveryPrompt } from '../apps/client/delivery.ts'
+import { handbookView, manualPrompt } from '../apps/client/delivery.ts'
 import { makeServer } from '../apps/server/api.ts'
 import { claim, command, forDevice, report, tick } from '../packages/core/domain.ts'
 import { emptyState, type State } from '../packages/core/model.ts'
@@ -55,7 +55,7 @@ test('仅下发保留旧单、定时、授权及绑定，旧客户端不领取�
   assert.equal(s.orders[0].attempts.length, 1)
 })
 
-test('中台至收件箱覆盖六种任务模式，断网重启只补回执，同一输入可复制多份独立指令', async t => {
+test('中台至收件箱覆盖六种任务模式，断网重启只补回执，正式领取指令和手册均校验原始文件', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'beacon-delivery-'))
   const origin = 'https://test.example', version = '1.0.18-wintest'
   mkdirSync(join(dir, 'components'))
@@ -120,10 +120,13 @@ test('中台至收件箱覆盖六种任务模式，断网重启只补回执，�
     assert.equal(JSON.parse(bytes).documents[0].title, '说明')
     assert.ok(!bytes.includes('同一份测试资料'))
     assert.ok(!bytes.includes(pair.token) && !bytes.includes('local-secret'))
-    const prompts = [deliveryPrompt(item), deliveryPrompt(item)]
-    assert.equal(prompts[0], prompts[1])
-    assert.match(prompts[0], /beacon_task_claim|接管/)
-    assert.ok(!prompts[0].includes(pair.token))
+    assert.match(handbookView(item).body,/尚未领取/)
+    assert.throws(()=>manualPrompt({...item,protocol:undefined}),/历史/)
+    for (const bridge of [undefined,{path:'connector.cjs',folder:dir}]) {
+      const prompt=manualPrompt(item,bridge)
+      assert.match(prompt,/beacon_task_claim/)
+      assert.ok(prompt.includes(item.workspace.attemptId) && !prompt.includes(pair.token))
+    }
     assert.equal(readFileSync(file, 'utf8'), bytes)
     assert.deepEqual(readdirSync(item.workspace.runDir).sort(), [
       'progress.json', 'run.json', 'task.json', '执行手册.md',
@@ -150,5 +153,6 @@ test('中台至收件箱覆盖六种任务模式，断网重启只补回执，�
   assert.equal(downloads, 0)
   const last = agent.view().inbox[0]
   writeFileSync(join(last.workspace.runDir, 'task.json'), '{}')
-  assert.throws(() => deliveryPrompt(last), /已变化/)
+  assert.throws(() => manualPrompt(last), /已变化/)
+  assert.throws(() => handbookView(last), /已变化/)
 })

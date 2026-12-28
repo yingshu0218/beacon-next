@@ -48,6 +48,10 @@
               <button id="manualSetup">接入 DSH</button> <span id="manualHint"></span>
             </div>
             <div id="jobs"></div>
+            <details id="archives" hidden>
+              <summary id="archiveTitle">历史记录</summary>
+              <div id="pastJobs"></div>
+            </details>
           </article>
           <article>
             <h2>运行环境<button class="text" id="refresh">重新检测</button></h2>
@@ -83,17 +87,17 @@
         <p>中台负责分配任务。猎聘账号在本机「管理猎聘账号与 Profile」中核验。</p>
         <p id="macTest" hidden>Mac 测试版不使用系统钥匙串。配对信息保存在本机测试目录，Hermes 密钥仅本次启动有效。</p>
         <p id="deliverySettings" hidden>招投标线索由外部 Agent 采集。在收件箱复制本任务 MCP 配置即可接入，无需启用 DSH。</p>
-        <section class="buddy" id="tenderSettings">
+        <details class="buddy" id="tenderSettings">
+          <summary id="tenderTitle">指定公告清单 · DSH 自动研判</summary>
           <div class="bar">
-            <b>旧版招投标任务 · DSH 自动研判</b>
             <button type="button" id="tenderRefresh" class="text">重新检测模型</button>
           </div>
-          <p>仅用于旧版 DSH 自动任务。外部 Agent 任务不使用此授权。取消勾选并保存即可关闭。测试站访客也能派单，会消耗模型额度。</p>
+          <p>仅用于中台指定的公告清单，按项目授权本机 DSH 研判。外部 Agent 采集无需此授权。取消勾选并保存即可关闭。测试站访客也能派单，会消耗模型额度。</p>
           <div id="tenderProjects"></div>
           <label>研判模型<select name="tenderModel"></select></label>
           <p id="tenderState" role="status"></p>
           <p>项目简介、目标客户和公开公告将发送给模型服务商，结果回传中台。只读检索，不报名、不联系。</p>
-        </section>
+        </details>
         <section class="buddy" id="dshSettings">
           <div class="bar">
             <b>DeepSeek Harness（DSH）</b>
@@ -146,6 +150,7 @@
     <dialog id="manualDialog">
       <h2><span id="manualTitle"></span><button data-close>关闭</button></h2>
       <pre id="manualText"></pre>
+      <div id="manualSections"></div>
     </dialog>
     <dialog id="history">
       <h2>本机日志<button data-close>关闭</button></h2>

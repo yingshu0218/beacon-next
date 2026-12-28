@@ -92,7 +92,7 @@ export function Runbooks(){
       {tab==='template'&&kinds.map(k=><details key={k}><summary>{templates[k].name.startsWith(templates[k].platform)?templates[k].name:templates[k].platform+' · '+templates[k].name}</summary>
         <p>{catalog.defaults[k]}</p><small>可授权动作　{catalog.writes[k].map(a=>actions[a]).join('、')||'只读'}</small></details>)}
       {tab==='content'&&<><p>{catalog.mutual}</p><small>抖音定向留言仅选用获批原文。招聘跟进按授权采用固定原文、话术池或上下文生成。</small></>}
-      {tab==='exception'&&<><p>{catalog.acceptance}</p><p>DSH 仅在有效窗口内按原授权自动续领，最多三次。账号、空间异常或平台限制立即停止。</p></>}
+      {tab==='exception'&&<><p>{catalog.acceptance}</p><p>DSH 仅在有效窗口内按原授权自动续领，遵守本单上限，最多三次。账号、空间异常或平台限制立即停止。</p></>}
     </section>}
     {tab==='experience'?<section className="box pad stack">
       <h3>执行经验 · {(s.experiences||[]).filter(x=>x.status==='pending').length} 条待审核</h3>

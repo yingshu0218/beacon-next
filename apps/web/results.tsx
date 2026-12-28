@@ -4,7 +4,7 @@ import { isMutual } from '../../packages/core/mutual'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -21,6 +21,7 @@ import {
   StatusTag,
   Tabs,
   time,
+  metricDisplay,
   useApp,
 } from './ui'
 import { Metrics, Steps } from './calendar'
@@ -211,7 +212,8 @@ function OrderDetail({ o }: { o: Order }) {
   const uncertain = o.write && o.stats.uncertain === 1
   const latest = o.attempts.at(-1)
   const external = externalTender(o.task)
-  const goal = orderGoal(o)
+  const goal=orderGoal(o)
+  const metric=metricDisplay(o)
   const quota=['抖音','小红书'].includes(o.account.platform) && o.write ? socialProgress(o) : undefined
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
@@ -236,7 +238,7 @@ function OrderDetail({ o }: { o: Order }) {
     leads: external ? '新增线索' : '有效线索',
     sent: isMutual(o.task.kind) || isCommentOutreach(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
-    read: external ? '回传公告' : '已读',
+    read: external ? '回传公告' : goal.metric==='read' ? metric.label : '已读',
     followed: '已关注',
     selected: '已筛选',
     quota: '剩余额度',
@@ -316,11 +318,11 @@ function OrderDetail({ o }: { o: Order }) {
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
-              o.status==='recovering' ? <>原 DSH 对话正在恢复，已自动续领 {o.recoveries || 0} / 3 次。</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
+              o.status==='recovering' ? <>原 DSH 对话正在恢复，已自动续领 {o.recoveries || 0} / {recoveryLimit(o)} 次。</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
               o.status === 'waiting' && o.deadline <= s.now ? external ? '授权已到期。' : <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
-              latest?.manual && latest.end && isMutual(o.task.kind) ? <>已核实 {goal.completed} / {goal.target} 人 · 私信成功 {o.stats.sent || 0} 条</> :
+              latest?.manual && latest.end && isMutual(o.task.kind) ? <>{metric.label} {goal.completed} / {goal.target} {metric.unit}{o.write && <> · 私信成功 {o.stats.sent || 0} 条</>}</> :
               latest?.manual && latest.end && isCommentTask(o.task.kind)
-                ? <>累计已核实 {goal.completed} / {goal.target} 条 · 各轮详情见执行记录</>
+                ? <>累计{metric.label} {goal.completed} / {goal.target} {metric.unit} · 各轮详情见执行记录</>
                 : o.message || '等待回报'}
             {d && !online(d, s.now) && (
               <p>

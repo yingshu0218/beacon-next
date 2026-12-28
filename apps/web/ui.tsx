@@ -12,7 +12,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { goalMetric, manualLabels, nextManualAttempt, templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
+import { goalMetric, isCommentTask, isCommentOutreach, manualLabels, nextManualAttempt, templates, type State, type Status, type Order, type Kind, type Mode } from '../../packages/core/model'
 
 export type Page =
   | 'overview'
@@ -98,6 +98,16 @@ export const isLeads = (k: Kind) => k === 'dy_leads'
 export const active = (o: Order) => ['running', 'waiting', 'paused', 'recovering'].includes(o.status)
 export const occupying = (o: Order, now: number) => o.status === 'running' && o.start <= now && now < o.deadline
 export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped', 'partial', 'expired', 'review'].includes(o.status)
+export function metricDisplay(o: Pick<Order,'task'|'write'>) {
+  const kind=o.task.kind, metric=goalMetric(o)
+  if (metric==='read') {
+    if (kind.endsWith('_mutual')) return {label:'已读主页',unit:'个'}
+    if (isCommentTask(kind) || isLeads(kind)) return {label:'已读作品',unit:'个'}
+  }
+  const label=metric==='followed'?'新增关注':metric==='posted'?'已上架':metric==='read'?'已读':
+    isCommentOutreach(kind)?'成功私信':isCommentTask(kind)?'成功留言':'已发送'
+  return {label,unit:unit(kind)}
+}
 export const quantity = (o: Order) => o.stats[goalMetric(o)]
 export const progress = (o: Order) => quantity(o) ?? 0
 export const statuses: Record<Status, [string, typeof Check]> = {

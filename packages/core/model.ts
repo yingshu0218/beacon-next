@@ -324,6 +324,7 @@ export type Lead = {
   context?: string
 }
 // 与执行中心的业务进度一致。累计值只取核验回执，不相加各轮的累计快照。
+export const recoveryLimit = (o: Pick<Order,'policy'>) => o.policy?.limits.maxRecoveries ?? 3
 export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
   if (!o.write || o.task.kind === 'dy_leads') return 'read'
   if (o.task.kind === 'xhs_mutual' || o.task.kind === 'dy_mutual') return 'followed'

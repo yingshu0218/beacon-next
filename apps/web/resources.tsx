@@ -1,10 +1,33 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { BookOpen, Check, Copy, Download, Monitor, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { online, type Asset, type Device, type Doc } from '../../packages/core/model'
 import { accountLabel } from './bindings'
 import { Diagnostics } from './diagnostics'
 import { api } from './api'
 import { Confirm, dateTime, Empty, Field, go, Heading, ProjectSelect, Sheet, Submit, time, useApp } from './ui'
+
+function optionalEnvironment(d: Device, name: string, value: string) {
+  if (['Hermes','模型接口','DSH 自动调用','招投标研判','WorkBuddy 接单'].includes(name) &&
+      /^(仅收单，未调用|未调用|未开启|未接入)$/.test(value)) return true
+  if (!['未检测到','已安装 · 未运行'].includes(value)) return false
+  return (name==='WorkBuddy' && !d.workbuddy) ||
+    ((name==='DSH' || name==='DSH 命令行') && !d.tenderAccess && !d.dshAgent)
+}
+
+export function DeviceEnvironment({device}: {device:Device}) {
+  const visible:ReactNode[] = [], optional:ReactNode[] = []
+  for (const [name,value] of Object.entries(device.env)) {
+    const inactive = optionalEnvironment(device,name,value)
+    const warn = !inactive && /失败|断开|异常|过期|等待|不可用|未授权|未连接|未启动|未检测到|未运行|未登录|未就绪|未找到|未通过|未绑定|未配对|未知|失效|拒绝|缺失/.test(value)
+    const rows = inactive ? optional : visible
+    rows.push(<div className="kv-item" key={name}><dt>{name}</dt><dd className={warn?'warn':''}>{value}</dd></div>)
+  }
+  return <>
+    {visible.length>0 && <dl className="kv">{visible}</dl>}
+    {optional.length>0 && <details><summary>未使用的可选功能（{optional.length}）</summary><dl className="kv">{optional}</dl></details>}
+    {!visible.length && !optional.length && <p>尚未收到环境检查结果</p>}
+  </>
+}
 
 function CopyValue({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -304,15 +327,7 @@ export function Devices() {
               </dl>
               <hr />
               <h3>运行环境</h3>
-              <dl className="kv">
-                {Object.entries(d.env).map(([k, v]) => (
-                  <div className="kv-item" key={k}>
-                    <dt>{k}</dt>
-                    <dd className={/失败|断开|异常|未|过期|等待/.test(v) ? 'warn' : ''}>{v}</dd>
-                  </div>
-                ))}
-              </dl>
-              {!Object.keys(d.env).length && <p>尚未收到环境检查结果</p>}
+              <DeviceEnvironment device={d} />
               {d.env.WorkBuddy && !d.workbuddy && <p><a href="#downloads">查看 WorkBuddy 接入步骤</a></p>}
               <h3>当前执行单</h3>
               {work.map((o) => (

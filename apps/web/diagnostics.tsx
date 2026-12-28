@@ -133,7 +133,7 @@ export function Diagnostics({ device: d }: { device: Device }) {
   const reason = !online(d, s.now)
     ? '设备离线，请先启动客户端。'
     : !d.canDiagnose
-      ? '请更新至 1.0.4 或更高版本以启用诊断。'
+      ? '设备未报告诊断能力，请更新客户端并重新连接。'
       : d.paused
         ? '设备已暂停，请先恢复接单。'
         : latest && pendingCheck(latest)

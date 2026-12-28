@@ -37,7 +37,7 @@ import {
   Submit,
   Tabs,
   time,
-  unit,
+  metricDisplay,
   useApp,
   weekday,
   type Editor,
@@ -276,19 +276,15 @@ function Timeline({
 
 export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
+  const metric = metricDisplay(o)
   const metrics: [string, number | undefined, string][] = externalTender(o.task) ? [
     ['回传公告', o.stats.read || 0, '份'], ['重复线索', o.stats.duplicates || 0, '条'], ['新增线索', o.stats.leads || 0, '条'],
   ] : o.task.kind === 'tender_research' ? [
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
   ] : [
-    [
-      o.task.kind.endsWith('_mutual') ? (o.write?'新增关注':'已读主页') : isCommentOutreach(o.task.kind) ? '成功私信'
-        : isCommentTask(o.task.kind) ? '成功留言' : o.task.kind === 'dy_leads' ? '已读视频' : '业务进度',
-      quantity(o),
-      unit(o.task.kind),
-    ],
+    [metric.label, quantity(o), metric.unit],
     lead ? ['已读取评论', o.stats.comments, '条'] : o.attempts.at(-1)?.manual ? ['领取轮次', o.attempts.filter(a => a.manual).length, '轮'] : ['执行记录', o.attempts.length, '次'],
-    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : o.attempts.at(-1)?.manual ? ['剩余目标', Math.max(0, o.task.limit - progress(o)), unit(o.task.kind)] : ['计划时长', o.minutes, '分钟'],
+    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : o.attempts.at(-1)?.manual ? ['剩余目标', Math.max(0, o.task.limit - progress(o)), metric.unit] : ['计划时长', o.minutes, '分钟'],
   ]
   return (
     <div className="metrics">
@@ -855,11 +851,12 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   </> : <>
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   <div className="banner">
-                    <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {unit(task.kind)}</b>
+                    <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {metricDisplay({task,write}).unit}</b>
                     <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
-                    {task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
-                    {isCommentTask(task.kind) && (
+                    {!write && (task.kind.endsWith('_mutual') || isCommentTask(task.kind)) && <div>只读预演按核实的{task.kind.endsWith('_mutual') ? '主页' : '作品'}计量，不对外提交。</div>}
+                    {write && task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
+                    {write && isCommentTask(task.kind) && (
                       <>
                         <br />{task.kind === 'dy_comment'
                           ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`

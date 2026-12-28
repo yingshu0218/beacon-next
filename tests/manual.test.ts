@@ -139,6 +139,14 @@ test('DSH 最多自动续领三次，身份异常与第三次主页失败停止�
     endRound(o,'temporary','技术异常',2)
     assert.equal(o.status,n===3?'waiting':'recovering')
   }
+  for(const maxRecoveries of [0,1,2]) {
+    const {o}=prepare()
+    o.policy!.limits.maxRecoveries=maxRecoveries
+    o.recoveries=maxRecoveries
+    endRound(o,'temporary','已到本单上限',2)
+    assert.equal(o.status,'waiting')
+    assert.match(o.message,/自动续领已达上限/)
+  }
   for(const k of ['author','home'] as const){
     const {o}=prepare()
     for(let i=0;i<2;i++)handleIncident(o,k,'异常',2)

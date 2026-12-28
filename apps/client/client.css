@@ -206,22 +206,25 @@ select {
   background: #f1f1fe;
   color: #4039a9;
 }
-#jobs .item {
+:is(#jobs, #pastJobs) .item {
   overflow-wrap: anywhere;
 }
-#jobs .bar {
+:is(#jobs, #pastJobs) .bar {
   margin-top: 10px;
   flex-wrap: wrap;
 }
-#jobs .bar button {
+:is(#jobs, #pastJobs) .bar button {
   font-size: 13px;
 }
 #deliveryHelp { margin: 8px 0; font-size: 13px; color: #556477 }
 #manualDialog { width: min(720px, 88vw) }
+summary { cursor:pointer; font-weight:600; padding:8px 0 }
+#archives { margin-top:12px }
+#manualSections pre { overflow-wrap:anywhere }
 #manualText { max-height: 65vh; overflow-wrap: anywhere; line-height: 1.65; font-family: inherit }
-#jobs .item p { overflow-wrap: anywhere }
-#jobs .manual-state { font-weight: 600; color: #176c61 }
-#jobs .manual-state.attention { color: #974b09 }
+:is(#jobs, #pastJobs) .item p { overflow-wrap: anywhere }
+:is(#jobs, #pastJobs) .manual-state { font-weight: 600; color: #176c61 }
+:is(#jobs, #pastJobs) .manual-state.attention { color: #974b09 }
 #env .item {
   display: flex;
   justify-content: space-between;

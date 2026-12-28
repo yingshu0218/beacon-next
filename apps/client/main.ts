@@ -1,8 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
-import { deliveryDirectory, deliveryPrompt, manualFiles, manualPrompt, tenderConnector } from './delivery.ts'
+import { deliveryDirectory, handbookView, manualPrompt, tenderConnector } from './delivery.ts'
 import { configureManual } from './dsh-setup.ts'
-import { checkedText } from './handbook.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
@@ -132,11 +131,10 @@ export function start(folder: string, version: string, ready: () => void, macTes
         }
         if (action === 'manual-setup') manualLinked = configureManual(__dirname, folder)
         if (action === 'manual-end') agent.manual.endRound(String(body))
-        if (['delivery-prompt', 'delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide', 'tender-connector'].includes(action)) {
+        if (['delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide', 'tender-connector'].includes(action)) {
           const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
           if (!item) throw Error('未找到本次收单记录')
           if (action === 'tender-connector') clipboard.writeText(tenderConnector(item, join(__dirname, 'beacon-task-mcp.cjs'), folder))
-          else if (action === 'delivery-prompt') clipboard.writeText(deliveryPrompt(item))
           else if (action === 'manual-prompt' || action === 'agent-prompt') {
             if (!agent.manual.available(item) || Date.now() >= item.deadline || Date.now() < item.start)
               throw Error('本轮暂不可领取，请刷新收件箱')
@@ -144,8 +142,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
               ? { path: join(__dirname, 'beacon-task-mcp.cjs'), folder } : undefined))
           }
           else if (action === 'manual-guide') {
-            const { directory } = manualFiles(item)
-            return Object.entries(item.guides!).map(([file, digest]) => checkedText(directory, file, digest)).join('\n\n')
+            return handbookView(item)
           }
           else if (await shell.openPath(deliveryDirectory(item))) throw Error('无法打开本次任务目录')
         }

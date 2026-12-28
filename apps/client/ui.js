@@ -13,20 +13,52 @@ let progressId
 get('manualSetup').onclick = async () => {
   if (await act('manual-setup')) label('manualHint', '已接入，重新打开 DSH 后生效')
 }
+const orderStates = {review:'待核实',paused:'已暂停',stopped:'已停止',partial:'部分完成',expired:'已过期',
+  skipped:'已跳过',recovering:'自动恢复中',failed:'异常中断',waiting:'待人工处理'}
+const statNames = {
+  sent:'已发送', followed:'新增关注', invitations:'待处置首信', pendingQuota:'未决占用', unresolved:'待核实操作',
+  uncertain:'提交待核对', read:'已读', comments:'读取评论', posted:'已上架', leads:'新增线索', duplicates:'重复',
+  incomplete:'回报待核实', selected:'已筛选', quota:'剩余额度', quotaUnknown:'额度待核对', scanned:'已检索公告',
+  matched:'待研判', filtered:'未匹配', discarded:'无意向', discoveredJobs:'发现岗位',mappedJobs:'已映射岗位',
+  remainingJobs:'剩余岗位',explicitIntent:'明确意向',potentialIntent:'潜在意向',surveyedComments:'已调查评论',
+  survey_partial:'部分调查',survey_done:'调查完成',survey_empty:'无有效目标',survey_technical:'调查异常',
+}
+function inboxState(item, now = Date.now()) {
+  const m = item.manual
+  const expired = now >= item.deadline
+  const active = !!m && ['claimed','running','blocked','ready'].includes(m.phase)
+  const legacy = item.protocol !== 2 || !item.guides
+  const review = m?.orderStatus === 'review' || !!m?.stats?.uncertain || (!active && !!m?.stats?.unresolved)
+  const done = m?.orderStatus === 'done'
+  const terminal = done || ['partial','stopped','skipped','expired'].includes(m?.orderStatus)
+  const offer = !legacy && !active && !terminal && !!item.available && (!m || !!item.nextAttempt)
+  const claimable = !!offer && !expired && now >= item.start
+  let text = legacy ? '旧版历史' : done ? (item.collection ? '已完成' : '已达标') :
+    orderStates[m?.orderStatus] || phases[m?.phase] || (now < item.start ? '等待开始' :
+      !item.available ? '等待中台确认或批次已变更' : '已送达 · 待领取')
+  if (review) text = (active ? text + ' · ' : '') + '待核实' + (m?.stats?.uncertain ? ' · 提交待核对，请勿重复提交' : '')
+  else if (expired && !terminal && !active && !legacy) text = '已过期'
+  if (claimable && m) text += ' · 待续领'
+  const archive = !review && !active && !claimable && (legacy || expired || terminal)
+  return {text, active, claimable, archive, attention: review || (!archive && ['blocked','failed'].includes(m?.phase))}
+}
 function progressText(item) {
   const m = item.manual
-  return [item.name, goalText(item), '单号 ' + item.workspace.orderId, '项目目录 ' + item.projectDir,
-    ...(m ? [phases[m.phase] + ' · 第 ' + item.round + ' 轮' + ' · ' + new Date(m.updated).toLocaleString('zh-CN'),
-      m.message, Object.entries(m.stats).map(([k, v]) => k + ' ' + v).join('　')] : ['已送达，等待项目对话领取'])].join('\n\n')
+  const stats = Object.entries(m?.stats || {}).filter(([key,value]) => statNames[key] && Number.isFinite(value) &&
+    (value !== 0 || key === 'quota') && !(item.collection && ['read','leads','duplicates','incomplete'].includes(key)))
+  return [item.name, goalText(item), inboxState(item).text, '单号 ' + item.workspace.orderId,
+    item.projectDir && '项目目录 ' + item.projectDir, m?.updated && new Date(m.updated).toLocaleString('zh-CN'),
+    m?.message, stats.map(([key,value]) => statNames[key] + ' ' + value).join('　')].filter(Boolean).join('\n\n')
 }
 function goalText(item) {
   const { goal, manual: m } = item
-  if (item.collection) return (m ? m.agent + ' · ' : '') + '回传 ' + (m?.stats.read || 0) +
-    ' 份来源 · 新增 ' + (m?.stats.leads || 0) + ' 条 · 重复发现 ' + (m?.stats.duplicates || 0) +
-    ' 条 · 待核实 ' + (m?.stats.incomplete || 0) + ' 条'
-  if (!goal) return ''
-  return '第 ' + item.round + ' 轮' + (m ? ' · ' + (m.agent || 'DSH') + ' · 本轮新增 ' + (goal.completed - m.base) : '') +
-    ' · 累计 ' + goal.completed + '/' + goal.target + ' · 剩余 ' + goal.remaining
+  const round = item.round ? '第 ' + item.round + ' 轮' : ''
+  if (item.collection) return (round ? round + ' · ' : '') + (m?.agent ? m.agent + ' · ' : '') + '回传 ' + (m?.stats?.read || 0) +
+    ' 份来源 · 新增 ' + (m?.stats?.leads || 0) + ' 条 · 重复发现 ' + (m?.stats?.duplicates || 0) +
+    ' 条 · 待核实 ' + (m?.stats?.incomplete || 0) + ' 条'
+  if (!goal) return round
+  return [round, m?.agent, m && '本轮新增 ' + (goal.completed - (m.base ?? 0)),
+    '累计 ' + goal.completed + '/' + goal.target, '剩余 ' + goal.remaining].filter(Boolean).join(' · ')
 }
 get('manageProfiles').onclick = () => get('profilesDialog').showModal()
 async function manageProfile(action, id) {
@@ -87,6 +119,9 @@ function renderDsh(d, reset = false) {
   const f = get('options').elements
   const { models, preferred, status } = d.dsh
   const projects = d.tenderProjects || []
+  const authorized = d.tenderAccess?.projects?.length || 0
+  label('tenderTitle', '指定公告清单 · DSH 自动研判' + (authorized ? ' · 已授权 ' + authorized + ' 个项目' : ' · 未开启'))
+  if (reset) get('tenderSettings').open = !!authorized
   const list = get('tenderProjects')
   const projectKey = JSON.stringify(projects)
   if (reset || list.dataset.key !== projectKey) {
@@ -182,6 +217,7 @@ function render(d) {
     if (j.dshTitle) div.append(el('p', 'DSH 对话 · ' + j.dshTitle))
     return div
   })
+  const archived = []
   for (const item of latest.values()) {
     const div = el('div', '', 'item')
     const id = item.workspace.attemptId
@@ -189,22 +225,16 @@ function render(d) {
     div.append(el('b', item.name), el('p', item.project + ' · ' + (item.collection ? '外部 Agent 采集' : item.platform + ' · ' + item.profile)),
       el('p', (item.write ? '按原单授权提交' : '只读') + ' · ' + when(item.start) + ' – ' + when(item.deadline)))
     const m = item.manual
-    const expired = Date.now() >= item.deadline
-    const active = m && ['claimed','running','blocked','ready'].includes(m.phase)
-    const state = m?.stats.uncertain && !active ? '提交待核对' : m?.orderStatus === 'done' ? (item.collection ? '已完成' : '已达标') :
-      item.nextAttempt && !expired && item.available ? phases[m.phase] + ' · 待续领' :
-      m ? phases[m.phase] + (expired && item.goal?.remaining && m.orderStatus === 'waiting' ? ' · 已过期' : '') : expired ? '已过期' : !item.guides ? '对比资料' :
-      item.available === false ? '等待中台确认或批次已变更' : Date.now() < item.start ? '等待开始' : '已送达 · 待领取'
-    div.append(el('p', state + ' · ' + item.workspace.orderId,
-      'manual-state' + (m && ['blocked','failed'].includes(m.phase) ? ' attention' : '')))
+    const { text, active, claimable, archive, attention } = inboxState(item)
+    div.append(el('p', text + ' · ' + item.workspace.orderId, 'manual-state' + (attention ? ' attention' : '')))
     if (item.goal || item.collection) div.append(el('p', goalText(item)))
-    if (m) div.append(el('p', m.message.slice(0, 140)))
+    if (m?.message) div.append(el('p', m.message.slice(0, 140)))
     if (progressId === id && get('manualDialog').open) label('manualText', progressText(item))
     const buttons = el('div', '', 'bar')
     const open = el('button', '打开任务目录')
     open.onclick = () => act('delivery-dir', id)
     if (item.guides) {
-      if (item.collection) {
+      if (item.collection && item.protocol === 2 && !archive) {
         const connect = el('button', '复制本任务 MCP 配置', 'primary')
         connect.onclick = async () => {
           if (await act('tender-connector', id)) label('manualHint', '配置已复制。接入后由外部 Agent 定期查单并回传。')
@@ -214,21 +244,28 @@ function render(d) {
       const guide = el('button', '查看执行手册')
       guide.onclick = async () => {
         try {
-          const text = await window.beacon('manual-guide', id)
+          const {body, sections} = await window.beacon('manual-guide', id)
           progressId = undefined
           label('manualTitle', '执行手册')
-          label('manualText', text)
+          label('manualText', body)
+          get('manualSections').replaceChildren(...sections.map(([name, content]) => {
+            const details = el('details', '')
+            const titles = {'policy.json':'规范配置','SKILL.md':'执行协议','ego-operation-guide.md':'EGO 操作说明','runbook.json':'历史手册快照'}
+            details.append(el('summary', titles[name] || name), el('pre', content))
+            return details
+          }))
           get('manualDialog').showModal()
         } catch (err) { label('error', err.message) }
       }
       const progress = el('button', '查看执行进度')
       progress.onclick = () => {
+        get('manualSections').replaceChildren()
         progressId = id
         label('manualTitle', '执行进度')
         label('manualText', progressText(item))
         get('manualDialog').showModal()
       }
-      if (!expired && Date.now() >= item.start && item.available) {
+      if (claimable) {
         const manual = el('button', copiedAttempt === 'dsh-' + id ? '已复制' : '复制 DSH ' + (m ? '续领' : '领取') + '指令', 'primary')
         manual.onclick = async () => {
           if (await act('manual-prompt', id)) {
@@ -256,22 +293,15 @@ function render(d) {
       }
       buttons.append(guide, progress)
     }
-    const copy = el('button', copiedAttempt === id ? '已复制' : '复制对比指令')
-    copy.onclick = async () => {
-      if (await act('delivery-prompt', id)) {
-        copiedAttempt = id
-        render(current)
-        setTimeout(() => {
-          if (copiedAttempt === id) { copiedAttempt = undefined; render(current) }
-        }, 1800)
-      }
-    }
-    if (!item.collection) buttons.append(copy)
     buttons.append(open)
     div.append(buttons)
-    jobs.push(div)
+    if (archive) archived.push(div)
+    else jobs.push(div)
   }
-  if (!jobs.length) {
+  get('archives').hidden = !archived.length
+  label('archiveTitle', '已完成、过期及历史记录（' + archived.length + '）')
+  get('pastJobs').replaceChildren(...archived)
+  if (!jobs.length && !archived.length) {
     const empty = el('div', '', 'empty')
     empty.append(el('div', '✓'), el('b', d.deliveryOnly ? '等待中台下发' : '当前没有任务'),
       el('p', d.deliveryOnly ? '收到后可复制指令或打开本次任务目录。' : '中台下发的执行单会显示在这里。'))
@@ -285,7 +315,6 @@ function render(d) {
       const name = d.env.profileNames?.[id]
       return typeof name === 'string' && name && name !== id ? name + '（' + id + '）' : id
     }).join('、') || '未检测到',
-    执行组件: d.version,
   }
   get('env').replaceChildren(
     ...Object.entries(env).map(([name, value]) => {
