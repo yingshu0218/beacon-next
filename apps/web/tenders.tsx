@@ -10,7 +10,8 @@ import { DataTabs } from './contacts'
 import { day, Empty, External, Field, go, Heading, useApp } from './ui'
 import { loadTenderEntry, TenderEditor, type TenderEntry } from './tender-editor'
 import { TenderReports } from './tender-reports'
-import { MiningNav, MiningWorkspace, StartMining } from './tender-mining'
+import { MiningNav, MiningWorkspace } from './tender-mining'
+import { Intake } from './tender-intake'
 import { miningTabs } from '../../packages/core/tender-mining'
 import './tenders.css'
 
@@ -61,6 +62,9 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
   }
   const paste = <button className="btn" disabled={!!loading} onClick={() => open({})}><ClipboardPaste />粘贴公告</button>
   const tab = route.tab || ''
+  if(saved&&(tab==='tenders-raw'||tab==='tenders-sort')) return <section className="stack tenders">
+    <MiningNav project={project}/><Intake key={project.id+tab} project={project} rows={rows} raw={tab==='tenders-raw'}/>
+  </section>
   if (saved && tab !== 'tenders' && Object.hasOwn(miningTabs, tab))
     return <MiningWorkspace project={project} rows={rows} tab={tab as keyof typeof miningTabs} />
   return (
@@ -75,7 +79,7 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
           {saved ? <button className="btn" onClick={() => edit({ type: 'task', kind: 'tender_research', projectId: project.id })}>
             <Plus />新建收集任务
           </button> : paste}
-          {saved && <StartMining project={project} rows={rows} />}
+          {saved && <button className="primary" onClick={()=>go('projects',project.id,'tenders-raw')}>多来源采集</button>}
         </div>
       </div>
       {saved ? (

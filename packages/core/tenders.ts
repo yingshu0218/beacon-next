@@ -68,6 +68,7 @@ export type TenderLead = TenderDraft & {
   reportCount?: number; sourceTasks?: string[]
 }
 export type TenderReport = {
+  agent?: string; executor?: string; batch?: string
   projectId: string; taskId: string; taskName: string; orderId: string; attemptId: string; seq: number; row: number
   at: number; leadId: string; duplicate: boolean; issues: string[]; data: Omit<TenderDraft, 'status'>
 }

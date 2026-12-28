@@ -11,6 +11,7 @@ import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
 import { legacyContacts } from '../../packages/core/contacts.ts'
 import { openMining } from './tender-mining.ts'
+import { openIntake } from './tender-intake.ts'
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('hex')
 export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)))
@@ -115,11 +116,25 @@ export function openStore(folder: string, deliveryOnly = false) {
     const reports: TenderReport[] = []
     const result = fn(next, batch => { if (batch) reports.push(...batch) })
     if (result instanceof Promise) throw Error('异步操作不允许占用数据库事务')
-    if (!reports.length) save.run(JSON.stringify(next))
+    persist(next,reports)
+    return result
+  }
+  function persist(next:Store,reports:TenderReport[],extra?:()=>void) {
+    if (!reports.length && !extra) save.run(JSON.stringify(next))
     else {
       db.exec('BEGIN IMMEDIATE')
       try {
-        for (const r of reports) insertReport.run(r.projectId, r.leadId, r.orderId, r.attemptId, r.seq, r.row, JSON.stringify(r))
+        for (const r of reports) {
+          const o=!r.agent && next.state.orders.find(o=>o.id===r.orderId)
+          if(o){
+            const a=o.attempts.find(a=>a.id===r.attemptId)
+            r.agent=a?.manual?.agent||(o.task.mode==='dsh'?'DSH':'外部 Agent')
+            r.executor=next.state.devices.find(d=>d.id===a?.deviceId)?.name||a?.deviceId
+            r.batch=o.batchId||o.id
+          }
+          insertReport.run(r.projectId, r.leadId, r.orderId, r.attemptId, r.seq, r.row, JSON.stringify(r))
+        }
+        extra?.()
         save.run(JSON.stringify(next))
         db.exec('COMMIT')
       } catch (error) {
@@ -128,10 +143,10 @@ export function openStore(folder: string, deliveryOnly = false) {
       }
     }
     live = next
-    return result
   }
+  const intake=openIntake(db,(state,reports,extra)=>persist({...live,state},reports,extra))
   return {
-    tx, tenderReports, mining: openMining(db), saveTime, times, saveIncident, incidents, incidentPhotos,
+    tx, tenderReports, intake, mining: openMining(db,intake.eligible), saveTime, times, saveIncident, incidents, incidentPhotos,
     get data() {
       return live
     },

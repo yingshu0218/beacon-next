@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, Building2, ChevronRight, ContactRound, FileStack, FolderKanban, Network, Search } from 'lucide-react'
+import { ArrowLeft, Building2, ChevronRight, ContactRound, FileStack, FolderKanban, Network, Search, Inbox, ListFilter } from 'lucide-react'
+import type { IntakeView } from '../../packages/core/tender-intake'
 import type { Project } from '../../packages/core/model'
 import { tenderKinds, type TenderLead } from '../../packages/core/tenders'
 import { companyKey, miningAgent, miningLevels, miningStates, miningTabs,
@@ -10,7 +11,7 @@ import { TenderEditor } from './tender-editor'
 import './tender-mining.css'
 
 type Tab = keyof typeof miningTabs
-const icons = { tenders: FileStack, 'tenders-works': FolderKanban, 'tenders-companies': Building2, 'tenders-people': ContactRound, 'tenders-mining': Network }
+const icons = { tenders: FileStack, 'tenders-raw':Inbox, 'tenders-sort':ListFilter, 'tenders-works': FolderKanban, 'tenders-companies': Building2, 'tenders-people': ContactRound, 'tenders-mining': Network }
 const unique = (arr: (string | undefined)[]) => [...new Set(arr.filter(Boolean) as string[])]
 const stamp = (at: number) => day(at) + ' ' + time(at)
 
@@ -46,7 +47,8 @@ function Handoff({ ticket, job }: { ticket: MiningTicket; job: MiningJob }) {
   </div>
 }
 
-export function StartMining({ project, rows, refresh }: { project: Project; rows: TenderLead[]; refresh?: () => void }) {
+export function StartMining({ project, rows: all, refresh }: { project: Project; rows: TenderLead[]; refresh?: () => void }) {
+  const [rows,setRows]=useState<TenderLead[]>([])
   const [open, show] = useState(false)
   const [selected, choose] = useState<string[]>([])
   const [job, setJob] = useState<MiningJob>()
@@ -76,9 +78,16 @@ export function StartMining({ project, rows, refresh }: { project: Project; rows
     finally { wait(false) }
   }
   return <>
-    <button className="primary" disabled={!rows.length} onClick={() => {
-      setJob(undefined); show(true); search(''); setToken(localKey() + localKey()); fail('')
-      choose(rows.length <= 100 ? rows.map(t => t.id) : [])
+    <button className="primary" disabled={busy||!all.length} onClick={async () => {
+      wait(true)
+      try {
+        const pool=await api<IntakeView>('tenders/intake/read',{projectId:project.id})
+        const leads=new Map(all.map(t=>[t.id,t]))
+        setRows(pool.entries.filter(f=>!f.pending&&f.verdict?.relevant&&f.verdict.value==='high'&&leads.has(f.id))
+          .map(f=>({...leads.get(f.id)!,...f.data})))
+        setJob(undefined); search(''); setToken(localKey() + localKey()); fail(''); choose([])
+      } catch(e){fail((e as Error).message);setRows([])}
+      finally{wait(false);show(true)}
     }}><Network />新建挖掘任务</button>
     {open && <Sheet title={job ? '任务已创建' : '新建挖掘任务'} close={close}>
       {job ? <div className="pad stack"><Handoff ticket={connection(job, token)} job={job} />
@@ -87,7 +96,7 @@ export function StartMining({ project, rows, refresh }: { project: Project; rows
           <div className="pad stack">
             <Field label="任务名称"><input required maxLength={160} name="name" defaultValue={project.name + ' · 线索深度挖掘'} /></Field>
             <Field label="执行智能体"><input required maxLength={100} name="agent" defaultValue={miningAgent} /></Field>
-            <small>「招标线索」只负责首轮采集。请将本次连接文件交给负责深度挖掘的智能体。</small>
+            <small>仅列出已整理且标为「有价值」的线索。<a href={'#projects/'+project.id+'/tenders-sort'} onClick={close}>查看线索整理</a></small>
             <div className="cols">
               <Field label="重点区域"><input name="region" maxLength={100} required defaultValue={rows[0]?.region.match(/^.{2,5}?[省市区]/)?.[0] || '全国'} /></Field>
               <Field label="历史追溯（月）"><input name="months" type="number" required min={1} max={60} defaultValue="24" /></Field>

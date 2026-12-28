@@ -26,7 +26,7 @@ const unpack = (r: Entry): MiningRecord => ({
 const expired = (job: MiningJob) => !job.ended && Date.now() - job.created > 48 * 3600000
 
 // 挖掘回报与首轮线索、客户端执行单、心跳完全隔离。每次提交通过一次 SQL 同时落报告和状态。
-export function openMining(db: DatabaseSync) {
+export function openMining(db: DatabaseSync, eligible: (s:State, projectId:string)=>NonNullable<State['tenders']>) {
   db.exec('CREATE TABLE IF NOT EXISTS tender_mining(id TEXT PRIMARY KEY, project TEXT NOT NULL, token TEXT UNIQUE NOT NULL, ' +
     'created INTEGER NOT NULL, info TEXT NOT NULL, seeds TEXT NOT NULL, report TEXT);' +
     'CREATE INDEX IF NOT EXISTS tender_mining_project ON tender_mining(project,created);' +
@@ -72,10 +72,10 @@ export function openMining(db: DatabaseSync) {
           job.region !== region || seeds.map(t => t.id).join() !== leadIds.join()) throw Error('任务凭据已使用')
         return job
       }
-      const index = new Map(state.tenders?.filter(t => t.projectId === projectId).map(t => [t.id, t]))
+      const index = new Map(eligible(state,projectId).map(t => [t.id,t]))
       const seeds = leadIds.map((leadId, i) => {
         const row = index.get(leadId)
-        if (!row) throw Error('线索不属于本项目或已移除')
+        if (!row) throw Error('只能深挖本项目已整理且标为有价值的有效线索')
         return snapshot(row, i + 1)
       })
       const job: MiningJob = { id: randomUUID(), projectId, created: Date.now(), state: 'waiting', count: seeds.length,

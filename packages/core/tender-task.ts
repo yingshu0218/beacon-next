@@ -76,7 +76,12 @@ export function reportedSources(previous: string[], rows: AgentTenders, stage: u
 }
 
 // 一批只索引一次已有线索。后续标包也能匹配刚刚收录的行。
-function tenderBatch(s: State, o: Order, now: number) {
+type CollectionRun = Pick<Order, 'id'|'stats'|'tenderProcessed'> & {
+  task: Pick<Order['task'],'id'|'name'|'params'|'limit'>
+  project: Pick<Order['project'],'id'>
+  attempts: {id:string}[]
+}
+function tenderBatch(s: State, o: CollectionRun, now: number) {
   const projectId = tenderProject(s, o.project.id).id
   const index = new Map<string, TenderLead[]>()
   const added: TenderLead[] = []
@@ -109,7 +114,7 @@ function tenderBatch(s: State, o: Order, now: number) {
   }
 }
 
-export function acceptAgentTenders(s: State, o: Order, rows: AgentTenders, now: number, seq: number) {
+export function acceptAgentTenders(s: State, o: CollectionRun, rows: AgentTenders, now: number, seq: number) {
   const cap = o.task.params.maxReports
   if (typeof cap === 'number' && (o.stats.leads || 0) + (o.stats.duplicates || 0) + rows.length > cap)
     throw Error('本单累计公告明细超过上限，请核对已回报条数')

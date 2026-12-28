@@ -93,6 +93,10 @@ test('中台独立领取、项目隔离、只读快照、停止、结果幂等�
   assert.equal((await mine('start',{...start,projectId:other})).statusCode,400)
   for (const agent of ['招标线索','@xiansuo-zhaobiao'])
     assert.equal((await mine('start',{...start,agent})).statusCode,400)
+  assert.equal((await mine('start',start)).statusCode,400)
+  const entry=(await post('tenders/intake/read',{projectId})).json().entries[0]
+  const approve={projectId,item:{...entry.suggested,id:seed.id,value:'high'},stamp:entry.stamp,revision:0}
+  assert.equal((await post('tenders/intake/edit',approve)).statusCode,200)
   const j=(await mine('start',start)).json()
   assert.equal(j.state,'waiting')
   assert.equal((await mine('start',start)).json().id,j.id)
@@ -136,6 +140,10 @@ test('中台独立领取、项目隔离、只读快照、停止、结果幂等�
   assert.equal(reviewed.associations.filter((e:{work:string})=>!e.work).length,1)
   assert.deepEqual((await mine('read',{...scope,original:true})).json(),stored)
   const t2='b'.repeat(64)
+  const changed=(await post('tenders/intake/read',{projectId})).json().entries[0]
+  assert.equal(changed.pending,true)
+  assert.equal((await mine('start',{...start,token:t2})).statusCode,400)
+  assert.equal((await post('tenders/intake/edit',{...approve,revision:1,stamp:changed.stamp})).statusCode,200)
   const next=(await mine('start',{...start,token:t2})).json()
   assert.equal((await mine('stop',{projectId,jobId:next.id})).json().state,'stopped')
   assert.equal((await mine('agent',{id:next.id,action:'claim'},t2)).statusCode,400)

@@ -226,6 +226,17 @@ export function makeServer(opts: Options) {
     tenderProject(db.data.state, query.projectId)
     return db.tenderReports(query)
   })
+  for (const action of ['read','raw','history','start','stop','edit'] as const) {
+    api.post('/api/tenders/intake/'+action, async r => {
+      webAccess(r)
+      rate(r, action==='start'?20:120)
+      return db.intake[action](db.data.state,r.body)
+    })
+  }
+  api.post('/api/tenders/intake/agent', async r => {
+    rate(r,120)
+    return db.intake.agent(db.data.state,bearer(r),r.body)
+  })
   api.post('/api/tenders/mining/start', async r => {
     webAccess(r)
     rate(r, 12)

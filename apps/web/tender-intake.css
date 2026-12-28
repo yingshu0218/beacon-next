@@ -1,0 +1,32 @@
+.intake-stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem}
+.intake-stats button {display:flex;align-items:start;flex-direction:column;background:var(--soft);padding:.9rem 1rem;border-radius:var(--radius);gap:.3rem}
+.intake-stats button:hover {background:var(--selection)}
+.intake-stats b {font-size:1.6rem;line-height:1.15;font-variant-numeric:tabular-nums}
+.intake-stats button:last-child {background:#e4f6f1;color:#07695c}
+.intake-slot,.intake-work {border:1px solid var(--rule);border-radius:var(--radius);min-width:0;padding:1rem}
+.intake-slot legend {padding:0 .3rem;color:var(--primary);font-weight:600}
+.intake-raw,.intake-job {border-top:1px solid var(--rule);padding:.9rem 0;overflow-wrap:anywhere}
+.intake-job:first-child {border:0}
+.intake-raw summary {cursor:pointer;font-weight:550;line-height:1.65}
+.intake-raw small {display:block;font-weight:400;margin-top:.3rem}
+.intake-raw p {margin:.6rem 0}
+.intake-raw pre {white-space:pre-wrap;background:var(--soft);padding:.75rem;font-size:.89rem}
+.intake-filter select {max-width:100%;width:min(100%,32rem)}
+.intake-work {padding:1rem 1.15rem .35rem;overflow-wrap:anywhere}
+.intake-work h3 {line-height:1.55;margin-bottom:.35rem}
+.intake-work>div>small {display:block;margin:.3rem 0 .55rem}
+.intake-row {display:flex;width:100%;text-align:left;align-items:start;gap:.8rem;padding:.85rem 0;border-top:1px solid var(--rule);line-height:1.45}
+.intake-row b {font-weight:500}
+.intake-row>small {min-width:6.2rem;font-variant-numeric:tabular-nums}
+.intake-row>svg {color:var(--muted);align-self:center;flex:none}
+.intake-row:hover {color:var(--primary)}
+.intake-row .mining-tags .grade-high {color:#006354;background:#d6f4e9}
+.intake-row .mining-tags .grade-watch {color:#915714;background:#fff1d8}
+.intake-row .mining-tags .grade-normal,.intake-row .mining-tags .grade-out {color:#546480;background:#eaeef5}
+.intake-row .mining-tags>span:nth-child(2) {color:#4940ab;background:var(--selection)}
+@media(max-width:700px){
+  .intake-stats {grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
+  .intake-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem}
+  .intake-row>svg {grid-column:2;grid-row:1/3}
+  .intake-work {padding:.8rem .85rem .2rem}
+}

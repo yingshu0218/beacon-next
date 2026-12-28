@@ -29,13 +29,13 @@ export type EngineeringWork = {
 }
 export type MiningGraph = { works: EngineeringWork[]; associations: Association[]; jobs: MiningJob[] }
 export type MiningTicket = { id: string; endpoint: string; token: string }
-export const miningTabs = { tenders: '线索库', 'tenders-works': '工程项目', 'tenders-companies': '企业库',
+export const miningTabs = { tenders: '线索库', 'tenders-raw':'采集池', 'tenders-sort':'线索整理', 'tenders-works': '工程项目', 'tenders-companies': '企业库',
   'tenders-people': '联系人', 'tenders-mining': '挖掘任务' }
 export const miningAgent = '招标线索深度挖掘'
 export const companyKey = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase()
 
 export const miningGuide = [
-  '职责为第二轮线索挖掘。只整理本任务 refs 指定的公告，结合客户能力及项目内历史，核查公开网页，沿参与单位扩展一层同地区同类工程。',
+  '职责为第三步定向深挖。只核查本任务 refs 指定的有价值公告，结合项目内历史，核查公开网页，沿参与单位扩展一层同地区同类工程。只收集线索相关资料，不评估我方资质、业绩、投标或入库资格。',
   '按工程归组，保留采购编号与各标包，说明关联依据和疑点。每个 ref 在 works 恰好出现一次。不同工程、无法确认同一工程时分开。不同编号即使同工程也不能互相套用进度。',
   '逐项区分公告、候选、中标、合同和终止。查变更、施工协作、供料范围、企业履历、公开工作联系人和供应商入口。对采购人和代理机构分开记录。不得猜测身份、分包许可、合作意愿。',
   'findings 每条只写一个有来源的事实。ref 指向本次现有线索。company 用企业或单位完整名称，role 是该单位在该工程中的角色。related 仅用于该单位参与的另一项历史工程，不能填当前工程或泛泛行业结论。',
