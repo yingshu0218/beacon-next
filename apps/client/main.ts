@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { deliveryDirectory, handbookView, manualPrompt, tenderConnector } from './delivery.ts'
-import { configureManual } from './dsh-setup.ts'
+import { configureManual, refreshWorker } from './dsh-setup.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
 import { Agent, defaults } from './agent.ts'
@@ -89,6 +89,8 @@ export function start(folder: string, version: string, ready: () => void, macTes
           try {configureDesktop(true,join(__dirname,'workbuddy-mcp.cjs'),folder)}
           catch {agent.log('WorkBuddy 接入未更新，已保留现有配置')}
         }
+        try { refreshWorker(__dirname,folder) }
+        catch { agent.log('DSH 独立执行插件未更新，请核对 beacon-worker 接入') }
         try { manualLinked = configureManual(__dirname, folder, undefined, true) }
         catch { agent.log('DSH 手动接入未更新，已保留现有配置') }
       }

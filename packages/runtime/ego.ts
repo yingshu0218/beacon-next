@@ -1,3 +1,4 @@
+import { parseSteps, type TimingBatch } from '../core/step-times.ts'
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -172,6 +173,7 @@ export async function createTool(
   executable?: string,
   workspace?: Workspace,
   liepinIdentity?: string,
+  timings?: (batch:TimingBatch)=>void,
 ): Promise<Tool> {
   const attempt = o.attempts.at(-1)!.id
   // 浏览器中间文件按尝试隔离。所有 Agent 的工作目录和共享路径保持一致。
@@ -285,15 +287,36 @@ export async function createTool(
     const mutual=kind==='dy_mutual'||kind==='xhs_mutual'
     const waitFile=(mutual || cfg.reviewIdentity) && !closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
     if(waitFile) cfg.waitFile=waitFile
+    const call=crypto.randomUUID()
+    const start=Date.now()
+    const trace=mutual && timings ? join(work,'steps-'+call+'.jsonl') : undefined
+    if(trace) cfg.trace=trace
     const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
-    const raw = await invokeEgo(
-      rendered,
-      workspace?.cwd ?? work,
-      closing ? AbortSignal.timeout(15000) : signal,
-      executable,
-      kind === 'post' ? 600000 : 300000,
-      waitFile?{file:waitFile,deadline:o.deadline}:undefined,
-    ).finally(()=>waitFile?unlink(waitFile).catch(()=>{}):undefined)
+    let raw:Result|undefined
+    try {
+      raw = await invokeEgo(
+        rendered,
+        workspace?.cwd ?? work,
+        closing ? AbortSignal.timeout(15000) : signal,
+        executable,
+        kind === 'post' ? 600000 : 300000,
+        waitFile?{file:waitFile,deadline:o.deadline}:undefined,
+      )
+    } finally {
+      const end=Date.now()
+      if(waitFile) await unlink(waitFile).catch(()=>{})
+      if(trace && timings) {
+        const steps=parseSteps(await readFile(trace,'utf8').catch(()=>''),end)
+        const opName=op==='mutual_user'?String(params.step):op
+        const status=!raw?'interrupted':!raw.ok?'error':raw.skip||raw.skipped?'skipped':'ok'
+        const code=typeof raw?.code==='string' && /^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(raw.code)?raw.code:undefined
+        try {
+          for(let i=0;i<Math.max(1,steps.length);i+=250)
+            timings({id:o.id,attempt,call,part:i/250,op:opName,start,end,status,code,steps:steps.slice(i,i+250)})
+          await unlink(trace).catch(()=>{})
+        } catch { console.warn('计时未入队，原始步骤已保留') }
+      }
+    }
     const result = raw
     if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
       session.previewJobs = [...(session.previewJobs || []), result.job]

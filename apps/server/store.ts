@@ -1,3 +1,4 @@
+import type { TimingBatch } from '../../packages/core/step-times.ts'
 import {upgrade} from '../../packages/core/migration.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
@@ -43,6 +44,20 @@ export function openStore(folder: string, deliveryOnly = false) {
       AND id < ? ORDER BY id DESC LIMIT 31`).all(query.projectId, query.leadId || query.orderId!, query.before || Number.MAX_SAFE_INTEGER)
     return { rows: rows.slice(0, 30).map(r => JSON.parse(String(r.data)) as TenderReport),
       before: rows.length > 30 ? Number(rows[29].id) : undefined }
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS platform_times(
+    n INTEGER PRIMARY KEY, source_order TEXT NOT NULL, attempt TEXT NOT NULL,
+    call TEXT NOT NULL, part INTEGER NOT NULL, data TEXT NOT NULL,
+    UNIQUE(source_order,attempt,call,part));
+    CREATE INDEX IF NOT EXISTS times_order ON platform_times(source_order,n);`)
+  const insertTime=db.prepare('INSERT OR IGNORE INTO platform_times(source_order,attempt,call,part,data) VALUES(?,?,?,?,?)')
+  function saveTime(batch:TimingBatch) {
+    insertTime.run(batch.id,batch.attempt,batch.call,batch.part,JSON.stringify(batch))
+  }
+  function times(id:string,before=Number.MAX_SAFE_INTEGER) {
+    const rows=db.prepare('SELECT n,data FROM platform_times WHERE source_order=? AND n<? ORDER BY n DESC LIMIT 41').all(id,before)
+    return {rows:rows.slice(0,40).map(row=>JSON.parse(String(row.data)) as TimingBatch),
+      before:rows.length>40?Number(rows[39].n):undefined}
   }
   const row = db.prepare('SELECT data FROM workspace WHERE id=1').get()
   let live: Store = row
@@ -95,7 +110,7 @@ export function openStore(folder: string, deliveryOnly = false) {
     return result
   }
   return {
-    tx, tenderReports,
+    tx, tenderReports, saveTime, times,
     get data() {
       return live
     },

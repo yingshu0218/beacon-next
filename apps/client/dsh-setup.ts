@@ -6,8 +6,12 @@ import { saveText } from './handbook.ts'
 
 const id = 'beacon-manual'
 const entry = 'dsh-manual.mjs'
-const desktop = () => join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'profiles', 'desktop')
-export function configureManual(source: string, folder: string, dir = desktop(), refreshOnly = false) {
+const profile = (name:string) => join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'profiles', name)
+export function refreshWorker(source:string,folder:string,dir=profile('beacon-worker')){
+  // 仅维护已显式关联本机 Beacon 的专用执行配置，不新增插件或修改模型。
+  return configureManual(source,folder,dir,true)
+}
+export function configureManual(source: string, folder: string, dir = profile('desktop'), refreshOnly = false) {
   const path = join(dir, 'cordis.patch.yml')
   if (!existsSync(join(dir, 'package.json'))) {
     if (refreshOnly) return false

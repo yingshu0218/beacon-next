@@ -1,3 +1,4 @@
+import { TimingQueue } from './timing-queue.ts'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -38,6 +39,7 @@ export class ManualDesk {
   private ending=new Map<string,'pause'|'stop'>()
   private pending = new Set<string>()
   private delivered?: Set<string>
+  readonly timings=new TimingQueue(()=>this.agent.folder,b=>this.agent.request('device/task/times',b),m=>this.agent.log(m))
   makeTool = createTool
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
@@ -270,7 +272,8 @@ export class ManualDesk {
     this.local(item,order)
     const scripts=await this.agent.ensure(order.component)
     const {config,folder}=this.agent
-    const tool=await this.makeTool(order,folder,scripts,ctrl.signal,config.ego,item.workspace,localIdentity(config,order.account))
+    const tool=await this.makeTool(order,folder,scripts,ctrl.signal,config.ego,item.workspace,localIdentity(config,order.account),
+      batch=>{ this.timings.add(batch); void this.timings.flush() })
     session.tools=new TaskTools({binding:binding(item),order,journal:this.journal,signal:ctrl.signal,
       local:()=>this.local(item,order),check:()=>this.check(item),report:body=>this.report(item,body),
       reserve:intent=>this.agent.request('device/task/intent',{...binding(item),intent}),tool})

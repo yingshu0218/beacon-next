@@ -110,6 +110,7 @@ if (state.spaceId) {
   await saveState();
 }
 
+if (cfg.trace) task=(await import(SCRIPTS+'/step-clock.js')).clockSpace(task,cfg.trace)
 if (OP === 'end') {
   const spaces = await listTaskSpaces().catch(() => []);
   const entry = spaces.find((row) => row.id === task.spaceId);

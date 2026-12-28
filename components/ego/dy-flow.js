@@ -18,9 +18,10 @@ async function action() {
         (!existing.profileId || existing.profileId === cfg.profileId),
       'spaceUnavailable',
     )
-  const space = existing
+  let space = existing
     ? await taskSpace(existing.id)
     : await taskSpace(cfg.spaceName, { profileId: cfg.profileId })
+  if (cfg.trace) space=(await import(SCRIPTS+'/step-clock.js')).clockSpace(space,cfg.trace)
   if (cfg.op === 'end') {
     await space.finish({ keep: [] })
     return { ok: true }

@@ -70,7 +70,7 @@ export function createDyPacer(options = {}) {
       const seconds = drawPacingSeconds(key, last[key], random)
       last[key] = seconds
       saveLast(stateFile, last)
-      await nap(seconds * 1000)
+      await nap(seconds * 1000, key)
       return { ...rule, seconds }
     },
   }

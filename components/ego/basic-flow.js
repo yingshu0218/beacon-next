@@ -8,7 +8,8 @@ async function basic() {
   const entry=matches[0]
   if(matches.length!==1 || entry.ownership!=='agent' || entry.id!==cfg.spaceId ||
     (entry.profileId && entry.profileId!==cfg.profileId)) return {ok:false,code:'spaceUnavailable'}
-  const space=await taskSpace(entry.id)
+  let space=await taskSpace(entry.id)
+  if(cfg.trace) space=(await import(scripts+'/step-clock.js')).clockSpace(space,cfg.trace)
   const pages=await space.pages()
   const page=pages.find(p=>p.label===cfg.label)
   if(!page) return {ok:true,pages:pages.map(p=>p.label),missing:true}

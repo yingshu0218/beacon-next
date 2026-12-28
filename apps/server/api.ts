@@ -1,3 +1,5 @@
+import { timingBatch } from '../../packages/core/step-times.ts'
+import { isMutual } from '../../packages/core/mutual.ts'
 import Fastify, { type FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomInt } from 'node:crypto'
@@ -536,6 +538,21 @@ export function makeServer(opts: Options) {
         version: d.windowsTest ? d.version : d.autoUpdate ? s.components.find((c) => c.active)?.version : d.component,
       }
     })
+  })
+  api.post('/api/device/task/times', async r=>{
+    const deviceId=device(r)
+    const batch=timingBatch.parse(r.body)
+    const order=db.data.state.orders.find(o=>o.id===batch.id)
+    const attempt=order?.attempts.find(a=>a.id===batch.attempt)
+    if(!order || !isMutual(order.task.kind) || !attempt?.manual || attempt.deviceId!==deviceId)
+      throw Error('计时记录与执行轮次不符')
+    db.saveTime(batch)
+    return {ok:true}
+  })
+  api.post('/api/orders/times', async r=>{
+    webAccess(r)
+    const {id,before}=z.strictObject({id:z.uuid(),before:z.int().positive().optional()}).parse(r.body)
+    return db.times(id,before)
   })
   api.post('/api/device/task/status', async r => taskStatus(db.data.state,device(r),r.body))
   api.post('/api/device/task/history', async r => taskHistory(db.data.state,device(r),r.body))
