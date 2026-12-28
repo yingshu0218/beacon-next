@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Copy } from 'lucide-react'
 import { extractNotice } from '../../packages/core/tender-extract'
 import {
-  emptyTender, followStates, hasDeadline, safeTenderLink, sameTender, tenderKinds, tenderSignal,
+  emptyTender, followStates, hasDeadline, safeTenderLink, sameTender, tenderGaps, tenderKinds, tenderSignal,
   type Notice, type TenderDraft, type TenderLead, type TenderResults,
 } from '../../packages/core/tenders'
 import type { Project } from '../../packages/core/model'
@@ -51,6 +51,7 @@ export function TenderEditor({ project, entry, close }: {
   const [error, fail] = useState('')
   const related = (s.tenders || []).filter(r => r.projectId === project.id && r.id !== lead?.id && sameTender(t, r))
   const signal = tenderSignal(t, s.now, related)
+  const gaps = lead ? tenderGaps(t) : []
   const change = (patch: Partial<TenderDraft>) => { set(prev => ({ ...prev, ...patch })); fail('') }
   type TextField = Exclude<keyof TenderDraft, 'contacts' | 'parties' | 'extras' | 'references'>
   const field = (name: TextField, label: string, placeholder = '', type = 'text') =>
@@ -135,6 +136,7 @@ export function TenderEditor({ project, entry, close }: {
             show(value)
           }} />
           {tab === 'facts' ? <>
+            {!!gaps.length && <small className="warn">待补充　{gaps.join('、')}</small>}
             {entry.error && <div className="banner warn">{entry.error}</div>}
             <details open={expanded} onToggle={e => expand(e.currentTarget.open)}>
               <summary>{entry.text ? '查看提取依据' : '粘贴公开公告正文'}</summary>

@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { ClipboardPaste, Plus, Search } from 'lucide-react'
+import { ChevronRight, ClipboardPaste, Clock3, Folder, Layers, MapPin, Plus, Search } from 'lucide-react'
 import type { Project } from '../../packages/core/model'
 import {
-  followStates, periods, provinces, tenderGaps, tenderKey, tenderKinds, tenderSignal, tradeLink,
+  followStates, periods, provinces, tenderGaps, tenderKinds, tradeLink,
   type Notice, type TenderLead, type TenderQuery, type TenderResults,
 } from '../../packages/core/tenders'
 import { api } from './api'
@@ -198,28 +198,20 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
       sources.set(taskId, !project && customer ? customer.name + ' · ' + name : name)
     }
   }
-  const awards = new Map<string, TenderLead[]>()
-  for (const row of rows) {
-    if (row.kind !== 'award') continue
-    const identity = tenderKey(row)
-    if (!identity) continue
-    const key = row.projectId + identity
-    if (!awards.has(key)) awards.set(key, [])
-    awards.get(key)!.push(row)
-  }
   const selected = lead && projects.get(lead.projectId)
   const term = query.trim().toLowerCase()
   const matches = rows.filter(t => (!kind || t.kind === kind) && (!status || t.status === status ||
     (status === 'incomplete' && tenderGaps(t).length > 0) || (status === 'repeat' && (t.reportCount || 0) > 1)) &&
     (!taskId || (taskId === 'manual' ? !t.orderId : t.sourceTasks?.includes(taskId) || t.orderId && byOrder.get(t.orderId)?.id === taskId)) &&
     (!term || [t.title, t.code, t.region, t.buyer, t.supplier, t.buyerInfo, t.supplierInfo, t.lot, t.scope, t.opportunity, projects.get(t.projectId)?.name,
-      t.source, t.projectName, t.agency, t.candidates, t.summary, ...[...t.parties || [], ...t.contacts || [], ...t.extras || []].flatMap(v => Object.values(v))]
+      t.source, t.projectName, t.agency, t.candidates, t.summary, t.amount, t.expected, t.nextStep,
+      ...[...t.parties || [], ...t.contacts || [], ...t.extras || []].flatMap(v => Object.values(v))]
       .some(v => v?.toLowerCase().includes(term))))
-  return <div className="stack tenders">
-    <div className="tools">
-      <input className="grow" type="search" aria-label="搜索招投标线索" placeholder="搜项目、编号、地区、采购方或中标方"
+  return <div className="stack tenders tender-list">
+    <div className="tender-filters">
+      <input type="search" aria-label="搜索招投标线索" placeholder="搜标题、编号、地区或单位"
         value={query} onChange={e => setQuery(e.target.value)} />
-      {!!sources.size && <select aria-label="收集任务筛选" value={taskId} onChange={e => byTask(e.target.value)}>
+      {!!sources.size && <select className="tender-source" aria-label="收集任务筛选" value={taskId} onChange={e => byTask(e.target.value)}>
         <option value="">全部来源</option>
         {[...sources].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         <option value="manual">手动收录</option>
@@ -235,29 +227,36 @@ function TenderList({ rows, project }: { rows: TenderLead[]; project?: Project }
         {Object.entries(followStates).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select>
     </div>
-    {!!rows.length && <small>匹配 {matches.length} / {rows.length} 条线索 · 同阶段、同标包的重复发现可在原始回报中查看</small>}
+    {!!rows.length && (term || taskId || kind || status) && <small role="status">匹配 {matches.length} / {rows.length} 条线索</small>}
     {!matches.length && <Empty>{rows.length ? '没有匹配的线索' : '收集任务回传的线索会显示在这里。也可以搜索公开公告或粘贴已有公告。'}
     </Empty>}
-    <div>
+    <div className="tender-results">
       {matches.map(t => {
         const p = projects.get(t.projectId)
         const gaps = tenderGaps(t)
-        const signal = tenderSignal(t, s.now, awards.get(t.projectId + tenderKey(t)))
-        return <article className="list-line" key={t.id}>
-          <div className="grow">
-            <small className="tender-meta">{[!project && p?.name, t.region, t.published, t.source,
-              t.orderId ? byOrder.get(t.orderId)?.name || 'Agent 回传' : '手动收录'].filter(Boolean).join(' · ')}
-              <span className="tender-status">{tenderKinds[t.kind]} · {followStates[t.status]}</span></small>
-            <h3>{t.title}{t.lot && ' · ' + t.lot}</h3>
-            <p>{[t.buyer && '采购方 ' + t.buyer, t.candidates && '候选 ' + t.candidates, t.supplier && '中标方 ' + t.supplier, t.amount, t.expected].filter(Boolean).join(' · ')}</p>
-            <small className={/截止|待核实/.test(signal) ? 'warn' : ''}>{signal}{t.deadline && ' · ' + t.deadline.replace('T', ' ') + ' 截止'}</small>
-            {!!gaps.length && <small className="warn">待补充　{gaps.join('、')}</small>}
-            {t.nextStep && <p>下一步　{t.nextStep}</p>}
+        const origin = t.orderId ? 'Agent 回传' : '手动收录'
+        const task = t.orderId && byOrder.get(t.orderId)
+        const deadline = t.deadline && t.deadline.replace('T', ' ') + ' 截止'
+        const expired = t.deadline && Date.parse(t.deadline + ':00+08:00') <= s.now
+        return <article className="list-line tender-lead" key={t.id}>
+          <h3>{p ? <button type="button" title={t.title} onClick={() => select(t)}>{t.title}</button> : t.title}</h3>
+          {t.published && <time className="tender-date" dateTime={t.published}>{t.published}<span> 发布</span></time>}
+          <div className="tender-tags">
+            <span data-kind={t.kind}>{tenderKinds[t.kind]}</span>
+            <span data-status={t.status}>{followStates[t.status]}</span>
+            {!project && p && <span className="tender-project" title={p.name}><Folder />{p.name}</span>}
+            {t.region && <span className="tender-region" title={t.region}><MapPin />{t.region}</span>}
+            {t.lot && !t.title.includes(t.lot) && <span className="tender-lot" title={t.lot}><Layers />{t.lot}</span>}
+            <span title={[t.source, task ? task.name : origin].filter(Boolean).join(' · ')}>{t.source || origin}</span>
+            {deadline && <span className={expired ? undefined : 'tender-deadline'} title={deadline + '（北京时间）'}>
+              <Clock3 />{expired ? '已截止' : deadline}
+            </span>}
+            {!!gaps.length && <span className="tender-missing" title={gaps.join('、')}>待补充 · {gaps.length}</span>}
           </div>
-          <div className="tools">
-            <External href={t.url}>原文</External>
+          <div className="tender-actions">
+            {t.url && <External href={t.url}>原文</External>}
             {!!t.reportCount && <TenderReports projectId={t.projectId} leadId={t.id} count={t.reportCount} />}
-            {p ? <button className="btn" onClick={() => select(t)}>查看线索</button> : <small>原项目已移除</small>}
+            {p ? <button className="link" type="button" onClick={() => select(t)}>查看线索<ChevronRight /></button> : <small>原项目已移除</small>}
           </div>
         </article>
       })}

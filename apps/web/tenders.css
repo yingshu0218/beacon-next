@@ -10,16 +10,97 @@
 .tender-query .bar { grid-column: 1 / -1 }
 .tender-query .tools { overflow-wrap: anywhere }
 .tender-query .tools button { max-width: 100% }
-.tenders .list-line .tender-meta { display: flex; flex-wrap: wrap; column-gap: .7rem }
-.tender-status { white-space: nowrap }
 .box.stack > .tabs:has(+ .tenders) { margin-bottom: 0 }
 .tender-hint { font-size: .93rem }
 .tender-hint small { flex: 1 1 20rem }
-.tenders .list-line { padding: 1rem 0 }
+.tenders .list-line { padding: 1rem 0; content-visibility: auto; contain-intrinsic-size: auto 10rem }
 .tenders .list-line .grow { flex: 1 1 22rem; overflow-wrap: anywhere }
-.tenders .list-line h3 { margin: .35rem 0 }
-.tenders .tools input.grow { min-width: min(100%, 16rem) }
-.tenders .tools select { max-width: 100% }
+.tender-list { container-type: inline-size }
+.tender-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .7rem }
+.tender-filters:has(.tender-source) { grid-template-columns: minmax(0, 1fr) 28% auto auto }
+.tender-results { border-top: 1px solid var(--rule) }
+.tender-results:empty { display: none }
+.tenders .tender-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: .6rem 1rem;
+  contain-intrinsic-size: auto 6.5rem;
+}
+.tender-lead > h3 { grid-column: 1 / 3; font-size: 1.12rem; line-height: 1.5 }
+.tender-lead > h3 button {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  max-width: 100%;
+  text-align: left;
+}
+.tender-lead > h3 button:hover, .tender-lead > h3 button:focus-visible { color: var(--primary) }
+.tender-date, .tender-actions { justify-self: end; font-size: .93rem }
+.tender-date { color: var(--muted); font-variant-numeric: tabular-nums; align-self: start; line-height: 1.8 }
+.tender-actions { grid-column: 2 / -1; display: flex; align-items: center; gap: .95rem }
+.tender-actions > a, .tender-actions > .link { gap: .25rem; white-space: nowrap; min-height: 1.8rem }
+.tender-lead .tender-actions > a, .tender-actions > .link:not(:last-child) { color: var(--muted) }
+.tender-actions > a svg { width: 1em; height: 1em }
+.tender-tags {
+  grid-column: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  font-size: max(12px, .88rem);
+}
+.tender-tags > span {
+  max-width: min(100%, 16em);
+  padding: .22em .7em;
+  line-height: 1.5;
+  border-radius: 99px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #515d73;
+  background: #f1f3f8;
+}
+.tender-tags svg { width: 1.08em; height: 1.08em; vertical-align: -.16em; margin-right: .3em }
+.tender-tags [data-kind] { font-weight: 600 }
+.tender-tags :is([data-kind="approval"], [data-kind="intent"], [data-kind="plan"]) { color: #6831aa; background: #f2eaff }
+.tender-tags :is([data-kind="notice"], [data-kind="subcontract"]) { color: #1656af; background: #e5f0ff }
+.tender-tags :is([data-kind="change"], .tender-missing) { color: #a13e13; background: #ffede3 }
+.tender-tags [data-kind="candidate"] { color: #8a5200; background: #fff2d3 }
+.tender-tags [data-kind="award"] { color: #11663d; background: #dff7e9 }
+.tender-tags :is([data-kind="contract"], [data-kind="progress"], [data-kind="acceptance"]) { color: #006174; background: #dbf5fa }
+.tender-tags :is([data-kind="failed"], .tender-deadline) { color: #a72945; background: #fff0f3 }
+.tender-tags [data-status]::before {
+  content: "";
+  display: inline-block;
+  width: .5em;
+  height: .5em;
+  border-radius: 50%;
+  margin: 0 .45em .12em 0;
+  background: currentColor;
+}
+.tender-tags [data-status="new"] { color: #5143aa; background: #efedff }
+.tender-tags [data-status="follow"] { color: #9d4606; background: #ffedd6 }
+.tender-tags .tender-region { color: #116960; background: #e5f6f3 }
+.tender-tags .tender-project { color: #364aa1; background: #edf0ff }
+.tender-tags .tender-lot { color: #76512a; background: #faf1e7 }
+@container (max-width: 51rem) {
+  .tender-filters:has(.tender-source) { grid-template-columns: minmax(0, 1fr) auto auto }
+  .tender-filters:has(.tender-source) input { grid-column: 1 / -1 }
+  .tenders .tender-lead { grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; contain-intrinsic-size: auto 11rem }
+  .tender-lead > h3, .tender-tags { grid-column: 1 / -1 }
+  .tender-date { grid-area: 3 / 1; justify-self: start; align-self: center }
+  .tender-actions { grid-area: 3 / 2; gap: .7rem }
+}
+@container (max-width: 35rem) {
+  .tender-list .tender-filters { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) }
+  .tender-filters input, .tender-source { grid-column: 1 / -1 }
+  .tender-date, .tender-actions { font-size: .88rem }
+  .tender-actions { flex-wrap: wrap; justify-content: end }
+}
+@container (max-width: 23rem) {
+  .tender-date span { display: none }
+  .tender-actions { gap: .5rem }
+}
 .tender-pages { justify-content: center }
 .tender-stages { margin: 0; padding: 0; border: 0; min-width: 0 }
 .tender-stages legend { font-weight: 550; padding: 0; margin-bottom: .35rem }
@@ -34,7 +115,6 @@
 .tender-report .warn { display: block; margin: .25rem 0 }
 .tender-editor .tender-party { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65rem }
 .tender-editor .tender-party .bar { grid-column: 1 / -1 }
-.tenders .list-line { content-visibility: auto; contain-intrinsic-size: auto 10rem }
 .tender-fields { border-top: 1px solid var(--rule); padding-top: 1rem }
 .tender-fields dl {
   display: grid;
