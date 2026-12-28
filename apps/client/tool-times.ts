@@ -27,7 +27,9 @@ export class ToolTimes {
     this.cursor=Math.max(start,end)
     this.steps.push({seq:this.steps.length+1,method,reason,phase:this.op,start,end:this.cursor,status:'ok',planned})
   }
+  hasBrowser=false
   browser(batch:TimingBatch):TimingBatch {
+    this.hasBrowser=true
     if(!batch.part) {
       this.span('client.prepare','dispatch',batch.start)
       this.cursor=Math.max(this.cursor,batch.end)

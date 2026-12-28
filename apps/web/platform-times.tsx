@@ -4,6 +4,24 @@ import type { TimingBatch, TimePage } from '../../packages/core/step-times'
 import { api } from './api'
 
 const labels:Record<string,string>={
+  open_note:'打开作品',read_comments:'读取评论',expand_replies:'展开回复',reply_comment:'回复评论',scroll_comments:'滚动评论',close_note:'关闭作品',sort_notes:'排序',
+  open_form:'打开岗位表单',listing:'岗位列表',fill:'填写字段',verify_form:'核对岗位',publish:'发布岗位',company:'新增企业',
+  quota:'查询额度',open:'打开详情',greetById:'开聊',followUp:'补充沟通',close:'关闭详情',list:'会话列表',more:'加载会话',read:'读取会话',send:'发送回复',
+  'tender.search':'中台检索','tender.interval':'检索间隔','tender.reference':'读取关联原文',
+  'tender.setup':'准备研判','tender.decide':'模型研判','tender.cached':'读取原文缓存','tender.read':'读取公告','tender.related':'关联公告',
+  'tender.validate':'核验依据','tender.assemble':'整理线索','tender.report':'提交结果','tender.claim':'领取公告','tender.status':'查询进度',
+  'tender.progress':'回传进度','tender.interrupt':'中断研判','tender.finish':'结束研判',
+  sort_open:'打开排序',sort_close:'关闭排序','comment.cancel':'取消编辑',
+  sourceLoad:'公告读取',validation:'数据核验',modelCall:'模型调用',search_select:'选中关键词',
+  'comment.reply':'点击回复','comment.comments':'打开评论区','comment.editor':'聚焦编辑器','comment.input':'输入回复','comment.send':'提交回复',
+  'comment.scroll':'滚动列表','comment.expand':'展开评论','comment.view':'查看评论','comment.confirmed':'确认回复后间隔',
+  'chat.open':'打开会话页','chat.scroll':'滚动列表','chat.top':'回到顶部','chat.tab':'切换会话分类','chat.filter':'切换筛选',
+  'chat.select':'选择会话','chat.focus':'聚焦输入框','chat.input':'输入回复','chat.send':'发送回复',
+  'screen.select':'切换岗位','screen.scroll':'滚动卡片','screen.menu':'展开岗位','screen.detail':'读取详情','screen.close':'关闭弹窗',
+  'screen.receipt':'开聊确认','screen.greet':'开聊后间隔','screen.input':'输入内容','screen.load':'加载推荐','screen.top':'回到顶部',
+  'open.form':'打开表单','customer.pick':'选择企业','title.fill':'输入标题','category.pick':'选择类别','city.pick':'选择城市',
+  'salary.pick':'选择薪资','years.pick':'选择年限','edu.pick':'选择学历','desc.fill':'输入描述','agreement.check':'勾选协议',
+  'page.fill':'填写文本','page.waitForLoadState':'等待页面加载','keyboard.insertText':'插入文本',
   check:'身份核验',account_check:'核对账号',search:'搜索',search_batch:'搜索用户',search_open:'打开搜索',
   search_focus:'聚焦搜索框',search_input:'输入关键词',search_submit:'提交搜索',search_tab:'切换标签',
   scan:'读取结果',list_notes:'读取作品',scroll_results:'滚动结果',results_scroll:'滚动结果',sort_switch:'切换排序',
@@ -95,19 +113,21 @@ export function PlatformTimes({order}:{order:Order}){
   const linked=new Set(all?.filter(b=>b.layer==='tool' && b.op===op).map(b=>b.call))
   const rows=all?.filter(b=>(!layer||(b.layer??'browser')===layer)&&(!round||b.attempt===round)&&(!op||b.op===op||!!b.parent&&linked.has(b.parent)))??[]
   const groups=breakdown(rows)
-  const totals=rows.filter(b=>layer==='tool'||b.layer!=='tool').map(b=>b.end-b.start).sort((a,b)=>a-b)
+  const toolOnly=rows.every(b=>b.layer==='tool')
+  const totals=rows.filter(b=>toolOnly||b.layer!=='tool').map(b=>b.end-b.start).sort((a,b)=>a-b)
   const percentile=(q:number)=>ms(totals[Math.ceil(q*totals.length)-1])
   const number=(id:string)=>order.attempts.find(a=>a.id===id)?.manual?.number??'–'
   return <section className="box pad stack">
     <div className="bar"><h2>平台步骤计时</h2>
       <button disabled={busy} onClick={load}>{busy?'读取中…':all?'刷新计时':'查看计时'}</button>
     </div>
+    {order.task.kind==='tender_research' && <small>公告统计中台检索和客户端可观测的工具、模型及资料请求。外部智能体自行浏览的耗时无法拆分。</small>}
     {error&&<p className="warn">{error}</p>}
     {all && !all.length && <small>暂无计时回传。旧版执行单不补算耗时。</small>}
     {!!all?.length && <>
       <div className="bar">
         <select aria-label="筛选轮次" value={round} onChange={e=>{pick(e.target.value);go(0)}}>
-          <option value="">全部轮次</option>{order.attempts.filter(a=>a.manual).map(a=><option key={a.id} value={a.id}>第 {number(a.id)} 轮</option>)}
+          <option value="">全部轮次</option>{all.some(b=>b.attempt===order.id) && <option value={order.id}>中台检索</option>}{order.attempts.filter(a=>a.manual).map(a=><option key={a.id} value={a.id}>第 {number(a.id)} 轮</option>)}
         </select>
         <select aria-label="计时层级" value={layer} onChange={e=>{choose(e.target.value);go(0)}}>
           <option value="">全部层级</option><option value="tool">工具请求</option><option value="browser">浏览器调用</option>
@@ -118,14 +138,14 @@ export function PlatformTimes({order}:{order:Order}){
         <button disabled={!rows.length} onClick={()=>exportTimes(order,rows)}>导出明细 CSV</button>
       </div>
       <small>工具请求 {rows.filter(b=>b.layer==='tool').length} 次 · 浏览器调用 {rows.filter(b=>b.layer!=='tool').length} 次 · {rows.reduce((n,b)=>n+b.steps.length,0)} 步 · 异常或中断 {rows.filter(b=>['error','interrupted'].includes(b.status)).length} 次
-        {!!totals.length && <> · {layer==='tool'?'工具':'浏览器'}耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
+        {!!totals.length && <> · {toolOnly?'工具':'浏览器'}耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
       {!!groups.length && <div className="bar">{groups.map(([key,v])=><span key={key}>{label(key)} {ms(v.ms)} · {v.count} 步</span>)}</div>}
       <small>北京时间。模型请求含网络，按 DSH 响应流计时，缺少事件时不估算。工具调度已扣除浏览器调用和显式等待。两层耗时及并行步骤会重叠，请勿相加。旧记录无分类。</small>
       {rows.slice(page*15,page*15+15).map(b=>{
         const prev=all.slice(all.indexOf(b)+1).find(p=>p.attempt===b.attempt && (p.layer==='tool')===(b.layer==='tool'))
         const wait=b.steps.filter(t=>t.method==='wait').reduce((n,t)=>n+t.end-t.start,0)
         return <details key={b.call}>
-          <summary>{b.layer==='tool'?'工具':'浏览器'} · 第 {number(b.attempt)} 轮 · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}</summary>
+          <summary>{b.layer==='tool'?'工具':'浏览器'} · {b.attempt===order.id?'中台检索':'第 '+number(b.attempt)+' 轮'} · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}</summary>
           <small>结束 {at(b.end)} · {b.op} · 调用 {b.call.slice(0,8)} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
           <div className="table-wrap"><table><thead><tr>{['序号','动作','计时原因','方法','开始','结束','间隔 ms','抽取等待','耗时','状态'].map(t=><th key={t}>{t}</th>)}</tr></thead>
             <tbody>{b.steps.map((t,i)=><tr key={t.seq}><td>{t.seq}</td><td>{label(t.phase||b.op)}</td><td>{label(t.reason||'–')}</td><td title={t.method}>{label(t.method)}</td>

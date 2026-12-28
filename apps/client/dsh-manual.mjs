@@ -93,7 +93,7 @@ export function apply(ctx, config = {}) {
           signal: AbortSignal.any([exec.signal, AbortSignal.timeout(680000)].filter(Boolean)),
           headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: { name, arguments: args || {}, context: { session: session.id, cwd, ...(name==='beacon_task_ego' && {clock}) } } }),
+            params: { name, arguments: args || {}, context: { session: session.id, cwd, clock } } }),
         })
         if (!res.ok) throw Error('请检查本机 Beacon 是否在线，禁止改用其他接单工具')
         const { result } = await res.json()

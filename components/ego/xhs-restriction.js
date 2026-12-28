@@ -33,8 +33,8 @@ export function xhsRestriction(input) {
     })
   }
   const all=selector=>[...document.querySelectorAll(selector)]
-  const selectors='[role="alert"],[role="alertdialog"],[role="dialog"],[aria-modal="true"],dialog[open],.reds-toast,[class*="toast" i],[class*="modal" i],[class*="dialog" i],[class*="punish" i],[class*="ban-notice"],[data-e2e*="toast"]'
-  const content='.chat-item,.xhs-im-msg-list,[data-message-id],article,.comment-item,.note-item,[data-e2e="comment-item"],[contenteditable="true"]'
+  const selectors='[role="alert"],[role="alertdialog"],[role="dialog"],[aria-modal="true"],dialog[open],.ant-message-notice,.ant-notification-notice,.ant-im-message-notice,.reds-toast,[class*="toast" i],[class*="modal" i],[class*="dialog" i],[class*="punish" i],[class*="ban-notice"],[data-e2e*="toast"]'
+  const content='.im-ui-message-item,.chat-item,.xhs-im-msg-list,[data-message-id],article,.comment-item,.note-item,[data-e2e="comment-item"],[contenteditable="true"]'
   let popup='none',restriction,notice='none'
   const boxes=new Set(all(selectors))
   // 无语义类名的申诉浮层必须同时具备申诉按钮、定位容器与可见告警，不能凭正文判断。
@@ -74,5 +74,5 @@ export function xhsRestriction(input) {
   return {route,popup,notice,restriction,relation,width:innerWidth,height:innerHeight,path:location.pathname,
     left:window.scrollX,top:window.scrollY,
     hint:!restriction && !!classify(document.body?.innerText),
-    editor:all('.xhs-im-input-bar-editor,[contenteditable="true"]').some(shown)}
+    editor:all('textarea,input:not([type=hidden]),.xhs-im-input-bar-editor,[contenteditable="true"]').some(shown)}
 }

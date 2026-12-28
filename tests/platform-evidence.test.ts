@@ -102,6 +102,19 @@ test('正常操作释放基线，已有提示只保存一次，跨页不直接�
   await finishEvidence({ok:false})
   assert.equal(state.shots,shots)
 })
+test('已确认的留言、开聊和上架遇到操作频繁提示时保留回执并附带告警',async()=>{
+  for(const result of [{posted:true},{greeted:true},{verified:true},{code:'SUBMITTED'}]){
+    const {cfg,state,space,page}=site(false)
+    await beginEvidence({...cfg,monitorKind:'dy_comment'},space)
+    await beforeWrite(page)
+    state.popup=true
+    state.text='操作频繁'
+    const final=await finishEvidence({ok:true,...result})
+    assert.equal(final.platformAlert,'rateLimit')
+    assert.equal(final.ok,true)
+    assert.ok(localEvidence.parse(final.__evidence).after?.image)
+  }
+})
 test('断网重传加密包，按原轮次与设备核实，列表不含截图，重复上传幂等',async t=>{
   const root=folder(),db=openStore(root,true),meta=info(),token=crypto.randomUUID()
   const {cfg,space}=site(false)
@@ -111,9 +124,12 @@ test('断网重传加密包，按原轮次与设备核实，列表不含截图�
   offline.add(packet)
   await offline.flush()
   assert.ok(!readFileSync(join(root,'photos',readdirSync(join(root,'photos'))[0]),'utf8').includes(screenshot))
+  const templates=['dy_leads','dy_comment','xhs_leads','post','screen','chat','tender_research'].map(kind=>({...info(),kind}))
   db.tx(s=>{
     s.credentials[hash(token)]='local'
     s.credentials[hash('other')]='foreign'
+    for (const {id,attempt,kind} of templates)
+      s.state.orders.push({id,protocol:2,status:'done',stats:{},task:{kind},attempts:[{id:attempt,deviceId:'local',manual:{phase:'done'}}]} as any)
     s.state.orders.push({id:meta.id,protocol:2,status:'done',stats:{},task:{kind:'dy_mutual'},attempts:[{id:meta.attempt,deviceId:'local',manual:{phase:'done'}}]} as any)
   })
   db.close()
@@ -132,6 +148,22 @@ test('断网重传加密包，按原轮次与设备核实，列表不含截图�
   const {id,attempt,call}=meta
   const cookie=String((await post('login',{password})).headers['set-cookie']).split(';')[0]
   assert.equal((await post('orders/incident-photos',{id,attempt,call})).statusCode,401)
+  for(const {kind,id,attempt,call} of templates){
+    const op=kind==='tender_research'?'tender.read':'observe'
+    const batch={id,attempt,call,op,part:0,start:10,end:11,status:'error',steps:[]}
+    assert.equal((await post('device/task/times',batch)).statusCode,200)
+    assert.deepEqual((await post('orders/times',{id},'',cookie)).json().rows,[batch])
+    const shot=sealEvidence(root,{id,attempt,call,op,at:12},{code:'platformError',stage:'before',
+      before:{...packet.before!,image:screenshot}})
+    if(kind==='tender_research') {
+      assert.equal((await post(upload,shot)).statusCode,400)
+      assert.equal((await post(upload,{id,attempt,call,op,at:12,code:'tenderFailed',stage:'unavailable',images:[]})).statusCode,200)
+    } else {
+      assert.equal((await post(upload,shot)).statusCode,200)
+      assert.equal((await post('orders/incident-photos',{id,attempt,call},'',cookie)).json().sealed,shot.sealed)
+    }
+    assert.equal((await post('orders/incidents',{id},'',cookie)).json().rows[0].call,call)
+  }
   const list=await post('orders/incidents',{id},'',cookie)
   assert.equal(list.json().rows.length,1)
   assert.ok(!list.body.includes('sealed'))

@@ -331,6 +331,7 @@ test('客户端核对关联原文和多标包并自动回传，校验来源、�
       '<tr><td>包1</td><td>甲公司</td><td>2万元</td></tr><tr><td>包2</td><td>乙公司</td><td>3万元</td></tr></table></div>')
   }
   let seq = 0, step=0
+  const phases:string[]=[]
   await researchNotices(o, async (goal, input) => {
     assert.equal(goal, reviewGoal)
     assert.doesNotMatch(JSON.stringify(input), /个人甲/)
@@ -344,7 +345,11 @@ test('客户端核对关联原文和多标包并自动回传，校验来源、�
     assert.throws(()=>submit({...event,stats:{read:200,leads:100,matched:500}}))
     submit(event)
     submit(event)
-  }, fetcher)
+  }, fetcher,async(op,_reason,run)=>{phases.push(op);return run()})
+  assert.deepEqual(phases,['tender.decide','tender.read','tender.decide','tender.validate',
+    'tender.related','tender.reference','tender.related','tender.related','tender.related',
+    'tender.decide','tender.validate','tender.assemble','tender.report'])
+  assert.equal(db.times(o.id).rows.filter(row=>row.op==='tender.search').length,1)
   submit({...base,seq:++seq,event:{type:'end',cause:'finish',message:'完成'}})
   assert.deepEqual(requests, ['校园设备', '示例学校', '甲公司', '乙公司'])
   assert.deepEqual(state().tenders?.map(row => row.supplier), ['乙公司', '甲公司'])

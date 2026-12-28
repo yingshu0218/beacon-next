@@ -36,16 +36,34 @@ export async function scanNext(db: Workspace, shutdown: AbortSignal, search = se
   const candidates = new Map<string, Notice>()
   let scanned = 0, requests = 0
   const signal = AbortSignal.any([shutdown, AbortSignal.timeout(Math.max(1, order.deadline - Date.now()))])
+  // 检索发生在领取之前。使用执行单自身编号标记中台阶段，不创建虚拟领取轮次。
+  async function measure<T>(op:string,run:()=>Promise<T>,planned?:number) {
+    const start=Date.now(),call=crypto.randomUUID()
+    let status:'ok'|'interrupted'|'error'='ok'
+    try { return await run() }
+    catch(error) { status=signal.aborted?'interrupted':'error'; throw error }
+    finally {
+      const end=Date.now(),code=status==='ok'?undefined:signal.aborted?'tenderInterrupted':'tenderFailed'
+      const meta={id:order!.id,attempt:order!.id,call,op}
+      try {
+        db.saveTime({...meta,part:0,layer:'tool',start,end,status,code,steps:[
+          {seq:1,phase:op,method:planned?'wait':op,planned,reason:planned?'actionInterval':'sourceLoad',start,end,status},
+        ]})
+        if(code) db.saveIncident({...meta,code,at:end,stage:'unavailable',images:[]})
+      } catch { console.warn('公告检索计时或异常记录未保存') }
+    }
+  }
   try {
     const { keywords, pages, ...filters } = tenderFilters.parse(order.task.params)
     const terms = new Set(keywords.length ? keywords : [''])
     for (let page = 1; page <= pages && terms.size; page++) {
       for (const keyword of terms) {
-        if (requests++) await wait(600, undefined, { signal })
         if (!current(db.data.state) || signal.aborted) return
-        const result = await search({ ...filters, keyword, page }, (url, init) => fetch(url, {
+        if (requests++) await measure('tender.interval',()=>wait(600, undefined, { signal }),600)
+        if (!current(db.data.state) || signal.aborted) return
+        const result = await measure('tender.search',()=>search({ ...filters, keyword, page }, (url, init) => fetch(url, {
           ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-        }))
+        })))
         scanned += result.scanned
         if (!result.hasMore) terms.delete(keyword)
         for (const row of result.rows) {

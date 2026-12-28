@@ -17,7 +17,7 @@ const hooks=registerHooks({load(url,ctx,next){
     }
     export const humanClickLocator=humanClick`:
     url===ego('mutual-wait')?'export const mutualWait=file=>async(ms,key)=>file.push(key)':
-    url===ego('step-clock')?'export const sleep=async()=>{};export const motionDelay=sleep;export const feedback=fn=>fn()':null
+    url===ego('step-clock')?'export const sleep=async()=>{};export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn()':null
   return source?{format:'module',shortCircuit:true,source}:next(url,ctx)
 }})
 const {douyinMutual}=await import(ego('dy-mutual'))

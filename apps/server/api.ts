@@ -1,6 +1,6 @@
 import { evidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { timingBatch } from '../../packages/core/step-times.ts'
-import { isMutual } from '../../packages/core/mutual.ts'
+import { monitoredKind } from '../../packages/core/model.ts'
 import Fastify, { type FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomInt } from 'node:crypto'
@@ -545,8 +545,10 @@ export function makeServer(opts: Options) {
     const packet=evidenceUpload.parse(r.body)
     const order=db.data.state.orders.find(o=>o.id===packet.id)
     const attempt=order?.attempts.find(a=>a.id===packet.attempt)
-    if(!order || !isMutual(order.task.kind) || !attempt?.manual || attempt.deviceId!==deviceId)
+    if(!order || !monitoredKind(order.task.kind) || order.protocol!==2 || !attempt?.manual || attempt.deviceId!==deviceId)
       fail('异常证据与执行轮次不符',400)
+    if(order?.task.kind==='tender_research' && (packet.images.length || packet.before || packet.after || packet.stage!=='unavailable'))
+      fail('公告研判没有受管浏览器现场',400)
     db.saveIncident(packet)
     return {ok:true}
   })
@@ -567,7 +569,7 @@ export function makeServer(opts: Options) {
     const batch=timingBatch.parse(r.body)
     const order=db.data.state.orders.find(o=>o.id===batch.id)
     const attempt=order?.attempts.find(a=>a.id===batch.attempt)
-    if(!order || !isMutual(order.task.kind) || !attempt?.manual || attempt.deviceId!==deviceId)
+    if(!order || !monitoredKind(order.task.kind) || order.protocol!==2 || !attempt?.manual || attempt.deviceId!==deviceId)
       throw Error('计时记录与执行轮次不符')
     db.saveTime(batch)
     return {ok:true}

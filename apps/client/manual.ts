@@ -1,4 +1,5 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
+import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { sealEvidence } from './evidence.ts'
 import { TimingQueue, UploadQueue } from './timing-queue.ts'
@@ -7,7 +8,7 @@ import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { z } from 'zod'
 import type { ManualEvent } from '../../packages/core/domain.ts'
-import { agentNames, isCommentOutreach, manualLabels, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
+import { monitoredKind, agentNames, isCommentOutreach, manualLabels, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
 import { type TaskEvent, type TaskEventBody, taskEvent, type taskStatus } from '../../packages/core/task-protocol.ts'
 import { proofSchema, requireFact } from '../../packages/core/operations.ts'
 import { createTool, digest } from '../../packages/runtime/ego.ts'
@@ -271,6 +272,36 @@ export class ManualDesk {
     if(!this.waiting(item)) this.update(item,ack)
     return ack
   }
+  private noPageIncident(batch:TimingBatch,code:string) {
+    const {id,attempt,call,op,end:at}=batch
+    this.evidence.add({id,attempt,call,op,at,code,stage:'unavailable',images:[]})
+    void this.evidence.flush()
+  }
+  // 公告客户端只有 HTTP 和 DSH，不截取第三方浏览器或桌面。
+  tenderMonitor(order:Order,signal:AbortSignal) {
+    const attempt=order.attempts.at(-1)!.id
+    return async <T>(op:string,reason:string,run:()=>Promise<T>):Promise<T>=>{
+      const start=Date.now()
+      let code:string|undefined
+      try {
+        const value=await run()
+        if(value && typeof value==='object' && 'incomplete' in value && value.incomplete) code='tenderIncomplete'
+        return value
+      } catch(error) {
+        code=signal.aborted?'tenderInterrupted':'tenderFailed'
+        throw error
+      } finally {
+        const end=Date.now(),status=code?(signal.aborted?'interrupted':'error'):'ok'
+        const batch:TimingBatch={id:order.id,attempt,call:randomUUID(),part:0,op,layer:'tool',start,end,status,code,
+          steps:[{seq:1,method:op,phase:op,reason,start,end,status}]}
+        try {
+          this.timings.add(batch)
+          void this.timings.flush()
+          if(code) this.noPageIncident(batch,code)
+        } catch { this.agent.log('公告计时或异常未入队') }
+      }
+    }
+  }
   private async tools(item:Bound,session:Session) {
     if(session.tools) return session.tools
     const {order,ctrl}=session
@@ -318,16 +349,18 @@ export class ManualDesk {
     const owner=digest(JSON.stringify([agent,session,tenderTask?.projectId,tenderTask?.taskId,tenderTask?orderId:null]))
     requireFact(!this.pending.has(attemptId),'本轮动作尚未返回，禁止重复提交')
     this.pending.add(attemptId)
-    let timed:Session|undefined, completed=false, operationId:string|undefined, skipped=false
+    let timed:Session|undefined, fault:string|undefined, completed=false, operationId:string|undefined, skipped=false
     try {
       let item=action==='claim'?await this.claim(row,owner,agent,attemptId):row as Bound
       requireFact(item.manual?.owner===owner && item.manual.agent===agent,'请在原对话操作')
       const current=this.sessions.get(attemptId)
-      if(action==='ego' && current && ['dy_mutual','xhs_mutual'].includes(current.order.task.kind)){
+      if(current && monitoredKind(current.order.task.kind) &&
+        (action==='ego'||(item.collection && ['claim','status','progress','finish','interrupt'].includes(action)))){
         timed=current
-        const op=typeof args.op==='string' && Object.hasOwn(actionCatalog(current.order),args.op)?args.op:'invalid'
+        const op=item.collection?'tender.'+action:typeof args.op==='string' && Object.hasOwn(actionCatalog(current.order),args.op)?args.op:'invalid'
         timed.clock=new ToolTimes(op,received,agent==='DSH'?clock:undefined)
       }
+      const priorIncomplete=item.manual.stats.incomplete
       let result:unknown
       if(action!=='status' && action!=='claim') {
         await this.drain(item)
@@ -352,6 +385,7 @@ export class ManualDesk {
                 const r=result as Record<string,unknown>
                 operationId=z.uuid().safeParse(r.operationId).data
                 skipped=!!(r.skip||r.skipped||r.result==='notSubmitted')
+                if(r.result==='unknown'||r.result==='failed') fault=r.result==='unknown'?'submitUnconfirmed':'actionFailed'
               }
               break
             case 'history': {
@@ -416,6 +450,8 @@ export class ManualDesk {
       const state=await this.check(item)
       const id=item.workspace.attemptId
       const order=this.sessions.get(id)?.order
+      if(item.collection && action==='interrupt') fault='tenderInterrupted'
+      if(item.collection && args.tenders?.length && (state.stats.incomplete||0)>(priorIncomplete||0)) fault='tenderIncomplete'
       completed=true
       return {orderId,attemptId:id,project:item.project,write:item.write,...state,result,
         ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
@@ -425,8 +461,11 @@ export class ManualDesk {
     } finally {
       if(timed?.clock) {
         try {
-          this.timings.add(timed.clock.finish(orderId,attemptId,Date.now(),!completed?'error':skipped?'skipped':'ok',operationId))
+          const code=!completed?'toolInterrupted':fault
+          const batch=timed.clock.finish(orderId,attemptId,Date.now(),code?'error':skipped?'skipped':'ok',operationId)
+          this.timings.add({...batch,code})
           void this.timings.flush()
+          if(code && !timed.clock.hasBrowser) this.noPageIncident(batch,code)
         } catch { this.agent.log('工具计时未入队') }
         delete timed.clock
       }

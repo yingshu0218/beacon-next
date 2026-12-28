@@ -4,6 +4,10 @@ const SCRIPTS="__BEACON_SCRIPTS_URL__"
 const ops=await import(SCRIPTS+'/ops.js')
 const {verifyAccount}=await import(SCRIPTS+'/liepin-account.js')
 const {existsSync}=await import('node:fs')
+const clock=spec.trace && await import(SCRIPTS+'/step-clock.js')
+const evidence=spec.evidence && await import(SCRIPTS+'/platform-evidence.js')
+const rawApi={list:()=>listTaskSpaces(),open:(...args)=>taskSpace(...args)}
+const api=clock?clock.clockApi(spec,rawApi.list,rawApi.open):rawApi
 const cfg=spec.job
 const dryRun=spec.dryRun!==false
 const HOME="https://h.liepin.com/"
@@ -13,6 +17,7 @@ const steps=[]
 let page, space, submitAttempted=false
 const result={ok:false,steps,readback:{}}
 async function step(name, run) {
+  clock?.setPhase(name)
   const at = Date.now();
   try {
     const value = await run();
@@ -31,7 +36,6 @@ async function pickOption(inputSelector, text, label) {
     const option = await findOption(text);
     if (option) {
       ops.must(await ops.click(page, { x: option.x, y: option.y }, { label: `pick ${text}` }));
-      await ops.pause(450);
       await ops.press(page, "Escape");
       await ops.pause(200);
       return text;
@@ -86,7 +90,7 @@ async function openSelectByInput(inputSelector) {
   }, inputSelector).then(r => r.value);
   if (index < 0) throw new Error("选择器没找到：" + inputSelector);
   ops.must(await ops.click(page, { css: ".ant-select-selector", index }, { label: "open " + inputSelector }));
-  await ops.pause(650);
+  await ready(()=>!!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option'),650)
 }
 
 /* ---- 组合：在虚拟列表里找选项 ----
@@ -99,7 +103,6 @@ async function findOption(text, { maxScrolls = 12, deltaY = 300 } = {}) {
     const holder = await ops.locate(page, { css: `${DROPDOWN} .rc-virtual-list-holder` });
     if (!holder.ok) return null;
     await ops.scroll(page, { at: { x: holder.x, y: holder.y }, by: 120 }, { steps: 1, deltaY });
-    await ops.pause(220);
   }
   return null;
 }
@@ -121,7 +124,7 @@ function expectField(label, value, actual) {
 
 
 async function guard() {
-  const match=(await listTaskSpaces()).filter(s=>s.name===spec.spaceName)
+  const match=(await api.list()).filter(s=>s.name===spec.spaceName)
   if(match.length!==1 || match[0].id!==space.spaceId || match[0].ownership!=='agent' ||
     (match[0].profileId && match[0].profileId!==spec.profileId) || page.spaceId!==space.spaceId ||
     page.openedBy==='unknown') throw Error('spaceUnavailable')
@@ -162,18 +165,29 @@ async function verifyForm() {
      !await page.evaluate(()=>document.querySelector('#agreement')?.checked===true)) throw Error('岗位表单回读不完整')
   return {id:cfg.id,title:cfg.title,company:cfg.company,salary,years}
 }
+async function beforeSubmit() {
+  const issue=evidence && await evidence.beforeWrite(page)
+  if(issue) throw Error(issue)
+  await guard()
+}
+// 控件已经出现就立即继续，超时仍由字段回读判定，绝不重放点击。
+async function ready(test,ms,arg) {
+  await page.waitForFunction(test,arg,{timeout:ms}).catch(()=>{})
+}
 async function run() {
-  const matches=(await listTaskSpaces()).filter(s=>s.name===spec.spaceName)
+  const matches=(await api.list()).filter(s=>s.name===spec.spaceName)
   const entry=matches[0]
   if(!entry && spec.op==='end') return {ok:true}
   if(matches.length>1 || (entry && (entry.id!==spec.spaceId || entry.ownership!=='agent' ||
     entry.profileId && entry.profileId!==spec.profileId))) throw Error('spaceUnavailable')
   const opening=['open_form','listing'].includes(spec.op)
   if(!entry && !opening) throw Error('spaceUnavailable')
-  space=entry?await taskSpace(entry.id):await taskSpace(spec.spaceName,{profileId:spec.profileId})
+  space=entry?await api.open(entry.id):await api.open(spec.spaceName,{profileId:spec.profileId})
   result.spaceId=space.spaceId
   if(spec.op==='end'){await space.finish({keep:[]});return {ok:true}}
   page=space.page('p1')
+  const prior=evidence && await evidence.beginEvidence(spec,space)
+  if(prior) throw Error(prior)
   if(opening) {
   await step("open.form", async () => {
     ops.must(await ops.open(page, HOME));
@@ -212,16 +226,14 @@ async function run() {
         return { text: el.innerText.replace(/\s+/g, " ").trim(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; })
       .filter(o => o.x > 0 && o.y > 0)).then(r => r.value || []);
 
-    ops.must(await ops.click(page, "#customerId"));
-    await ops.pause(500);
     ops.must(await ops.type(page, "#customerId", cfg.companyKeyword || cfg.company));
-    await ops.pause(1200);
+    await ready(()=>!!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option,.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-empty'),1200)
 
     let list = await options();
     // 关键词搜不到就再放宽一次：用企业名前几个字
     if (!list.length) {
       ops.must(await ops.type(page, "#customerId", cfg.company.slice(0, 2)));
-      await ops.pause(1200);
+      await ready(()=>!!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option,.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-empty'),1200)
       list = await options();
     }
 
@@ -233,7 +245,6 @@ async function run() {
     if (best && best.score === 1 && scored.filter(row=>row.score===1).length===1) {
       if(spec.op==='company') throw Error('已有授权企业，禁止重复新增');
       ops.must(await ops.click(page, { x: best.x, y: best.y }, { label: "选平台企业" }));
-      await ops.pause(500);
       result.companyMode = best.score === 1 ? "exact" : "fuzzy";
       result.companyPicked = best.text;
       result.companyScore = Number(best.score.toFixed(2));
@@ -243,12 +254,12 @@ async function run() {
       await ops.press(page, "Escape");
       await ops.pause(400);
       ops.must(await ops.click(page, { text: "+新增代招企业" }, { label: "打开新增企业" }));
-      await ops.pause(900);
+      await ready(()=>!!document.querySelector('.ant-modal input'),900)
       ops.must(await ops.type(page, { css: ".ant-modal input", index: 0 }, cfg.company, { label: "企业名称" }));
-      await guard()
+      await beforeSubmit()
       submitAttempted=true
       ops.must(await ops.click(page, { css: ".ant-modal button", text: "确认" }, { label: "确认新增" }));
-      await ops.pause(1500);
+      await ready(()=>!document.querySelector('.ant-modal input')?.getClientRects().length,1500)
       result.companyMode = "created";
       result.companyPicked = cfg.company;
     }
@@ -278,10 +289,8 @@ async function run() {
       .filter(o => o && o.x > 0 && o.y > 0)).then(r => r.value || []);
 
     async function search(keyword) {
-      ops.must(await ops.click(page, { css: "input.search-component-input" }));
-      await ops.pause(600);
       ops.must(await ops.type(page, { css: "input.search-component-input" }, keyword));
-      await ops.pause(1200);
+      await ready(()=>!!document.querySelector('.jobs-wrap li'),1200)
       return listOptions();
     }
 
@@ -298,12 +307,10 @@ async function run() {
         continue
       }
       ops.must(await ops.click(page, { x: chosen.x, y: chosen.y }, { label: "选类目" }));
-      await ops.pause(600);
       await ops.press(page, "Escape");
       await ops.pause(400);
       // 平台会弹「根据名称推荐你选择以下职类」，它会挡住下面的控件，先点空白处收掉
       await ops.click(page, { x: 700, y: 200 }, { label: "收推荐浮层" }).catch(() => {});
-      await ops.pause(300);
       const picked = await readField("职位类别");
       if (normText(picked).includes(normText(chosen.text))) {
         result.categoryPicked = chosen.text;
@@ -323,16 +330,15 @@ async function run() {
     await ops.press(page, "Escape");
     await ops.pause(300);
     ops.must(await ops.click(page, { css: ".antd-lp-city .ant-select-selector" }, { label: "打开城市" }));
-    await ops.pause(1100);
+    await ready(()=>!!document.querySelector('[role=menuitem]'),1100)
     ops.must(await ops.click(page, { css: "[role=menuitem]", text: cfg.province }, { label: "选省份" }));
-    await ops.pause(1100);
+    await ready(city=>[...document.querySelectorAll('[role=menuitem]')].some(n=>n.innerText.includes(city)),1100,cfg.city)
     const all = await ops.locate(page, { text: cfg.cityLabel });
     if (!all.ok) {
       ops.must(await ops.click(page, { text: cfg.city }, { label: "展开城市" }));
-      await ops.pause(900);
+      await ready(city=>document.body.innerText.includes(city),900,cfg.cityLabel)
     }
     ops.must(await ops.click(page, { text: cfg.cityLabel }, { label: "选全市" }));
-    await ops.pause(900);
     return expectField("工作城市", cfg.city, await readField("工作城市"));
   });
 
@@ -352,14 +358,13 @@ async function run() {
       }, ["职位薪资", i]).then(r => r.value);
       if (index < 0) throw new Error("薪资第 " + i + " 个选择器没找到");
       ops.must(await ops.click(page, { css: ".ant-select-selector", index }, { label: "打开薪资" + targets[i].label }));
-      await ops.pause(800);
+      await ready(()=>!!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option'),800)
 
       const raw=String(targets[i].value).trim()
       const wanted=/^\d+(?:\.\d+)?$/.test(raw)?raw+(i===2?'个月':'k'):raw
       const option = await findOption(wanted, { maxScrolls: 20, deltaY: 500 });
       if (!option) throw new Error(`薪资选项缺失：${targets[i].value}`);
       ops.must(await ops.click(page, { x: option.x, y: option.y }, { label: "选薪资" + wanted }));
-      await ops.pause(600);
       picked.push(wanted);
     }
     result.salaryPicked = picked;
@@ -400,9 +405,9 @@ async function run() {
   if(field==='agreement') result.readback.agreement = await step("agreement.check", async () => {
     if(await page.evaluate(()=>document.querySelector('#agreement')?.checked===true)) return true
     await ops.pause([600,1200])
-    ops.must(await ops.scroll(page, { to: "bottom" }));
+    ops.must(await ops.scroll(page, { to: "bottom" }, { externalWait:true }));
     // 勾选框本身很小，且外层 label 里的协议链接会偷点击，所以点 .ant-checkbox 中心
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    {
       const spot = await ops.evaluate(page, () => {
         const input = document.querySelector("#agreement");
         const box = input?.closest(".ant-checkbox") ?? input;
@@ -413,7 +418,7 @@ async function run() {
       }).then(r => r.value);
       if (!spot) throw new Error("找不到协议勾选框");
       ops.must(await ops.click(page, spot, { label: "协议复选框" }));
-      await ops.pause(500);
+      await ready(()=>document.querySelector('#agreement')?.checked===true,500)
       if ((await ops.read(page, "#agreement", { what: "checked" })).value === true) return true;
       const on = await ops.evaluate(page, () => document.querySelector("#agreement")?.checked === true);
       if (on.value === true) return true;
@@ -429,16 +434,17 @@ async function run() {
   result.readback=await verifyForm()
   if(spec.op==='verify_form') return {...result,ok:true}
   if(spec.op!=='publish'||dryRun) throw Error('notAuthorized')
-  await guard()
+  await beforeSubmit()
   submitAttempted=true
   ops.must(await ops.click(page,{css:'button',text:'发布职位'},{label:'发布'}))
-  await ops.waitFor(page,3000)
+  await ready(()=>/审核失败|审核不通过|已提交|提交成功|待审核|审核中/.test(document.body.innerText),3000)
   const body=String((await ops.read(page,{css:'body'},{what:'text'})).value||'')
   if(/审核失败|审核不通过/.test(body)) return {...result,ok:true,code:'REJECTED'}
   if(!/已提交|提交成功|待审核|审核中/.test(body)) throw Error('submitUnconfirmed')
   return {...result,ok:true,code:/审核中|待审核/.test(body)?'REVIEWING':'SUBMITTED'}
 }
-try { console.log(JSON.stringify(await run())) }
-catch(e) {
-  console.log(JSON.stringify({...result,ok:false,code:e.blocked?'captcha':e.message,beforeSubmit:!submitAttempted}))
-}
+let output
+try { output=await run() }
+catch(e) { output={...result,ok:false,code:e.blocked?'captcha':e.message,beforeSubmit:!submitAttempted} }
+if(evidence) await evidence.finishEvidence(output)
+console.log(JSON.stringify(output))

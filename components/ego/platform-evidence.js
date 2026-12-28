@@ -35,39 +35,45 @@ async function capture(page,view) {
   return result
 }
 
+function alertOf(view) {
+  if(view?.restriction) return view.restriction
+  if(active?.extended) return ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin'})[view?.notice]
+}
 export async function beginEvidence(cfg,space) {
   active=undefined
   if(!cfg.evidence || cfg.op==='end') return
-  const label=cfg.chatLabel || cfg.reviewLabel || cfg.label || 'p1'
-  active={space,paths:new WeakMap(),origin:cfg.mutual?'https://www.xiaohongshu.com':'https://www.douyin.com',label}
+  const label=cfg.chatLabel || cfg.reviewLabel || cfg.label || cfg.detailLabel || 'p1'
+  const site=cfg.evidenceSite || (cfg.mutual?'xhs':'dy')
+  const origin={xhs:'https://www.xiaohongshu.com',dy:'https://www.douyin.com',liepin:'https://h.liepin.com'}[site]
+  active={space,paths:new WeakMap(),origin,label,extended:!!cfg.monitorKind && !cfg.monitorKind.endsWith('_mutual')}
   const page=(await space.pages().catch(()=>[])).find(p=>p.label===label)
   if(!owned(page)) return
   active.page=page
   // 新建空间的空白页可能不允许脚本访问，原登录检查仍须继续。
   const view=await inspect(page).catch(()=>undefined)
   active.before=await capture(page,view)
-  if(view?.restriction) {
+  if(alertOf(view)) {
     active.trigger=active.before
-    return view.restriction
+    return alertOf(view)
   }
 }
 
 // 关注或发送的最终复核之前重新取基线。截图后仍由原动作核对账号、焦点和目标。
 export async function beforeWrite(page) {
-  if(!owned(page)) return
+  if(!owned(page)) return active?'spaceUnavailable':undefined
   const view=await inspect(page)
   if(!view) return 'wrongSite'
   active.page=page
   active.before=await capture(page,view)
-  if(view.restriction) active.trigger=active.before
-  return view.restriction
+  if(alertOf(view)) active.trigger=active.before
+  return alertOf(view)
 }
 
 export async function pageRestriction(page) {
   if(!active) return page.evaluate(xhsRestriction)
   const view=await inspect(page)
-  if(view?.restriction && !active.trigger) active.trigger=await capture(page,view)
-  return view?.restriction
+  if(alertOf(view) && !active.trigger) active.trigger=await capture(page,view)
+  return alertOf(view)
 }
 export async function checkRestrictions(task) {
   for(const page of await task.pages()){
@@ -87,6 +93,8 @@ export async function closingPage(page) {
 }
 
 function problem(result) {
+  if(result.popup?.ok===false) return 'popupFailed'
+  if(result.code==='REJECTED') return result.code
   if(result.uncertain || result.needs_check) return 'submitUnconfirmed'
   if(!result.ok || result.skipped || result.risk || result.stop || result.rejected) return result.code||result.skip||'platformError'
   if(result.skip && !/^(history|draft|no_entry|alreadyFollowed)$/.test(result.skip)) return result.skip
@@ -99,7 +107,7 @@ export async function finishEvidence(result) {
   try {
     const {page,before,trigger,closed}=active
     const view=await inspect(page).catch(()=>undefined)
-    const restriction=trigger?.restriction || view?.restriction || closed?.restriction
+    const restriction=alertOf(trigger) || alertOf(view) || alertOf(closed)
     const code=restriction || result.platformAlert || problem(result) ||
       (view?.notice && view.notice!=='none'?view.notice:view?.hint?'unverifiedText':undefined)
     if(!code) return result
@@ -108,14 +116,16 @@ export async function finishEvidence(result) {
     const samePage=!!(before && after && before.label===after.label && active.paths.has(before) &&
       active.paths.get(before)===active.paths.get(after))
     if(restriction) {
-      if(result.sent || result.after==='followed') result.platformAlert=restriction
+      if(result.sent===true || result.verified || result.greeted || result.posted || result.after==='followed' ||
+        result.uncertain || result.needs_check || result.code==='unknownSubmission' || result.code==='submitUnconfirmed' ||
+        result.companyMode==='created' || ['SUBMITTED','REVIEWING','REJECTED'].includes(result.code)) result.platformAlert=restriction
       else if(!/^(accountMismatch|wrongSite|spaceUnavailable|expired|stopped)$/i.test(result.code||'')) {
         result.ok=false
         result.code=restriction
       }
     }
     result.__evidence={code:/^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(code)?code:'platformError',
-      before,after,samePage,stage:closed && after===closed?'closing':stage}
+      before,after,samePage,stage:!before && !after?'unavailable':closed && after===closed?'closing':stage}
     return result
   } finally { active=undefined }
 }

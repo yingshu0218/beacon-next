@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { monitoredKind, isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
@@ -287,13 +287,18 @@ export async function createTool(
         ['https://www.xiaohongshu.com']:['https://h.liepin.com']
     }
     const mutual=kind==='dy_mutual'||kind==='xhs_mutual'
-    const waitFile=(mutual || cfg.reviewIdentity) && !closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
+    const monitor=o.protocol===2 && monitoredKind(kind)
+    const waitFile=(monitor || mutual || cfg.reviewIdentity) && !closing ? join(work,'pacing-'+crypto.randomUUID()+'.ms') : undefined
     if(waitFile) cfg.waitFile=waitFile
     const call=crypto.randomUUID()
     const start=Date.now()
-    const trace=mutual && timings ? join(work,'steps-'+call+'.jsonl') : undefined
+    const trace=monitor && timings ? join(work,'steps-'+call+'.jsonl') : undefined
     if(trace) cfg.trace=trace
-    if(mutual && evidence && !closing) cfg.evidence=true
+    if(monitor && evidence && !closing) {
+      cfg.evidence=true
+      cfg.evidenceSite=kind.startsWith('xhs_')?'xhs':kind.startsWith('dy_')?'dy':'liepin'
+    }
+    if(monitor) cfg.monitorKind=kind
     const rendered = renderScreeningScript(basic?await readFile(join(scripts,'basic-flow.js'),'utf8'):source, work, cfg, scripts, runState)
     let raw:Result|undefined
     try {
@@ -333,8 +338,9 @@ export async function createTool(
           if(last<end) steps.push({seq:steps.at(-1)!.seq+1,phase:opName,method:'ego.finish',
             reason:'dispatch',start:last,end,status:raw?'ok':'interrupted'})
         }
-        const status=!raw?'interrupted':!raw.ok?'error':raw.skip||raw.skipped?'skipped':'ok'
-        const code=typeof raw?.code==='string' && /^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(raw.code)?raw.code:undefined
+        const status=!raw?'interrupted':!raw.ok||raw.popup?.ok===false||raw.uncertain||raw.needs_check||raw.platformAlert||raw.code==='REJECTED'?'error':raw.skip||raw.skipped?'skipped':'ok'
+        const reason=raw?.platformAlert||privateEvent?.code||raw?.code||raw?.skip
+        const code=typeof reason==='string' && /^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/.test(reason)?reason:undefined
         try {
           for(let i=0;i<Math.max(1,steps.length);i+=250)
             timings({id:o.id,attempt,call,part:i/250,op:opName,start,end,status,code,steps:steps.slice(i,i+250)})

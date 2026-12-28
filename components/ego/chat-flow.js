@@ -11,6 +11,13 @@ const { humanClick, humanDelay } = await import(`${SCRIPTS}/human.js`);
 
 const cfg = __BEACON_OP__;
 const OP = cfg.op;
+const clock=cfg.trace && await import(SCRIPTS+'/step-clock.js')
+const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js')
+const rawApi={list:()=>listTaskSpaces(),open:(...args)=>taskSpace(...args)}
+const api=clock?clock.clockApi(cfg,rawApi.list,rawApi.open):rawApi
+const settle=(page,ms,key)=>clock?clock.interval(ms,key):page.waitForTimeout(ms)
+const report=result=>{throw Object.assign(Error('report'),{output:{op:OP,...result}})}
+async function execute() {
 /* 运营数据由中台下发、插件缓存到状态目录 */
 const CONTENT = `${STATE}/content`;
 const DATA = `${ROOT}/data/chat`;
@@ -27,30 +34,30 @@ if (!spaceId) {
   try { spaceId = JSON.parse(await fs.readFile(spaceFile, "utf8")).spaceId; } catch {}
 }
 if (OP === "end" && !spaceId) {
-  console.log(JSON.stringify({ op: "end", ok: true, closed: false, error: "noSpace" }));
-  process.exit(0);
+  report({ op: "end", ok: true, closed: false, error: "noSpace" })
 }
 let task;
 if (cfg.spaceName) {
-  const matches = (await listTaskSpaces()).filter(space => space.name === cfg.spaceName);
+  const matches = (await api.list()).filter(space => space.name === cfg.spaceName);
   const [entry] = matches;
   if (matches.length > 1 || (entry && (entry.id !== spaceId || entry.ownership !== "agent"
       || (entry.profileId && entry.profileId !== cfg.profileId))) || (spaceId && !entry)) {
-    console.log(JSON.stringify({ op: OP, ok: false, code: "SPACE_UNAVAILABLE" }));
-    process.exit(0);
+    report({ op: OP, ok: false, code: "SPACE_UNAVAILABLE" })
   }
-  task = entry ? await taskSpace(entry.id) : await taskSpace(cfg.spaceName, { profileId: cfg.profileId });
+  task = entry ? await api.open(entry.id) : await api.open(cfg.spaceName, { profileId: cfg.profileId });
 } else {
   const name = "猎聘聊天跟进-" + new Date().toISOString().slice(0, 10);
-  try { task = await taskSpace(spaceId || name); }
-  catch { task = await taskSpace(name); }
+  try { task = await api.open(spaceId || name); }
+  catch { task = await api.open(name); }
 }
 if (task.spaceId !== spaceId) {
   await fs.writeFile(spaceFile, JSON.stringify({ spaceId: task.spaceId, updatedAt: new Date().toISOString() }), "utf8").catch(() => {});
 }
 
+const prior=evidence && await evidence.beginEvidence(cfg,task)
+if(prior) report({ok:false,code:prior,beforeSubmit:true})
 const pages = await task.pages().catch(() => []);
-let home = pages[0] ?? (await task.newPage());
+let home = pages.find(p=>p.label==="p1") ?? pages[0] ?? (await task.newPage());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (a, b) => Math.round(a + Math.random() * (b - a));
 let out = { op: OP, ok: false,spaceId:task.spaceId };
@@ -85,12 +92,10 @@ async function jobInfoFor(job, templates) {
   ]);
   /* 运营数据由中台下发，缺了就别猜：直接报出缺哪一份 */
   if (jobsRaw === null && job) {
-    console.log(JSON.stringify({ error: "中台未下发 chat.jobs，无法确定职位对应的公司信息" }));
-    process.exit(1);
+    report({ok:false,code:'contentUnavailable'})
   }
   if (templates && tplRaw === null) {
-    console.log(JSON.stringify({ error: "中台未下发 chat.reply-templates，无法按模板回复" }));
-    process.exit(1);
+    report({ok:false,code:'contentUnavailable'})
   }
   const jobs = JSON.parse(jobsRaw || "{}").jobs || {};
   const name = String(job || "").trim();
@@ -134,7 +139,7 @@ async function ensureIm() {
   }
   await home.goto(IM_URL, { timeout: 60000 });
   await home.waitForSelector(".im-ui-contact-list-item", { state: "visible", timeout: 30000 });
-  await home.waitForTimeout(rand(900, 1600));
+  await settle(home,rand(900, 1600),'chat.open');
   return { reused: false };
 }
 
@@ -182,7 +187,7 @@ async function scrollListOnce(dir = 1) {
   if (!pt) return 0;
   await home.mouse.move(pt.x, pt.y);
   await home.mouse.wheel(0, dir * rand(700, 900));
-  await home.waitForTimeout(rand(700, 1100));
+  await settle(home,rand(700, 1100),'chat.scroll');
   return home.evaluate(() => document.querySelectorAll(".im-ui-contact-list-item").length);
 }
 
@@ -195,7 +200,7 @@ async function collectList(maxScrolls = 30) {
   if (!pt) return { conversations: [...byId.values()], windows: 0 };
   await home.mouse.move(pt.x, pt.y);
   await home.mouse.wheel(0, -3000);
-  await home.waitForTimeout(700);
+  await settle(home,700,'chat.top');
   let windows = 0, stable = 0;
   for (let i = 0; i < maxScrolls; i++) {
     const before = byId.size;
@@ -203,7 +208,7 @@ async function collectList(maxScrolls = 30) {
     if (!pt2) break;
     await home.mouse.move(pt2.x, pt2.y);
     await home.mouse.wheel(0, rand(700, 900));
-    await home.waitForTimeout(rand(650, 950));
+    await settle(home,rand(650, 950),'chat.scroll');
     push(await listInfo());
     windows++;
     if (byId.size === before) { stable++; if (stable >= 3) break; } else stable = 0;
@@ -220,15 +225,17 @@ async function filterState() {
 }
 
 async function resetFilters({ tab = "全部", unread = false } = {}) {
-  const st = await filterState();
+  let st = await filterState();
   if (tab && st.tab !== tab) {
     const pt=await home.evaluate(t=>{
       const node=[...document.querySelectorAll('.ant-im-segmented-item-label')].find(d=>d.textContent.trim()===t)
       const r=node?.getBoundingClientRect()
       return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
     },tab)
-    if(pt) await humanClick(home,pt)
-    await home.waitForTimeout(rand(1200,1800))
+    if(pt && (await humanClick(home,pt)).ok) {
+      await settle(home,rand(1200,1800),'chat.tab');
+      st = await filterState()
+    }
   }
   if(st.unreadOnly!==unread) {
     const pt=await home.evaluate(()=>{
@@ -236,8 +243,9 @@ async function resetFilters({ tab = "全部", unread = false } = {}) {
       const r=el?.getBoundingClientRect()
       return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
     })
-    if(pt) await humanClick(home,pt)
-    await home.waitForTimeout(rand(900,1400))
+    if(pt && (await humanClick(home,pt)).ok) {
+      await settle(home,rand(900,1400),'chat.filter');
+    }
   }
   return filterState()
 }
@@ -268,14 +276,14 @@ async function openConversation(imid, name, preview, jobTitle) {
     try {return JSON.parse(decodeURIComponent(item.dataset.tlgExt)).to_imid===id} catch{return false}
   },{at,id:imid})})).ok
   if (!found) return { ok: false, code: "notInList" };
-  await home.waitForTimeout(rand(400, 700));
+  await settle(home,rand(700, 1400),'chat.select');
   const deadline = Date.now() + 15000;
   let loaded = false;
   while (Date.now() < deadline) {
-    await home.waitForTimeout(400);
     const cur = await selectedName();
     const n = await home.evaluate(() => document.querySelectorAll(".im-ui-message-item").length).catch(() => 0);
     if (cur && (!name || cur === name.replace(/\s+/g, "")) && n > 0) { loaded = true; break; }
+    await home.waitForTimeout(rand(400, 700));
   }
   if (!loaded) {
     const cur = await selectedName().catch(() => "");
@@ -292,7 +300,6 @@ async function openConversation(imid, name, preview, jobTitle) {
       return { ok: false, code: "threadMismatch", selected: conv.name, job: jobTitle, preview: want.slice(0, 40) };
     }
   }
-  await home.waitForTimeout(rand(700, 1400));
   return { ok: true };
 }
 
@@ -392,8 +399,7 @@ async function clickBtn(sel, label) {
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   }, sel);
   if (!pt) return false;
-  await humanClick(home, pt);
-  return true;
+  return (await humanClick(home,pt)).ok;
 }
 
 async function guardConversation() {
@@ -418,10 +424,10 @@ async function sendText(text, expectedName, expectedJob) {
     before.messages.some(m=>m.dir==='out' && m.text===text))return {ok:false,code:'existingMessage'}
   const box = ".im-ui-textarea";
   if (await home.evaluate(sel=>!!document.querySelector(sel)?.value,box)) return {ok:false,code:"existingDraft"};
-  await clickBtn(box, "聚焦输入框");
-  await home.waitForTimeout(rand(200, 400));
-  await home.fill(box, text).catch(async () => { await home.keyboard.insertText(text); });
-  await home.waitForTimeout(rand(350, 700));
+  if(!await clickBtn(box, "聚焦输入框")) return {ok:false,code:"editorMissing"};
+  await settle(home,rand(200, 400),'chat.focus');
+  await home.fill(box, text);
+  await settle(home,rand(350, 700),'chat.input');
   const typed = await home.evaluate((sel) => document.querySelector(sel)?.value ?? "", box);
   if (!typed || typed !== text) {
     return { ok: false, code: "textNotStuck", typed: (typed || "").slice(0, 60) };
@@ -439,6 +445,8 @@ async function sendText(text, expectedName, expectedJob) {
     const r=el?.getBoundingClientRect()
     return r?.height?{x:r.x+r.width/2,y:r.y+r.height/2}:null
   })
+  const issue=evidence && await evidence.beforeWrite(home)
+  if(issue) return {ok:false,code:issue}
   if(send) await humanClick(home,send,{beforePress:async point=>{
     if(Date.now()>=cfg.deadline || await fs.access(cfg.stopFile).then(()=>true,e=>e.code!=='ENOENT')) return false
     await (await import(SCRIPTS+'/liepin-account.js')).verifyAccount(home,cfg.accountId)
@@ -450,7 +458,7 @@ async function sendText(text, expectedName, expectedJob) {
     return pressed
   }})
   if(!pressed)return {ok:false,code:'conversationChanged'}
-  await home.waitForTimeout(600);
+  await settle(home,600,'chat.send');
   const post = await headerName();
   if (expectedName && post && post !== pre) {
     return { ok: false, code: "conversationChangedAfterSend", expected: expectedName, header: post };
@@ -458,12 +466,10 @@ async function sendText(text, expectedName, expectedJob) {
   const deadline = Date.now() + 8000;
   let verified = false;
   while (Date.now() < deadline) {
-    await home.waitForTimeout(400);
     const conv = await readConversation();
     const lastOut = conv.lastOutgoing;
     if (lastOut && lastOut.text.trim() === text.trim()) { verified = true; break; }
-    const empty = await home.evaluate((sel) => !(document.querySelector(sel)?.value || ""), box);
-    if (empty && !verified) continue;
+    await home.waitForTimeout(400);
   }
   const conv = await readConversation();
   verified=verified && conv.counts.outgoing===before.counts.outgoing+1 && conv.lastOutgoing?.text===text &&
@@ -478,8 +484,7 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
   const ensured = await ensureIm();
   if(cfg.accountId)await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId);
   if (await blocked()) {
-    console.log(JSON.stringify({ op: OP, ok: false, code: "BLOCKED" }));
-    process.exit(0);
+    report({ op: OP, ok: false, code: "BLOCKED" })
   }
   let conversations = [];
   let windows = 0;
@@ -541,7 +546,7 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
       count: conversations.length };
   }
 } else if (OP === "send" && !cfg.dryRun && cfg.imid && cfg.name && cfg.jobTitle) {
-  if (await blocked()) { console.log(JSON.stringify({ op: OP, ok: false, code: "BLOCKED" })); process.exit(0); }
+  if (await blocked()) { report({ op: OP, ok: false, code: "BLOCKED" }) }
   const g = await guardConversation();
   if(cfg.accountId)await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId);
   const text = String(cfg.text || "").trim();
@@ -570,7 +575,7 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
     out = { ...out, ...r };
   }
 } else if (OP === "end") {
-  const entry = (await listTaskSpaces()).find((s) => s.id === task.spaceId);
+  const entry = (await api.list()).find((s) => s.id === task.spaceId);
   let closed = false, error = null;
   try {
     if (entry && entry.ownership === "agent") {
@@ -589,7 +594,14 @@ if (OP === "list" || OP === "more" || OP === "open" || OP === "read") {
 }
 
 } catch(error) {
+  if(error.output) throw error
   out={ok:false,code:error.message==='accountMismatch'?'accountMismatch':'conversationInterrupted'}
 }
 if(OP==='send' && !pressed) out.beforeSubmit=true
-console.log(JSON.stringify(out))
+return out
+}
+let output
+try { output=await execute() }
+catch(error) { output=error.output || {op:OP,ok:false,code:'conversationInterrupted'} }
+if(evidence) await evidence.finishEvidence(output)
+console.log(JSON.stringify(output))

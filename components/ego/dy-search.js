@@ -3,7 +3,7 @@
 import { humanClick } from './human.js'
 
 const BASE = 'https://www.douyin.com'
-import { sleep } from './step-clock.js'
+import { sleep, setPhase } from './step-clock.js'
 
 export function readDouyinSearchPage(keyword) {
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
@@ -155,7 +155,7 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
   if (typeof keyword !== 'string' || !keyword.trim()) throw Error('searchKeywordMissing')
   const targetTab = options.tab || 'general'
   if (!['general', 'user', 'video'].includes(targetTab)) throw Error('searchTabUnknown')
-  const pace = typeof options.pace === 'function' ? options.pace : async () => {}
+  const pace = typeof options.pace === 'function' ? options.pace : async key => setPhase(key)
   let state = await page.evaluate(readDouyinSearchPage, keyword)
   if (state.code) throw Error(state.code)
   if (!state.keywordMatch) {
@@ -190,15 +190,16 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
     if (typed !== keyword) throw Error('searchInputNotFilled')
     await pace('search_submit')
     await page.keyboard.press('Enter')
-    for (let i = 0; i < 80; i++) {
-      await sleep(250)
+    for (let i = 0; i <= 80; i++) {
+      if(i) await sleep(250)
       state = await page.evaluate(readDouyinSearchPage, keyword)
       if (state.code) throw Error(state.code)
       if (state.keywordMatch) break
     }
     if (!state.keywordMatch) throw Error('searchFailed')
   }
-  if (state.tab !== targetTab) {
+  const switching=state.tab!==targetTab
+  if (switching) {
     // 先确认当前页确为该关键词搜索结果，再点对应结果标签。
     const label = targetTab === 'user' ? '用户' : targetTab === 'video' ? '视频' : '综合'
     let point = null
@@ -213,14 +214,13 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
       return !!(now && Math.abs(now.x - pt.x) < 40 && Math.abs(now.y - pt.y) < 24)
     } })
     if (!clicked.ok) throw Error('searchTabClickFailed')
-    for (let i = 0; i < 80; i++) {
-      await sleep(250)
+    for (let i = 0; i <= 80; i++) {
+      if(i) await sleep(250)
       state = await page.evaluate(readDouyinSearchPage, keyword)
       if (state.code) throw Error(state.code)
       if (state.keywordMatch && state.tab === targetTab) break
     }
     if (!state.keywordMatch || state.tab !== targetTab) throw Error('searchTabChanged')
-    await sleep(800,'pageLoad')
   }
   // 等目标标签对应的结果或明确的空状态出现；不把加载中的空列表当空结果。
   let view = null
@@ -231,7 +231,7 @@ export async function searchDouyinKeyword(page, keyword, options = {}) {
     view = await page.evaluate(targetTab === 'user' ? readDouyinSearchUsers : readDouyinSearchNotes)
     if (view.code) throw Error(view.code)
     if ((view.candidates && view.candidates.length) || (view.notes && view.notes.length) || view.empty) break
-    await sleep(250)
+    if(i<79) await sleep(i===0 && switching?800:250,'pageLoad')
   }
   if (!view || (!(view.candidates && view.candidates.length) && !(view.notes && view.notes.length) && !view.empty))
     throw Error('searchUnavailable')

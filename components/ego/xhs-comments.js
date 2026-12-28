@@ -2,7 +2,7 @@
 import { humanClickLocator, humanMove } from './human.js';
 
 const fail = (code) => ({ ok: false, code });
-import { sleep as delay } from './step-clock.js';
+import { sleep as delay, interval } from './step-clock.js';
 const validId = (id) => /^[a-f0-9]{24}$/.test(id);
 
 export function readResults({ keyword, id, checkOnly = false, reportReason = false }) {
@@ -198,7 +198,7 @@ async function close_note(page, cfg, ctx) {
       delete ctx.state.opened;
       return { ok: true };
     }
-    await delay(200);
+    if(i<9) await delay(200);
   }
   return fail('searchPositionChanged');
 }
@@ -250,7 +250,7 @@ async function sort_notes(page, cfg, ctx) {
     const toggle = await page.evaluate(filterTarget, '筛选');
     if (!toggle) return { ok: true, unavailable: true };
     if (!(await click(toggle)).ok) return fail('filterUnavailable');
-    await delay(450);
+    await interval(450,'sort_open');
     target = await page.evaluate(filterTarget, cfg.sort);
     if (!target) {
       // AI 搜索结果页的「筛选」文字是内层 span：点击它返回 ok，但面板不展开。
@@ -277,7 +277,7 @@ async function sort_notes(page, cfg, ctx) {
               ctx.human.profiles.browse,
             );
             if (hit.ok) {
-              await delay(600);
+              await interval(600,'sort_open');
               target = await page.evaluate(filterTarget, cfg.sort);
             }
           }
@@ -290,13 +290,13 @@ async function sort_notes(page, cfg, ctx) {
   }
   if (!target || (!target.active && !(await click(target)).ok))
     return { ...fail('sortUnavailable'), detail: '未能点击排序项「' + cfg.sort + '」' };
-  await delay(900);
+  if(!target.active) await interval(900,'sort_switch');
   const after = await page.evaluate(filterTarget, cfg.sort);
   if (after) {
     if (!after.active) return fail('sortUnconfirmed');
     const close = (await page.evaluate(filterTarget, '收起')) || (await page.evaluate(filterTarget, '筛选'));
     if (!close || !(await click(close)).ok) return fail('filterCloseFailed');
-    await delay(350);
+    await interval(350,'sort_close');
   }
   if (await page.evaluate(filterTarget, cfg.sort)) return fail('filterCloseFailed');
   return { ok: true };
@@ -369,7 +369,7 @@ async function move(page, cfg, ctx) {
   if (current?.code) return fail(current.code);
   if (!current || current.x !== x || current.y !== y) return fail('scrollRegionChanged');
   await page.mouse.wheel(0, current.distance, { label: comments ? '阅读下一屏评论' : '浏览下一屏笔记' });
-  await delay(1100);
+  await interval(1100,comments?'comments_scroll':'results_scroll');
   const after = await page.evaluate(scrollRegion, target);
   if (!after) return fail('scrollRegionMissing');
   if (after.code) return fail(after.code);

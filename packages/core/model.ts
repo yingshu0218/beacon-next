@@ -65,6 +65,8 @@ export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (node
   !!nodes[0] && typeof nodes[0] === 'object' && 'type' in nodes[0] && nodes[0].type === 'run' &&
   Object.keys(nodes[0]).every(k => k === 'type' || k === 'label'))
 export type Kind = keyof typeof templates
+// 评论区私信保留现有的独立计时。公告只有受管工具，没有受管网页。
+export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && !isCommentOutreach(kind)
 export const isXhsCommentTask = (kind?: Kind) =>
   kind === 'xhs_leads' || kind === 'xhs_comment_dm'
 export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 10

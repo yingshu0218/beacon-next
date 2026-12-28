@@ -382,6 +382,7 @@ export class Agent {
           throw Error('请核对本机的客户项目授权、研判模型和版本')
         order.task.dshModel = access.model
       }
+      const monitor=this.manual.tenderMonitor(order,ctrl.signal)
       const scripts = checkPack(this.versions, order.component, this.bundle)
       if (order.task.workDir && !order.workDir) throw Error('执行单缺少运行目录，请重新下发')
       const workspace = order.workDir
@@ -394,16 +395,17 @@ export class Agent {
         this.push(job, 'running', '正在核对 DSH 模型并创建项目对话 · ' + order.task.dshModel)
         const enabled = () => !!this.tenderAccess?.projects.includes(order.project.id) &&
           this.tenderAccess.model === order.task.dshModel
-        auto = await dshDecide(order, ctrl.signal, this.cli, enabled, {
-          projectDir: dshProjectFolder(this.folder, order, workspace), runDir: workspace.runDir, scripts,
-        })
+        const projectDir=dshProjectFolder(this.folder,order,workspace)
+        auto = await monitor('tender.setup','dispatch',()=>dshDecide(order, ctrl.signal, this.cli, enabled, {
+          projectDir,runDir: workspace.runDir, scripts,
+        }))
         job.dshTitle = auto.title
         this.log('DSH 已新建对话 · ' + auto.title)
       }
       ctrl.signal.throwIfAborted()
       {
         if (!auto) throw Error('未配置招投标研判模型')
-        job.stats = await researchNotices(order, auto, ctrl.signal, p => this.push(job, 'running', p.message, p))
+        job.stats = await researchNotices(order, auto, ctrl.signal, p => this.push(job, 'running', p.message, p),fetch,monitor)
         ctrl.signal.throwIfAborted()
         job.step = 3
         this.push(job, 'done', '已研判 ' + (job.stats.read || 0) + ' 份公告，结果已回传')

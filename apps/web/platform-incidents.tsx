@@ -4,6 +4,16 @@ import { evidenceBinding, type Incident, type EvidencePage } from '../../package
 import { api } from './api'
 
 const labels:Record<string,string>={
+  open_note:'打开作品',read_comments:'读取评论',expand_replies:'展开回复',reply_comment:'回复评论',scroll_comments:'滚动评论',close_note:'关闭作品',sort_notes:'排序',
+  open_form:'打开岗位表单',listing:'岗位列表',fill:'填写字段',verify_form:'核对岗位',publish:'发布岗位',company:'新增企业',
+  quota:'查询额度',open:'打开详情',greetById:'开聊',followUp:'补充沟通',close:'关闭详情',list:'会话列表',more:'加载会话',read:'读取会话',send:'发送回复',
+  'tender.search':'中台检索','tender.interval':'检索间隔','tender.reference':'读取关联原文',
+  'tender.setup':'准备研判','tender.decide':'模型研判','tender.cached':'读取原文缓存','tender.read':'读取公告','tender.related':'关联公告',
+  'tender.validate':'核验依据','tender.assemble':'整理线索','tender.report':'提交结果','tender.claim':'领取公告','tender.status':'查询进度',
+  'tender.progress':'回传进度','tender.interrupt':'中断研判','tender.finish':'结束研判',
+  platformVerification:'安全验证',platformLogin:'登录提示',rateLimit:'操作频繁',popupFailed:'弹窗关闭失败',
+  REJECTED:'审核未通过',unknownSubmission:'提交状态待核对',tenderIncomplete:'关联资料不完整',tenderFailed:'公告处理失败',
+  tenderInterrupted:'公告处理中断',toolInterrupted:'工具调用中断',actionFailed:'操作失败',
   restrictedSelf:'提示指向当前账号，需官方核实',restrictedTarget:'提示指向对方',restrictedUnknown:'限制提示归属待核实',
   unverifiedText:'仅有文字线索，未确认限制',followReverted:'关注关系回退',followUnverified:'关注关系未核实',
   submitUnconfirmed:'提交结果待核实',captureUnavailable:'无法采集现场',interrupted:'执行中断',
@@ -28,6 +38,7 @@ export async function openPhotos(row:Incident,sealed:string,code:string):Promise
 }
 export function compareViews(row:Incident) {
   const {before:a,after:b}=row
+  if(row.stage==='unavailable') return '未取得受管页面现场，仅有异常记录'
   if(row.stage==='before') return '操作前已出现，已拦截'
   if(!a || !b) return '对比证据不完整'
   if(!row.samePage || a.label!==b.label || a.route!==b.route) return '页面已变化，不能直接归因'
@@ -70,25 +81,26 @@ export function PlatformIncidents({order}:{order:Order}) {
   return <section className="box pad stack">
     <div className="bar"><h2>平台异常与截图</h2>
       <button disabled={busy} onClick={()=>load()}>{busy?'读取中…':rows?'刷新异常':'查看异常'}</button></div>
+    {order.task.kind==='tender_research' && <small>公告研判没有受管浏览器页面，异常仅记录时间、步骤和原因。</small>}
     {error && <p role="alert" className="warn">{error}</p>}
     {rows && !rows.length && <small>暂无异常证据回传。旧版执行单无法补拍。</small>}
     {!!rows?.length && <>
-      <small>北京时间。提示归属仅供复核，不能据此认定账号封禁。截图仅在此页面解密。</small>
+      {rows.some(row=>row.images.length>0) && <><small>北京时间。提示归属仅供复核，不能据此认定账号封禁。截图仅在此页面解密。</small>
       <details><summary>获取截图查看码</summary><p>在执行电脑的 Beacon 客户端打开「本机日志 → 异常截图查看码」，输入执行单编号 <code>{order.id}</code> 并复制查看码。</p></details>
       <div className="bar"><input ref={secret} type="password" autoComplete="off" placeholder="粘贴截图查看码" aria-label="截图查看码"/>
-        <button disabled={busy} onClick={()=>{show(undefined);fail('');if(secret.current)secret.current.value=''}}>清除查看码并锁定</button></div>
+        <button disabled={busy} onClick={()=>{show(undefined);fail('');if(secret.current)secret.current.value=''}}>清除查看码并锁定</button></div></>}
       {rows.map(row=><details key={row.attempt+row.call}>
         <summary>{time(row.at)} · {label(row.op)} · {label(row.code)} · {row.images.length} 张截图</summary>
         <p>{compareViews(row)}</p>
-        <small>第 {order.attempts.find(a=>a.id===row.attempt)?.manual?.number??'–'} 轮 · 浏览器调用 {row.call} · {row.code}</small>
+        <small>{row.attempt===order.id?'中台检索':'第 '+(order.attempts.find(a=>a.id===row.attempt)?.manual?.number??'–')+' 轮'} · 调用 {row.call} · {row.code}</small>
         {row.images.length>0 && opened?.call!==row.call && <p><button disabled={busy} onClick={()=>unlock(row)}>解锁本次截图</button></p>}
-        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,260px),1fr))',gap:12}}>
+        {row.stage!=='unavailable' && <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,260px),1fr))',gap:12}}>
           {(['before','after'] as const).map(side=>{
             if(side==='after' && row.stage==='before')return null
             const view=row[side],photo=opened?.call===row.call && opened.photos[side]
             const title=side==='before'?'操作前':row.stage==='closing'?'关页前':'操作后'
             return <section className="stack" key={side}><strong>{title}</strong>
-              {view?<><small>{time(view.at)} · {view.label} · {label(view.route)} · {label(view.relation)}</small>
+              {view?<><small>{time(view.at)} · {view.label} · {label(view.route)}{order.task.kind.endsWith('_mutual')?' · '+label(view.relation):''}</small>
                 <small>可见弹窗 {label(view.popup)} · 提示 {label(view.notice)} · 编辑框{view.editor?'可见':'不可见'}</small>
                 {view.hint&&<small>有正文线索，未核实可见限制弹窗</small>}
                 {photo?<a href={'data:image/jpeg;base64,'+photo} download={row.call+'-'+side+'.jpg'}>
@@ -96,7 +108,7 @@ export function PlatformIncidents({order}:{order:Order}) {
                   <small>{view.missing?label(view.missing):row.images.includes(side)?'截图已加密':'无截图'}</small>}</>:<small>未取得页面证据</small>}
             </section>
           })}
-        </div>
+        </div>}
       </details>)}
       {before && <button disabled={busy} onClick={()=>load(before)}>加载更早的异常</button>}
     </>}

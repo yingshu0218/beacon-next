@@ -7,6 +7,10 @@ export function feedback(fn,reason='resultPoll') {
   return file ? reasonScope.run(reason,fn) : fn()
 }
 let file, phase = '', serial = 0
+export function setPhase(key) { phase=key }
+export function interval(ms,key) {
+  return measure('wait',()=>new Promise(resolve=>setTimeout(resolve,ms)),Math.round(ms),key)
+}
 function emit(row) {
   try { appendFileSync(file, JSON.stringify(row)+'\n', {mode:0o600}) } catch { /* 计时故障不能改变提交结果 */ }
 }
@@ -64,10 +68,12 @@ export function clockSpace(space, path, op='operation', started=false) {
         if(type==='page' && ['goto','reload','click','waitForURL','waitForSelector'].includes(key)) trackPage(proxy)
         if(type==='page' && key==='close') await closingPage(proxy).catch(()=>{})
         const event=key==='cdp' && ['Page.captureScreenshot','Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.insertText'].includes(args[0]) ? args[0] : key
-        const result = await measure(type+'.'+event,()=>prop.apply(value,args))
+        const result = key==='waitForTimeout'
+          ? await measure('sleep',()=>prop.apply(value,args),Math.round(args[0]),undefined,'resultPoll')
+          : await measure(type+'.'+event,()=>prop.apply(value,args))
         if (key==='pages') return result.map(p=>wrap(p,'page'))
         if (key==='tabs') return result.map(tab=>({...tab,page:wrap(tab.page,'page')}))
-        if (key==='newPage' || (key==='waitForEvent' && args[0]==='popup')) {
+        if (key==='adopt' || key==='newPage' || (key==='waitForEvent' && args[0]==='popup')) {
           const page=wrap(result,'page')
           trackPage(page)
           return page

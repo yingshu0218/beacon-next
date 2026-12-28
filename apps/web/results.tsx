@@ -6,7 +6,7 @@ import { PlatformTimes } from './platform-times'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -398,8 +398,8 @@ function OrderDetail({ o }: { o: Order }) {
             {o.policy?<details><summary>规范快照 · {o.policy.hash.slice(0,12)}</summary><PolicyDetails snapshot={o.policy}/></details>:<small>首次领取时固定版本</small>}
             <a href={'#data/'+o.id+'/evidence'}>查看业务操作与证据</a>
           </section>}
-          {isMutual(o.task.kind) && <PlatformIncidents key={'incident-'+o.id} order={o}/>}
-          {isMutual(o.task.kind) && <PlatformTimes key={o.id} order={o}/>}
+          {o.protocol===2 && monitoredKind(o.task.kind) && <PlatformIncidents key={'incident-'+o.id} order={o}/>}
+          {o.protocol===2 && monitoredKind(o.task.kind) && <PlatformTimes key={o.id} order={o}/>}
           {rounds.length > 0 && <section className="box pad stack">
             <div className="bar"><h2>领取记录</h2><small>{external ? '回传 ' + goal.completed + ' 份公告' :
               <>累计 {goal.completed} / {goal.target} · 剩余 {goal.remaining}</>}</small></div>

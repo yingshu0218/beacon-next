@@ -32,7 +32,7 @@ function excerpt(text: string) {
 }
 
 // 补查同项目的公告变动、采购方和中标方近期的公开记录。资料不足时仍可依据原公告研判。
-async function evidenceFor(lots: TenderDraft[], signal: AbortSignal, fetcher: typeof fetch) {
+async function evidenceFor(lots: TenderDraft[], signal: AbortSignal, fetcher: typeof fetch, monitor:Monitor) {
   const first = lots[0], query = relatedQuery(first)
   const keys = new Set([sourceKey(first.url)])
   const sources: { id: number; title: string; published: string; url: string; excerpt: string }[] = []
@@ -41,7 +41,7 @@ async function evidenceFor(lots: TenderDraft[], signal: AbortSignal, fetcher: ty
   for (const keyword of [...terms].slice(0, 4)) {
     signal.throwIfAborted()
     try {
-      const { rows } = await searchTenders({ ...query, keyword: keyword.slice(0, 120) }, fetcher)
+      const { rows } = await monitor('tender.related','sourceLoad',()=>searchTenders({ ...query, keyword: keyword.slice(0, 120) }, fetcher))
       for (const row of rows.filter(n => !keys.has(sourceKey(n.url))).slice(0, 2)) {
         if (sources.length >= 6) break
         const key = sourceKey(row.url)
@@ -50,7 +50,7 @@ async function evidenceFor(lots: TenderDraft[], signal: AbortSignal, fetcher: ty
         const entry = { title: row.title, published: row.published, url: row.url, id: sources.length + 1, excerpt: '' }
         sources.push(entry)
         if (entry.id <= 3) {
-          const detail = await readNotice(row.url, fetcher)
+          const detail = await monitor('tender.reference','sourceLoad',()=>readNotice(row.url, fetcher))
           entry.excerpt = excerpt(detail.text).slice(0, 2000)
         }
       }
@@ -115,11 +115,13 @@ function assemble(source:Source,related:Related,answer:z.infer<typeof tenderAnsw
 }
 
 
+type Monitor=<T>(op:string,reason:string,run:()=>Promise<T>)=>Promise<T>
 export async function researchNotices(order:Order,decide:Decide,signal:AbortSignal,
-  progress:(p:Progress)=>void,request=fetch) {
+  progress:(p:Progress)=>void,request=fetch,monitor:Monitor=(_op,_reason,run)=>run()) {
   const rows=order.tenderNotices
   if(order.task.kind!=='tender_research' || order.project.id!==order.task.projectId || order.write || order.offline ||
     !rows?.length || rows.length>Math.min(order.task.limit,20) || !order.policy) throw Error('公告研判超出授权范围')
+  const policy=order.policy
   const stats={...order.stats}
   const fetcher:typeof fetch=(url,init)=>request(url,{...init,signal:init?.signal?AbortSignal.any([signal,init.signal]):signal})
   const cache=new Map<number,Source>(),related=new Map<number,Related>()
@@ -127,34 +129,39 @@ export async function researchNotices(order:Order,decide:Decide,signal:AbortSign
   let result:unknown
   while(pending.size) {
     signal.throwIfAborted()
-    const call=reviewChoice.parse(await decide(reviewGoal,{filters:tenderFilters.parse(order.task.params),
-      rules:order.policy.rules,pending:[...pending].map(index=>({index,title:rows[index].title,kind:rows[index].kind,
-        published:rows[index].published,read:cache.has(index),related:related.has(index)})),result}))
+    const call=await monitor('tender.decide','modelCall',async()=>reviewChoice.parse(await decide(reviewGoal,{filters:tenderFilters.parse(order.task.params),
+      rules:policy.rules,pending:[...pending].map(index=>({index,title:rows[index].title,kind:rows[index].kind,
+        published:rows[index].published,read:cache.has(index),related:related.has(index)})),result})))
     signal.throwIfAborted()
     const {index}=call
-    if(!pending.has(index)) throw Error('公告不在当前待核实清单')
+    if(!pending.has(index)) await monitor('tender.validate','validation',async()=>{throw Error('公告不在当前待核实清单')})
     const n=rows[index]
     try {
       if(call.op==='read') {
-        const source=cache.get(index)??await readSource(n,fetcher)
+        const cached=cache.get(index)
+        const source=await monitor(cached?'tender.cached':'tender.read',cached?'operation':'sourceLoad',
+          async()=>cached??await readSource(n,fetcher))
         cache.set(index,source)
         const offset=call.offset??0
         result={index,offset,text:source.raw.slice(offset,offset+16000),length:source.raw.length,
           truncated:source.detail.truncated,lots:source.lots.map((row,index)=>({index,...row,进度:tenderSignal(row,Date.now())}))}
       } else {
-        const source=cache.get(index)
-        if(!source) throw Error('缺少原文依据')
+        const source=await monitor('tender.validate','validation',async()=>{
+          const saved=cache.get(index)
+          if(!saved) throw Error('缺少原文依据')
+          return saved
+        })
         if(call.op==='related') {
-          const refs=await evidenceFor(source.lots,signal,fetcher)
+          const refs=await evidenceFor(source.lots,signal,fetcher,monitor)
           related.set(index,refs)
           result={index,...refs}
         } else {
-          const packet=assemble(source,related.get(index)??{sources:[],incomplete:false},call)
+          const packet=await monitor('tender.assemble','validation',async()=>assemble(source,related.get(index)??{sources:[],incomplete:false},call))
           signal.throwIfAborted()
           stats.read=(stats.read||0)+1
           stats.leads=(stats.leads||0)+packet.leads.length
-          progress({step:0,message:'公告 '+(index+1)+' · '+(packet.leads.length?'已匹配':'未匹配')+' · '+call.reason,
-            stats,tender:packet})
+          await monitor('tender.report','dispatch',async()=>progress({step:0,message:'公告 '+(index+1)+' · '+(packet.leads.length?'已匹配':'未匹配')+' · '+call.reason,
+            stats,tender:packet}))
           pending.delete(index)
           result={index,received:true}
         }

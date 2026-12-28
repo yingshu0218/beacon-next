@@ -21,7 +21,7 @@ const SCRIPTS = new URL('.', import.meta.url).href;
 const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
 const { resolve } = await import(`${SCRIPTS}locate.js`);
 
-import { sleep, feedback } from './step-clock.js';
+import { sleep, feedback, interval, setPhase } from './step-clock.js';
 const rnd = (min, max) => min + Math.random() * (max - min);
 const rint = (min, max) => Math.round(rnd(min, max));
 const norm = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -36,7 +36,7 @@ const profileOf = (ctx, name) => ctx?.human?.profiles?.[name];
 async function pause(ctx, name = 'browse') {
   // 互关统一由动作表计时，读取、进入页面后的复核不再叠加浏览间隔。
   if (ctx?.mutual) return;
-  if (ctx?.mutualNap) await ctx.mutualNap(await humanDelay(profileOf(ctx,name),{noWait:true}));
+  if (ctx?.mutualNap) await ctx.mutualNap(await humanDelay(profileOf(ctx,name),{noWait:true}),ctx.waitKey);
   else await humanDelay(profileOf(ctx, name));
 }
 
@@ -67,7 +67,7 @@ async function waitGone(page, selector, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!(await visible(page, selector))) return true;
-    await sleep(300);
+    await sleep(rint(500, 1000),'receiptPoll');
   }
   return false;
 }
@@ -236,7 +236,6 @@ async function open(page, params) {
 
 async function reload(page, params, ctx) {
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await sleep(rint(800, 1500));
   await pause(ctx, 'browse');
   return { op: 'reload', ok: true, url: await page.url() };
 }
@@ -250,7 +249,6 @@ async function recover(page, params, ctx) {
     } else {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
     }
-    await sleep(rint(900, 1600));
     await pause(ctx, 'browse');
     last = await probe(page);
     if (!last.risk && last.hasProfileLink) {
@@ -379,7 +377,7 @@ async function search(page, params, ctx) {
   await ctx.pace?.('search_focus');
   const focus = await measured('focus', () => click(box.value,box.nth));
   if (!focus.ok) return fail('search', focus.code || 'searchFocusFailed');
-  if(!ctx?.mutual) await sleep(rint(900, 1500));
+  if(!ctx?.mutual) await interval(rint(900, 1500),'search_focus');
 
   // 聚焦时页面可能把首页输入框切换为顶部输入框，只允许当前唯一搜索框接收键盘操作。
   const focused=ctx?.mutual?await pollReady(control,b=>b.focused,1500):await control();
@@ -388,14 +386,14 @@ async function search(page, params, ctx) {
   const typedInSearch = await measured('type', async () => {
     if(ctx?.mutual && !(await control()).focused) return false;
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-    if(!ctx?.mutual) await sleep(rint(250, 450));
+    if(!ctx?.mutual) await interval(rint(250, 450),'search_select');
     if (!(await control()).focused) return false;
     await page.keyboard.type(keyword, { delay: rint(90, 150) });
     return true;
   });
   if (!typedInSearch) return fail('search', 'searchFocusFailed');
 
-  if(!ctx?.mutual) await sleep(rint(1200, 1800));
+  if(!ctx?.mutual) await interval(rint(1200, 1800),'search_input');
   const typed=ctx?.mutual?await pollReady(()=>control({keyword}),b=>b.matches||!b.focused,1800):await control({keyword});
   if (!typed.focused || !typed.matches) return fail('search', 'valueNotStuck');
   await ctx.pace?.('search_submit');
@@ -408,7 +406,7 @@ async function search(page, params, ctx) {
   const arrived = await page.waitForURL(resultsRoute, { timeout: 20_000 }).then(() => true, () => false);
   if (comments) {
     // 发现页也有 section.note-item。先等搜索结果切换并确认原词，再等待卡片，超时不重复提交。
-    if (arrived) await pause(ctx, 'browse');
+    if (arrived) await pause({...ctx,waitKey:'search_submit'}, 'browse');
     const state = await page.evaluate(readResults, { keyword, checkOnly: true });
     if (!state.ok) {
       const { risk } = await probe(page);
@@ -561,7 +559,7 @@ async function expand_replies(page, params, ctx) {
   if (await visible(page, more)) {
     const hit = await humanClickLocator(page, {kind:'css',value:more}, profileOf(ctx, 'browse'));
     if (!hit.ok) return fail('expand_replies',hit.code);
-    await sleep(950);
+    await interval(950,'comment.expand');
     const afterCount = await subCount();
     return { op:'expand_replies',ok:true,expanded: afterCount > beforeCount, count: afterCount };
   }
@@ -599,7 +597,7 @@ async function cancelReply(page, ctx) {
   if (!(await visible(page, REPLY_BAR))) return true;
   const clicked = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} .btn.cancel` }, profileOf(ctx, 'act'));
   if (!clicked.ok) return false;
-  await sleep(rint(300, 700));
+  await interval(rint(300, 700),'comment.cancel');
   return !(await visible(page, REPLY_BAR));
 }
 
@@ -619,14 +617,15 @@ function replyEditorState({ label, quoted, text }) {
 }
 
 // 等待渲染，不重输。连续两次严格匹配后才允许进入下一步。
-export async function waitReplyEditor(page, expected) {
+export async function waitReplyEditor(page, expected, dwell) {
   let last = 'empty';
   for (let i = 0; i < 12; i++) {
     const state = await page.evaluate(replyEditorState, expected);
     if (state === 'changed' || state === 'draft') return state;
     if (state === 'match' && last === 'match') return 'match';
     last = state;
-    if (i < 11) await sleep(150);
+    if (i===0 && dwell) await interval(dwell.ms,dwell.phase);
+    else if (i < 11) await sleep(150);
   }
   return last === 'match' ? 'unstable' : last;
 }
@@ -731,7 +730,7 @@ async function reply_comment(page, params, ctx) {
 
   // 像人一样先看一眼这条评论，再移到回复图标
   await humanMove(page, { x: target.rect.x, y: target.rect.y }, profileOf(ctx, 'act'));
-  await sleep(rint(200, 500));
+  await interval(rint(200, 500),'comment.view');
 
   ctx.openingEditor = true;
   const icon = await humanClickLocator(page, loc.icon, profileOf(ctx, 'act'));
@@ -764,13 +763,12 @@ async function reply_comment(page, params, ctx) {
 
   const editor = await humanClickLocator(page, { kind: 'css', value: `${REPLY_BAR} ${REPLY_TEXT}` }, profileOf(ctx, 'act'));
   if (!editor.ok) return inputFailure(page, ctx, params, bar, 'editorMissing', false);
-  await sleep(rint(300, 600));
-  const empty = await waitReplyEditor(page, { ...bar, text: '' });
+  const empty = await waitReplyEditor(page, { ...bar, text: '' },{ms:rint(300,600),phase:'comment.editor'});
   if (empty !== 'match') return inputFailure(page, ctx, params, bar, empty, false);
   if (text.length > 120) await page.keyboard.insertText(text);
   else await page.keyboard.type(text, { delay: rint(50, 110) });
 
-  const typed = await waitReplyEditor(page, { ...bar, text });
+  const typed = await waitReplyEditor(page, { ...bar, text },params.armed===true?{ms:rint(1000,3000),phase:'comment.input'}:undefined);
   if (typed !== 'match') return inputFailure(page, ctx, params, bar, typed, true);
 
   if (params.armed !== true) {
@@ -781,13 +779,15 @@ async function reply_comment(page, params, ctx) {
     };
   }
 
-  await sleep(rint(1000, 3000));
   const baseline = await snapshot();
   if (!baseline || baseline.note_id !== before.note_id || baseline.target.user_id !== before.target.user_id
       || baseline.target.comment_text !== targetText || baseline.target.nickname !== nickname) {
     const canceled = await cancelReply(page, ctx);
     return fail('reply_comment', 'targetMismatch', { canceled, detail: '输入后复核时笔记、用户、原文或昵称发生变化' });
   }
+  setPhase('comment.send')
+  const issue=await beforeWrite(page)
+  if(issue) return fail('reply_comment',issue)
   const confirmTarget = async point => {
     if (Date.now() >= params.deadline || await ctx.stopped()) return false;
     const current = await snapshot();
@@ -813,7 +813,6 @@ async function reply_comment(page, params, ctx) {
     const canceled = await cancelReply(page, ctx);
     return fail('reply_comment', 'submitFailed', { detail: submit.code, canceled });
   }
-  await sleep(rint(500, 1000));
 
   if (!(await waitGone(page, REPLY_BAR, 8_000))) {
     const p = await probe(page);
@@ -828,20 +827,21 @@ async function reply_comment(page, params, ctx) {
   while (Date.now() < deadline && !found) {
     found = await ourReply();
     if (found) break;
-    await sleep(800);
+    await sleep(800,'receiptPoll');
   }
   if (!found) {
     const blocked=await probe(page);
     if(blocked.risk) return fail('reply_comment','submitUnconfirmed',{risk:blocked.risk,needs_check:true});
     const countLoc = loc.count;
-    await humanClickLocator(page, countLoc, profileOf(ctx, 'browse')).catch(() => {});
-    await sleep(rint(800, 1200));
+    const expanded=await humanClickLocator(page, countLoc, profileOf(ctx, 'browse')).catch(() => null);
+    if(expanded?.ok) await interval(rint(800, 1200),'comment.expand');
     found = await ourReply();
   }
   if (!found) return fail('reply_comment', 'submitUnconfirmed', { needs_check: true });
 
   const posted_at = new Date().toISOString();
-  const wait_after_ms = await humanDelay(profileOf(ctx, 'act'));
+  const wait_after_ms = await humanDelay(profileOf(ctx, 'act'),{noWait:true});
+  await (ctx.mutualNap || interval)(wait_after_ms,'comment.confirmed');
   return {
     op: 'reply_comment', ok: true, code: 'ok', posted: true,
     our_comment_id: found.comment_id, reply_text: found.text, posted_at, wait_after_ms,

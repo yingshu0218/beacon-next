@@ -18,7 +18,7 @@ export const TIMING = {
   retries: 2,
 };
 
-import { motionDelay as sleep } from './step-clock.js';
+import { motionDelay as sleep, interval, sleep as poll } from './step-clock.js';
 export { sleep };
 const rnd = (min, max) => min + Math.random() * (max - min);
 const pick = range => rnd(range[0], range[1]);
@@ -175,9 +175,9 @@ export async function scroll(page, target = {}, options = {}) {
     const magnitude = options.deltaY !== undefined ? Math.abs(options.deltaY) : TIMING.scrollStepPx;
     const delta = target.by < 0 ? -magnitude : magnitude;
     await page.mouse.wheel(0, delta);
-    await sleep(TIMING.scrollGapMs);
+    if(i+1<steps) await sleep(TIMING.scrollGapMs);
+    else if(!options.externalWait) await interval(TIMING.scrollGapMs);
   }
-  await sleep(300);
   const after = await page.evaluate(() => window.scrollY);
   const reached = wantY === null ? true : Math.abs(after - wantY) < 240;
   return { ok: true, code: reached ? "ok" : "partialScroll", op: "scroll", scrollY: after, wantY };
@@ -287,13 +287,13 @@ export async function screenshot(page, path, options = {}) {
 
 export async function open(page, url, options = {}) {
   await page.goto(url, { waitUntil: options.waitUntil ?? "domcontentloaded", timeout: options.timeoutMs ?? 25_000 });
-  await sleep(rnd(400, 900));
+  await interval(rnd(400, 900));
   return { ok: true, code: "ok", op: "open", url, finalUrl: await page.url() };
 }
 
 export async function reload(page, options = {}) {
   await page.reload({ waitUntil: options.waitUntil ?? "domcontentloaded", timeout: options.timeoutMs ?? 25_000 });
-  await sleep(rnd(300, 700));
+  await interval(rnd(300, 700));
   return { ok: true, code: "ok", op: "reload", url: await page.url() };
 }
 
@@ -312,7 +312,7 @@ export async function waitFor(page, target, options = {}) {
   if (spot.ok) return { ok: true, code: "ok", op: "waitFor", found: true };
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    await sleep(250);
+    await poll(250);
     const again = await locate(page, target);
     if (again.ok) return { ok: true, code: "ok", op: "waitFor", found: true };
   }
@@ -321,7 +321,7 @@ export async function waitFor(page, target, options = {}) {
 
 export async function pause(ms) {
   const wait = ms === undefined ? pick(TIMING.gapMs) : typeof ms === "number" ? ms : pick(ms);
-  await sleep(wait);
+  await interval(wait);
   return { ok: true, code: "ok", op: "pause", waitedMs: Math.round(wait) };
 }
 

@@ -6,7 +6,8 @@ import { humanClick, humanMove } from './human.js'
 import { searchDouyinKeyword } from './dy-search.js'
 
 const base = 'https://www.douyin.com'
-import { sleep } from './step-clock.js'
+import { beforeWrite, trackPage } from './platform-evidence.js'
+import { sleep, interval, setPhase } from './step-clock.js'
 const need = (value, code) => {
   if (!value) throw Error(code)
   return value
@@ -465,6 +466,12 @@ export async function douyinComments(space, cfg) {
   const verifyProfile=bound=>withPage('identityOpen',page=>profileProof(page,bound),true)
   let pressed = false
   async function click(page, view, control, before) {
+    trackPage(page)
+    setPhase('comment.'+control)
+    if(control==='send') {
+      const issue=await beforeWrite(page)
+      if(issue) throw Error(issue)
+    }
     const target = need((await read(page, view, control)).point, 'controlUnavailable')
     const result = await humanClick(page, target, {
       beforePress: async point => {
@@ -477,7 +484,7 @@ export async function douyinComments(space, cfg) {
       },
     })
     need(result.ok, 'clickFailed')
-    await sleep(500)
+    await interval(control==='comments'?1000:500)
   }
   async function wheelTarget(page, target) {
     need(target && (await humanMove(page, target)).ok, 'scrollTargetUnknown')
@@ -493,7 +500,7 @@ export async function douyinComments(space, cfg) {
     const check = await read(page, view, 'scroll', target)
     if (view !== 'search') need(check.point, 'scrollTargetChanged')
     await page.mouse.wheel(0, 460, { label: view === 'search' ? '浏览下一屏搜索结果' : '阅读下一屏评论' })
-    await sleep(1000)
+    await interval(1000,'comment.scroll')
     const after = await read(page, view, 'scroll')
     if(reportScroll) {
       const facts=s=>({position:s.position,visible:s.comments.map(c=>c.comment_id),hint:s.commentHint})
@@ -576,11 +583,10 @@ export async function douyinComments(space, cfg) {
       await wheelTarget(page, detail.below)
       need((await read(page, 'detail')).author_id === detail.author_id, 'authorUnknown')
       await page.mouse.wheel(0, 520, { label: '向下阅读作品评论' })
-      await sleep(1000)
+      await interval(1000,'comment.scroll')
     } else if (!detail.ready) {
       try {
         await click(page, 'detail', 'comments')
-        await sleep(1000)
       } catch (error) {
         // 评论可能在这瞬间由懒加载自动出现，原评论按钮随 ready=true 消失；若评论区已就绪则不算失败。
         let settled = await read(page, 'detail')
@@ -838,7 +844,7 @@ export async function douyinComments(space, cfg) {
     if (!(await read(page, 'reply', 'editor')).focused) await click(page, 'reply', 'editor')
     need((await read(page, 'reply', 'editor')).focused, 'focusUnknown')
     await page.keyboard.insertText(cfg.text)
-    await sleep(450)
+    await interval(450,'comment.input')
     await click(page, 'reply', 'send', state => {
       for (const id of state.existing) known.add(id)
     })
@@ -853,7 +859,7 @@ export async function douyinComments(space, cfg) {
         target: { comment_id: cfg.comment_id, user_id: cfg.expectedUserId }, reply_to: replies[0].parent_comment_id,
         our_comment_id: replies[0].comment_id, reply_text: replies[0].text, posted_at: new Date().toISOString(),
       }
-      await sleep(1400)
+      if(n<5) await sleep(1400,'receiptPoll')
     }
     throw Error('submitUnconfirmed')
   } catch (error) {

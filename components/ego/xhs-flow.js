@@ -170,6 +170,7 @@ if (!gate.ok) {
 }
 
 let pacing = null, mutualNap;
+if(cfg.monitorKind==='xhs_leads' && cfg.waitFile) mutualNap=(await import(SCRIPTS+'/mutual-wait.js')).mutualWait(cfg.waitFile)
 if (cfg.mutual === true || cfg.pacingStateFile) {
   const { createXhsPacer } = await import(`${SCRIPTS}/xhs-pacing.js`);
   const nap=cfg.waitFile ? (await import(SCRIPTS+'/mutual-wait.js')).mutualWait(cfg.waitFile) : undefined
@@ -210,7 +211,7 @@ state.ops = (state.ops || 0) + 1;
 const ledger = await loadLedger();
 let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
-const restrictions=cfg.mutual ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
+const restrictions=cfg.mutual || cfg.monitorKind==='xhs_leads' ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
 const prior=evidence && await evidence.beginEvidence(cfg,task);
 const restricted=prior || (restrictions && !checkOp && await restrictions(task));
 if(restricted) skip={code:restricted};
@@ -269,7 +270,7 @@ if (typeof action !== 'function') {
 // 共享的笔记、评论、滚动动作也可能触发平台提示。
 if(restrictions && !out?.code?.startsWith('restricted')) {
   const issue=await restrictions(task).catch(()=>null);
-  if(issue) out=out.sent || out.after==='followed' ? {...out,platformAlert:issue}
+  if(issue) out=out.sent || out.posted || out.needs_check || out.after==='followed' ? {...out,platformAlert:issue}
     : {...out,ok:false,code:issue,risk:undefined,stop:undefined};
 }
 

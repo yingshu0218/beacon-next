@@ -50,7 +50,7 @@ async function basic() {
     if(fresh.path!==state.path || x>=fresh.width || y>=fresh.height) return {ok:false,code:'pageChanged'}
   }
   const before=reportScroll ? await position() : undefined
-  if(cfg.op==='scroll_view') await scroll(page,{by:cfg.direction==='up'?-1:1,at:{x,y}})
+  if(cfg.op==='scroll_view') await scroll(page,{by:cfg.direction==='up'?-1:1,at:{x,y}},{externalWait:true})
   // 页面重绘导致读数丢失，也必须完成这次滚轮操作的 EGO 间隔。
   const after=reportScroll ? await Promise.resolve().then(position).catch(()=>null) : undefined
   if(restrictions) {

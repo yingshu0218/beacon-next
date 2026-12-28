@@ -78,6 +78,9 @@ function permitted(order:Order,name:string) {
 }
 
 const platformStops:Record<string,string>={
+  platformVerification:'出现安全验证，请在官方客户端核实',
+  platformLogin:'出现登录提示，请核实账号状态',
+  rateLimit:'平台提示操作频繁，已暂停写入',
   followReverted:'抖音关注关系回退，已冻结写入。复核关注及对应首信，禁止补点或重发',
   followUnverified:'抖音无法复核已关注关系，已冻结写入，请核对目标主页',
   restrictedSelf:'可见限制提示指向当前账号，已冻结写入，请在官方客户端核实',
