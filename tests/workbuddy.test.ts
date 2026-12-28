@@ -1,20 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
-import { setTimeout as pause } from 'node:timers/promises'
-import { Agent } from '../apps/client/agent.ts'
-import { startLocal } from '../apps/client/local.ts'
-import { checkPack } from '../apps/client/updates.ts'
-import { appVersion } from '../apps/client/version.ts'
+import { join } from 'node:path'
 import { configureDesktop, workBuddyPrompt } from '../apps/client/workbuddy.ts'
 import { probeWorkBuddy, workBuddyLocations } from '../apps/client/workbuddy-probe.ts'
-import { makeServer } from '../apps/server/api.ts'
-import type { Order, State } from '../packages/core/model.ts'
 
 test('WorkBuddy 探测区分双端安装、运行、缺失和检测失败', async () => {
   const mac = workBuddyLocations('darwin', '/Users/person', {})

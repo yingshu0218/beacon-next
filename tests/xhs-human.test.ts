@@ -25,34 +25,8 @@ interface HumanConfig {
   basedOn: string;
   profiles: Record<string, HumanProfile>;
   dwellMs: Record<string, [number, number]>;
-  runBudget: {
-    maxDurationMs: number;
-    maxOps: number;
-    maxWrites: number;
-    maxConsecutiveFailures: number;
-    stopFile: string;
-  };
-  recovery: {
-    reloadMax: number;
-    reloadGapMs: [number, number];
-    incidentBudgetMs: number;
-    incidentsPerTask: number;
-    onNetwork: string;
-    onCaptcha: string;
-    onLogin: string;
-    onRateLimit: string;
-    onSelectorMissing: string;
-  };
-  limits: {
-    searchesPerHour: number;
-    noteOpensPerHour: number;
-    searchesPerDay: number | null;
-    noteOpensPerDay: number | null;
-    repliesPerDay: number;
-    repliesPerNote: number;
-    sameUserDays: number;
-    quietHours: [string, string];
-  };
+  runBudget: { stopFile:string };
+  limits: { searchesPerDay:number|null; noteOpensPerDay:number|null };
 }
 
 const root = new URL('../', import.meta.url);
@@ -99,34 +73,10 @@ test('停留时间都是合法区间，读完一篇笔记明显长于翻卡片',
   assert.ok(config.dwellMs.beforeSend![1] >= 1000, '发送前至少留 1 秒确认');
 });
 
-test('刷新预算有上限，验证码和频控不允许无限重试', () => {
-  const { recovery } = config;
-  assert.equal(recovery.reloadMax, 2, '单次事件最多刷新两次');
-  assert.ok(recovery.reloadGapMs[0] >= 3000 && recovery.reloadGapMs[1] <= 30000, '刷新间隔要像人');
-  assert.equal(recovery.incidentBudgetMs, 60000, '单次事件最多花 60 秒');
-  assert.equal(recovery.incidentsPerTask, 3, '整单最多处理三次刷新事件');
-  assert.equal(recovery.onNetwork, 'reload_then_continue');
-  assert.equal(recovery.onCaptcha, 'reload_once_then_stop');
-  assert.equal(recovery.onLogin, 'reload_once_then_stop');
-  assert.equal(recovery.onRateLimit, 'stop_no_reload');
-  assert.equal(recovery.onSelectorMissing, 'reload_once_then_stop');
-});
-
-test('执行预算有上限，能被人为 STOP 文件打断', () => {
-  const budget = config.runBudget;
-  assert.ok(budget.maxDurationMs >= 60_000 && budget.maxDurationMs <= 3_600_000, '时间预算要在 1 分钟到 1 小时之间');
-  assert.ok(Number.isInteger(budget.maxOps) && budget.maxOps >= 5, '动作数上限太小');
-  assert.ok(Number.isInteger(budget.maxWrites) && budget.maxWrites >= 1, '留言数上限太小');
-  assert.ok(Number.isInteger(budget.maxConsecutiveFailures) && budget.maxConsecutiveFailures >= 2, '连续失败阈值太小');
-  assert.match(budget.stopFile, /^[A-Za-z0-9._-]+$/);
-});
-
-test('账号限额是正整数，静默时段格式合法', () => {
-  const { limits } = config;
-  for (const key of ['searchesPerHour', 'noteOpensPerHour', 'repliesPerDay', 'repliesPerNote', 'sameUserDays'] as const) {
-    assert.ok(Number.isInteger(limits[key]) && limits[key] > 0, `${key} 必须是正整数`);
-  }
-  for (const time of limits.quietHours) assert.match(time, /^([01]\d|2[0-3]):[0-5]\d$/);
+test('本机保留 STOP，预算从任务计算，无自动刷新或固定回复配额', () => {
+  assert.deepEqual(config.runBudget,{stopFile:'STOP'});
+  assert.equal('recovery' in config,false);
+  assert.deepEqual(Object.keys(config.limits).sort(),['noteOpensPerDay','searchesPerDay']);
 });
 
 test('每日搜索和开笔记额度可设为不设限', () => {
@@ -141,28 +91,24 @@ test('文档把五类异常逐条说清楚', () => {
   for (const text of [
     '回复条没出现', '昵称不符', '引用不符',
     '输入回读不一致', '读不到自己的子评论',
-    '连续 3 次动作失败', '关键选择器缺失',
+    '同类异常', '关键选择器缺失',
   ]) {
     assert.ok(doc.includes(text), `文档没有解释：${text}`);
   }
 });
 
-test('文档写清了先刷新再判断，且不绕过验证码', () => {
-  assert.match(doc, /刷新 1[–-]2 次/, '要写明刷新次数');
-  assert.match(doc, /5[–-]15 秒/, '要写明刷新间隔');
-  assert.match(doc, /60 秒/, '要写明单次事件预算');
-  assert.match(doc, /不自动过验证/, '必须禁止自动过验证码');
-  assert.match(doc, /频控[\s\S]{0,40}不刷新/, '频控不应靠刷新解决');
+test('平台风险立即停止，禁止自动过验证和刷新重试', () => {
+  assert.match(doc,/验证码、登录失效或频控.*立即停止.*不刷新.*不自动过验证/);
   assert.match(doc, /发送结果未知[\s\S]{0,80}不盲重发|先核对[\s\S]{0,40}是否已经发出去/,
     '发送结果未知要先核对再决定');
 });
 
-test('文档覆盖动作层需要的失败码和刷新入口', () => {
+test('文档覆盖动作层需要的失败码和核对要求', () => {
   for (const code of ['NETWORK_ERROR', 'RISK_CONTROL', 'LOGIN_EXPIRED', 'RATE_LIMITED',
     'EXECUTOR_ERROR', 'SUBMIT_NOT_CONFIRMED', 'SITE_CHANGED']) {
     assert.ok(doc.includes(code), `文档缺少失败码 ${code}`);
   }
-  assert.match(doc, /reload|刷新页面/, '文档要给出刷新入口');
+  assert.match(doc,/未提交/);
 });
 
 test('指令文件不写死本机绝对路径', () => {

@@ -12,9 +12,9 @@ import { emptyState, type State } from '../packages/core/model.ts'
 test('仅下发保留旧单、定时、授权及绑定，旧客户端不领取，补发不转为自动执行', () => {
   const s = emptyState(), start = s.now + 60000
   const v = '1.0.17-wintest'
-  s.components.push({ version: v, published: 1, windowsTest: true, active: false, files: [],
+  s.components.push({ taskProtocol:2, version: v, published: 1, windowsTest: true, active: false, files: [],
     taskWorkspace: true, dshAgent: true, dshAuto: true })
-  s.devices.push({ id: 'pc', os: 'Windows', version: v, component: v, autoUpdate: true, windowsTest: true,
+  s.devices.push({ taskProtocol:2, id: 'pc', os: 'Windows', version: v, component: v, autoUpdate: true, windowsTest: true,
     lastSeen: start, name: '模拟电脑', group: '', paused: false, canWorkspace: true, dshAgent: true,
     dshModels: ['test/model'], env: {}, profiles: ['A'], bots: [] })
   const device = s.devices[0]
@@ -61,7 +61,7 @@ test('中台至收件箱覆盖六种任务模式，断网重启只补回执，�
   mkdirSync(join(dir, 'components'))
   mkdirSync(join(dir, 'windows-test'))
   writeFileSync(join(dir, 'windows-test', version + '.json'), JSON.stringify({
-    version, published: 1, files: ['runner.cjs'], taskWorkspace: true, dshAgent: false, dshAuto: false, folderAgent: false,
+    taskProtocol:2, version, published: 1, files: ['runner.cjs'], taskWorkspace: true, dshAgent: false, dshAuto: false, folderAgent: false,
   }))
   const app = makeServer({ folder: dir, release: dir, origin, publicDebugOrigin: origin, password: '', deliveryOnly: true })
   t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }) })
@@ -117,14 +117,16 @@ test('中台至收件箱覆盖六种任务模式，断网重启只补回执，�
     const file = join(item.workspace.runDir, 'task.json')
     const bytes = readFileSync(file, 'utf8')
     assert.equal(JSON.parse(bytes).task.mode, mode)
-    assert.equal(JSON.parse(bytes).documents[0].body, '同一份测试资料')
+    assert.equal(JSON.parse(bytes).documents[0].title, '说明')
+    assert.ok(!bytes.includes('同一份测试资料'))
     assert.ok(!bytes.includes(pair.token) && !bytes.includes('local-secret'))
     const prompts = [deliveryPrompt(item), deliveryPrompt(item)]
-    assert.notEqual(prompts[0], prompts[1])
-    for (const prompt of prompts) assert.match(prompt, /result-[a-f0-9-]+\.md/)
+    assert.equal(prompts[0], prompts[1])
+    assert.match(prompts[0], /beacon_task_claim|接管/)
+    assert.ok(!prompts[0].includes(pair.token))
     assert.equal(readFileSync(file, 'utf8'), bytes)
     assert.deepEqual(readdirSync(item.workspace.runDir).sort(), [
-      'ego-operation-guide.md', 'progress.json', 'run.json', 'task.json', '平台操作规范.md', '执行手册.md',
+      'progress.json', 'run.json', 'task.json', '执行手册.md',
     ].sort())
     if (mode === 'script') {
       disconnect = true

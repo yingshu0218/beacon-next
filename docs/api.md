@@ -24,7 +24,7 @@
 - 诚猎通账号可配置 companies，键为完整岗位名，值为企业名。生成筛选单时逐账号核对映射、筛选条件及指定岗位。已确认开聊但无法读取剩余额度时保留成功明细并停止新增开聊。
 - 选择多个账号会生成多张单，整批验证后一次入队。每张单的 `task.limit` 都是该账号的目标量，设备、Profile、组件、回执和重试相互独立。多单共享 `batchId`，快照的 `project.accounts` 和 `task.accountIds` 只含本单账号。跨设备下发时不要指定统一的 deviceId。run 响应在 State 上附加 `orderIds: string[]`，重放同一幂等键仍返回原单号。
 - 启用计划时将账号选择固定为数组。新增绑定不扩展已启用计划。账号移除或移出任务范围后，下次无法生成完整批次时计划停用。变更任务所属项目或模板也会停用关联计划。已生成的单保留原快照。
-- 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。多账号时 `beacon_request` 必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口均只允许申请只读任务。
+- 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。默认仅下发模式不开放 `beacon_request`。启用设备申请时，多账号必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口均只允许申请只读任务。
 
 ## 任务运行目录
 
@@ -121,10 +121,10 @@
 | 工具 | 参数与行为 |
 | --- | --- |
 | `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及评论区获客任务、`revision` 及配置页路径。 |
-| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`、`dyReplies`。重名时返回错误。 |
+| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（仅历史备查）、`dyReplies`。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
 | `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
-| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`、`strictKeywords` 和已发布的规范版本 ID 数组 `policyIds`。keyword 默认只指定起始词。strictKeywords 为 true 或 expandKeywords 为 false 时只查指定词，未填词则使用项目关键词。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
 
 ## 社交和招聘成果
 

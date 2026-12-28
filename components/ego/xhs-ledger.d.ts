@@ -1,11 +1,6 @@
 /* xhs-ledger.js 的最小类型契约（ego 侧普通 JS，不参与 tsc 编译）。 */
 
-export const DAY_MS: number;
-
 export const DEFAULT_LIMITS: {
-  repliesPerDay: number;
-  repliesPerNote: number;
-  sameUserDays: number;
   searchesPerDay: number | null;
   noteOpensPerDay: number | null;
 };
@@ -29,7 +24,5 @@ export interface XhsLedgerGate {
 
 export function newLedger(): XhsLedger;
 export function dayKey(now: number): string;
-export function replyGate(ledger: XhsLedger, input?: Record<string, unknown>): XhsLedgerGate;
-export function recordReply(ledger: XhsLedger, input?: Record<string, unknown>): Record<string, unknown>;
 export function usageGate(ledger: XhsLedger, input?: Record<string, unknown>): XhsLedgerGate;
 export function bumpUsage(ledger: XhsLedger, input?: Record<string, unknown>): Record<string, unknown>;

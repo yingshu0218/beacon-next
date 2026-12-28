@@ -94,7 +94,7 @@ test('抖音评论私信有暂时没有更多提示仍按请求滚动一次并�
 test('抖音已打开会话，提交前核验一次，释放不再访问本人主页',async()=>{
   let draft='',sent=false,closed=false
   const checks:string[]=[]
-  const page={...base,label:'p2',evaluate:async(fn:Function,args:Row)=>{
+  const page={...base,label:'p2',evaluate:async(_fn:Function,args:Row)=>{
     assert.equal(args.cfg.reuseIdentity,true)
     return {note_id:'work',author_id:'owner',point:{}}
   }}

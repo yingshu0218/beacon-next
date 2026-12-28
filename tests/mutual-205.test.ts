@@ -6,7 +6,7 @@ import { reviewedNotices } from '../packages/runtime/mutual-tools.ts'
 const {hasDyHistory}=await import(new URL('../components/ego/dy-mutual.js',import.meta.url).href)
 
 const target='test_user'
-const text='您好，我们也在做运输相关业务，互关一下吧'
+const text='您好，也在关注运输行业，方便彼此关注一下吗？'
 const pair=[
   {id:'1',text:'你们已互相关注对方',system:true},
   {id:'2',text:'我们已互相关注，可以开始聊天了',system:false}
@@ -72,7 +72,7 @@ for(const kind of ['dy_mutual','xhs_mutual']){
     await run('check',{label:'p2'})
     assert.equal(calls.at(-1)?.args.reviewLabel,'p2')
     assert.equal((await follow()).result,'confirmed')
-    assert.equal((await run('message',{target,text:'你好，认识一下'})).regenerate,true)
+    assert.equal((await run('message',{target,text:'你好，互关后加我微信'})).regenerate,true)
     mock.fault='identityUncertain'
     assert.equal((await run('message',{target,text})).result,'notSubmitted')
     mock.fault=''

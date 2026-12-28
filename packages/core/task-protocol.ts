@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { externalTender, isCommentOutreach, isCommentTask, isCommentDmTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
+import { externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
-  protectedActions, unfinishedInvitations, writes } from './operations.ts'
+  protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
@@ -123,7 +123,7 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
   const ops=(s.operations||[]).filter(r=>r.projectId===o.project.id && r.account===o.account.account &&
     r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
     (target?r.intent.target===target:operationId || r.orderId===o.id))
-  const protection=target&&(isMutual(o.task.kind)||isCommentDmTask(o.task.kind))?protectedActions(s,o,target):undefined
+  const protection=target&&(isMutual(o.task.kind)||isCommentOutreach(o.task.kind))?protectedActions(s,o,target):undefined
   const candidates=isCommentOutreach(o.task.kind)?[]:[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
     const {target,noteId,commentId,reason,source,keyword}=r.intent
     return {target,noteId,commentId,reason,source,keyword}
@@ -188,11 +188,16 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
   }
 }
 function processed(s:State,o:Order,note:string) {
-  const k=o.task.kind,dm=isCommentDmTask(k),dy=isDyCommentTask(k)
-  requireFact(o.write && isCommentTask(k) && !isMutual(k) && (dy?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(note),'本单无权登记该作品')
+  const k=o.task.kind,dm=isCommentOutreach(k),dy=isDyCommentTask(k)
+  requireFact(o.write && isCommentTask(k) && (dy?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(note),'本单无权登记该作品')
   requireFact(o.attempts.at(-1)?.readKeys?.includes(digestKey(o.id+'|'+note)),'本轮未核实此作品')
   requireFact(!s.operations?.some(r=>r.projectId===o.project.id && r.kind===k &&
     r.intent.noteId===note && openOperation(r)),'未决联系不能将作品标为完成')
+  if (k === 'xhs_comment_dm') {
+    const awaiting = unfinishedInvitations((s.operations ?? []).filter(r =>
+      r.orderId === o.id && r.intent.noteId === note))
+    requireFact(!awaiting.length, '本作品还有待发首信，请先在原单处理或登记跳过原因')
+  }
   const index=dy?(dm?s.dyDmHistory??={}:s.dyHistory??={}):(dm?s.xhsDmHistory??={}:s.xhsHistory??={})
   const notes=index[o.project.id]??=[]
   if(!notes.includes(note)) notes.push(note)
@@ -302,9 +307,11 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(o.failures) o.failures[event.kind]=0
       break
     case 'processed':
-      requireFact(o.write && isCommentTask(o.task.kind) && !isMutual(o.task.kind),'非实发作品')
+      requireFact(o.write && isCommentTask(o.task.kind),'非实发作品')
       requireFact(a.readKeys?.includes(digestKey(o.id+'|'+event.noteId)),'本轮未核实此作品')
+      if (isCommentOutreach(o.task.kind)) requireFact(event.state, '评论私信必须明确作品调查状态')
       if(!event.state||['done','empty'].includes(event.state)) processed(s,o,event.noteId)
+      else requireFact(!['done','empty'].includes(o.surveys?.[event.noteId]?.state??''),'已验收作品不能降为未完成')
       putSurvey(s,o,event.noteId,event.state||'done',event.comments??0,event.reason,now)
       log(event.reason)
       break

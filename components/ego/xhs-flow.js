@@ -42,7 +42,6 @@ try {
 // 发送数、时长和单篇上限来自本次冻结的执行单。收起详情不消耗下一次提交的预算。
 const budgetConfig = { ...human.runBudget,
   maxDurationMs: Math.max(1, cfg.deadline - (state.startedAt || Date.now())),
-  ...(cfg.mutual && {maxConsecutiveFailures:0}),
   maxOps: Math.max(2000, cfg.maxReplies * 20),
   maxWrites: OP === 'reply_comment' || OP === 'dm_comment_user' ? cfg.maxReplies : 0,
 };
@@ -79,7 +78,7 @@ if (OP !== 'end' && await fs.access(STOP_FILE).then(() => true).catch(() => fals
     op: OP, ok: false, code: 'stopped', stop: true, reason: 'STOP 文件存在',
     budget: budgetSnapshot({
       startedAt: state.startedAt, ops: state.ops || 0,
-      writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
+      writes: state.writes || 0, config: budgetConfig,
     }),
   });
   process.exit(0);
@@ -144,14 +143,13 @@ const gate = budgetGate({
   startedAt: state.startedAt,
   ops: state.ops || 0,
   writes: state.writes || 0,
-  failures: state.failures || 0,
   config: budgetConfig,
 });
 
 if (!gate.ok) {
   const budget = budgetSnapshot({
     now, startedAt: state.startedAt, ops: state.ops || 0,
-    writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
+    writes: state.writes || 0, config: budgetConfig,
   });
   // 评论私信保留原会话及草稿，预算停止不能清理未决现场。
   let closed = false;
@@ -233,7 +231,7 @@ if (!skip && !reuseNote && (OP === 'search' || OP === 'open_note')) {
 if (skip) {
   const budget = budgetSnapshot({
     now: Date.now(), startedAt: state.startedAt, ops: state.ops,
-    writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
+    writes: state.writes || 0, config: budgetConfig,
   });
   emit({ op: OP, ok: true, skipped: true, beforeSubmit: true, exhausted: skip.code === 'dailyLimit',
     code: skip.code, detail: skip.detail, budget });
@@ -263,19 +261,7 @@ if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
     (['valueNotStuck', 'editorMissing'].includes(out.code) && out.canceled === true && !out.posted && !out.risk);
 }
 
-// 目标不符/找不到属于「跳过」，不计入连续失败；真正执行失败才累计
-const skipFailures = new Set(['targetMismatch', 'replyBarMissing', 'notFound', 'noResult', 'commentClosed', 'dryRun', 'submitUnconfirmed']);
-if (cfg.reviewIdentity) {
-  skipFailures.add('identityUncertain');
-  // 卡片和详情仍处于原页面时可重新观察，不累计成平台强停。
-  for (const code of ['searchDetailOpen','searchStillOnExplore','searchRouteChanged','searchUserTab','searchKeywordInvalid',
-    'searchKeywordMismatch','searchKeywordMissing','searchFieldMismatch','searchInputMissing','search_multiple','search_covered',
-    'cardChanged','scrollRegionMissing','scrollRegionChanged']) skipFailures.add(code);
-}
-if (out && out.ok) state.failures = 0;
-else if (out && !skipFailures.has(out.code)) state.failures = (state.failures || 0) + 1;
-if (budgetConfig.maxConsecutiveFailures && state.failures >= budgetConfig.maxConsecutiveFailures)
-  out.stop = true;
+// 普通技术故障由任务协议按类别和对象计数，保留页面风险信号及强停标记。
 if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true && out && out.ok === true &&
     (OP === 'reply_comment' ? out.posted === true : out.sent === true)) {
   state.writes = (state.writes || 0) + 1;
@@ -293,7 +279,7 @@ if (ledgerChanged) await saveLedger(ledger);
 
 out.budget = budgetSnapshot({
   now: Date.now(), startedAt: state.startedAt, ops: state.ops,
-  writes: state.writes || 0, failures: state.failures || 0, config: budgetConfig,
+  writes: state.writes || 0, config: budgetConfig,
 });
 await saveState();
 out.spaceId=task.spaceId;

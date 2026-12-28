@@ -50,7 +50,7 @@ export function AcquisitionStart() {
   const { tasks, task, accounts, account, devices, device, steps } = r
   const ready = !!device && !r.issue && !problem
   const docs = r.docCount ? ' · ' + r.docCount + ' 份补充资料' : ''
-  const editProject = (focus: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'dyReplies' | 'accounts') =>
+  const editProject = (focus: 'name' | 'description' | 'keywords' | 'dyReplies' | 'accounts') =>
     edit({ type: 'project', id: project?.id, kind, prepare: project ? focus : 'name' })
   const editTask = () =>
     edit({
@@ -141,7 +141,7 @@ export function AcquisitionStart() {
               ) : (
                 '从地区、业务名称、同行称呼和客户常用问法中选词。'
               )}
-              <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。指定任务搜索词时只查该词。'
+              <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。任务搜索词为起点，明确限定时仅查指定范围。'
                 : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
             </Item>
             {kind === 'dy_comment' ? (
@@ -247,7 +247,7 @@ export function AcquisitionStart() {
                 : dm
                   ? dy
                     ? <p>点击评论区目标用户头像进入主页后发送私信，不发评论、不关注；同一用户只私信一次，跳过已处理作品。</p>
-                    : <p>点击评论区目标用户头像进入主页后先核对关注状态：已关注则跳过，未关注先关注并回读确认后再发送私信；不发评论，同一用户只私信一次，跳过已处理笔记。</p>
+                    : <p>点击评论区目标用户头像进入主页后先核对关注状态：已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认后再发送私信；不发评论，同一用户只私信一次，跳过已处理笔记。</p>
                   : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>

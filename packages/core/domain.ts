@@ -1,5 +1,5 @@
 import { clearOrders, expireOrders } from './history.ts'
-import { acceptMutual, isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
+import { acceptMutual, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -15,11 +15,11 @@ import { bindPolicy, composePolicy } from './policy.ts'
 import {
   agentNames,
   externalTender,
-  isCommentDmTask,
+  isLegacyDm,
   isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
-  isXhsCommentTask,
+  isXhsCommentTask, usesXhsFlow, compatibleNodes, defaultTaskLimit,
   dyPerWorkDefault,
   orderGoal,
   nextManualAttempt,
@@ -93,9 +93,9 @@ const taskSchema = z.object({
   dshModel: z.string().refine(validDshModel, '请选择有效的 DSH 服务商和模型').optional(),
   limit: z.int().min(0).max(500).optional(),
   params: z.record(z.string(), z.unknown()).default({}),
-  nodes: z.array(z.object({type:z.literal('run')})).max(1,'不支持旧流程，请先提取业务限制').default([]).transform(()=>[]),
+  nodes: z.array(z.unknown()).refine(compatibleNodes,'旧流程有额外条件或时间限制，须先人工转换为业务规则').default([]).transform(()=>[]),
   version: z.int().optional(),
-}).transform(task => ({ ...task, limit: task.limit ?? (isXhsCommentTask(task.kind) ? 100 : 10) }))
+}).transform(task => ({ ...task, limit: task.limit ?? defaultTaskLimit(task.kind) }))
 const scope = {
   taskId: key,
   accountIds: accountSelection.optional(),
@@ -235,7 +235,6 @@ function snapshot(
       '执行组件不支持 WorkBuddy，请切换到支持的版本',
     )
   const deadline = p.start + p.minutes * 60_000
-  composePolicy(s,task,p.write)
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if (isDyCommentTask(task.kind)) {
@@ -249,21 +248,15 @@ function snapshot(
   }
   if (isMutual(task.kind)) {
     paramsForMutual(task.params)
-    task={...task,params:{...task.params}}
-    delete task.params.followLimit
-    delete task.params.messageLimit
-    delete task.params.perNoteLimit
+    task={...task,params:mutualParams(task.params,task.limit)}
     need(task.mode !== 'script' && (!device || device.profiles.includes(account.profile)), '请核对互关账号和执行模式')
   }
-  if (isXhsCommentTask(task.kind)) {
-    need(task.mode !== 'script', '请为评论区获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
+  if (usesXhsFlow(task.kind)) {
+    need(task.mode !== 'script', '请为小红书获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
-    need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
-    if (task.kind === 'xhs_mutual') {
-      need(typeof task.params.criteria === 'string' && task.params.criteria.trim(), '请填写业务相关筛选要求')
-      need(typeof task.params.message === 'string' && task.params.message.trim(), '请填写私信语义参考')
-    }
+    if (isXhsCommentTask(task.kind))
+      need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
       '该组件仍为旧版评论采集，请先更新评论区获客组件')
   }
@@ -411,20 +404,18 @@ export function command(s: State, body: unknown, now = Date.now()) {
         t.accountIds = undefined
       }
       if (isMutual(t.kind)) {
-        delete t.params.followLimit
-        delete t.params.messageLimit
-        delete t.params.perNoteLimit
+        t.params=mutualParams(t.params,t.limit)
         need(t.mode !== 'script' && typeof t.params.message === 'string' && t.params.message.trim() &&
           typeof t.params.criteria === 'string' && t.params.criteria.trim(), '互关需要 AI、筛选要求和私信语义参考')
       }
       if (t.kind === 'screen' && t.params.companies !== undefined) {
         t.params.companies = companies.parse(t.params.companies)
       }
-      if (isCommentTask(t.kind)) {
+      if (isCommentTask(t.kind) || isMutual(t.kind)) {
         const dy = isDyCommentTask(t.kind)
         need(project.purpose === 'acquisition' || (!dy && !project.purpose),
-          templates[t.kind].platform + '评论区任务仅适用于获客类项目')
-        need(t.mode !== 'script', '评论区任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
+          templates[t.kind].platform + '获客任务仅适用于获客类项目')
+        need(t.mode !== 'script', '获客任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
         const xhsCommentParams = {
           keyword: key.optional(),
           strictKeywords:z.boolean().optional(),
@@ -435,16 +426,15 @@ export function command(s: State, body: unknown, now = Date.now()) {
           keyword: key.optional(),
           strictKeywords:z.boolean().optional(),
           perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
-        }).parse(t.params) : z.object(t.kind === 'xhs_mutual' ? {
+        }).parse(t.params) : isMutual(t.kind) ? z.looseObject({
           keyword: key.optional(),
-          perNoteLimit: z.int().min(1).max(3).optional(),
           expandKeywords: z.boolean().default(true),
           target: key.optional(),
           strictKeywords:z.boolean().optional(),
           targets: z.array(key).max(500).optional(),
           criteria: z.string().max(3000).optional(),
           message: z.string().max(1000).optional(),
-        } : xhsCommentParams).parse(t.params)
+        }).parse(t.params) : z.object(xhsCommentParams).parse(t.params)
       }
       if(t.kind==='chat') {
         const {contentMode:mode,reply,replies}=t.params
@@ -659,7 +649,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   if (o.task.mode === 'dsh' && (!installed.dshAgent || (o.task.dshModel && !installed.dshAuto))) return
   if (o.task.mode === 'folder' && !installed.folderAgent) return
   if (o.task.mode === 'workbuddy' && !installed.files.includes('workbuddy-mcp.cjs')) return
-  if (isXhsCommentTask(o.task.kind) && !installed.files.includes('xhs-comments.js')) return
+  if (usesXhsFlow(o.task.kind) && !installed.files.includes('xhs-comments.js')) return
   if (isDyCommentTask(o.task.kind) && !installed.files.includes('dy-comments.js')) return
   return installed.version
 }
@@ -670,18 +660,17 @@ function eligible(o: Order, d: Device, s: State, now: number) {
     return false
   if (!profileReady(o.account, d)) return false
   const tender = o.task.kind === 'tender_research'
+  if ((!tender || externalTender(o.task)) && (!d.canDeliver || !d.canWorkspace)) return false
   if (externalTender(o.task)) {
     if (!s.deliveryOnly || !hasExecutor(d, o.task) || o.deviceId !== d.id || o.write || o.offline) return false
   } else if (tender) {
     if (!o.tenderNotices?.length || !d.tenderAccess?.projects.includes(o.project.id) ||
       componentFor(s, d)?.version !== d.version || !d.dshAgent) return false
-  } else if ((d.profiles.length || isCommentTask(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
+  } else if ((d.profiles.length || isCommentTask(o.task.kind) || isMutual(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
-  if (s.deliveryOnly) {
-    if (!d.canDeliver || !d.canWorkspace) return false
-  } else if (!tender) {
+  if (!s.deliveryOnly && !tender) {
     if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
     if (!hasExecutor(d, o.task)) return false
   }
@@ -723,11 +712,11 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     }
     o.status = 'running'
     o.deviceId = deviceId
-    const deliveryOnly = (s.deliveryOnly || o.protocol===2) && (o.task.kind !== 'tender_research' || externalTender(o.task))
+    const deliveryOnly = (o.task.kind !== 'tender_research' || externalTender(o.task))
     o.message = deliveryOnly ? '正在下发任务资料，等待客户端确认' : o.start > now ? '已下发，等待离线窗口' : '客户端已领取'
     o.attempts.push({ id: id(), start: now, logs: [], status: 'running', deviceId,
       ...(deliveryOnly && { deliveryOnly: true }) })
-    if(o.protocol===2 && !deliveryOnly) {
+    if(!deliveryOnly) {
       const a=o.attempts.at(-1)!
       need(o.task.kind==='tender_research' && !o.write && device.tenderAccess?.projects.includes(o.project.id),'未授权公告研判')
       a.manual={owner:createHash('sha256').update(id()).digest('hex'),phase:'running',agent:'DSH',
@@ -737,7 +726,9 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
       a.receipts=[]
       bindPolicy(s,o)
     }
-    return forDevice(s, o, device)
+    const delivery = forDevice(s, o, device)
+    if (!delivery) throw Error('收单能力或快照不匹配，取消本次领取')
+    return delivery
   }
 }
 export function forDevice(s: State, o: Order, device: Device) {
@@ -763,7 +754,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   if (isCommentOutreach(o.task.kind) && o.candidates) o = { ...o, candidates: undefined }
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (isXhsCommentTask(o.task.kind)) {
-    const dm = isCommentDmTask(o.task.kind)
+    const dm = isCommentOutreach(o.task.kind)
     const history = dm ? s.xhsDmHistory?.[o.project.id] : s.xhsHistory?.[o.project.id]
     const xhsAnswered = dm
       ? [...new Set(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' && c.channel === 'dm')
@@ -853,7 +844,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
   need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
     (a.id === attempt || continuing), '非本机最新收单批次')
-  need((s.deliveryOnly || o.protocol===2) && !o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
+  need(!o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
   if(o.protocol===2) {
     need(agent && !currentPermit(s,o,now) && !o.dyPending,'接入能力、账号或授权状态不符合要求')
     need(!a.manual || continuing || agent===a.manual.agent,'执行智能体与本轮归属不符')
@@ -949,8 +940,8 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
     need(count >= goal.completed && count <= goal.target, '累计进度回退或超过目标')
     if (count !== goal.completed) {
       need(r.phase === 'running' && m.started, '只能在执行中提交新增成果')
-      if (isCommentTask(o.task.kind) && o.task.kind !== 'xhs_mutual') need(r.xhs?.contact || r.dy?.contact,
-        isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的留言明细')
+      if (isCommentTask(o.task.kind)) need(r.xhs?.contact || r.dy?.contact,
+        isLegacyDm(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的留言明细')
     }
     if (goal.metric === 'read' || r.readKeys?.length) {
       const keys = r.readKeys ?? []
@@ -1013,12 +1004,12 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
   }
   if (o.task.kind === 'tender_research' && !externalTender(o.task) && r.status === 'done')
     need(o.tenderNotices?.length && o.tenderProcessed?.length === o.tenderNotices.length, '还有公告未回传')
-  if (isCommentTask(o.task.kind) && r.stats.sent !== undefined) {
+  if ((isCommentTask(o.task.kind) || o.task.kind === 'xhs_mutual') && r.stats.sent !== undefined) {
     need(r.stats.sent >= (o.stats.sent || 0) && r.stats.sent <= (o.write ? o.task.limit : 0),
-      isCommentDmTask(o.task.kind) ? '私信计数异常' : '留言计数异常')
+      isLegacyDm(o.task.kind) ? '私信计数异常' : '留言计数异常')
     if (isDyCommentTask(o.task.kind) && r.stats.sent !== (o.stats.sent || 0))
-      need(r.dy?.contact, isCommentDmTask(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的抖音留言明细')
-    if (o.task.kind !== 'dy_comment_dm' && o.task.kind !== 'xhs_mutual' && isCommentDmTask(o.task.kind) &&
+      need(r.dy?.contact, isLegacyDm(o.task.kind) ? '缺少已核实的私信明细' : '缺少已核实的抖音留言明细')
+    if (o.task.kind === 'xhs_comment_dm' &&
         r.stats.sent !== (o.stats.sent || 0))
       need(r.xhs?.contact, '缺少已核实的私信明细')
   }
@@ -1033,8 +1024,8 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     acceptMutual(s, o, a.id, r.mutual, r.stats)
   }
   if (r.xhs || r.dy) {
-    const dm = isCommentDmTask(o.task.kind), dyReply = o.task.kind === 'dy_comment'
-    need(o.write && !(r.dy && r.xhs) && (r.dy ? isDyCommentTask(o.task.kind) : isXhsCommentTask(o.task.kind)),
+    const dm = isLegacyDm(o.task.kind), dyReply = o.task.kind === 'dy_comment'
+    need(o.write && !(r.dy && r.xhs) && (r.dy ? isDyCommentTask(o.task.kind) : usesXhsFlow(o.task.kind)),
       '只有实发的评论或私信任务可更新处理记录')
     const { completed, contact } = r.dy ?? r.xhs!
     const keywords = r.xhs?.keywords

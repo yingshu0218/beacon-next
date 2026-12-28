@@ -1,5 +1,5 @@
 import type { State } from '../../packages/core/model.ts'
-import { isCommentTask, templates } from '../../packages/core/model.ts'
+import { templates } from '../../packages/core/model.ts'
 import { mcpAccountIds } from '../../packages/core/accounts.ts'
 import { z } from 'zod'
 import { acquisitionTools } from './acquisition.ts'

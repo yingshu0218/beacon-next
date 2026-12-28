@@ -127,16 +127,16 @@ test('风控分类顺序正确', () => {
   assert.equal(actions.classifyRisk(base), null);
 });
 
-test('停止闸门覆盖时间、动作数、留言数、连续失败和人工 STOP', () => {
-  const config = { maxDurationMs: 600_000, maxOps: 10, maxWrites: 3, maxConsecutiveFailures: 3 };
+test('停止闸门覆盖时间、动作数、留言数和人工 STOP', () => {
+  const config = { maxDurationMs: 600_000, maxOps: 10, maxWrites: 3 };
   assert.deepEqual(actions.budgetGate({ now: 1000, startedAt: 1000, config }), { ok: true });
   assert.equal(actions.budgetGate({ now: 601_001, startedAt: 1000, config }).code, 'budgetExceeded');
   assert.equal(actions.budgetGate({ now: 1000, startedAt: 1000, ops: 10, config }).code, 'opsLimit');
   assert.equal(actions.budgetGate({ now: 1000, startedAt: 1000, writes: 3, config }).code, 'writesLimit');
-  assert.equal(actions.budgetGate({ now: 1000, startedAt: 1000, failures: 3, config }).code, 'consecutiveFailures');
+  assert.deepEqual(actions.budgetGate({ now:1000, startedAt:1000, failures:3, config }),{ok:true});
   assert.equal(actions.budgetGate({ stopped: true, config }).code, 'stopped');
 
-  const snapshot = actions.budgetSnapshot({ now: 31_000, startedAt: 1000, ops: 2, writes: 1, failures: 0, config });
+  const snapshot = actions.budgetSnapshot({ now: 31_000, startedAt: 1000, ops: 2, writes: 1, config });
   assert.equal(snapshot.elapsedMs, 30_000);
   assert.equal(snapshot.remainingMs, 570_000);
 });
@@ -154,8 +154,8 @@ test('写动作先核对再输入、发送后回读，dry-run 不点发送', () 
   assert.match(actionsSource, /submitUnconfirmed/, '回读不到要返回待核对');
 });
 
-test('未确认提交不占写额度也不算连续失败，直接按跳过处理', () => {
-  assert.match(flowSource, /skipFailures = new Set\(\[[^\]]*'submitUnconfirmed'/);
+test('未确认提交不计已写入，普通动作失败不会累积成平台强停', () => {
+  assert.doesNotMatch(flowSource,/maxConsecutiveFailures|skipFailures/);
   assert.match(flowSource, /out\.posted === true/);
   assert.match(flowSource, /out\.ok === true &&[\s\S]{0,120}out\.sent === true/);
   assert.doesNotMatch(flowSource, /out\.posted \|\| out\.code === 'submitUnconfirmed'/);

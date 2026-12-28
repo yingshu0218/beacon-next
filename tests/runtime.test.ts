@@ -1,11 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { renderScreeningScript, type Tool } from '../packages/runtime/ego.ts'
-import { emptyState, type Kind, type Order } from '../packages/core/model.ts'
-import { command, eventSchema } from '../packages/core/domain.ts'
+import { readFileSync } from 'node:fs'
+import { renderScreeningScript } from '../packages/runtime/ego.ts'
 test('脚本占位符一次渲染，输入不能改变程序结构', () => {
   const op = { note: '__BEACON_OP__ $& ";global.bad=true; //' }
   const code = renderScreeningScript('const cfg=__BEACON_OP__;return cfg', '/tmp', op, '/tmp', '/tmp')

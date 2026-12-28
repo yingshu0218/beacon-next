@@ -61,12 +61,18 @@ export const templates = {
     steps: ['搜索公开公告', '读取匹配公告', '核实采购方与中标方', '回传项目线索'],
   },
 } as const
+export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (nodes.length === 1 &&
+  !!nodes[0] && typeof nodes[0] === 'object' && 'type' in nodes[0] && nodes[0].type === 'run' &&
+  Object.keys(nodes[0]).every(k => k === 'type' || k === 'label'))
 export type Kind = keyof typeof templates
 export const isXhsCommentTask = (kind?: Kind) =>
-  kind === 'xhs_leads' || kind === 'xhs_comment_dm' || kind === 'xhs_mutual'
+  kind === 'xhs_leads' || kind === 'xhs_comment_dm'
+export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 10
+export const usesXhsFlow = (kind?: Kind) => isXhsCommentTask(kind) || kind === 'xhs_mutual'
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
 export const isCommentOutreach = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
-export const isCommentDmTask = (kind?: Kind) => isCommentOutreach(kind) || kind === 'xhs_mutual'
+// 历史回执中小红书互关曾与评论私信共用渠道。
+export const isLegacyDm = (kind?: Kind) => isCommentOutreach(kind) || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
 export const replyPool = (project: Pick<Project,'dyReplies'|'xhsReplies'>, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []

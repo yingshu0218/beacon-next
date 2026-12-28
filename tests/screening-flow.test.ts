@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { secondSentence } from '../packages/core/recruitment.ts'
 import { renderScreeningScript } from '../packages/runtime/ego.ts';
 
 // 只在临时目录运行打包前的真实入口。假页面没有网络、浏览器或真实候选人。
@@ -15,9 +16,9 @@ async function fixture(t: TestContext, names = ['A','B','C'], jobs = { A:'甲', 
   await mkdir(scans, { recursive: true });
   await mkdir(join(dir, 'content'));
   await writeFile(join(dir, 'content/screening.job-companies.json'), JSON.stringify({ jobs }));
-  await writeFile(join(dir, 'human.js'), 'export const humanClick = (page, point) => page.mouse.click(point.x,point.y), humanClickLocator = null, humanDelay = null;');
+  await writeFile(join(dir, 'human.js'), 'export const humanClick = async (page, point, options) => { if (!options?.beforePress || await options.beforePress(point)) await page.mouse.click(point.x,point.y) }, humanClickLocator = (page,loc) => page.click(loc.value);');
   await writeFile(join(dir, 'locate.js'), 'export const resolve = null;');
-  await writeFile(join(dir, 'liepin-account.js'), 'export const inspectHeader = async () => ({identity:"lpname:测试"});');
+  await writeFile(join(dir, 'liepin-account.js'), 'export const verifyAccount = async (_,account) => {if(account!=="lpname:测试")throw Error()}, inspectHeader = async () => ({identity:"lpname:测试"});');
   const source = await readFile(new URL('../components/ego/screen-flow.js', import.meta.url), 'utf8');
   const run = async (op: object, variant = '') => {
     const entry = join(dir, 'run.mjs');
@@ -90,7 +91,8 @@ for (const count of [21, 11]) test('猎聘每屏 6 项，完整读取 ' + count 
   assert.deepEqual(await readdir(scans), []);
   const formal = await run({ ...args, dryRun:false, job:names[0] });
   assert.equal(formal.job, keys[0]);
-  assert.ok(formal.file);
+  assert.equal(formal.file,undefined);
+  assert.ok((await readdir(scans)).length>0);
   const next = await run({ ...args, previewJobs:[keys[1]] });
   assert.equal(next.job, keys[2]);
   assert.equal(next.remaining_jobs.length, count - 3);
@@ -120,21 +122,21 @@ test('本机核验读取岗位而不选岗，不写扫描文件，换号时停�
   assert.deepEqual(await readdir(scans), [])
 })
 
-const greet = { op:'greet', resId:'card1', name:'测试候选', job:'B', detailLabel:'p2' };
-const claimed = { ...greet, guarded: true, spaceName: 'claim-space', profileId: 'account-profile' };
+const greet = { op:'greetById', guarded:true, spaceName:'claim-space', profileId:'account-profile', accountId:'lpname:测试', deadline:Date.now()+120000, stopFile:'STOP', resId:'card1', name:'测试候选', job:'B', detailLabel:'p2' };
+const claimed = greet
+const follow = { ...greet, op:'followUp', text:secondSentence({companies:{B:'乙'},allowFollowUp:true},'B') }
 
-test('v3 拒绝其他 Profile 的空间，补发未确认时保留台账并停止后续候选人', async t => {
+test('拒绝其他 Profile，第二句独立核验且未确认时禁止重发', async t => {
   const { scans, run } = await fixture(t);
   const file = join(scans, '../../ledger/liepin_screening.json');
   assert.equal((await run(claimed, 'otherProfile')).code, 'spaceUnavailable');
   await assert.rejects(readFile(file), { code: 'ENOENT' });
-  const uncertain = await run(claimed, 'unconfirmed');
-  assert.equal(uncertain.greeted, true);
-  assert.equal(uncertain.followUp.code, 'unconfirmed');
-  const ledger = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(ledger.greeted.card1.followUp.sent, false);
-  assert.equal(ledger.pending.stage, 'followUp');
-  assert.equal((await run({ ...claimed, resId: 'card2' })).code, 'unknownSubmission');
+  assert.equal((await run(claimed)).greeted, true)
+  const uncertain = await run(follow, 'follow-unconfirmed')
+  assert.equal(uncertain.code, 'unconfirmed')
+  const ledger = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(ledger.greeted.card1.followUp.sent, false)
+  assert.equal((await run(follow, 'follow')).ok, false)
 });
 
 test('v3 第五次确认后将冷却记录入台账，新领取也必须等待', async t => {
@@ -144,7 +146,7 @@ test('v3 第五次确认后将冷却记录入台账，新领取也必须等待',
   const date = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const previous = Object.fromEntries(['a', 'b', 'c', 'd'].map(id => [id, { date }]));
   await writeFile(join(directory, 'liepin_screening.json'), JSON.stringify({ greeted: previous }));
-  assert.equal((await run(claimed)).followUp.sent, true);
+  assert.equal((await run(claimed)).greeted, true);
   assert.equal((await run(claimed)).code, 'alreadyGreeted');
   const next = await run({ ...claimed, resId: 'card2' });
   assert.equal(next.code, 'cooldown');
@@ -172,20 +174,18 @@ test('同一详情中确认开聊后补发一次，凭我方新消息回读确�
   const { run } = await fixture(t);
   const first = await run(greet);
   assert.equal(first.greeted, true);
-  assert.equal(first.followUp?.sent, true);
-  assert.equal(first.followUp?.ok, true);
+  assert.equal(first.followUp, undefined)
+  assert.equal((await run(follow,'follow')).sent, true)
+  assert.equal((await run(follow,'follow')).ok, false)
   assert.equal((await run(greet)).code, 'alreadyGreeted');
 });
 
 test('窗口对象不匹配或没有发送回执时，保留开聊计数，禁止补发', async t => {
   const { run } = await fixture(t);
-  const wrong = await run(greet, 'wrong');
-  assert.equal(wrong.greeted, true);
-  assert.equal(wrong.followUp?.code, 'wrongConversation');
-  const missing = await run({ ...greet, resId:'card2' }, 'unconfirmed');
-  assert.equal(missing.greeted, true);
-  assert.equal(missing.followUp?.sent, false);
-  assert.equal((await run({ ...greet, resId:'card2' })).code, 'alreadyGreeted');
+  assert.equal((await run(greet)).greeted,true)
+  assert.equal((await run(follow,'follow-wrong')).code,'wrongConversation')
+  assert.equal((await run(follow,'follow-unconfirmed')).sent,false)
+  assert.equal((await run(greet)).code,'alreadyGreeted')
 });
 
 test('从卡片打开的详情也只在该页沟通，不重载列表，不在不同姓名的详情里发送', async t => {
@@ -193,7 +193,8 @@ test('从卡片打开的详情也只在该页沟通，不重载列表，不在�
   const card = { ...greet, op:'greetById', detailLabel:undefined };
   assert.equal((await run(card, 'different')).code, 'wrongCandidate');
   const success = await run(card);
-  assert.equal(success.followUp?.sent, true);
+  assert.equal(success.greeted,true)
+  assert.equal(success.followUp,undefined)
   assert.equal((await run(card)).code, 'alreadyGreeted');
 });
 
@@ -207,13 +208,13 @@ test('台账损坏时禁止开聊，保留原始文件', async t => {
 });
 
 const browser = `
-let job = 'B', opened = false, greeted = false, chat = false, sends = 0;
+let job = 'B', opened = false, greeted = variant.startsWith('follow'), chat = false, sends = 0;
 const rect = x => ({x:x-5, y:0, width:10, height:20});
-const elem = (innerText, x) => ({innerText, textContent:innerText, getBoundingClientRect:()=>rect(x),offsetWidth:10,offsetHeight:20});
+const elem = (innerText, x) => ({contains:el=>el?.innerText===innerText,innerText, textContent:innerText, getBoundingClientRect:()=>rect(x),offsetWidth:10,offsetHeight:20});
 const input = {...elem('',30),value:''};
 const reply = elem('',40);
 const send = elem('发送',50);
-const name = variant==='wrong' ? '其他人' : '测试候选';
+const name = variant==='follow-wrong' ? '其他人' : '测试候选';
 const box = {
   ...elem(name,25),
   querySelector(sel) {
@@ -249,7 +250,7 @@ function renderMenu(){
 renderMenu();
 const document = {
   title:'', body:{innerText:''},
-  elementFromPoint(x,y){return variant==='covered'?null:options[Math.floor(y/20)];},
+  elementFromPoint(x,y){if(!opened && x===10)return document.querySelector('button.chat-btn');return variant==='covered'?null:options[Math.floor(y/20)];},
   querySelector(sel) {
     if (sel === '.job-filter-wrapper') return elem(job,0);
     if (sel === '.job-filter-list' && opened) return menu;
@@ -275,7 +276,7 @@ const click = x => {
   if(x===20) chat=true;
   if(x===50) {
     if(++sends>1 || variant==='wrong' || !input.value.includes('乙')) throw Error('unexpected send');
-    if(variant!=='unconfirmed')reply.innerText=input.value;
+    if(variant!=='follow-unconfirmed')reply.innerText=input.value;
     input.value='';
   }
 };
@@ -290,7 +291,7 @@ const shared = {evaluate:async(fn,arg)=>fn(arg), waitForTimeout:async()=>{}, scr
     renderMenu();
   }}, keyboard:{press:async()=>{opened=false}}, fill:async(_,txt)=>{input.value=txt}};
 const list = {...shared,label:'p1',url:async()=>location.href,goto:async()=>{},waitForSelector:async()=>{}, click:async()=>{opened=!opened}, waitForEvent:async()=>detail};
-const detail = {...shared,label:'p2',url:async()=>location.href+'showresumedetail/',waitForLoadState:async()=>{}};
+const detail = {...shared,spaceId:1,openedBy:'agent',label:'p2',url:async()=>location.href+'showresumedetail/',waitForLoadState:async()=>{}};
 let spaceName = 'claim-space';
 const listTaskSpaces = async()=>[{id:1,name:spaceName,ownership:'agent',
   profileId:variant==='otherProfile'?'wrong-profile':'account-profile'}];

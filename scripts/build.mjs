@@ -26,7 +26,7 @@ await Promise.all([
   pack('apps/server/main.ts', 'dist/server.cjs'),
   pack('apps/client/main.ts', 'dist/component/client.cjs', {
     BEACON_EXECUTION_SKILL: JSON.stringify(readFileSync('apps/web/public/skills/beacon-execution/SKILL.md','utf8')),
-    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md', 'douyin-comments.md', 'douyin-comment-dm.md']
+    BEACON_GUIDES: JSON.stringify(Object.fromEntries(['ego-operation-guide.md', 'xiaohongshu-human-ops.md']
       .map(name => [name, readFileSync('docs/operations/' + name, 'utf8')]))),
   }),
   pack('apps/client/boot.ts', 'dist/app/main.cjs'),
@@ -95,11 +95,26 @@ function icon(size) {
 writeFileSync('dist/component/mark.png', icon(128))
 const files = {}
 for (const folder of ['components/ego', 'docs/operations', 'dist/component', 'apps/client']) {
-  for (const name of readdirSync(folder)) {
+  for (const name of folder === 'dist/component' ? ['client.cjs','runner.cjs','mark.png'] : readdirSync(folder)) {
     if (!/\.(?:cjs|js|json|mjs|html|css|md|png)$/.test(name) || ['README.md', 'package.json'].includes(name))
       continue
     if(folder==='docs/operations' && !['ego-operation-guide.md','ego-executor-instructions.md','xiaohongshu-human-ops.md','douyin-comments.md','douyin-comment-dm.md'].includes(name))continue
-    files[name] = readFileSync(folder + '/' + name, 'base64')
+    const data = readFileSync(folder + '/' + name)
+    files[name] = folder==='docs/operations'
+      ? Buffer.from(data.toString('utf8').replaceAll('](action-tables/', '](')).toString('base64')
+      : data.toString('base64')
+  }
+}
+for (const name of ['dy_mutual.md','xhs_mutual.md'])
+  files[name] = readFileSync('docs/operations/action-tables/' + name, 'base64')
+// 安装包只允许平铺文件。打包时校验最终链接，避免仅在仓库中可打开。
+for (const [name, data] of Object.entries(files)) {
+  if (!name.endsWith('.md')) continue
+  const text = Buffer.from(data, 'base64').toString('utf8')
+  for (const [, link] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (/^(?:#|\/|[a-z]+:)/i.test(link)) continue
+    const target = decodeURIComponent(link.split('#')[0]).replace(/^\.\//, '')
+    if (!Object.hasOwn(files,target)) throw Error('组件文档链接失效 '+name+' → '+target)
   }
 }
 files['package.json'] = Buffer.from('{"type":"module","beaconMacTest":true}').toString('base64')

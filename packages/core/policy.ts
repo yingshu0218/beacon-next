@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import { isMutual } from './mutual.ts'
 import { isCommentOutreach, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
-import { canonicalJson, pickRunbookForClaim } from './runbook.ts'
+import { canonicalJson, pickRunbookForClaim, runbookSha } from './runbook.ts'
 import { digestKey, requireFact, writes, type Action } from './operations.ts'
 
 const short=z.string().trim().min(1).max(120)
@@ -133,9 +134,21 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   if(k==='xhs_leads') {
     const book=pickRunbookForClaim(s,t)!
     const {notes,comments,sequence,exceptions}=book.content
+    requireFact(runbookSha(book.content)===book.ref.sha256,'操作手册内容与发布摘要不符，请核对版本')
+    const expansion=p.expandKeywords===false || p.strictKeywords===true ? '' : notes.keywordExpansionPrompt
+    // 只检查将进入新快照的字段，保留已发布原文与旧单。否定句中的禁令继续生效。
+    for(const [field,value] of Object.entries({...comments,selectionPrompt:notes.selectionPrompt,keywordExpansionPrompt:expansion})) {
+      const conflict=value.split(/[，。；！、,;!\n]/).some(part=>{
+        const line=part.replace(/\s/g,'')
+        if (/不得改写(?:预设|固定)?(?:话术|模板)|(?:话术|模板)(?:不得改写|不可修改)/.test(line)) return true
+        return /(?:只能|必须|务必|原样|直接|照抄|输出|选择|使用|按).{0,12}(?:话术|模板)|(?:话术|模板).{0,10}(?:原样|不得改写|不可修改|编号输出)/.test(line) &&
+          !/(?:禁止|不得|严禁|不要|不允许|不能|无需|不可|不使用|不照抄|不输出|不选择).{0,12}(?:话术|模板)/.test(line)
+      })
+      requireFact(!conflict,'操作手册「'+book.title+'」'+field+' 与现场生成回复冲突，请核对后发布新版本')
+    }
     sources.push({id:book.ref.id,title:book.title,version:book.ref.version,hash:book.ref.sha256})
     rules.push({nature:'required',title:'原手册业务要求',body:comments.decisionPrompt+' '+comments.replyTemplateUsage},
-      {nature:'recommendation',title:'检索建议',body:notes.selectionPrompt+' '+notes.keywordExpansionPrompt+
+      {nature:'recommendation',title:'检索建议',body:notes.selectionPrompt+' '+expansion+
         ' 推荐排序 '+sequence.sorts.join('、')+'。滚动区域缺失策略 '+exceptions.scrollRegionMissing})
   }
   const families=new Map<string,Policy>()
@@ -160,11 +173,12 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     if(v.limits) combine(constraints,v.limits)
   }
   // 本字段只在互关模板表示用户名单。历史招聘任务的 target 是数量。
-  if(k==='dy_mutual'||k==='xhs_mutual') {
+  if(isMutual(k)) {
     const targets=Array.isArray(p.targets)&&p.targets.length?p.targets:p.target?[p.target]:[]
     if(targets.length) combine(constraints,{targets:z.array(z.string().trim().min(1).max(200)).parse(targets)})
   }
-  if(p.expandKeywords===false || p.strictKeywords===true) {
+  const direct = isMutual(k) && constraints.targets
+  if(!direct && (p.expandKeywords===false || p.strictKeywords===true)) {
     const project=s.projects.find(x=>x.id===t.projectId)
     const words=p.keyword?[String(p.keyword)]:project?.keywords
     requireFact(words?.length,'限定搜索范围时必须指定关键词')

@@ -138,7 +138,6 @@ export function budgetGate(input = {}) {
   const startedAt = Number(input.startedAt) || 0;
   const ops = Number(input.ops) || 0;
   const writes = Number(input.writes) || 0;
-  const failures = Number(input.failures) || 0;
 
   if (input.stopped) return { ok: false, code: 'stopped', reason: 'STOP 文件存在' };
   if (startedAt && config.maxDurationMs && now - startedAt >= config.maxDurationMs) {
@@ -146,9 +145,6 @@ export function budgetGate(input = {}) {
   }
   if (config.maxOps && ops >= config.maxOps) return { ok: false, code: 'opsLimit', reason: '动作数达到上限' };
   if (config.maxWrites && writes >= config.maxWrites) return { ok: false, code: 'writesLimit', reason: '留言数达到上限' };
-  if (config.maxConsecutiveFailures && failures >= config.maxConsecutiveFailures) {
-    return { ok: false, code: 'consecutiveFailures', reason: '连续失败达到上限' };
-  }
   return { ok: true };
 }
 
@@ -164,7 +160,6 @@ export function budgetSnapshot(input = {}) {
     maxOps: config.maxOps ?? null,
     writes: Number(input.writes) || 0,
     maxWrites: config.maxWrites ?? null,
-    failures: Number(input.failures) || 0,
   };
 }
 
@@ -887,12 +882,9 @@ async function check(page, params, ctx) {
   return { op: 'check', ok: true, loggedIn: true, selfName, self_user_id: self?.id ?? null, risk: null, href: p.href };
 }
 
-// 从评论作者头像进入主页；已关注则跳过，未关注先关注并回读确认，再从「发消息」入口打开一对一会话。
+// 从评论作者头像进入主页；已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认，再从「发消息」入口打开一对一会话。
 // 不发评论，也不清理任何既有草稿。提交后必须同时回读到新增消息与刷新后的持久回执。
-// The profile tab can expose its header before the shared sidebar has rendered
-// the logged-in “我” link. In a live run 2026-12-24 the first identity read saw
-// no sidebar links, then the same page showed the bound account after ~1.5s.
-// Wait briefly rather than treating that loading state as accountMismatch.
+// 主页标题可能先于登录身份出现，等待侧边栏加载后再核对账号。
 export async function waitForSameAccount(target, self, { attempts = 48, intervalMs = 250 } = {}) {
   for (let i = 0; i < attempts; i++) {
     try {

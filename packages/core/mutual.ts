@@ -2,6 +2,16 @@ import { z } from 'zod'
 import type { Order, State } from './model.ts'
 
 export const isMutual = (kind: string) => kind === 'xhs_mutual' || kind === 'dy_mutual'
+// 旧任务显式授权少于现行目标时，不得静默扩大范围。保存、迁移和下发使用相同检查。
+export function mutualParams(params: Record<string,unknown>, limit:number) {
+  const {followLimit,messageLimit,perNoteLimit: _unused,...current}=params
+  for (const cap of [followLimit,messageLimit]) {
+    if (cap!==undefined && (!Number.isSafeInteger(Number(cap)) || Number(cap)<limit))
+      throw Error('原关注或私信授权无效或低于任务指标，须先核对限额')
+  }
+  return current
+}
+
 export const mutualReceipt = z.strictObject({
   userId: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   nickname: z.string().max(200),

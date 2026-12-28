@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { command, claim } from '../packages/core/domain.ts'
@@ -9,17 +9,16 @@ import { normalizeWorkDir } from '../packages/core/workspace.ts'
 import { dshProjectFolder, ensureRoot, prepareWorkspace, selectRoot, rootStatus } from '../apps/client/workspace.ts'
 import { createTool } from '../packages/runtime/ego.ts'
 import { hermes } from '../packages/runtime/hermes.ts'
-import { setTimeout as pause } from 'node:timers/promises'
 
 function fixture(workDir = '团队/线索 整理') {
   const s = emptyState()
   const device: Device = {
     id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
     version: '1.0.6', component: '1.0.6', env: {}, group: '', paused: false,
-    canWorkspace: true, autoUpdate: true, bots: [],
+    canWorkspace: true, canDeliver:true, taskProtocol:2, autoUpdate: true, bots: [],
   }
   s.devices.push(device)
-  s.components.push({ active: true, version: '1.0.6', published: s.now, files: [], taskWorkspace: true })
+  s.components.push({ taskProtocol:2, active: true, version: '1.0.6', published: s.now, files: [], taskWorkspace: true })
   command(s, { op: 'project', project: {
     name: '目录验收', accounts: [{ platform: '抖音', profile: 'A', account: 'test' }],
   } })
@@ -52,7 +51,9 @@ test('已下发、排期和重试使用执行单目录，新任务可恢复默�
   const o = claim(s, 'pc')!
   assert.equal(o.workDir, '团队/线索 整理')
   command(s, { op: 'task', task: { ...task, name: '新任务名', workDir: '改后' } })
-  o.status = 'waiting'
+  const failed=s.orders.find(row=>row.id===o.id)!
+  failed.status='failed'
+  Object.assign(failed.attempts[0],{status:'failed',end:Date.now()})
   command(s, { op: 'control', id: o.id, action: 'retry' })
   assert.equal(claim(s, 'pc')?.workDir, '团队/线索 整理')
   command(s, { ...run, start: Date.now() + 60000 })
@@ -104,13 +105,13 @@ test('目录在重试时复用，尝试文件隔离，本机根目录和目录�
   assert.throws(() => prepareWorkspace(home, root, o))
 })
 
-test('DSH 同项目跨任务和重试复用首次指定的目录，跨项目或切换本机根目录不混用', () => {
+test('DSH 同任务重试复用任务目录，同项目跨任务独立，跨项目或切换本机根目录不混用', () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-workspace-')))
   const { s } = fixture('团队/指定项目/任务甲')
   const order = claim(s, 'pc')!
   const first = prepareWorkspace(home, undefined, order)
   const project = dshProjectFolder(home, order, first)
-  assert.equal(project, join(home, 'workspaces', '团队', '指定项目'))
+  assert.equal(project, join(home, 'workspaces', '团队', '指定项目','任务甲'))
   order.attempts.push({ ...order.attempts[0], id: 'retry' })
   assert.throws(() => dshProjectFolder(home, order, first), /不一致/)
   const retry = prepareWorkspace(home, undefined, order)
@@ -119,14 +120,15 @@ test('DSH 同项目跨任务和重试复用首次指定的目录，跨项目或�
   order.task.id = 'another'
   order.task.workDir = order.workDir = '其他/任务乙'
   order.project.name = '改过的项目名'
-  assert.equal(dshProjectFolder(home, order, prepareWorkspace(home, undefined, order)), project)
+  assert.equal(dshProjectFolder(home, order, prepareWorkspace(home, undefined, order)), join(home,'workspaces','其他','任务乙'))
   order.project.id = order.task.projectId = 'different'
   order.task.workDir = order.workDir = '团队/指定项目/任务丙'
   assert.notEqual(dshProjectFolder(home, order, prepareWorkspace(home, undefined, order)), project)
   const otherRoot = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-other-')))
   assert.equal(dshProjectFolder(home, order, prepareWorkspace(home, otherRoot, order, true)),
-    join(otherRoot, '团队', '指定项目'))
+    join(otherRoot, '团队', '指定项目','任务丙'))
   const legacy = claim(fixture('').s, 'pc')!
+  legacy.protocol = undefined
   legacy.workDir = 'tasks/' + legacy.task.id
   legacy.task.workDir = legacy.task.autoWorkDir = undefined
   assert.equal(dshProjectFolder(home, legacy, prepareWorkspace(home, undefined, legacy)),

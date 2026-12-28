@@ -50,11 +50,11 @@ test('Windows 整包升级不改排期单，到点用新版领取，禁止降级
   const s = emptyState(), start = s.now + 2 * 86400_000
   const next = '1.0.100-wintest', prev = '1.0.99-wintest'
   for (const v of [prev, next, '1.0.9-wintest'])
-    s.components.push({ version: v, published: 1, active: false, files: [], windowsTest: true,
+    s.components.push({ taskProtocol:2, version: v, published: 1, active: false, files: [], windowsTest: true,
       taskWorkspace: true, dshAgent: true, dshAuto: true })
-  s.devices.push({ id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
+  s.devices.push({ taskProtocol:2, id: 'pc', os: 'Windows', name: 'pc', profiles: ['A'], lastSeen: s.now,
     version: prev, component: prev, env: {}, group: '', paused: false, bots: [],
-    autoUpdate: true, windowsTest: true, canWorkspace: true, dshAgent: true, dshModels: [model] })
+    autoUpdate: true, windowsTest: true, canWorkspace: true, canDeliver:true, dshAgent: true, dshModels: [model] })
   command(s, { op: 'project', project: {
     name: '模拟项目', accounts: [{ profile: 'A', account: 'a', platform: '抖音', deviceId: 'pc' }],
   } })
@@ -91,7 +91,7 @@ test('Windows 整包升级不改排期单，到点用新版领取，禁止降级
 
 test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留旧单和锁定版，测试组件不能被发布或设成全局默认', async t => {
   const dir = temp(), origin = 'https://test.example'
-  const base = { published: 1, taskWorkspace: true, folderAgent: true, dshAgent: true }
+  const base = { taskProtocol:2, published: 1, taskWorkspace: true, folderAgent: true, dshAgent: true }
   mkdirSync(join(dir, 'components'))
   mkdirSync(join(dir, 'windows-test'))
   writeFileSync(join(dir, 'components/1.0.13.json'), JSON.stringify({
@@ -119,8 +119,8 @@ test('测试站按安装包匹配 DSH，普通客户端不领测试单，保留�
   await post('/api/pair/status', {}, pair.token)
   const poll = async (windowsTest: boolean, accept = false, v = windowsTest ? version : '1.0.13', known?: string[]) => {
     const reply = await post('/api/device/poll', {
-      os: 'Windows', name: '模拟设备', component: v, version: v, windowsTest,
-      dshModels: [model], dshDefault: model, canWorkspace: true, dshAgent: true,
+      taskProtocol:2, os: 'Windows', name: '模拟设备', component: v, version: v, windowsTest,
+      dshModels: [model], dshDefault: model, canWorkspace: true, canDeliver:true, dshAgent: true,
       bots: ['default'], profiles: ['A'], env: {}, accept, known,
     }, pair.token)
     assert.equal(reply.statusCode, 200)

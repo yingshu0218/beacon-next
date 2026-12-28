@@ -12,7 +12,7 @@ function setup() {
     os: 'Windows',
     version: 'test',
     lastSeen: s.now,
-    canWorkspace: true,
+    canWorkspace: true, canDeliver:true, taskProtocol:2,
     profiles: ['A', 'B'],
     paused: false,
     env: { 'Ego Browser': '已就绪' },
@@ -22,7 +22,7 @@ function setup() {
     bots: ['default'],
   }
   s.devices.push(d)
-  s.components.push({
+  s.components.push({ taskProtocol:2,
     version: 'test',
     active: true,
     taskWorkspace: true,

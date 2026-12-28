@@ -1,15 +1,16 @@
+import { reportTask } from '../packages/core/task-protocol.ts'
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { claim, command, manualClaim, manualReport, report, tick } from '../packages/core/domain.ts'
+import { claim, command, manualClaim, report, tick } from '../packages/core/domain.ts'
 import { emptyTender, tradeSite, type Notice } from '../packages/core/tenders.ts'
 import { openStore } from '../apps/server/store.ts'
 import { makeServer } from '../apps/server/api.ts'
 import { scanNext } from '../apps/server/tender-scan.ts'
 import { dshAnswer } from '../apps/client/dsh.ts'
-import { researchNotices, tenderGoal } from '../packages/runtime/tender-research.ts'
+import { researchNotices, reviewGoal } from '../packages/runtime/tender-research.ts'
 import { Agent, defaults } from '../apps/client/agent.ts'
 
 const version = '1.0.25-wintest', deviceId = 'pc', model = 'example/model'
@@ -28,12 +29,12 @@ function setup(t: TestContext) {
     command(s, { op: 'project', project: { purpose: 'acquisition', name: '隔离学校', description: '教室设备',
       audience: '学校', xhsReplies: ['其他业务话术'], xhsKeywords: ['获客拓展词'], keywords: ['教学集成'] } })
     const projectId = s.projects[0].id
-    s.devices.push({
+    s.devices.push({ taskProtocol:2,
       id: deviceId, name: '测试电脑', os: 'Windows', version, lastSeen: Date.now(), paused: false, group: '',
       autoUpdate: true, component: version, env: {}, bots: [], profiles: [], canWorkspace: true, canDeliver: true,
       windowsTest: true, dshAgent: true, tenderAccess: { projects: [projectId], model },
     })
-    s.components.push({ version, files: [], active: false, windowsTest: true, published: Date.now(), dshAgent: true,
+    s.components.push({ taskProtocol:2, version, files: [], active: false, windowsTest: true, published: Date.now(), dshAgent: true,
       taskWorkspace: true, dshAuto: true })
     command(s, { op: 'task', task: { projectId, kind: 'tender_research', mode: 'dsh', name: '测试公告', limit: 3,
       params: { keywords: ['设备'], province: '440000', industry: '校园' } } })
@@ -209,20 +210,21 @@ test('新收集任务排期仅下发条件。中台不搜公告，不调用模�
   send({ ...ref, seq: 1, status: 'waiting', message: '已收件', step: 0 })
   const owner = 'b'.repeat(64)
   db.tx(({ state: s }) => manualClaim(s, deviceId, { ...ref, owner, agent: 'Agent' }))
-  const base = { ...ref, owner, seq: 3, status: 'running', phase: 'running', step: 0, message: '开始' }
-  const submit = (data: object) => db.tx(({ state: s }) => manualReport(s, deviceId, data))
-  assert.equal(state().orders[0].attempts[0].manual?.phase, 'running')
-  const finish = { ...base, status: 'done', phase: 'done', message: '结束',
-    tenders: [{ ...award, buyer: '学校', supplier: '设备公司' }] }
-  assert.throws(() => submit({ ...finish, tenders: [award] }), /采购方/)
-  assert.throws(() => submit({ ...finish, tenders: [{ ...award, buyer: '学校' }] }), /中标/)
-  assert.throws(() => submit({ ...finish, owner: 'd'.repeat(64) }), /对话/)
-  assert.throws(() => submit({ ...finish, stats: { leads: 50 } }), /明细/)
-  assert.throws(() => submit({ ...finish, tenders: [notice] }), /阶段/)
-  assert.throws(() => submit({ ...finish, tenders: [{ ...award, projectId: '其他客户' }] }))
-  assert.equal(state().tenders?.length, 0)
+  const base={...ref,owner,seq:1}
+  const submit=(data:object)=>db.tx(({state})=>reportTask(state,deviceId,data))
+  assert.equal(state().orders[0].attempts[0].manual?.phase,'running')
+  const batch=(row:object)=>({...base,event:{type:'tenders',rows:[row]}})
+  const finish=batch({...award,buyer:'学校',supplier:'设备公司'})
+  assert.throws(()=>submit(batch(award)),/采购方/)
+  assert.throws(()=>submit(batch({...award,buyer:'学校'})),/中标/)
+  assert.throws(()=>submit({...finish,owner:'d'.repeat(64)}),/对话|接管|会话/)
+  assert.throws(()=>submit({...finish,stats:{leads:50}}))
+  assert.throws(()=>submit(batch(notice)),/阶段/)
+  assert.throws(()=>submit(batch({...award,projectId:'其他客户'})))
+  assert.equal(state().tenders?.length,0)
   submit(finish)
   submit(finish)
+  submit({...base,seq:2,event:{type:'end',cause:'finish',message:'结束',coverage:'覆盖全部公告'}})
   assert.equal(state().orders[0].status, 'done')
   assert.equal(state().tenders?.length, 1)
   assert.equal(state().tenders![0].orderId, o.id)
@@ -274,9 +276,9 @@ test('每天只生成一次，窗口内离线可等候，自动过滤公示、�
   db.tx(({ state: s }) => {
     s.devices[0].lastSeen = Date.now()
     const order = claim(s, deviceId)!
-    const base = { id: order.id, attempt: order.attempts[0].id, step: 3, message: '完成' }
-    report(s, deviceId, { ...base, status: 'running', seq: 1, tender: { url: notice.url, leads: [] } })
-    report(s, deviceId, { ...base, status: 'done', seq: 2 })
+    const base = {id:order.id,attempt:order.attempts[0].id,owner:order.attempts[0].manual!.owner}
+    reportTask(s,deviceId,{...base,seq:1,event:{type:'notice',packet:{url:notice.url,leads:[]},message:'核验'}})
+    reportTask(s,deviceId,{...base,seq:2,event:{type:'end',cause:'finish',message:'完成'}})
     tick(s, now + 86400000)
     tick(s, now + 86400000)
   })
@@ -308,14 +310,15 @@ test('停止中的检索不写回，上游异常可重试，授权撤回后无�
 })
 
 test('客户端核对关联原文和多标包并自动回传，校验来源、顺序和进度，重放不重复入库', async t => {
-  const { db, state, start, pick, send, projectId } = setup(t)
+  const { db, state, start, pick, projectId } = setup(t)
   start()
   await scanNext(db, signal, sample([award]))
   const o = pick()!
-  const base = { id: o.id, attempt: o.attempts[0].id, step: 3, status: 'running', message: '测试' }
-  assert.throws(() => send({ ...base, seq: 1, status: 'done' }), /还有公告/)
-  assert.throws(() => send({ ...base, seq: 1, tender: { url: notice.url, leads: [] } }), /范围/)
-  assert.throws(() => send({ ...base, seq: 1, tender: { url: award.url, leads: [{ ...emptyTender, ...notice }] } }), /不匹配/)
+  const base = {id:o.id,attempt:o.attempts[0].id,owner:o.attempts[0].manual!.owner}
+  const submit=(data:object)=>db.tx(({state})=>reportTask(state,deviceId,data))
+  assert.throws(() => submit({...base,seq:1,event:{type:'end',cause:'finish',message:'完成'}}), /未核实/)
+  assert.throws(() => submit({...base,seq:1,event:{type:'notice',packet:{ url: notice.url, leads: [] },message:'核实'}}), /范围/)
+  assert.throws(() => submit({...base,seq:1,event:{type:'notice',packet:{ url: award.url, leads: [{ ...emptyTender, ...notice }] },message:'核实'}}), /不匹配/)
   const requests: string[] = []
   const fetcher: typeof fetch = async (url, opts) => {
     if (opts?.body) {
@@ -327,19 +330,22 @@ test('客户端核对关联原文和多标包并自动回传，校验来源、�
       '<table><tr><th>包号</th><th>供应商名称</th><th>中标金额</th></tr>' +
       '<tr><td>包1</td><td>甲公司</td><td>2万元</td></tr><tr><td>包2</td><td>乙公司</td><td>3万元</td></tr></table></div>')
   }
-  let seq = 0
+  let seq = 0, step=0
   await researchNotices(o, async (goal, input) => {
-    assert.equal(goal, tenderGoal)
+    assert.equal(goal, reviewGoal)
     assert.doesNotMatch(JSON.stringify(input), /个人甲/)
-    const answer = { leads: [0, 1].map(index => ({ index, supplier: '无关单位', supplierInfo: '可核实交付',
+    if(++step===1) return {op:'read',index:0}
+    if(step===2) return {op:'related',index:0}
+    const answer = { op:'report',index:0,reason:'逐包核实',leads: [0, 1].map(index => ({ index, supplier: '无关单位', supplierInfo: '可核实交付',
       buyerInfo: '设备采购', opportunity: '配套服务', nextStep: '核实标包', referenceIds: [1, 5] })) }
     return dshAnswer(goal, JSON.stringify({ type: 'final', reason: { kind: 'completed' }, text: JSON.stringify(answer) }))
   }, signal, p => {
-    const event = { ...base, ...p, stats: { read: 200, leads: 100, matched: 500 }, seq: ++seq }
-    send(event)
-    send(event)
+    const event={...base,seq:++seq,event:p.tender?{type:'notice',packet:p.tender,message:p.message}:{type:'progress',message:p.message}}
+    assert.throws(()=>submit({...event,stats:{read:200,leads:100,matched:500}}))
+    submit(event)
+    submit(event)
   }, fetcher)
-  send({ ...base, status: 'done', seq: ++seq })
+  submit({...base,seq:++seq,event:{type:'end',cause:'finish',message:'完成'}})
   assert.deepEqual(requests, ['校园设备', '示例学校', '甲公司', '乙公司'])
   assert.deepEqual(state().tenders?.map(row => row.supplier), ['乙公司', '甲公司'])
   assert.equal(state().orders[0].stats.read, 1)
@@ -355,17 +361,19 @@ test('客户端核对关联原文和多标包并自动回传，校验来源、�
   assert.equal(state().tenders![0].found, found)
 })
 
-test('部分回传后只重试剩余公告，保留刚由人工录入的结果', async t => {
-  const { start, db, pick, state, send, projectId } = setup(t)
+test('清单自动研判失败不转为手动续领，保留已回传进度和人工结果', async t => {
+  const { start, db, pick, state, projectId } = setup(t)
   start()
   await scanNext(db, signal, sample([notice, award]))
   const o = pick()!
-  const base = { id: o.id, attempt: o.attempts[0].id, step: 3, message: '测试' }
+  const base = {id:o.id,attempt:o.attempts[0].id,owner:o.attempts[0].manual!.owner}
+  const submit=(data:object)=>db.tx(({state})=>reportTask(state,deviceId,data))
   db.tx(({ state }) => command(state, { op: 'tender', projectId, tender: { ...notice, opportunity: '人工' } }))
-  send({ ...base, status: 'running', seq: 1, tender: { url: notice.url, leads: [{ ...emptyTender, ...notice }] } })
-  send({ ...base, status: 'failed', seq: 2 })
-  db.tx(({ state }) => command(state, { op: 'control', id: o.id, action: 'retry' }))
-  assert.deepEqual(pick()?.tenderNotices, [award])
+  submit({...base,seq:1,event:{type:'notice',packet:{ url: notice.url, leads: [{ ...emptyTender, ...notice }] },message:'核实'}})
+  submit({...base,seq:2,event:{type:'end',cause:'failure',message:'异常'}})
+  assert.throws(()=>db.tx(({state})=>command(state,{op:'control',id:o.id,action:'retry'})),/自动研判不可转为手动续领/)
+  assert.deepEqual(state().orders[0].tenderProcessed,[notice.url])
+  assert.equal(pick(),undefined)
   assert.equal(state().tenders!.length, 1)
   assert.equal(state().tenders![0].opportunity, '人工')
 })

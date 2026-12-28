@@ -246,7 +246,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
       const lim=ctx.order.policy!.limits
       const draft=text?.trim()
-      if(rejected || !draft || !/互关|互相关注/.test(draft) || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
+      if(rejected || !draft || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
         clean(draft,400)===clean(ctx.order.task.params.message,400) ||
         /https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(draft) || lim.prohibited?.some(w=>draft.includes(w))) {
         await ctx.report({type:'draftRejected',followId:pending.operationId,reason:rejected||'首信未通过内容限制'})

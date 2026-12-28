@@ -11,7 +11,7 @@ import { externalTender, isCommentTask, hasExecutor, nextManualAttempt, validDsh
 import {
   runbookKinds, type Runbook,
 } from '../../packages/core/runbook.ts'
-import { hash, secret, same, openStore, type Store } from './store.ts'
+import { hash, secret, same, openStore } from './store.ts'
 import { diagnose, diagnosticPoll, feedback } from './diagnostics.ts'
 import { appVersion } from '../client/version.ts'
 import { profileChecks } from './profile-check.ts'

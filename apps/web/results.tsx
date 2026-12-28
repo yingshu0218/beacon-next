@@ -4,7 +4,7 @@ import { isMutual } from '../../packages/core/mutual'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { externalTender, isCommentDmTask, isCommentTask, manualLabels, nextManualAttempt, orderGoal, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -234,7 +234,7 @@ function OrderDetail({ o }: { o: Order }) {
     filtered: '研判后不匹配',
     discarded: '无意向',
     leads: external ? '新增线索' : '有效线索',
-    sent: isMutual(o.task.kind) || isCommentDmTask(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
+    sent: isMutual(o.task.kind) || isCommentOutreach(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : '已读',
     followed: '已关注',

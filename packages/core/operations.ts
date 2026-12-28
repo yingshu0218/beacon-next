@@ -66,7 +66,7 @@ export function blocksOrder(op:Operation) {
     op.status==='unknown' && op.intent.action!=='follow') return false
   return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
 }
-export function outcomeMetric(kind:Kind,action:Action) {
+export function outcomeMetric(action:Action) {
   if (action==='follow') return 'followed'
   if (action==='publish') return 'posted'
   if (action==='company') return 'companies'
@@ -190,7 +190,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
     '操作已经占用、提交或尚待核实')
   checkLegacy(o,s,i)
-  const metric=outcomeMetric(o.task.kind,i.action)
+  const metric=outcomeMetric(i.action)
   const primary=metric===goalMetric(o)
   if(kFollowLimit(o,i.action)) requireFact(followSlots(o,mine)>0,'前置关注人数已达本单上限')
   const parent=i.action==='followUp'?'greet':

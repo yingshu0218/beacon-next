@@ -4,7 +4,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| ops.js、ops.json、publish-flow.js、events.mjs | 诚猎通岗位上架的动作词汇、填表读回、提交前标记和回执 |
+| ops.js、ops.json、publish-flow.js | 诚猎通岗位上架的动作词汇、填表读回、提交前标记和回执 |
 | human.js、locate.js | 拟人移动、真实鼠标与键盘输入、目标定位和遮挡判断 |
 | screen-flow.js | 岗位核对、简历去重、额度与冷却、开聊及跟进回执 |
 | chat-flow.js | 未读会话、收件人与职位核对、话术及发送读回 |

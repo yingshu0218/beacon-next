@@ -4,18 +4,17 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { GuideLinks, OperationGuide } from '../apps/web/operation-guide.tsx'
-import { standardFor } from '../packages/runtime/standard.ts'
+import { douyinCommentActions as actions } from '../apps/web/douyin-actions.ts'
 
 test('抖音规范按原文展示章节、判断示例、步骤表和本模板动作', () => {
   const source = readFileSync('docs/operations/douyin-comments.md', 'utf8')
-  const { actions } = standardFor('douyin_comment')!
   const html = renderToStaticMarkup(createElement(OperationGuide, { source, actions }))
   for (const [, title] of source.matchAll(/^## (.+)$/gm)) assert.ok(html.includes(title))
   assert.equal(html.match(/<table /g)?.length, 2)
   assert.equal(html.match(/<section /g)?.length, 5)
   assert.match(html, /话术 1/)
   assert.match(html, /跳过（0）/)
-  assert.match(html, /<code>runs\/&lt;尝试 ID&gt;\/contacts.json<\/code>/)
+  assert.match(html, /本轮新增、累计确认数、剩余量/)
   assert.match(html, /href="#tasks\/\/catalog"/)
   assert.match(html, /href="\/douyin-comments.md" download/)
   assert.equal(html.match(/<details>/g)?.length, actions.length)

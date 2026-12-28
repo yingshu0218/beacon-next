@@ -12,7 +12,8 @@ import { ChevronRight, Folder, History, Pencil, Plus } from 'lucide-react'
 import {
   profileLabel,
   dshOptions,
-  isCommentDmTask,
+  defaultTaskLimit,
+  isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
   replyPool,
@@ -172,7 +173,7 @@ export function Projects() {
                 <h3>关键词</h3>
                 <p>{p.keywords.join('、') || '未填写'}</p>
                 {p.purpose === 'acquisition' && !!p.xhsKeywords?.length && <><h3>小红书拓展词</h3><p>{p.xhsKeywords.join('、')}</p></>}
-                {p.purpose === 'acquisition' && !!p.xhsReplies?.length && <><h3>小红书评论回复话术</h3>
+                {p.purpose === 'acquisition' && !!p.xhsReplies?.length && <><h3>小红书历史话术（仅备查）</h3>
                   {p.xhsReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
                 {p.purpose === 'acquisition' && !!p.dyReplies?.length && <><h3>抖音评论回复话术</h3>
                   {p.dyReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
@@ -719,7 +720,7 @@ const paramNames: Record<string, string> = {
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
-  k === 'xhs_mutual' ? ['keyword', 'criteria', 'target', 'message'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
+  isMutual(k) ? ['keyword', 'criteria', 'target', 'message'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -727,9 +728,7 @@ const paramsFor = (k: Kind) =>
         ? ['reply']
         : k === 'screen'
           ? ['jobTitle', 'criteria']
-          : k === 'dy_mutual'
-            ? ['keyword', 'criteria', 'target', 'message']
-            : ['keyword', 'target', 'message']
+          : ['keyword', 'target', 'message']
 const jobFields = {
   id: '岗位 ID',
   company: '公司',
@@ -779,10 +778,10 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
   const canUseReplies = target?.purpose === 'acquisition'
   const mutual = isMutual(kind)
-  const comment = isCommentTask(kind) && !mutual
+  const comment = isCommentTask(kind)
   const dy = isDyCommentTask(kind)
   const dyReply = kind === 'dy_comment'
-  const dm = isCommentDmTask(kind)
+  const dm = isCommentOutreach(kind)
   const needsTemplate = (comment || mutual) && !canUseReplies
   const [name, rename] = useState(initial?.name || templates[kind].name)
   const [mode, setMode] = useState<Mode>(initial?.mode === 'script' ? 'hybrid' : initial?.mode || 'hybrid')
@@ -838,10 +837,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
       if(comment && dy) delete params.expandKeywords
     }
     for (const k of fields) if (val(k)) params[k] = k === 'intent' ? splitList(val(k)) : val(k)
-    if (comment) {
-      params.perNoteLimit = Number(val('perNoteLimit'))
-
-    }
+    if (comment) params.perNoteLimit = Number(val('perNoteLimit'))
     if (kind === 'post') {
       const base = (initial?.params.job || {}) as Record<string, unknown>
       params.job = { ...base, ...Object.fromEntries(Object.keys(jobFields).map((k) => [k, val('job.' + k)])) }
@@ -988,7 +984,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   required
                   min={1}
                   max={500}
-                  defaultValue={initial?.limit || (kind === 'post' ? 1 : kind === 'xhs_leads' || kind === 'xhs_comment_dm' ? 100 : 10)}
+                  defaultValue={initial?.limit || (kind === 'post' ? 1 : defaultTaskLimit(kind))}
                 />
               </Field>
             </div>
@@ -1030,7 +1026,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                     : dm
                       ? (dy
                           ? '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每个作品最多 5 条。'
-                          : '只向已有评论中选出的非同行用户发送私信：先核对主页关注状态，已关注跳过，未关注先关注并回读确认后再发送；不发评论，同一用户只私信一次，每篇最多 3 条。')
+                          : '只向已有评论中选出的非同行用户发送私信：先核对主页关注状态，已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认后再发送；不发评论，同一用户只私信一次，每篇最多 3 条。')
                       : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
                   {dyReply && <GuideLinks editing />}
                 </div>
@@ -1060,7 +1056,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
             )}
             {(mutual||comment||kind==='dy_leads')&&<label className="check">
               <input type="checkbox" name="strictKeywords" defaultChecked={initial?.params.strictKeywords===true||initial?.params.expandKeywords===false}/>
-              仅限指定关键词，留空时限项目关键词
+              仅限指定关键词，留空时限项目关键词{mutual && '。指定用户名单时不搜索'}
             </label>}
             {kind==='post'&&<label className="check"><input type="checkbox" name="allowNewCompany" defaultChecked={initial?.params.allowNewCompany===true}/>授权新建资料中指定的企业</label>}
             {kind==='screen'&&<label className="check"><input type="checkbox" name="allowFollowUp" defaultChecked={initial?.params.allowFollowUp===true}/>允许开聊成功后按岗位映射发送第二句，说明用人企业并询问简历及联系方式</label>}
@@ -1072,10 +1068,8 @@ export function TaskForm({ editor: e, close }: FormProps) {
             </>}
             {fields.filter(k=>k!=='reply'||content==='fixed').map((k) => (
               <Field key={kind + k} label={
-                k === 'criteria' && kind === 'xhs_mutual' ? '业务相关筛选要求'
-                  : k === 'criteria' && kind === 'dy_mutual' ? '业务相关筛选要求'
-                  : k === 'message' && kind === 'xhs_mutual' ? '私信语义参考（非固定原文）'
-                  : k === 'message' && kind === 'dy_mutual' ? '私信语义参考（非固定原文）'
+                k === 'criteria' && mutual ? '业务相关筛选要求'
+                  : k === 'message' && mutual ? '私信语义参考（非固定原文）'
                   : paramNames[k]
               }>
                 <input

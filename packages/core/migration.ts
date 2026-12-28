@@ -1,23 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { externalTender, orderGoal, type Order, type State, type Task } from './model.ts'
-import { isMutual } from './mutual.ts'
+import { compatibleNodes, externalTender, orderGoal, type Order, type State, type Task } from './model.ts'
+import { isMutual, mutualParams } from './mutual.ts'
 import { composePolicy } from './policy.ts'
 import { outcomeMetric, protectionKeys, type Intent, type Operation } from './operations.ts'
 
-function compatible(task:Task) {
-  const nodes=task.nodes||[]
-  return nodes.length===0||nodes.length===1 && nodes[0].type==='run' &&
-    Object.keys(nodes[0]).every(k=>k==='label'||k==='type')
-}
 function normalize(t:Task) {
-  if(!compatible(t))throw Error('旧流程有额外条件或时间限制，须先人工转换为业务规则')
-  if(isMutual(t.kind)) {
-    if([t.params.followLimit,t.params.messageLimit].some(x=>x!==undefined&&Number(x)<t.limit))
-      throw Error('原关注或私信授权低于任务指标，须先核对限额')
-    delete t.params.followLimit
-    delete t.params.messageLimit
-    delete t.params.perNoteLimit
-  }
+  if(!compatibleNodes(t.nodes ?? []))throw Error('旧流程有额外条件或时间限制，须先人工转换为业务规则')
+  if(isMutual(t.kind)) t.params=mutualParams(t.params,t.limit)
   t.nodes=[]
   if(t.mode==='script') t.mode='hybrid'
 }
@@ -44,7 +33,7 @@ function history(s:State,o:Order) {
       const op:Operation={id,orderId:o.id,taskId:row.taskId,taskName:row.taskName,attemptId:a.id,deviceId:a.deviceId,
         agent:a.manual.agent,kind:o.task.kind,projectId:o.project.id,platform:o.account.platform,account:row.account,
         at,deadline:o.deadline,intent,status,legacyRecord:row.id,keys:protectionKeys(o,intent),primary:!message,
-        metric:outcomeMetric(o.task.kind,action),linked:message?followId:undefined,evidence:[]}
+        metric:outcomeMetric(action),linked:message?followId:undefined,evidence:[]}
       // 旧版仅有汇总结论或跳过原因时保留原记录，不能编造发送凭据。
       if(detail&&status!=='pending'&&status!=='skipped') op.evidence.push({
         eventId:randomUUID(),operationId:id,account:row.account,target:row.userId,at,recorded:at,

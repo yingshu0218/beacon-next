@@ -20,7 +20,7 @@ const content = {
   audience: fields.audience.removeDefault().optional(),
   keywords: fields.keywords.removeDefault().optional(),
   xhsKeywords: fields.xhsKeywords.unwrap().removeDefault().optional(),
-  xhsReplies: fields.xhsReplies.describe('经用户确认的固定短回复，每条明确邀请私信'),
+  xhsReplies: fields.xhsReplies.describe('仅供历史资料备查，新任务按现场上下文生成回复'),
   dyReplies: fields.dyReplies.describe('抖音专用的预设回复，每行一条，按顺序从 1 开始编号'),
 }
 const count = z.int().min(1).max(500)
@@ -138,7 +138,7 @@ export const acquisitionTools = [
       const missing = [
         !steps.brief && '补充业务、地区和适用人群（可填不限）或项目资料',
         !steps.keywords && '补充搜索词',
-        !steps.replies && (selected === 'dy_comment' ? '确认抖音专用回复话术' : '确认邀请私信的短话术'),
+        !steps.replies && selected === 'dy_comment' && '确认抖音专用回复话术',
         !steps.account && !(r.staleTask && p.accounts.some(a => a.platform === platform)) &&
           (r.accounts.length > 1 && !r.account
             ? '指定要核对的' + platform + '账号'
@@ -173,7 +173,7 @@ export const acquisitionTools = [
       perNoteLimit: count.optional(),
       keyword: z.string().trim().min(1).max(120).optional(),
       expandKeywords: z.boolean().optional(),
-      strictKeywords:z.boolean().optional().describe('仅允许指定关键词，留空时限项目关键词'),
+      strictKeywords:z.boolean().optional().describe('为 true 时只查 keyword，未传 keyword 则限定项目关键词'),
       policyIds:z.array(z.uuid()).max(100).optional().describe('固定适用的已发布规范版本'),
     },
     (s, { revision, keyword, perNoteLimit, expandKeywords, strictKeywords, ...task }, save) => {

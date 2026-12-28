@@ -1,3 +1,5 @@
+import { receive } from './protocol.ts'
+import { reportTask } from '../packages/core/task-protocol.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { claim, command, report, tick } from '../packages/core/domain.ts'
@@ -6,8 +8,8 @@ import { emptyState, type Kind } from '../packages/core/model.ts'
 export function fixture() {
   const s = emptyState(),
     now = Date.now()
-  s.components.push({ version: '1', active: true, files: ['xhs-comments.js'], published: now })
-  s.devices.push({
+  s.components.push({ taskProtocol:2, version: '1', active: true, files: ['xhs-comments.js'], published: now })
+  s.devices.push({ taskProtocol:2, canWorkspace:true, canDeliver:true,
     id: 'win',
     name: 'Windows',
     os: 'win32',
@@ -60,7 +62,7 @@ test('同 Profile 跨平台并行，账号互斥，领取只发生一次', () =>
     b = run(),
     c = run('dy_leads')
   assert.equal(claim(s, 'win', now)?.id, a.id)
-  assert.equal(claim(s, 'win', now), c)
+  assert.equal(claim(s, 'win', now)?.id, c.id)
   assert.equal(claim(s, 'win', now), undefined)
   assert.equal(b.status, 'queued')
   assert.throws(
@@ -78,13 +80,15 @@ test('一人三条意向，重传和重读的同一条不重复累计', () => {
     text: '怎么报名',
     url: 'https://www.douyin.com/video/1234',
   }))
-  const evt = { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'done', message: '完成', leads, step: 4 }
-  assert.throws(() => report(s, 'mac', evt))
-  report(s, 'win', evt)
-  report(s, 'win', evt)
+  const evt = { ...receive(s,o,now), seq: 1, event: { type:'read', key:leads[0].url, summary:'调查完成',
+    survey:{state:'done',comments:4,author:'作者'}, leads:leads.map(l=>({...l,keyword:'报名',reason:'询问报名'})) } }
+  assert.throws(() => reportTask(s, 'mac', evt,now))
+  reportTask(s, 'win', evt,now)
+  const count=o.attempts[0].logs.length
+  reportTask(s, 'win', evt,now)
   assert.equal(s.leads.length, 3)
   assert.equal(o.stats.duplicates, 1)
-  assert.equal(o.attempts[0].logs.length, 1)
+  assert.equal(o.attempts[0].logs.length, count)
 })
 test('执行单冻结模板，离线只允许指定设备，超时不重新派发', () => {
   const { s, now, run } = fixture()
@@ -106,7 +110,7 @@ test('周期计划幂等，暂停须设备确认后才能恢复', () => {
   command(s, { op: 'control', action: 'pause', id: o.id })
   assert.equal(o.status, 'running')
   assert.throws(() => command(s, { op: 'control', action: 'resume', id: o.id }))
-  report(s, 'win', { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'paused', step: 1, message: '暂停' })
+  report(s, 'win', { id: o.id, attempt: o.attempts[0].id, seq: 1, status: 'paused', step: 0, message: '暂停' })
   command(s, { op: 'control', action: 'resume', id: o.id })
   assert.equal(claim(s, 'win', now)?.attempts.length, 2)
   tick(s, now + 86400000)

@@ -149,19 +149,9 @@ export function runbookSha(content: RunbookContent): string {
 export function runbookSnapshotText(content: RunbookContent): string {
   return canonicalJson(content)
 }
-/** 严格校验（未知字段报错）并返回新对象。 */
-export function parseRunbookContent(value: unknown): RunbookContent {
-  return runbookContentSchema.parse(value)
-}
-
 export type RunbookPick = { ref: RunbookRef; title: string; content: RunbookContent; builtin?: boolean }
 export type RunbookSource = { runbooks?: Runbook[] }
 
-export function nextRunbookVersion(s: RunbookSource, kind: RunbookKind): number {
-  let max = 0
-  for (const row of s.runbooks || []) if (row.kind === kind && row.version > max) max = row.version
-  return max + 1
-}
 export function latestPublishedRunbook(s: RunbookSource, kind: RunbookKind): Runbook | undefined {
   return (s.runbooks || [])
     .filter((row) => row.kind === kind && row.status === 'published')

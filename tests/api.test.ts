@@ -8,7 +8,7 @@ import { makeServer } from '../apps/server/api.ts'
 function testWorkspace() {
   const folder = mkdtempSync(join(tmpdir(), 'beacon-api-'))
   mkdirSync(join(folder, 'components'))
-  const payload = JSON.stringify({ version: '1', published: Date.now(), files: {} })
+  const payload = JSON.stringify({ version: '1', taskProtocol:2, canDeliver:true, canWorkspace:true, published: Date.now(), files: {} })
   writeFileSync(join(folder, 'components/1.json'), JSON.stringify({ payload }))
   return folder
 }
@@ -42,7 +42,7 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
     post(
       '/api/device/poll',
       {
-        version: '1',
+        version: '1', taskProtocol:2, canDeliver:true, canWorkspace:true,
         component: '1',
         os: 'Windows',
         name: 'sample',
@@ -73,22 +73,25 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
       project: { name: '测试', accounts: [{ profile: 'a', account: 'A', platform: '抖音' }] },
     })
   ).projects[0].id
-  const taskId = (await cmd({ op: 'task', task: { projectId, name: '采集', kind: 'dy_leads' } })).tasks[0].id
+  const taskId = (await cmd({ op: 'task', task: { projectId, name: '采集', kind: 'dy_leads', limit:1 } })).tasks[0].id
   for (let i = 0; i < 2; i++) await cmd({ op: 'run', taskId }, 'req1')
   assert.equal((await state()).orders.length, 1)
   const order = (await poll()).json().order
   assert.equal(order.deviceId, p.id)
   assert.equal((await poll()).json().order, undefined)
-  const evt = {
-    id: order.id,
-    attempt: order.attempts[0].id,
-    seq: 1,
-    status: 'done',
-    message: '完成',
-    step: 4,
-    leads: [{ commentId: '1', nickname: 'test', text: '我要报名', url: 'https://www.douyin.com/video/1234' }],
+  const ref={id:order.id,attempt:order.attempts[0].id}
+  const binding={...ref,owner:'b'.repeat(64)}
+  async function devicePost(path:string,body:object){
+    const response=await post('/api/device/'+path,body,p.token)
+    assert.equal(response.statusCode,200,response.body)
   }
-  for (let i = 0; i < 2; i++) assert.equal((await post('/api/device/report', evt, p.token)).statusCode, 200)
+  await devicePost('report',{...ref,seq:1,status:'waiting',step:0,message:'已收件'})
+  await devicePost('task/claim',{...binding,protocol:2,agent:'DSH'})
+  const url='https://www.douyin.com/video/1234'
+  const event={type:'read',key:url,summary:'调查完成',survey:{state:'done',comments:1,author:'作者'},
+    leads:[{commentId:'1',nickname:'test',text:'我要报名',url,keyword:'报名',reason:'明确报名'}]}
+  for(let i=0;i<2;i++) await devicePost('task/report',{...binding,seq:1,event})
+  await devicePost('task/report',{...binding,seq:2,event:{type:'end',cause:'finish',message:'完成'}})
   const { token } = (await post('/api/key', {}, '', cookie)).json()
   const rpc = await post(
     '/mcp',
@@ -153,7 +156,7 @@ test('指定测试站免登录，真机自动接入，业务记录和原有设�
   const history = '/api/tasks/' + taskId + '/versions'
   assert.equal((await get(history)).json()[0].id, taskId)
   const order = (await cmd({ op: 'run', taskId })).orders[0]
-  const details = { ...request, accept: true, version: '1', component: '', env: {}, bots: ['default'], profiles: ['A'] }
+  const details = { ...request, accept: true, version: '1', taskProtocol:2, canDeliver:true, canWorkspace:true, component: '', env: {}, bots: ['default'], profiles: ['A'] }
   const poll = (token: string) => post('/api/device/poll', details, token)
   assert.equal((await poll('')).statusCode, 401)
   assert.equal((await poll(device.token)).json().order.id, order.id)

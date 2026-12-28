@@ -164,3 +164,31 @@ test('发布后不可修改，不改变在途快照，归档后停止固定引�
   editPolicy(s,{op:'archive',id,revision:2},'管理')
   assert.throws(()=>composePolicy(s,{...o.task,policyIds:[id]},true))
 })
+
+for (const finish of ['skip','message']) test('小红书评论私信待办阻止提前完成，接续 '+finish+' 后可完成',()=>{
+  const {s,o,b,intent}=prepare('xhs_comment_dm')
+  const noteId='a'.repeat(24),follow={...intent,noteId,commentId:'abc'}
+  const send=(seq:number,event:object)=>reportTask(s,'pc',{...b,seq,event},seq+4)
+  send(1,{type:'read',key:noteId,summary:'已阅读'})
+  taskIntent(s,'pc',{...b,intent:follow},5)
+  send(2,{type:'proof',proof:{operationId:follow.operationId,eventId:crypto.randomUUID(),target:'u',account:'self',at:6,detail:'已确认',result:'confirmed',relation:'followed'}})
+  const process=(seq:number,state?:string)=>send(seq,{type:'processed',noteId,state,reason:'核实进度',comments:1})
+  for(const state of ['done','empty',undefined]) assert.throws(()=>process(3,state),/待发首信|明确作品/)
+  process(3,'partial')
+  assert.equal(o.surveys?.[noteId].state,'partial')
+  assert.equal(s.xhsDmHistory?.p?.includes(noteId)??false,false)
+  assert.ok(taskStatus(s,'pc',b,8).allowed.includes('message'))
+  if(finish==='skip') send(4,{type:'skip',followId:follow.operationId,reason:'用户明确拒绝'})
+  else {
+    const message={...follow,action:'message',relation:'followed',text:'你好，想了解一下',operationId:crypto.randomUUID()}
+    taskIntent(s,'pc',{...b,intent:message},8)
+    send(4,{type:'proof',proof:{operationId:message.operationId,eventId:crypto.randomUUID(),target:'u',account:'self',at:8,detail:'已发送',result:'confirmed',outgoing:true,receiptId:'receipt-1',text:message.text,noteId,commentId:follow.commentId,
+      comment:{noteTitle:'作品',nickname:'作者',commentText:'想了解'}}})
+    assert.equal(o.stats.sent,1)
+  }
+  process(5,'done')
+  process(5,'done')
+  assert.throws(()=>process(6,'technical'),/不能降为未完成/)
+  assert.deepEqual(s.xhsDmHistory?.p,[noteId])
+  assert.equal(taskStatus(s,'pc',b,10).invitations.length,0)
+})

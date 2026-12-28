@@ -1,3 +1,5 @@
+import { receive } from './protocol.ts'
+import { reportTask, taskIntent } from '../packages/core/task-protocol.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +8,7 @@ import { test } from 'node:test'
 import { makeServer } from '../apps/server/api.ts'
 import { diagnose, diagnosticPoll } from '../apps/server/diagnostics.ts'
 import { openStore } from '../apps/server/store.ts'
-import { claim, command, report, tick } from '../packages/core/domain.ts'
+import { claim, command, tick } from '../packages/core/domain.ts'
 import { emptyState, type Account, type AccountSelection } from '../packages/core/model.ts'
 import { createTool, digest } from '../packages/runtime/ego.ts'
 
@@ -24,9 +26,9 @@ const binding = (n: number, deviceId = 'pc'): Account => ({
 const names = ['user8', 'user4']
 function fixture(accounts = [binding(8), binding(4)], accountIds?: AccountSelection) {
   const s = emptyState()
-  s.components.push({ version: '1', active: true, files: ['xhs-comments.js'], published: now })
+  s.components.push({ taskProtocol:2, version: '1', active: true, files: ['xhs-comments.js'], published: now })
   for (const id of ['pc', 'mac']) {
-    s.devices.push({
+    s.devices.push({ taskProtocol:2, canWorkspace:true, canDeliver:true,
       id, name: id, os: id, lastSeen: now, version: '1', component: '1',
       group: id, env: {}, profiles: ['Profile 8', 'Profile 4', 'Profile 3'], paused: false,
       canDiagnose: true, autoUpdate: true, bots: ['default'],
@@ -100,8 +102,7 @@ test('P8 与 P4 共用流程和项目资料，分别下发 21 和 11 条岗位�
   assert.equal(a.account.companies?.['岗位0·重庆'], '企业8')
   assert.equal(b.account.companies?.['岗位0·重庆'], '企业4')
   assert.equal(a.task.params.criteria, '研发')
-  report(s, 'pc', { id: a.id, attempt: a.attempts[0].id, seq: 1, step: 2, status: 'done', message: '完成',
-    stats: { read: 12, quota: 30 } }, now)
+  greet(s,a,receive(s,a,now),1,30)
   assert.equal(b.status, 'running')
   assert.deepEqual(b.stats, {})
   assert.equal(a.stats.quota, 30)
@@ -140,7 +141,7 @@ test('指定岗位必须对每个目标账号都有效，修改模板不能转�
   command(s, { op: 'plan', plan: {
     taskId: task.id, start: now, accountIds: ['user8'], write: true, repeat: 'daily',
   } }, now)
-  command(s, { op: 'task', task: { ...task, kind: 'chat' } }, now)
+  command(s, { op: 'task', task: { ...task, kind: 'chat', params:{contentMode:'context'} } }, now)
   assert.equal(s.plans[0].enabled, false)
   assert.equal(s.orders[0].task.kind, 'screen')
   assert.equal(s.orders[0].account.account, 'user8')
@@ -206,8 +207,10 @@ test('同项目多账号实发小红书留言时，后一个账号拿到最新�
   const a = claim(s, 'pc', now)!
   assert.equal(claim(s, 'pc', now), undefined)
   const completed = 'a'.repeat(24)
-  report(s, 'pc', { id: a.id, attempt: a.attempts[0].id, step: 4, seq: 1,
-    status: 'done', message: '完成', xhs: { completed } }, now)
+  const ref=receive(s,a,now)
+  reportTask(s,'pc',{...ref,seq:1,event:{type:'read',key:completed,summary:'已调查'}},now)
+  reportTask(s,'pc',{...ref,seq:2,event:{type:'processed',noteId:completed,state:'done',reason:'已核验'}},now)
+  reportTask(s,'pc',{...ref,seq:3,event:{type:'end',cause:'finish',message:'完成'}},now)
   const b = claim(s, 'pc', now)!
   assert.notEqual(a.account.account, b.account.account)
   assert.deepEqual(b.processedNotes, [completed])
@@ -293,16 +296,23 @@ test('筛选下发前逐个校验账号映射和条件，缺一项都不生成�
   assert.deepEqual(b.task.params.companies, { 运营:'乙' })
 })
 
-test('已开聊但额度未读到时，保留已发计数，移除上一条进度的旧额度', () => {
+function greet(s:ReturnType<typeof emptyState>,o:typeof s.orders[number],ref:ReturnType<typeof receive>,seq:number,quotaAfter?:number) {
+  const {account,profile}=o.account
+  const job=Object.keys(o.account.companies!)[0], target='candidate'+seq, operationId=crypto.randomUUID()
+  taskIntent(s,'pc',{...ref,intent:{operationId,account,profile,target,job,recipient:'候选人',quota:31,action:'greet',reason:'岗位匹配'}},now)
+  reportTask(s,'pc',{...ref,seq,event:{type:'proof',proof:{operationId,eventId:crypto.randomUUID(),account,target,job,
+    detail:'已开聊',at:now,result:'confirmed',observed:'greeted',quotaAfter}}},now)
+}
+
+test('已开聊但额度未读到时，保留已发计数，移除旧额度，停止新开聊', () => {
   const { s, run } = fixture(undefined, ['user8'])
-  run({ write: true })
-  const o = claim(s, 'pc', now)!
-  const base = { id:o.id, attempt:o.attempts[0].id, message:'核对', step:3, status:'running' }
-  report(s, 'pc', { ...base, seq:1, stats:{ quota:12, discoveredJobs:21, mappedJobs:18, remainingJobs:17 } }, now)
-  report(s, 'pc', { ...base, seq:2, stats:{ quotaUnknown:1, sent:1, uncertain:0 } }, now)
+  const [o]=run({ write:true })
+  const ref=receive(s,claim(s,'pc',now)!,now)
+  greet(s,o,ref,1,30)
+  assert.equal(o.stats.quota,30)
+  greet(s,o,ref,2)
   assert.equal(o.stats.quota, undefined)
-  assert.equal(o.stats.sent, 1)
-  assert.equal(o.stats.mappedJobs, 18)
-  report(s, 'pc', { ...base, seq:3, stats:{ quota:11 } }, now)
-  assert.equal(o.stats.quotaUnknown, undefined)
+  assert.equal(o.stats.sent, 2)
+  assert.equal(o.stats.quotaUnknown,1)
+  assert.throws(()=>greet(s,o,ref,3),/额度|暂停|当前轮次不可写入/)
 })

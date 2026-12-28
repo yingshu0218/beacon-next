@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { isCommentDmTask, isCommentTask, isDyCommentTask, isXhsCommentTask, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
@@ -194,7 +194,7 @@ export async function createTool(
     await writeFile(join(content, 'chat.reply-templates.json'), JSON.stringify({ templates: { reply: p.reply } }))
   }
   const ledgerFile = join(state, 'ledger', 'xiaohongshu.json')
-  const runState = isCommentTask(kind) ? work : state
+  const runState = isCommentTask(kind) || kind === 'xhs_mutual' ? work : state
   const session: Result = {}
   return async (op, params = {}) => {
     const basic=['observe','hover','scroll_view'].includes(op)
@@ -219,7 +219,7 @@ export async function createTool(
       dryRun: !o.write,
       armed: false,
     }
-    if (isCommentTask(kind) || kind==='dy_leads') {
+    if (isCommentTask(kind) || kind==='xhs_mutual' || kind==='dy_leads') {
       cfg.comments = true
       cfg.reviewIdentity = kind==='dy_comment_dm' || kind==='xhs_comment_dm'
       cfg.commentMessage = kind==='dy_comment_dm' && o.write
@@ -247,7 +247,7 @@ export async function createTool(
         const uid = String(params.expectedUserId ?? '')
         const comment = String(params.comment_id ?? '')
         const follow=kind==='xhs_comment_dm' && params.mode==='follow'
-        if (!isCommentDmTask(kind) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
+        if (!isCommentOutreach(kind) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid) ||
             !/^[a-zA-Z0-9_-]{1,128}$/.test(comment) || (!follow && !text) || text.trim() !== text || text.length > 300 ||
             /[\r\n]/.test(text) || params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
           throw Error('私信不符合本单账号、目标或授权范围')
@@ -310,7 +310,7 @@ export async function createTool(
       if (op === 'open_note' && result.ok && kind!=='dy_comment_dm') session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
-    if (isXhsCommentTask(kind) && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
+    if (usesXhsFlow(kind) && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
         !result.stop && !result.risk && ['scrollBlocked', 'scrollMoveFailed', 'scrollRegionChanged', 'scrollRegionMissing'].includes(result.code))
       throw new ScrollFailure(result.code, actionErrorDetail(result))
     if (op === 'reply_comment' && notSubmitted(result)) {
