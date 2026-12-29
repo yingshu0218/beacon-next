@@ -4,7 +4,9 @@ import {intakeStates,tenderRoles} from '../../packages/core/tender-intake'
 import {tenderKinds} from '../../packages/core/tenders'
 import {localDay,zoneCN,priorities,outcomes,feedbackKinds,type Advice,type DailyJob,type DailyView,type Feedback} from '../../packages/core/tender-daily'
 import {api,localKey} from './api'
-import {contactPreview,topicPreview} from './daily-preview'
+import {contactSummary,topicPreview} from './daily-preview'
+import type {DailyContact} from '../../packages/core/tender-daily'
+import {ContactFields} from './tender-contact'
 import {Empty,External,Field,Sheet,day,time} from './ui'
 import './tender-daily.css'
 
@@ -28,8 +30,9 @@ function Connection({job,secret}:{job:DailyJob;secret:string}){
   </div>
 }
 
-function AdviceRow({item:a,entries,record}:{item:Advice;entries:Feedback[];record:()=>void}){
-  const {name,role}=contactPreview(a.target)
+function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feedback[];contacts?:DailyContact[];record:()=>void}){
+  const {name,role,primary}=contactSummary(a.target,contacts)
+  const ordered=primary?[primary,...contacts.filter(c=>c!==primary)]:contacts
   const latest=entries[0]
   const disputed=a.stage==='award'&&/候选/.test(a.unknowns)&&/未核|未确认|待核/.test(a.unknowns)
   return <details className="daily-row">
@@ -42,7 +45,10 @@ function AdviceRow({item:a,entries,record}:{item:Advice;entries:Feedback[];recor
         <strong>{a.group}</strong>
       </span>
       <span className="daily-cell"><span className="daily-key">找谁</span>
-        <span><span className="daily-excerpt">{name}</span>{(role||disputed)&&<small>{disputed?'成交待核实':role}</small>}</span>
+        <span><span className="daily-excerpt">{name}</span>
+          {(role||disputed)&&<small>{disputed?'成交待核实':role}</small>}
+          <ContactFields contact={primary} compact/>
+        </span>
       </span>
       <span className="daily-cell"><span className="daily-key">谈什么</span>
         <span className="daily-excerpt">{topicPreview(a.angle)}</span>
@@ -54,6 +60,15 @@ function AdviceRow({item:a,entries,record}:{item:Advice;entries:Feedback[];recor
         <div className="mining-tags"><span>{tenderKinds[a.stage]}</span>{a.code&&<span>{a.code}</span>}{a.lot&&<span>{a.lot}</span>}</div>
         <button className="btn" onClick={record}>记录跟进</button>
       </div>
+      {!!contacts.length&&<div className="daily-contacts">
+        {ordered.map((c,i)=><div key={i}>
+          <div className="tools"><b>{c.company}</b><small>{[c.department,c.role].filter(Boolean).join(' · ')}</small>
+            {c.links.map((l,k)=><External key={k} href={l}>来源{c.links.length>1?' '+(k+1):''}</External>)}
+          </div>
+          <ContactFields contact={c}/>
+          {c.channel&&<span>{/^0[\d -]+$/.test(c.channel)?'办公座机':'单位渠道'}　{c.channel}</span>}
+        </div>)}
+      </div>}
       <dl>{[['推荐理由',a.whyToday],['找谁',a.target],['谈什么',a.angle],['下一步',a.next],['关键时间',a.timing],
         ['最新变化',a.change],['待核实',a.unknowns]].map(([label,value])=>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -74,7 +89,8 @@ function Recommendations({job,view,record}:{job:DailyJob;view:DailyView;record:(
   function list(items:Advice[]){
     return <div className="daily-list">
       <div className="daily-grid daily-columns" aria-hidden="true"><span>项目</span><span>找谁</span><span>谈什么</span></div>
-      {items.map(item=><AdviceRow key={item.leadId} item={item} entries={view.feedback.filter(e=>e.leadId===item.leadId)} record={()=>record(item)}/>)}
+      {items.map(item=><AdviceRow key={item.leadId} item={item} contacts={view.contacts?.[job.id]?.[item.leadId]}
+        entries={view.feedback.filter(e=>e.leadId===item.leadId)} record={()=>record(item)}/>)}
     </div>
   }
   return <div className="daily-results">

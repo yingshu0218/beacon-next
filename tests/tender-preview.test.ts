@@ -1,6 +1,14 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {contactPreview,topicPreview} from '../apps/web/daily-preview.ts'
+import {contactPreview,contactSummary,topicPreview} from '../apps/web/daily-preview.ts'
+
+test('首选单位按全称匹配，不将代理机构的手机套给候选方，保留候选身份',()=>{
+  const agency={company:'建设公司代理中心',role:'代理',person:'陈工',mobile:'13000000000',links:[]}
+  const manager={company:'建设公司',role:'拟派项目经理',person:'陈工',links:[]}
+  const target='建设公司（第一中标候选人，拟派项目经理陈工）；建设公司代理中心'
+  assert.equal(contactSummary(target,[agency]).primary,undefined)
+  assert.deepEqual(contactSummary(target,[agency,manager]),{name:'建设公司',role:'第一中标候选人',primary:manager})
+})
 
 test('每日推荐速览保留机构名、主要联系人和候选身份，区分括号内说明与下一家单位',()=>{
   assert.deepEqual(contactPreview('建设（福建）有限公司（第一中标候选人，拟派项目经理林工；直联待查）；代理单位王经理'),

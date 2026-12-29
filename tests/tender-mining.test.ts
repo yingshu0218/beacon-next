@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeServer } from '../apps/server/api.ts'
 import { checkReport, miningGraph, snapshot } from '../apps/server/mining-graph.ts'
+import { dailyContacts } from '../apps/server/tender-daily.ts'
+import type { DailyJob } from '../packages/core/tender-daily.ts'
 import { emptyTender, type TenderLead } from '../packages/core/tenders.ts'
 import type { MiningJob } from '../packages/core/tender-mining.ts'
 
@@ -71,6 +73,30 @@ test('挖掘报告拒绝范围错位、候选冒充中标、跨单位扩展、�
     assert.throws(()=>checkReport({summary:'测试',works:[work],findings:[{...finding,...patch}]},seeds))
   assert.equal(snapshot({...lead,contacts:[{channel:'13800000000'}]},1).contacts![0].channel,'')
 })
+test('公开业务手机和办公地址须关联有据的联系人或单位，手机不得放进摘要或渠道',()=>{
+  const contact={...finding,related:'',person:'测试员',mobile:'13000000000',address:'示例路一号',publicBusiness:true}
+  const check=(patch:object)=>checkReport({summary:'核实',works:[work],findings:[{...contact,...patch}]},seeds)
+  assert.equal(check({}).findings[0].mobile,contact.mobile)
+  for(const patch of [{publicBusiness:false},{level:'pending'},{level:'conflict'},{company:''},{person:''},{mobile:'0591-00000000'},
+    {address:'家庭住址'},{detail:contact.mobile},{channel:contact.mobile},{mobile:'',publicBusiness:false}])assert.throws(()=>check(patch))
+})
+
+test('每日推荐仅补全同一批次、同标包已核查的业务联系人，兼容旧版称谓、职务和地址',()=>{
+  const contact={...finding,related:'',ref:2,role:'候选单位拟派项目经理',person:'测试员',detail:'公告列养护公司，地址示例市测试路一号，项目联系人测试员'}
+  const report=checkReport({summary:'测试',works:[work],findings:[contact,{...contact,ref:3,person:'其他包'},
+    {...contact,related:'历史工程',person:'外延'},{...contact,person:'通用',companyOnly:true},
+    {...contact,person:'疑点',level:'conflict'}]},seeds)
+  const graph=miningGraph([{job,seeds,report}])
+  const daily={miningId:job.id,created:6,result:{checked:['alias','b','c'],items:[{leadId:'alias'}]}} as DailyJob
+  const read=()=>dailyContacts(daily,graph,new Map([['alias',['a']]])).alias.filter(c=>c.person)
+  assert.deepEqual(read().map(c=>[c.person,c.position,c.address]),[['测试员','拟派项目经理','示例市测试路一号']])
+  daily.result!.checked=['alias','c']
+  assert.deepEqual(read(),[])
+  daily.result!.checked.push('b')
+  daily.miningId='other'
+  assert.deepEqual(read(),[])
+})
+
 test('中台独立领取、项目隔离、只读快照、停止、结果幂等和跨重启留存，不影响第一轮', async t=>{
   const folder=mkdtempSync(join(tmpdir(),'beacon-mining-test-'))
   const opts={folder,release:folder,password:crypto.randomUUID(),deliveryOnly:true}

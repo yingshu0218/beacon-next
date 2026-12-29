@@ -1,0 +1,17 @@
+import type {BusinessContact} from '../../packages/core/tender-mining'
+import './tender-contact.css'
+
+export function ContactFields({contact:c,compact=false}:{contact?:BusinessContact;compact?:boolean}){
+  const alias=c?.person&&/^(?:[\u4e00-\u9fff]{1,3}(?:先生|女士|老师|经理|主任|师傅|总|工)|.*[*某×].*)$/.test(c.person)?c.person:''
+  const fields=[
+    ['姓名',alias?'':c?.person],['职务',c?.position],['手机',c?.mobile],['地址',c?.address],
+  ]
+  return <span className={'business-fields'+(compact?' compact':'')}>
+    {fields.map(([label,value])=><span key={label}>
+      <span className="business-label">{label}</span>
+      <span className={value?'business-value':'business-empty'} title={value||undefined}>
+        {value||'暂无'}{label==='姓名'&&alias&&<span className="business-value">（{alias}）</span>}
+      </span>
+    </span>)}
+  </span>
+}

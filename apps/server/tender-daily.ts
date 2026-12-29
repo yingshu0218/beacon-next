@@ -5,8 +5,9 @@ import type {State} from '../../packages/core/model.ts'
 import {tenderProject} from '../../packages/core/tender-save.ts'
 import {allTenderKinds,safeTenderLink,tenderKinds} from '../../packages/core/tenders.ts'
 import {tenderRoles} from '../../packages/core/tender-intake.ts'
+import type {MiningGraph} from '../../packages/core/tender-mining.ts'
 import {zoneCN,localDay,feedbackKinds,priorities,outcomes,dailyGuide,dailyFormat,
-  type DailyJob,type DailyView,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
+  type DailyJob,type DailyView,type DailyContact,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
 import type {openIntake} from './tender-intake.ts'
 import type {openMining} from './tender-mining.ts'
 
@@ -74,6 +75,36 @@ function validate(data:z.infer<typeof report>,job:DailyJob,rows:Input[]){
   }).sort((a,b)=>Object.keys(priorities).indexOf(a.priority)-Object.keys(priorities).indexOf(b.priority))}
 }
 
+// 推荐可能合并同一标包的多个公告。仅使用核查范围内的证据，不从同名企业或外延工程借用联系人。
+export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<string,string[]>()){
+  const ids=(id:string)=>aliases.get(id) || [id]
+  const checked=new Set(job.result?.checked.flatMap(ids))
+  const groups=new Map<string,DailyContact[]>()
+  for(const w of graph.works){
+    if(w.relatedTo)continue
+    for(const p of w.purchases){
+      const leads=new Set(p.notices.map(n=>n.id).filter(id=>checked.has(id)))
+      if(!leads.size)continue
+      const contacts=new Map<string,DailyContact>()
+      for(const a of graph.associations){
+        const {work,contact,evidence,company,role,person,position,department,channel,mobile,address}=a
+        if(!contact||work!==w.id||!leads.has(evidence.lead)||!evidence.links.length||
+          !['verified','cross'].includes(evidence.level)||evidence.at>job.created||
+          (job.miningId&&evidence.job!==job.miningId))continue
+        const key=JSON.stringify([company,role,person,position,department,channel,mobile,address])
+        const links=[...new Set([...(contacts.get(key)?.links||[]),...evidence.links])]
+        contacts.set(key,{company,role,person,position,department,channel,mobile,address,links})
+      }
+      const all=[...contacts.values()]
+      const list=all.filter(c=>c.person||c.address||!c.channel||
+        !all.some(n=>n.person&&n.company===c.company&&n.channel===c.channel))
+      for(const id of leads)groups.set(id,list)
+    }
+  }
+  return Object.fromEntries((job.result?.items||[]).map(({leadId})=>[leadId,
+    [...new Set(ids(leadId).flatMap(id=>groups.get(id)||[]))]]))
+}
+
 export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,mining:ReturnType<typeof openMining>){
   db.exec(`CREATE TABLE IF NOT EXISTS tender_daily(
     id TEXT PRIMARY KEY,project TEXT NOT NULL,day TEXT NOT NULL,zone TEXT NOT NULL,token TEXT UNIQUE NOT NULL,
@@ -94,8 +125,15 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       tenderProject(s,projectId)
       const list=jobs(projectId,date,zone)
       const leads=new Set(list.flatMap(j=>j.result?.items.map(a=>a.leadId)||[]))
-      const batches=mining.read(s,{projectId}).jobs.filter(j=>j.state==='done').map(({id,name,count})=>({id,name,count}))
-      return {date,zone,jobs:list,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
+      const graph=mining.read(s,{projectId})
+      const batches=graph.jobs.filter(j=>j.state==='done').map(({id,name,count})=>({id,name,count}))
+      const contacts=Object.fromEntries(list.filter(j=>j.result?.items.length).map(j=>{
+        const row=db.prepare('SELECT snapshot FROM tender_daily WHERE id=?').get(j.id)!
+        const {rows}=JSON.parse(String(row.snapshot)) as {rows:{id:string;ids?:string[]}[]}
+        const aliases=new Map(rows.map(r=>[r.id,r.ids||[r.id]]))
+        return [j.id,dailyContacts(j,j.miningId?mining.read(s,{projectId,jobId:j.miningId}):graph,aliases)]
+      }))
+      return {date,zone,jobs:list,contacts,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
     },
     start(s:State,input:unknown){
       const req=start.parse(input)
@@ -118,12 +156,12 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       const rows=selected.map(({file:f,originals})=>{
         const t=f.data
         const proof=graph.works.flatMap(w=>w.notes.filter(n=>f.ids.includes(n.lead)).map(n=>({...n,work:w.name,related:!!w.relatedTo})))
-        const parties=graph.associations.filter(a=>f.ids.includes(a.evidence.lead)).map(({work,company,role,person,department,evidence})=>
-          ({company,role,person,department,work:graph.works.find(w=>w.id===work)?.name,links:evidence.links,level:evidence.level}))
+        const parties=graph.associations.filter(a=>f.ids.includes(a.evidence.lead)).map(({work,company,role,person,position,department,evidence})=>
+          ({company,role,person,position,department,work:graph.works.find(w=>w.id===work)?.name,links:evidence.links,level:evidence.level}))
         const links=[...new Set([t.url,t.evidence,...t.references||[],...originals.map(r=>r.data.url),
           ...proof.flatMap(n=>n.links),...parties.flatMap(a=>a.links)].filter(Boolean))]
         const lead=s.tenders?.find(l=>l.id===f.id)
-        return {id:f.id,stamp:f.stamp,group:f.verdict!.group,revision:f.verdict!.revision,value:f.verdict!.value,reason:f.verdict!.reason,
+        return {id:f.id,ids:f.ids,stamp:f.stamp,group:f.verdict!.group,revision:f.verdict!.revision,value:f.verdict!.value,reason:f.verdict!.reason,
           title:t.title,code:t.code,lot:t.lot,stages:f.stages,published:t.published,region:t.region,buyer:t.buyer,
           supplier:t.supplier,candidates:t.candidates,deadline:t.deadline,scope:t.scope,summary:t.summary,amount:t.amount,
           status:lead?.status,nextStep:lead?.nextStep,opportunity:lead?.opportunity,conflicts:f.conflicts,

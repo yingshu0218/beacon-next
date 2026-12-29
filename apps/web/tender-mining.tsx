@@ -8,6 +8,7 @@ import { companyKey, miningAgent, miningLevels, miningStates, miningTabs,
 import { api, localKey } from './api'
 import { day, Empty, External, Field, go, Sheet, time, useApp } from './ui'
 import { TenderEditor } from './tender-editor'
+import { ContactFields } from './tender-contact'
 import './tender-mining.css'
 
 type Tab = keyof typeof miningTabs
@@ -137,8 +138,8 @@ function byKey(edges: Association[], key: (a: Association) => string | undefined
 const personLabel = (a: Association) => a.person || a.department || a.company + ' · 单位渠道'
 const roleLabel = (a: Association) => ['pending','conflict'].includes(a.evidence.level)
   ? a.role + '（' + miningLevels[a.evidence.level] + '）' : a.role
-const contactHint = (a: Association) => a.channel ? /^https?:\/\//.test(a.channel) ? '公开入口' : a.channel
-  : a.evidence.date ? a.evidence.date + ' 公告' : '见来源'
+const contactHint = (a: Association) => a.mobile || (a.channel ? /^https?:\/\//.test(a.channel) ? '公开入口' : a.channel
+  : a.evidence.date ? a.evidence.date + ' 公告' : '见来源')
 function indexGraph(data: MiningGraph) {
   return { works: new Map(data.works.map(w => [w.id, w])), jobs: new Map(data.jobs.map(j => [j.id, j])),
     orgs: byKey(data.associations, a => companyKey(a.company)), people: byKey(data.associations, a => a.contact),
@@ -169,7 +170,7 @@ function directory(index: Index, tab: Tab): Row[] {
     return { focus: { type: isPerson ? 'contact' : 'company', id }, name: isPerson ? personLabel(a) : a.company,
       tags: unique([...(isPerson && a.person ? [a.company] : []), ...group.map(roleLabel)]),
       extra: (works.length ? works.length + ' 项工程' : '单位通用') + ' · ' + (isPerson ? contactHint(a) : channels.length + ' 个联系入口'),
-      search: [a.company, ...works.map(k => index.works.get(k)?.name), ...group.flatMap(e => [e.person, e.channel])].join(' '),
+      search: [a.company, ...works.map(k => index.works.get(k)?.name), ...group.flatMap(e => [e.person, e.position, e.channel, e.mobile, e.address])].join(' '),
       count: works.length }
   }).sort((a,b) => b.count - a.count)
 }
@@ -225,6 +226,7 @@ function ProfileDetail({ group, index, isPerson, visit }: {
     {isPerson && <div className="stack">
       <button className="link" onClick={() => visit({ type:'company',id:companyKey(org.company) })}>{org.company}<ChevronRight /></button>
       <p>{[org.department, roleLabel(org), org.channel].filter(Boolean).join(' · ')}</p>
+      <ContactFields contact={org}/>
       {!org.person && <small>公开单位渠道，未指认具体个人。</small>}
     </div>}
     {works.size ? <h3>关联工程 · {works.size}</h3> : <small>仅用于该单位的公开业务咨询，未指定具体工程。</small>}

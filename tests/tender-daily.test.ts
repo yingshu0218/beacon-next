@@ -64,7 +64,8 @@ test('采购岗位分离，原报对账，挖掘批次可追溯，按日推荐�
   assert.equal(mineInput.seeds[0].triage.investigate,'查承接单位')
   const url='https://example.org/result'
   const report={summary:'已成交',works:[{name:'滨海工程',note:'核对工程',refs:[1]}],
-    findings:[{ref:1,level:'verified',company:'工程公司',role:'中标单位',title:'滨海工程 QA-0001 中标结果公告',links:[url],detail:'已中标'}]}
+    findings:[{ref:1,level:'verified',company:'工程公司',role:'中标单位',title:'滨海工程 QA-0001 中标结果公告',links:[url],detail:'已中标',
+      person:'测试员',position:'项目经理',address:'示例路一号项目部',mobile:'13000000000',publicBusiness:true}]}
   await call('mining/agent',{id:mining.id,action:'report',report},key('c'))
   const day={date:'2026-12-29',projectId}
   const req={...day,profile:'zhaobiaomanage',miningId:mining.id,token:key('d')}
@@ -99,7 +100,11 @@ test('采购岗位分离，原报对账，挖掘批次可追溯，按日推荐�
   await app.close()
   app=makeServer(opts)
   await call('login',{password:opts.password})
-  assert.deepEqual((await call('daily/read',day)).feedback,[entry])
+  const view=await call('daily/read',day)
+  assert.deepEqual(view.feedback,[entry])
+  assert.deepEqual(view.jobs[0],result)
+  assert.deepEqual(view.contacts[job.id][id],[{company:'工程公司',role:'中标单位',person:'测试员',position:'项目经理',
+    mobile:'13000000000',address:'示例路一号项目部',channel:'',department:'',links:[url]}])
   assert.equal((await call('daily/read',{...day,zone:'UTC'})).jobs.length,0)
   const next={...req,date:'2026-12-30',token:key('e')}
   const second=await call('daily/start',next)

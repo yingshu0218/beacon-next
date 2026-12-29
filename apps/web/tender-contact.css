@@ -1,0 +1,12 @@
+.business-fields {display:flex;flex-wrap:wrap;column-gap:1.25rem;row-gap:.28rem;font-size:.94rem;line-height:1.55;overflow-wrap:anywhere}
+.business-fields>span {display:flex;gap:.42rem;min-width:0;max-width:100%}
+.business-label,.business-empty {color:var(--muted)}
+.business-label {flex:none}
+.business-value {color:var(--ink);font-weight:500}
+.business-fields.compact {display:grid;grid-template-columns:auto minmax(0,1fr);gap:.12rem .85rem;margin-top:.35rem;font-size:.9rem}
+.business-fields.compact .business-value,.business-fields.compact .business-empty {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.business-fields.compact>span:nth-child(odd) {max-width:10rem}
+.business-fields.compact>span:nth-child(4):has(.business-value) {grid-column:1/-1}
+@media(max-width:360px){
+  .business-fields.compact {grid-template-columns:minmax(0,1fr)}
+}

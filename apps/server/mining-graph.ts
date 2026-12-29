@@ -17,7 +17,9 @@ const reportSchema = z.strictObject({
   })).min(1).max(100),
   findings: z.array(z.strictObject({
     ref, company: field, role: field, related: z.string().trim().max(400).default(''), person: field,
-    companyOnly: z.boolean().optional(),
+    companyOnly: z.boolean().optional(), publicBusiness: z.boolean().optional(),
+    position: z.string().trim().max(80).optional(), address: z.string().trim().max(240).optional(),
+    mobile: z.string().trim().regex(/^(?:1[3-9]\d{9})?$/).optional(),
     department: field, channel: field, title: text, date: z.union([z.iso.date(), z.literal('')]).optional(),
     links: z.array(link).min(1).max(6), detail: z.string().trim().min(1).max(1600), level,
   })).max(300),
@@ -57,7 +59,8 @@ export function checkReport(input: unknown, seeds: MiningSeed[], review = false)
   const ids = report.works.flatMap(w => w.refs)
   if (ids.length !== seeds.length || new Set(ids).size !== seeds.length || ids.some(i => !seeds[i-1]))
     throw Error('工程分组需要覆盖本任务全部线索，每个 ref 恰好一次')
-  if (mobile.test(JSON.stringify(report))) throw Error('请移除个人手机号码，只保留单位公开业务渠道')
+  const otherFields = { ...report, findings: report.findings.map(({ mobile: _, ...rest }) => rest) }
+  if (mobile.test(JSON.stringify(otherFields))) throw Error('仅可在 mobile 填写经核实的公开业务手机')
   for (const w of report.works) {
     if (w.level === 'cross') w.level = 'verified'
     if (w.level === 'verified' && w.refs.some(i => !seeds[i-1].url)) w.level = 'pending'
@@ -65,8 +68,12 @@ export function checkReport(input: unknown, seeds: MiningSeed[], review = false)
   for (const f of report.findings) {
     const row = seeds[f.ref-1]
     if (!row) throw Error('证据引用超出任务范围')
-    if ((f.channel || f.person || f.department || f.role || f.related) && !valid(f.company))
+    if ((f.channel || f.person || f.department || f.role || f.related || f.position || f.address || f.mobile) && !valid(f.company))
       throw Error('联系渠道、角色和扩展工程必须关联具体单位')
+    if ((f.mobile || f.address) && (!f.publicBusiness || !['verified','cross'].includes(f.level)))
+      throw Error('手机和地址需要核实官方原文并确认是公开业务联系方式')
+    if ((f.mobile || f.position) && !valid(f.person)) throw Error('手机和职务须对应具体业务联系人')
+    if (f.address && /住宅|家庭住址|户籍|私人地址|居住地|住家/.test(f.address)) throw Error('仅限单位办公或项目部联系地址')
     if (f.companyOnly && (!valid(f.company) || f.related)) throw Error('单位通用渠道不能同时关联其他工程')
     if ((f.related || f.companyOnly) && !participant(row, f.company))
       throw Error('扩展工程和通用渠道须以引用线索中已有的参与单位为依据，ref ' + f.ref)
@@ -82,6 +89,20 @@ export function checkReport(input: unknown, seeds: MiningSeed[], review = false)
       throw Error('请使用完整的公开业务网址')
   }
   return report
+}
+
+// 旧报告的办公地址只认同一条已核实证据中紧随单位名或采购方标识的地址。
+function legacyOffice(f: MiningReport['findings'][number]) {
+  if (f.publicBusiness !== undefined || !['verified','cross'].includes(f.level) || !f.company) return ''
+  const labels = [f.company + '，地址']
+  if (/^采购[方人]/.test(f.role)) labels.push('列采购人办公地址', '列采购地址')
+  for (const label of labels) {
+    const at = f.detail.indexOf(label)
+    if (at < 0) continue
+    const value = f.detail.slice(at + label.length).match(/^[为：:\s]*([^，,。；;\n]{5,120})[，,](?:对外联系|项目联系人|联系人|电话)/)?.[1]
+    if (value && /[省市区县路镇街]/.test(value) && !/住宅|住址|家庭|户籍|居住|私人|待核|不详/.test(value)) return value
+  }
+  return ''
 }
 
 function candidates(t: MiningSeed) {
@@ -102,17 +123,21 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
     return works.get(id)!
   }
   function connect(w: EngineeringWork, evidence: Evidence, name: string | undefined, role: string,
-      person = '', channel = '', department = '') {
+      person = '', channel = '', department = '', details?: MiningReport['findings'][number]) {
     const company = valid(name)
     if (!company) return
     if (role === '采购人' || role === '招标人') role = '采购方'
     if (role === '招标代理机构') role = '代理机构'
     person = valid(person)
     channel = valid(channel)
-    const contact = person || channel ? key(company, person, department, channel || evidence.links[0] || evidence.lead,
-      role, w.id ? 'project' : 'company') : undefined
+    const position = valid(details?.position) || (person && role.match(/^(?:候选单位|结果公告)?(拟派项目经理|拟派项目总工|项目经理|项目总工|项目负责人)$/)?.[1]) || ''
+    const address = valid(details?.address) || (details && legacyOffice(details)) || ''
+    const mobile = details?.mobile || ''
+    const extra = mobile || address || position ? [position, mobile, address] : []
+    const contact = person || channel || mobile || address ? key(company, person, department, channel || evidence.links[0] || evidence.lead,
+      role, w.id ? 'project' : 'company', ...extra) : undefined
     const id = key(w.id, company, role, contact || '', evidence.lead, evidence.origin, evidence.detail, ...evidence.links)
-    if (!edges.has(id)) edges.set(id, { work: w.id, company, role, person, channel, department, contact, evidence })
+    if (!edges.has(id)) edges.set(id, { work: w.id, company, role, person, channel, department, contact, evidence, position, mobile, address })
   }
   // 最新归组优先，重复挖掘不叠加同一条公告。旧版报告和佐证仍可在各自批次查阅。
   for (const { job, seeds, report } of records) {
@@ -163,7 +188,7 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
       const evidence: Evidence = { job: job.id, at: job.review?.at || at, lead: t.id, title: f.title, date: f.date, detail: f.detail,
         origin: job.review ? 'review' : 'web', level: f.level, links: f.links }
       if (f.companyOnly) {
-        connect({ ...parent, id: '' }, evidence, f.company, f.role || '单位联系', f.person, f.channel, f.department)
+        connect({ ...parent, id: '' }, evidence, f.company, f.role || '单位联系', f.person, f.channel, f.department, f)
         continue
       }
       if (!supports(t, f)) {
@@ -171,7 +196,7 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
         continue
       }
       if (!w.notes.some(n => n.detail === f.detail && n.lead === t.id && n.links.join() === f.links.join())) w.notes.push(evidence)
-      connect(w, evidence, f.company, f.role || '相关单位', f.person, f.channel, f.department)
+      connect(w, evidence, f.company, f.role || '相关单位', f.person, f.channel, f.department, f)
     }
   }
   for (const p of purchases.values()) p.notices.sort((a, b) => a.published.localeCompare(b.published))
