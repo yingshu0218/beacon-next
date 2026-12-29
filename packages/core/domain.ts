@@ -1,4 +1,5 @@
 import { douyinWorkSnapshot } from './douyin-work.ts'
+import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
 import { acceptMutual, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
@@ -279,8 +280,8 @@ function snapshot(
     need(task.mode !== 'script', '请为小红书获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
-    if (isXhsCommentTask(task.kind))
-      need(task.params.keyword || project.keywords.length || project.xhsKeywords?.length, '请先填写搜索关键词')
+    if (isXhsCommentTask(task.kind) && (task.params.strictKeywords || task.params.expandKeywords===false))
+      need(task.params.keyword || project.keywords.length, '限定检索时请指定关键词')
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
       '该组件仍为旧版评论采集，请先更新评论区获客组件')
   }
@@ -336,6 +337,14 @@ export function command(s: State, body: unknown, now = Date.now()) {
   const { op, id: ref } = input
   let created: Order[] = []
   switch (op) {
+    case 'xhsFollowUp': {
+      const update=z.strictObject({op:z.literal('xhsFollowUp'),id:key,previous:z.int().nonnegative(),
+        replied:z.boolean(),handled:z.boolean(),converted:z.boolean()}).parse(body)
+      const c=need(s.contacts.find(c=>c.id===update.id && c.platform==='小红书' && !c.corrected),'请核实有效的小红书联系记录')
+      need((c.followUp?.updatedAt??0)===update.previous,'跟进记录已变化，请刷新后核实')
+      c.followUp={replied:update.replied,handled:update.handled,converted:update.converted,updatedAt:Math.max(now,update.previous+1)}
+      break
+    }
     case 'retention':
       s.retentionDays = z.union([z.literal(0),z.literal(7),z.literal(15),z.literal(30),z.literal(90)]).parse(input.days)
       break
@@ -442,7 +451,8 @@ export function command(s: State, body: unknown, now = Date.now()) {
           templates[t.kind].platform + '获客任务仅适用于获客类项目')
         need(t.mode !== 'script', '获客任务需要 Hermes、DSH、WorkBuddy 或本地 Agent 判断')
         const xhsCommentParams = {
-          keyword: key.optional(),
+          keyword:key.optional(), criteria:z.string().trim().max(3000).optional(),
+          ...(t.kind==='xhs_leads'?{replyHint:z.string().trim().max(1000).optional()}:{message:z.string().trim().max(1000).optional()}),
           strictKeywords:z.boolean().optional(),
           perNoteLimit: z.int().min(1).max(3).default(3),
           expandKeywords: z.boolean().default(true),
@@ -671,7 +681,7 @@ export function tick(s: State, now = Date.now()) {
       o.message = '超出执行窗口'
     }
     if (o.status === 'scheduled' && o.start <= now) o.status = 'queued'
-    if(o.write && o.task.kind==='xhs_mutual' && o.start<=now &&
+    if(o.write && (o.task.kind==='xhs_mutual' || o.task.kind==='xhs_comment_dm') && o.start<=now &&
       ['running','queued','waiting','recovering'].includes(o.status) && greetingBudget(s,o,now)?.reached) {
       if(o.status==='running') o.control='stop'
       else o.status='stopped'
@@ -832,7 +842,7 @@ export function forDevice(s: State, o: Order, device: Device) {
       ? [...new Set(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '小红书' && c.channel === 'dm')
           .map(c => c.userId))]
       : undefined
-    return { ...o, component, processedNotes: history || [], ...book, ...(xhsAnswered?.length ? { xhsAnswered } : {}) }
+    return { ...o, component, processedNotes: history || [], xhsProtections:[...xhsProtections(s,o)], ...book, ...(xhsAnswered?.length ? { xhsAnswered } : {}) }
   }
   if (isDyCommentTask(o.task.kind)) return { ...o, component, ...book, ...douyinWorkSnapshot(s,o) }
   return component === o.component ? o : { ...o, component }

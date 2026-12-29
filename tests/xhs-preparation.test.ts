@@ -67,6 +67,8 @@ test('通用检查不写入项目，环境在线也不表示账号已就绪', ()
   assert.equal(inspect().steps.replies, true)
   p.xhsReplies = ['回复']
   p.keywords = []
+  assert.equal(inspect().steps.keywords, true)
+  t.params.strictKeywords = true
   assert.equal(inspect().steps.keywords, false)
   t.params.keyword = '课程咨询'
   assert.equal(inspect().steps.keywords, true)

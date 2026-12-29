@@ -1,3 +1,4 @@
+import { xhsIntentKeys } from '../core/xhs-work.ts'
 import { commitFile } from './atomic.ts'
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,6 +49,9 @@ export class OperationJournal {
     if(['follow','message','publish','send','greetById'].includes(action))
       requireFact(!existsSync(join(account,digestKey(action+'|'+key))),'本机存在历史或未决操作')
     if(action==='follow') requireFact(!this.protection(o,i.target).message,'本机已有私信或保护')
+    for(const hash of xhsIntentKeys(o,i))
+      requireFact(!o.xhsProtections?.includes(hash) && !existsSync(join(this.locks,hash)),
+        '本机或项目已有同一评论、同篇用户、前置关注或私信保护')
     if(i.noteId && !isMutual(o.task.kind) && o.task.kind!=='dy_comment_dm') {
       requireFact(/^[\w-]+$/.test(i.noteId),'作品标识无效')
       const file=join(receipts,isDyCommentTask(o.task.kind)?'dy':'xhs',digestKey(o.project.id),i.noteId+'.json')

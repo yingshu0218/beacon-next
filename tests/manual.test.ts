@@ -670,7 +670,7 @@ for (const finish of ['skip','message']) test('小红书评论私信待办阻止
   else {
     const message={...follow,action:'message',relation:'followed',text:'你好，想了解一下',operationId:crypto.randomUUID()}
     taskIntent(s,'pc',{...b,intent:message},8)
-    send(4,{type:'proof',proof:{operationId:message.operationId,eventId:crypto.randomUUID(),target:'u',account:'self',at:8,detail:'已发送',result:'confirmed',outgoing:true,receiptId:'receipt-1',text:message.text,noteId,commentId:follow.commentId,
+    send(4,{type:'proof',proof:{operationId:message.operationId,eventId:crypto.randomUUID(),target:'u',account:'self',at:8,detail:'已发送',result:'confirmed',outgoing:true,receiptId:'self.u.receipt-1',text:message.text,noteId,commentId:follow.commentId,
       comment:{noteTitle:'作品',nickname:'作者',commentText:'想了解'}}})
     assert.equal(o.stats.sent,1)
   }

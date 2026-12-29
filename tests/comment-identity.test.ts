@@ -22,7 +22,7 @@ function fixture(kind:string,write=true,available=1) {
       if(op==='observe') return {pages:['p1','p2','p3','p4']}
       if(op==='read_comments') return {note_id:noteId,comments:[{comment_id:commentId,user_id:target,nickname:'用户',text:'咨询'}]}
       if(op==='inspect_comment_user') return {ok:true,opened:true,matched:true,target,label:'p3'}
-      return {ok:true,note_id:noteId,target:{comment_id:commentId,user_id:target},sent:true,message_id:'456',message_text:args.text}
+      return {ok:true,note_id:noteId,target:{comment_id:commentId,user_id:target},sent:true,message_id:kind==='xhs_comment_dm'?'me.buyer.456':'456',message_text:args.text}
     },
   } as unknown as Port
   const tools=new TaskTools(port)
@@ -43,7 +43,10 @@ test('小红书仍在详情时换词失败，允许关详情后按原词重读�
   await run('search',{keyword:'原词'})
   await run('open_note',{noteId})
   mock.fault='searchDetailOpen'
-  await assert.rejects(run('search',{keyword:'新词'}),/searchDetailOpen/)
+  const issue=await run('search',{keyword:'新词'})
+  assert.equal(issue.code,'searchDetailOpen')
+  assert.equal(issue.continueNext,true)
+  assert.match(issue.advice,/close_note/)
   mock.fault=''
   await run('close_note')
   await assert.rejects(run('open_note',{noteId:'2345'}),/当前搜索结果/)
@@ -97,13 +100,13 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm']){
     assert.equal(calls.at(-1)?.detailLabel,'p2')
     if(kind==='dy_comment_dm') assert.equal((await run('list_pages')).notes[0].current,true)
     mock.fault='pageOpenFailed'
-    if(kind==='dy_comment_dm') {
+    {
       const failed=await run('read_chat',{commentId})
       assert.equal(failed.code,'pageOpenFailed')
       assert.equal(failed.continueNext,true)
       assert.equal(failed.scope,'target')
       assert.equal(failed.ok,false)
-    } else await assert.rejects(run('read_chat',{commentId}),/pageOpenFailed/)
+    }
     assert.ok(!events.some(e=>e.type==='diagnostic'))
     mock.fault=''
     await run('read_chat',{commentId})

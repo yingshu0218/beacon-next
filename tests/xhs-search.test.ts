@@ -51,10 +51,10 @@ function fixture() {
   return { old, header, copy, feed, fields, location, document, evaluate, control }
 }
 
-test('评论私信区分详情未关、路径不符、卡片变化与真实验证',async()=>{
+for(const reviewIdentity of [true,false]) test((reviewIdentity?'评论私信':'公开留言')+'区分详情未关、路径不符、卡片变化与真实验证',async()=>{
   const {document,evaluate,location}=fixture()
   const page={evaluate,url:async()=>location.href,title:async()=>''}
-  const ctx={comments:true,reviewIdentity:true}
+  const ctx={comments:true,reviewIdentity}
   const search=()=>ACTIONS.search(page,{keyword},ctx)
   const open=()=>ACTIONS.open_note(page,{keyword,note_id:'a'.repeat(24)},ctx)
   document.blocked=true
@@ -89,7 +89,7 @@ test('留言和互关选择唯一可点击的搜索框，兼容发现页、顶�
   assert.equal(control().stage, 'search_covered')
   document.covered = false
   document.blocked = true
-  assert.equal(control().stage, 'search_blocked')
+  assert.equal(control().stage, 'searchDetailOpen')
   document.blocked = false
   location.pathname = '/chat'
   assert.equal(control().kind, undefined)

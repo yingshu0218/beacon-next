@@ -30,6 +30,29 @@ export function NoteLink({ id }: { id: string }) {
   return <External href={'https://www.xiaohongshu.com/explore/' + id}>打开原笔记</External>
 }
 
+function ContactFollowUp({contact:c}:{contact:Contact}) {
+  const {command}=useApp()
+  const data=c.followUp
+  return <form className="stack" onSubmit={event=>{
+    event.preventDefault()
+    const fields=new FormData(event.currentTarget)
+    void command({op:'xhsFollowUp',id:c.id,previous:data?.updatedAt??0,
+      replied:fields.has('replied'),handled:fields.has('handled'),converted:fields.has('converted')},'已保存跟进结果')
+  }}>
+    <strong>后续跟进</strong>
+    <small>仅勾选已核实的结果。保存后不会发送消息或改变任务计数。</small>
+    <div className="bar">
+      <label className="check"><input type="checkbox" name="replied" defaultChecked={data?.replied}/>客户已回复</label>
+      <label className="check"><input type="checkbox" name="handled" defaultChecked={data?.handled}/>人工已跟进</label>
+      <label className="check"><input type="checkbox" name="converted" defaultChecked={data?.converted}/>已成交</label>
+    </div>
+    <div className="bar">
+      <small>{data?'更新于 '+day(data.updatedAt)+' '+clock(data.updatedAt)+'（北京）':'尚未记录'}</small>
+      <button type="submit" className="btn">保存跟进结果</button>
+    </div>
+  </form>
+}
+
 export function OrderContacts({ order }: { order: Order }) {
   const { s } = useApp()
   const rows = (s.contacts || []).filter(c => !c.corrected && c.orderId === order.id).sort((a, b) => a.ordinal - b.ordinal)
@@ -41,6 +64,9 @@ export function OrderContacts({ order }: { order: Order }) {
         <a href={'#data//contacts-' + order.id}>查看全部明细 <ChevronRight /></a>
       </div>
       {rows.length > 0 && <small>{summary(rows)} · 北京时间</small>}
+      {order.account.platform==='小红书' && rows.length>0 && <p>人工记录 {rows.filter(c=>c.followUp).length} / {rows.length} 条
+        · 客户回复 {rows.filter(c=>c.followUp?.replied).length} 条 · 已跟进 {rows.filter(c=>c.followUp?.handled).length} 条
+        · 成交 {rows.filter(c=>c.followUp?.converted).length} 条</p>}
       {rows.length < order.stats.sent && <p className="warn">另有 {order.stats.sent - rows.length} 条已确认的{isLegacyDm(order.task.kind) ? '私信' : '回复'}缺少逐条明细。</p>}
       {rows.slice(-5).map(c => (
         <div key={c.id} className="contact-line">
@@ -138,6 +164,7 @@ export function Contacts() {
                       {c.noteTextTruncated && <small>正文较长，仅保存前 32768 个字符。可打开原笔记查看全文。</small>}</>
                   : <small>这条回执没有保存笔记正文。</small>)}
               </div>
+              {c.platform==='小红书' && <ContactFollowUp key={c.id+'-'+(c.followUp?.updatedAt??0)} contact={c}/>}
               <dl className="kv contact-copy">
                 {c.dateText && <><dt>原评论时间</dt><dd>{c.dateText}</dd></>}
                 {c.parentText && <><dt>上级评论</dt><dd>{c.parentText}</dd></>}

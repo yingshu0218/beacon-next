@@ -83,7 +83,7 @@ export class ManualDesk {
       if (item.manual && !ongoing(item)) {
         const offer=offers.get(item.workspace.attemptId)
         item.nextAttempt=offer?.next
-        if(item.dyComment && offer && offer.recovering!==undefined)
+        if((item.dyComment||item.xhsComment) && offer && offer.recovering!==undefined)
           item.manual.orderStatus=offer.recovering?'recovering':'waiting'
       }
     }
@@ -231,7 +231,7 @@ export class ManualDesk {
     requireFact(item && !this.pending.has(attempt),'当前轮次已结束或动作尚未返回')
     requireFact(!item.collection && !item.manual.stats.invitations,'需要先提交调查范围或处置本轮首信')
     this.pending.add(attempt)
-    const dy=item.dyComment || isDyCommentTask(this.sessions.get(attempt)?.order.task.kind)
+    const dy=item.dyComment || item.xhsComment || handlesOnWork(this.sessions.get(attempt)?.order.task.kind)
     void this.drain(item).then(()=>this.report(item,{type:'end',cause:'finish',...(dy && {roundOnly:true as const}),message:'操作员结束本轮，保留已核实的进度'}))
       .catch(e=>this.agent.log('本轮未确认结束 · '+e.message)).finally(()=>this.pending.delete(attempt))
   }
@@ -259,7 +259,7 @@ export class ManualDesk {
     const request=()=>this.agent.request('device/task/claim',{id:w.orderId,attempt,owner,agent,protocol:2})
     const order:Order=await request().catch(error=>{
       // 仅重取同一张单、同一轮的领取响应，绝不重试 EGO 动作或创建新轮次。
-      if(!row.dyComment || !continuation || agent!=='DSH' || this.agent.manualUnavailable ||
+      if(!(row.dyComment||row.xhsComment) || !continuation || agent!=='DSH' || this.agent.manualUnavailable ||
           Date.now()>=row.deadline || error?.rejected || this.ending.has(attempt)) throw error
       return request()
     })
@@ -391,8 +391,8 @@ export class ManualDesk {
           if(!item.collection && !ongoing(item) && ['finish','interrupt','progress'].includes(action)) {
             if(args.message) await this.report(item,{type:'summary',message:args.message})
             return {orderId,attemptId,...ack,settled:true,queued:false,
-              stopped:!row.dyComment || ['stopped','expired'].includes(ack.status),
-              ...(row.dyComment && {paused:ack.status==='paused'})}
+              stopped:!(row.dyComment||row.xhsComment) || ['stopped','expired'].includes(ack.status),
+              ...((row.dyComment||row.xhsComment) && {paused:ack.status==='paused'})}
           }
           requireFact(ongoing(item) && live && !ack.control,'本轮已停止或需在原会话重新连接')
           this.local(item,live.order)
@@ -431,7 +431,7 @@ export class ManualDesk {
                 break
               }
               requireFact(!live.tools?.needsIdentityReview,'登录身份待核实，只允许只读复核或主动停止')
-              requireFact(args.event?.type!=='candidate' || !handlesOnWork(live.order.task.kind),'抖音评论区获客和小红书评论私信不暂存候选，请在原作品处理')
+              requireFact(args.event?.type!=='candidate' || !handlesOnWork(live.order.task.kind),'评论区获客不暂存候选，请在原作品处理')
               requireFact(['skip','experience','candidate'].includes(args.event?.type),'不允许的记录类型')
               await this.report(item,args.event)
               break
@@ -457,7 +457,7 @@ export class ManualDesk {
                 const cause=action==='finish'?(identity?'pause':'finish'):z.enum(['temporary','failure','pause','review','stop']).parse(args.cause)
                 const message=identity?('登录身份仍待核实，已保留现场 · '+args.message).slice(0,600):args.message
                 const ended=await this.report(item,{type:'end',cause,message,coverage:args.coverage,
-                  ...(action==='finish' && typeof args.roundOnly==='boolean' && isDyCommentTask(live.order.task.kind) && {roundOnly:args.roundOnly})})
+                  ...(action==='finish' && typeof args.roundOnly==='boolean' && handlesOnWork(live.order.task.kind) && {roundOnly:args.roundOnly})})
                 const next=ended.nextAttempt
                 if(cause==='temporary' && agent==='DSH' && ended.status==='recovering' && next) {
                   requireFact(!this.pending.has(next),'正在恢复')
@@ -481,9 +481,9 @@ export class ManualDesk {
         ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
-        ...(item.dyComment && {paused:state.control==='pause'||state.status==='paused',
+        ...((item.dyComment||item.xhsComment) && {paused:state.control==='pause'||state.status==='paused',
           continued:id!==attemptId}),
-        stopped:item.dyComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):
+        stopped:item.dyComment||item.xhsComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):
           !!state.control || !ongoing(item),queued:!!this.waiting(item)}
     } finally {
       if(timed?.clock) {

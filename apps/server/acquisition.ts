@@ -161,7 +161,7 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅保存评论区获客任务，不下发、不排期。抖音统一使用 dy_comment，dyChannels 决定只留言、只私信或先后顺序。每账号每渠道目标默认 10 人，单作品默认留言 3 人、私信 10 人。不同账号并行，同项目每人各渠道一次。Agent 自主筛选及生成。dy_comment_dm 兼容旧任务。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
+    '仅保存评论区获客任务，不下发、不排期。抖音统一使用 dy_comment，dyChannels 决定只留言、只私信或先后顺序。每账号每渠道目标默认 10 人，单作品默认留言 3 人、私信 10 人。不同账号并行，同项目每人各渠道一次。Agent 自主筛选及生成。dy_comment_dm 兼容旧任务。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，按上下文生成定向回复。小红书 xhs_comment_dm 同区间与上限，须确认本单新增关注后才可发首信，不发评论。区分企业买家和同行招揽。',
     {
       ...edit,
       kind: commentKind,
@@ -175,9 +175,9 @@ export const acquisitionTools = [
       dyChannels:z.enum(['comment','dm','comment_dm','dm_comment']).optional().describe('抖音渠道及顺序，默认仅留言'),
       dmLimit:count.optional().describe('统一模板的每账号私信目标人数'),
       dmPerNoteLimit:count.optional().describe('统一模板的单作品私信人数上限'),
-      replyHint:z.string().trim().max(1000).optional().describe('抖音留言语义参考，无需固定原文'),
-      criteria:z.string().trim().max(3000).optional().describe('抖音评论区业务筛选要求，留空沿用项目资料'),
-      message:z.string().trim().max(1000).optional().describe('仅抖音评论私信可用的语义参考，现场生成正文'),
+      replyHint:z.string().trim().max(1000).optional().describe('留言语义参考，按评论现场生成'),
+      criteria:z.string().trim().max(3000).optional().describe('评论区客户范围、优先顺序及明确排除，留空沿用项目资料'),
+      message:z.string().trim().max(1000).optional().describe('评论私信语义参考，现场生成正文'),
       keyword: z.string().trim().min(1).max(120).optional(),
       expandKeywords: z.boolean().optional(),
       strictKeywords:z.boolean().optional().describe('为 true 时只查 keyword，未传 keyword 则限定项目关键词'),
@@ -192,11 +192,11 @@ export const acquisitionTools = [
         throw Error('请明确选择任务使用的已绑定' + platform + '账号')
       const dy = isDyCommentTask(task.kind)
       if (dy && expandKeywords !== undefined) throw Error('抖音任务不接受 expandKeywords')
-      if(!dy && criteria) throw Error('此筛选字段仅适用于抖音评论区获客')
-      if(task.kind!=='dy_comment' && [dyChannels,dmLimit,dmPerNoteLimit,replyHint].some(x=>x!==undefined)) throw Error('请使用抖音评论区获客统一模板')
-      if(!dy && message) throw Error('此语义参考仅适用于抖音评论私信')
+      if(task.kind==='xhs_comment_dm' && replyHint || task.kind==='dy_comment_dm' && replyHint) throw Error('请只填写本渠道语义参考')
+      if(task.kind!=='dy_comment' && [dyChannels,dmLimit,dmPerNoteLimit].some(x=>x!==undefined)) throw Error('请使用抖音评论区获客统一模板')
+      if(task.kind==='xhs_leads' && message) throw Error('请使用留言语义参考 replyHint')
       const params = { ...(keyword && { keyword }), perNoteLimit,strictKeywords, ...(!dy && { expandKeywords }),
-        ...(criteria && {criteria}), ...(message && {message}), ...(task.kind==='dy_comment' && {dyChannels,dmLimit,dmPerNoteLimit,replyHint}) }
+        ...(criteria && {criteria}), ...(message && {message}), ...(task.kind==='xhs_leads' && replyHint && {replyHint}), ...(task.kind==='dy_comment' && {dyChannels,dmLimit,dmPerNoteLimit,replyHint}) }
       const next = save({ op: 'task', task: { ...task, params } })
       const saved = next.tasks.find(
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,

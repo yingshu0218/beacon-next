@@ -7,13 +7,13 @@ import type { Runbook, RunbookContent, RunbookRef } from './runbook.ts'
 export const templates = {
   xhs_leads: {
     platform: '小红书',
-    name: '小红书评论区留言获客',
+    name: '小红书评论区留言获客 v2.0',
     steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并生成回复', '核验回复数量'],
   },
   xhs_comment_dm: {
     platform: '小红书',
-    name: '小红书评论区私信获客',
-    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并生成私信', '核验私信'],
+    name: '小红书评论区私信获客 v2.0',
+    steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并核实新增关注', '生成首信并核验回执'],
   },
   xhs_mutual: {
     platform: '小红书',
@@ -65,8 +65,8 @@ export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (node
   !!nodes[0] && typeof nodes[0] === 'object' && 'type' in nodes[0] && nodes[0].type === 'run' &&
   Object.keys(nodes[0]).every(k => k === 'type' || k === 'label'))
 export type Kind = keyof typeof templates
-// 评论区私信保留现有的独立计时。公告只有受管工具，没有受管网页。
-export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && !isCommentOutreach(kind)
+// 小红书两个评论渠道共用异常取证和分步计时。
+export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!=='dy_comment_dm'
 export const isXhsCommentTask = (kind?: Kind) =>
   kind === 'xhs_leads' || kind === 'xhs_comment_dm'
 export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 10
@@ -74,7 +74,7 @@ export const usesXhsFlow = (kind?: Kind) => isXhsCommentTask(kind) || kind === '
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
 export const isCommentOutreach = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
 // 在原作品核对并处理，不暂存待联系对象。
-export const handlesOnWork = (kind?: Kind) => isDyCommentTask(kind) || kind === 'xhs_comment_dm'
+export const handlesOnWork = (kind?: Kind) => isDyCommentTask(kind) || isXhsCommentTask(kind)
 // 历史回执中小红书互关曾与评论私信共用渠道。
 export const isLegacyDm = (kind?: Kind) => isCommentOutreach(kind) || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
@@ -281,6 +281,8 @@ export type Attempt = {
   id: string; start: number; end?: number; logs: Log[]; status: Status; deviceId: string; deliveryOnly?: boolean
   manual?: ManualRound
   readKeys?: string[]
+  /** 每轮仅保留按单加盐的评论和来源摘要。按笔记合并阅读，不存未联系者的原文。 */
+  xhsReads?: Record<string,Record<string,string>>
   identityReview?: boolean
   faults?: Partial<Record<'recipient'|'chat'|'editor'|'control'|'receipt'|'reply',string[]>>
   summary?: string
@@ -344,6 +346,11 @@ export type Order = {
   dyDmAnswered?: string[]
   dyPending?: string
   xhsAnswered?: string[]
+  xhsProtections?: string[]
+  xhsSearches?:Order['dySearches']
+  xhsReadNotes?:Order['dyReads']
+  xhsExclusions?:Record<string,NonNullable<Order['dyExclusions']>[string] & {noEntry?:number;identity?:number;excluded?:number;eligible?:number}>
+  xhsGreetings?:{remaining:number;held:number;confirmed:number;platform:boolean}
   tenderNotices?: Notice[]
   tenderProcessed?: string[]
 }
@@ -383,10 +390,19 @@ export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
   const [major,minor,patch]=(attempt?.executorVersion||o.component||'').split('-')[0].split('.').map(Number)
   return major>2 || major===2 && (minor>0 || minor===0 && patch>=16)
 }
+export function xhsCommentReview(o:Order,attempt=o.attempts.at(-1)) {
+  if(!isXhsCommentTask(o.task.kind)) return false
+  const [major,minor,patch]=(attempt?.executorVersion||o.component||'').split('-')[0].split('.').map(Number)
+  return major>2 || major===2 && (minor>0 || minor===0 && patch>=23)
+}
+export function xhsFollowExhausted(o:Order) {
+  return o.write && o.task.kind==='xhs_comment_dm' && o.stats.followSlots===0 && !o.stats.invitations &&
+    !!orderGoal(o).remaining
+}
 export function faultBlocks(o:Order,kind:string,action:string) {
   // 抖音评论任务的对象故障只作诊断。真实平台风险、身份和未决额度有独立的授权判断。
   if(isDyCommentTask(o.task.kind)) return false
-  if(kind==='reply') return action==='comment'
+  if(kind==='reply' || kind==='receipt' && o.task.kind==='xhs_leads') return action==='comment'
   if(['receipt','chat','recipient','editor','control'].includes(kind) &&
     (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual')) return action==='message'
   return action==='message' || action==='follow'
@@ -400,17 +416,19 @@ export function socialProgress(o:Order,control?:string) {
   const dy=isDyCommentTask(o.task.kind)
   const faults=dy?[]:repeated
   const reviewing=handlesOnWork(o.task.kind) && !!o.attempts.at(-1)?.identityReview
-  const reason=o.hold?'已触发安全停止':o.status==='done'?'已达目标':control||o.control||o.status!=='running'?'当前执行单不可写':
+  const reason=o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
+    (o.stats.unresolved?'前置关注额度已满，仅可复核原操作':'前置关注已用完，首信已处置，按实际人数收尾'):control||o.control||o.status!=='running'?'当前执行单不可写':
     reviewing?'登录身份待复核，暂停写入':!o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
     faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available && held?
       dy?'待核实的联系已占满本单额度，只读复核':(o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
     !available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
-  const canWrite=(!dy || available>0) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
+  const canWrite=(!dy || available>0) && !xhsFollowExhausted(o) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
     !(held && !available && !o.stats.invitations)
   const open=canWrite && (!faults.length || (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') &&
     !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
-  const newTargets=Math.min(open,followRemaining??open)
+  const budget=pre?o.xhsGreetings:undefined
+  const newTargets=Math.min(open,followRemaining??open,budget?Math.max(0,budget.remaining-(o.stats.invitations??0)-(o.stats.pendingFollows??0)):open)
   return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite,...(dy && {advisories:repeated})}
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
@@ -420,7 +438,7 @@ export function pendingDyHandoff(o:Order) {
     !o.dyStage.completed && !orderGoal(o).remaining
 }
 export function hasRoundWork(o:Order) {
-  return !!(orderGoal(o).remaining || o.stats.invitations || pendingDyHandoff(o))
+  return !xhsFollowExhausted(o) && !!(orderGoal(o).remaining || o.stats.invitations || pendingDyHandoff(o))
 }
 export function nextManualAttempt(o: Order, now: number) {
   if (externalTender(o.task) || !['waiting','recovering'].includes(o.status) || o.control || o.hold || o.stats.uncertain || now >= o.deadline ||

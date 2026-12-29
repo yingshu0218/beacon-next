@@ -204,10 +204,13 @@ export function Orders() {
     </>
   )
 }
-const exclusionNames:Record<string,string>={history:'历史去重',irrelevant:'非目标',weak:'意向不足',promotion:'推广',chat:'已有会话',technical:'技术不可达',remaining:'未处理'}
+const exclusionNames:Record<string,string>={history:'历史去重',irrelevant:'非目标',weak:'意向不足',promotion:'推广',chat:'已有会话',technical:'技术不可达',remaining:'未处理',eligible:'可联系',identity:'身份待核',noEntry:'无入口',excluded:'明确排除'}
 const surveyLabels:Record<string,string>={partial:'部分调查',technical:'技术中断',empty:'无有效目标',done:'调查完成'}
-function DouyinWorkResults({order}:{order:Order}) {
+function CommentWorkResults({order}:{order:Order}) {
   const {s}=useApp()
+  const xhs=order.account.platform==='小红书'
+  const reads=xhs?order.xhsReadNotes:order.dyReads
+  const exclusions=xhs?order.xhsExclusions:order.dyExclusions
   const [unfinished,setUnfinished]=useState(false)
   const rows=new Map<string,{title:string;confirmed:number;pending:number;survey?:NonNullable<Order['surveys']>[string]}>()
   function work(id:string) {
@@ -223,13 +226,13 @@ function DouyinWorkResults({order}:{order:Order}) {
     if(!words.has(k)) words.set(k,{searches:0,empty:0,repeat:0,read:0,effective:0,sent:0})
     return words.get(k)!
   }
-  for(const x of order.dySearches??[]) {
+  for(const x of (xhs?order.xhsSearches:order.dySearches)??[]) {
     const row=word(x.keyword)
     row.searches++
     if(!x.results) row.empty++
     else if(!x.fresh) row.repeat++
   }
-  for(const [id,x] of Object.entries(order.dyReads??{})) {
+  for(const [id,x] of Object.entries(reads??{})) {
     work(id).title=x.title
     if(!x.unloaded) word(x.keyword).read++
   }
@@ -254,6 +257,9 @@ function DouyinWorkResults({order}:{order:Order}) {
     !survey || pending>0 || survey?.state==='partial' || survey?.state==='technical'
   const sorted=[...rows].sort(([,a],[,b])=>b.pending-a.pending || Number(open(b))-Number(open(a)) ||
     (b.survey?.at??0)-(a.survey?.at??0))
+  const categories=new Map<string,number>()
+  if(xhs) for(const row of Object.values(exclusions??{})) for(const [key,n] of Object.entries(row))
+    if(n) categories.set(key,(categories.get(key)??0)+n)
   const outstanding=sorted.filter(([,row])=>open(row))
   const visible=unfinished?outstanding:sorted
   return <section className="box pad stack">
@@ -263,19 +269,27 @@ function DouyinWorkResults({order}:{order:Order}) {
     </div>
     {!!words.size && <details open><summary>检索效果 · {words.size} 个词</summary>
       <div style={{overflowX:'auto'}}><table><thead><tr>{['关键词','搜索','首屏空','首屏全重复','已读作品','有联系作品','确认联系'].map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{[...words].map(([k,x])=><tr key={k}><td>{k||'未记录'}</td><td>{x.searches}</td><td>{x.empty}</td><td>{x.repeat}</td><td>{x.read}</td><td>{x.effective}</td><td>{x.sent}</td></tr>)}</tbody>
+        <tbody>{[...words].map(([k,x])=><tr key={k}><td>{k||'未记录'}</td><td>{x.searches||'—'}</td><td>{x.searches?x.empty:'—'}</td><td>{x.searches?x.repeat:'—'}</td><td>{x.read}</td><td>{x.effective}</td><td>{x.sent}</td></tr>)}</tbody>
       </table></div><small>重复按本轮此前搜索首屏计算。已读归首次阅读词，联系归实际提交词。旧单缺失的搜索记录不补算。</small>
     </details>}
-    <small>按本单作品合并各轮记录。调查状态与{order.task.kind==='dy_comment'?'留言':'私信'}确认数分别统计。</small>
+    {xhs && <div className="banner info">
+      本单已读 {order.stats.read??0} 篇 · 去重评论 {order.stats.readComments??'未记录'} 条 · 已调查 {order.stats.surveyedComments??0} 条 · 已读未登记 {order.stats.unreported??'未记录'} 篇
+      {!!categories.size && <p>Agent 分类（按评论）　{[...categories].map(([k,n])=>(exclusionNames[k]||k)+' '+n).join(' · ')}</p>}
+      {order.write && <p>确认{isCommentOutreach(order.task.kind)?'私信':'留言'} {order.stats.sent??0} 条 · 未决操作 {order.stats.unresolved??0} 次。
+        确认数仅表示已核实提交。客户回复与成交需另行跟进。</p>}
+      {order.xhsGreetings && <p>今日账号打招呼余量 {order.xhsGreetings.remaining} 人 · 确认 {order.xhsGreetings.confirmed} 人 · 未决占用 {order.xhsGreetings.held} 人</p>}
+      {order.write && order.task.kind==='xhs_comment_dm' && <p>已关注 {order.stats.followed??0} 人 · 关注待核实 {order.stats.pendingFollows??0} 人 · 首信待办 {order.stats.invitations??0} 人 · 前置关注余量 {socialProgress(order).followRemaining} 人</p>}
+    </div>}
+    <small>按本单作品合并各轮记录。调查状态与{isCommentOutreach(order.task.kind)?'私信':'留言'}确认数分别统计。</small>
     {visible.map(([id,{survey,title,confirmed,pending}])=><details key={id} style={{overflowWrap:'anywhere'}}>
-      <summary>{survey?surveyLabels[survey.state]??survey.state:order.dyReads?.[id]?.unloaded?'评论未能读取':order.dyReads?.[id]?'已读未登记':'未登记调查状态'} · {title||'作品 '+id}
+      <summary>{survey?surveyLabels[survey.state]??survey.state:reads?.[id]?.unloaded?'评论未能读取':reads?.[id]?'已读未登记':'未登记调查状态'} · {title||'作品 '+id}
         {survey && <> · 调查 {survey.comments} 条评论</>} · 确认 {confirmed} 条
         {pending>0 && <strong className="warn"> · 待核实 {pending} 条</strong>}
       </summary>
       <small>作品 {id}{survey && <> · {dateTime(survey.at)}</>}</small>
-      {order.dyReads?.[id] && <p>检索词 {order.dyReads[id].keyword||'未记录'} · 读取 {order.dyReads[id].comments} 条 · {order.dyReads[id].hint||'未见结束提示'}</p>}
+      {reads?.[id] && <p>检索词 {reads[id].keyword||'未记录'} · 读取 {reads[id].comments} 条 · {reads[id].hint||'未见结束提示'}</p>}
       {survey && <p>{survey.reason}</p>}
-      {order.dyExclusions?.[id] && <p>Agent 分类汇总　{Object.entries(order.dyExclusions[id]).map(([k,n])=>(exclusionNames[k]||k)+' '+n).join(' · ')}</p>}
+      {exclusions?.[id] && <p>Agent 分类汇总　{Object.entries(exclusions[id]).map(([k,n])=>(exclusionNames[k]||k)+' '+n).join(' · ')}</p>}
       {pending>0 && <a href={'#data/'+order.id+'/evidence'}>查看本单操作与证据</a>}
     </details>)}
     {!visible.length && <p>没有未完成或待核实的作品。</p>}
@@ -330,7 +344,7 @@ function OrderDetail({ o }: { o: Order }) {
     uncertain: '需核实', unresolved:'未决操作',pendingQuota:'占用主目标额度', invitations:'待处置首信',
     failedFollows:'关注失败',pendingFollows:'关注待核实',failedMessages:'私信失败',unknownMessages:'私信待核实',
     notSubmitted:'明确未提交',skippedMessages:'跳过首信',followSlots:'前置关注剩余额度',
-    explicitIntent:'明确意向',potentialIntent:'潜在意向',surveyedComments:'已调查评论',
+    explicitIntent:'明确意向',potentialIntent:'潜在意向',surveyedComments:'已调查评论',readComments:'去重已读评论',unreported:'已读未登记笔记',
     survey_partial:'部分调查',survey_done:'调查完成',survey_empty:'无有效目标',survey_technical:'调查异常',
   }
   return (
@@ -549,7 +563,7 @@ function OrderDetail({ o }: { o: Order }) {
               <p>尚未开始执行</p>
             )}
           </section>
-          {isDyCommentTask(o.task.kind) && <DouyinWorkResults key={o.id} order={o} />}
+          {isCommentTask(o.task.kind) && <CommentWorkResults key={o.id} order={o} />}
           {isMutual(o.task.kind) ? <a href={'#data/'+o.id+'/mutual'}>查看互关记录 · 关注 {o.stats.followed || 0} 人，私信 {o.stats.sent || 0} 条</a> :
             isCommentTask(o.task.kind) && <OrderContacts order={o} />}
         </div>

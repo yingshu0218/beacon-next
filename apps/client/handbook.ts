@@ -55,6 +55,14 @@ export function writeHandbook(dir:string, order:Order, version:string) {
       externalTender(task)?'仅调查公开资料，按指定范围回传公告明细及覆盖依据。':
         account.platform+'　'+account.account+'　Profile '+account.profile+
         '　目标 '+goal.metric+'　已验收 '+goal.completed+'　剩余 '+goal.remaining,
+      ...(task.kind==='xhs_leads'||task.kind==='xhs_comment_dm'?[
+        '## 小红书评论区获客 v2.0',
+        '以冻结规范与明确筛选要求为准。区分具有采购、使用需求的企业买家与同行招揽。搜索词未限定时自主选择，按上下文判断意向和调查深度，不暂存候选。页面变化可重读或调整方向。详情未关时返回 searchDetailOpen，安全时 close_note 后重读卡片。',
+        !order.write?'只读预演。按实际阅读笔记计量，不输入、不提交、不登记实发处理状态。':
+          (task.kind==='xhs_leads'?'仅在原评论下现场生成回复。保护同项目原评及同篇同一用户。review_comment 按原操作只读核实。':
+            '只向本单确认新增关注的同一评论作者发送首信。未决用 review_follow 或 review_message 按原 operationId 核实，不再提交。已有历史或草稿时跳过并说明理由。')+
+          '单篇上限 '+(policy.limits.maxPerWork??3)+'。仅按确认联系计入人数。按需用 processed 明确 done、empty、partial 或 technical，可用 excluded 填本篇累计分类数。保留未决、草稿和风险现场。用 progress 汇报，未达标 finish 默认只交班，主动按实结束用 roundOnly=false。'
+      ]:[]),
       ...(isDyCommentTask(task.kind)?[
         '## 抖音评论区获客 v2.0',
         !order.write?'只读预演。阅读作品计量，不登记实发作品或保存联系对象。':

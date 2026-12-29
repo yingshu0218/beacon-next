@@ -139,10 +139,10 @@ export function AcquisitionStart() {
                   {[...r.keywords].slice(0, 4).join('、')} · 共 {r.keywords.size} 个词
                 </p>
               ) : (
-                dy && task && !task.params.strictKeywords ? '由 Agent 结合项目和筛选要求自主选词。' : '从地区、业务名称、同行称呼和客户常用问法中选词。'
+                task && !task.params.strictKeywords && task.params.expandKeywords!==false ? '由 Agent 结合项目和筛选要求自主选词。' : '从地区、业务名称、同行称呼和客户常用问法中选词。'
               )}
               <p>{dy ? '在相关视频、图文和同行作品下识别目标客户及潜在需求。任务搜索词为起点，明确限定时仅查指定范围。'
-                : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
+                : '结合项目资料、笔记和讨论上文判断需求。企业买方也可入选，排除纯推广。'}</p>
             </Item>
             <Item number={3} title={dy?'按目标客户现场生成':dm?'现场生成私信':'现场生成回复'} done={steps.replies}>
               <p>Agent 根据项目资料、作品与评论上下文判断客户并组织正文。</p>
@@ -213,12 +213,12 @@ export function AcquisitionStart() {
               ) : (
                 dy ? '默认每账号每渠道目标 10 人，单作品留言 3 人、私信 10 人，可分别设置。'
                   : dm
-                    ? '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；私信由 AI 现场生成，同行评论不发。'
-                    : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
+                    ? '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条。仅在本单新增关注确认后生成首信。'
+                    : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条。按上下文生成定向回复。'
               )}
-              {dy && !!task?.params.criteria && <p>筛选要求　{String(task.params.criteria)}</p>}
-              {dy && !!task?.params.replyHint && <p>留言参考　{String(task.params.replyHint)}</p>}
-              {dy && !!task?.params.message && <p>私信参考　{String(task.params.message)}</p>}
+              {!!task?.params.criteria && <p>筛选要求　{String(task.params.criteria)}</p>}
+              {!!task?.params.replyHint && <p>留言参考　{String(task.params.replyHint)}</p>}
+              {!!task?.params.message && <p>私信参考　{String(task.params.message)}</p>}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
               {dy?<p>按渠道独立记录作品进度和联系人数。不同账号使用独立 Profile 可并行。<GuideLinks projectId={project?.id || 'new'} /></p>
                 : dm ? <p>先核对主页关注状态，只接续本单已确认新增关注的待办首信。同一用户只私信一次。</p>

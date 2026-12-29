@@ -142,7 +142,7 @@
 | `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（仅历史备查）、`dyReplies`（仅历史备查）。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
 | `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
-| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`、`strictKeywords` 和已发布的规范版本 ID 数组 `policyIds`。keyword 默认只指定起始词。strictKeywords 为 true 或 expandKeywords 为 false 时只查指定词，未填词则使用项目关键词。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |
+| `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`、`strictKeywords` 和已发布的规范版本 ID 数组 `policyIds`。keyword 默认只指定起始词。strictKeywords 为 true 或 expandKeywords 为 false 时只查指定词，未填词则使用项目关键词。`expandKeywords` 仅小红书可用。小红书支持 `criteria`（最多 3000 字），留言用 `replyHint`，私信用 `message`（各最多 1000 字）。两者都是现场生成时的语义参考。未限定词时可结合项目资料自主检索。只新建配置，不接受授权或执行参数。 |
 
 ## 社交和招聘成果
 

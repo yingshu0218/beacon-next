@@ -32,6 +32,8 @@ export type ContactReceipt = z.infer<typeof contactReceipt>
 export type Contact = ContactReceipt & {
   reason?:string
   corrected?: boolean
+  /** 人工核对的后续结果。与外发证据、去重和执行额度完全分开。 */
+  followUp?: {replied:boolean; handled:boolean; converted:boolean; updatedAt:number}
   id: string
   ordinal: number
   projectId: string

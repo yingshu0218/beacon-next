@@ -121,6 +121,14 @@
       "impl": "reply_comment"
     },
     {
+      "id": "review_comment",
+      "group": "read",
+      "summary": "按原操作核对原评论和本方回复，不输入或提交",
+      "params": ["comment_id","nickname","expectedNoteId","expectedUserId","expectedParent","expectedText","expectedReply","selfUserId"],
+      "pass": "本方唯一同文回复连续两次编号一致，子评论须能核实具体回复对象",
+      "impl": "review_comment"
+    },
+    {
       "id": "inspect_comment_user",
       "group": "read",
       "summary": "只读核对指定评论作者、主页与会话，不关注或发信",

@@ -27,7 +27,7 @@ export const search=action('搜索授权范围内的作品',{keyword:z.string().
   ctx.memory.delete('keyword')
   const r=await ctx.read('search',{keyword}).catch(error=>{
     // 详情层仍在时，允许收起后按原词重新读取卡片，不复用旧坐标或结果。
-    if(ctx.order.task.kind==='xhs_comment_dm' && previous && error instanceof ActionFailure && error.code==='searchDetailOpen')
+    if((ctx.order.task.kind==='xhs_comment_dm'||ctx.order.task.kind==='xhs_leads') && previous && error instanceof ActionFailure && error.code==='searchDetailOpen')
       ctx.memory.set('keyword',previous)
     throw error
   })

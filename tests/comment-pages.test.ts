@@ -150,9 +150,10 @@ test('小红书关注和发送各一次，检查、准备、回读和关闭不�
     keyboard:{type:async(t:string)=>{draft=t},press:async(key:string)=>{events.push(key);sent=true;draft=''}},
     evaluate:async(fn:Function,arg:Row)=>{
       if(fn.name==='mutualLogin'){events.push('login:'+label);return {ok:true}}
+      if(fn.name==='xhsRestriction')return null
       if(fn.name==='readMutualHome')return {ok:true,entrance:true,relation:followed?'followed':'unfollowed',loc:{value:arg.action}}
       if(fn.name==='readMutualChat')return {loc:{value:'editor'},peer:'用户',matched:true,focused:true,draft,
-        exact:draft==='你好',confirmed:sent,messageId:'567'}
+        exact:draft==='你好',confirmed:sent,messageId:'self.buyer.567'}
       return typeof arg==='boolean'?{readyState:'complete'}:true
     }})
   const home=makePage('p2','/user/profile/buyer'),chat=makePage('p3','/chat?openUid=buyer')
@@ -165,7 +166,7 @@ test('小红书关注和发送各一次，检查、准备、回读和关闭不�
   assert.equal((await run('follow')).after,'followed')
   assert.ok((await run('prepare')).opened)
   assert.ok((await run('review')).opened)
-  assert.equal((await run('send')).message_id,'567')
+  assert.equal((await run('send')).message_id,'self.buyer.567')
   assert.equal((await run('release')).skip,'reviewRequired')
-  assert.deepEqual(events,['follow','login:p2','followed','message_focus','message_input','message_send','login:p3','Enter','message_close'])
+  assert.deepEqual(events,['follow','login:p2','followed','message_focus','message_input','login:p3','message_send','login:p3','Enter','message_close'])
 })

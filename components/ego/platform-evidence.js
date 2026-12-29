@@ -46,7 +46,8 @@ export async function beginEvidence(cfg,space) {
   const site=cfg.evidenceSite || (cfg.mutual?'xhs':'dy')
   const origin={xhs:'https://www.xiaohongshu.com',dy:'https://www.douyin.com',liepin:'https://h.liepin.com'}[site]
   active={space,paths:new WeakMap(),origin,label,extended:!!cfg.monitorKind || !!cfg.mutual || !!cfg.mutualPreview,
-    mutual:!!cfg.mutual || !!cfg.mutualPreview || cfg.monitorKind?.endsWith('_mutual')}
+    mutual:!!cfg.mutual || !!cfg.mutualPreview || cfg.monitorKind?.endsWith('_mutual'),
+    commentDM:cfg.monitorKind==='xhs_comment_dm'||cfg.monitorKind==='xhs_leads'}
   const page=(await space.pages().catch(()=>[])).find(p=>p.label===label)
   if(!owned(page)) return
   active.page=page
@@ -81,7 +82,7 @@ export async function checkRestrictions(task) {
   for(const page of await task.pages()){
     if(page.spaceId!==task.spaceId || page.openedBy==='unknown') continue
     const issue=await pageRestriction(page)
-    if(issue==='restrictedTarget' && active?.mutual) {
+    if(issue==='restrictedTarget' && (active?.mutual || active?.commentDM)) {
       // 其他标签的对方限制不归给本次对象，也不能覆盖本页账号级告警。
       if(page.label===active.label) local=issue
       else if(active.trigger?.label===page.label) active.trigger=undefined

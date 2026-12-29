@@ -1,4 +1,4 @@
-import { isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryLimit, type Order, type Status } from './model.ts'
+import { isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryLimit, type Order, type Status } from './model.ts'
 
 export const stopReasons=['identity','workspace','platform','login','captcha','takeover','user'] as const
 export type RoundEnd = 'finish'|'temporary'|'failure'|'pause'|'stop'|'limit'|'review'
@@ -14,17 +14,18 @@ export function achieved(o:Order) {
 
 function expired(o:Order):Status {
   const mutual=o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'
-  if(o.stats.uncertain || (!mutual && o.stats.pendingQuota) || o.dyPending) return 'review'
+  if(o.stats.uncertain || (o.task.kind==='xhs_comment_dm' && o.stats.pendingFollows) || (!mutual && o.stats.pendingQuota) || o.dyPending) return 'review'
   if(achieved(o)) return 'done'
   return orderGoal(o).completed ? 'partial' : 'expired'
 }
 
 /** 必须在收到本轮收尾（包括排队的回执）后才解除资源占用。 */
-export function endRound(o:Order,requested:RoundEnd,message:string,now:number,roundOnly=!!o.dyGenerated) {
+export function endRound(o:Order,requested:RoundEnd,message:string,now:number,roundOnly=!!o.dyGenerated||isXhsCommentTask(o.task.kind)) {
   const a=o.attempts.at(-1), m=a?.manual
   if(!a || !m || a.status!=='running' || o.status!=='running') throw Error('本轮已结束')
   const atDeadline=now>=o.deadline
   const dy=isDyCommentTask(o.task.kind)
+  const xhs=isXhsCommentTask(o.task.kind)
   const stopAtExpiry=atDeadline && dy && !o.hold && !o.control && requested==='stop'
   const cause=(o.control==='stop' && !o.windowClosed || dy && requested==='stop')?'stop':o.control==='pause'?'pause':
     dy && a.identityReview && requested==='finish'?'pause':requested
@@ -40,7 +41,7 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number,ro
   delete m.nextAttempt
   delete o.recoverUntil
   // 只有正常结束才允许下一渠道。补证可以更正计数，不能把暂停或故障变成继续授权。
-  const pending=dy && !!(o.stats.unresolved || o.stats.pendingQuota || o.stats.uncertain || o.dyPending)
+  const pending=(dy||xhs) && !!(o.stats.unresolved || o.stats.pendingQuota || o.stats.uncertain || o.dyPending)
   const closedChannel=!!o.dyStage && !atDeadline && !o.hold && !pending && cause==='finish' && (!roundOnly || met)
   if(o.dyStage) o.dyStage.completed=closedChannel
   if(cause==='stop' && !o.windowClosed && !stopAtExpiry) o.status='stopped'
@@ -51,6 +52,11 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number,ro
   else if(pending && (met || cause==='finish' && !roundOnly)) o.status='review'
   else if(met && !pendingDyHandoff(o)) o.status='done'
   else if(closedChannel) o.status='partial'
+  else if(xhsFollowExhausted(o)) {
+    o.status=o.stats.unresolved?'review':'partial'
+    message=(o.stats.unresolved?'前置关注名额已占满，保留未决等待核实':'前置关注名额已用完，首信均已处置，按实结算')+' · '+message
+  }
+  else if(xhs && cause==='finish' && !roundOnly) o.status='partial'
   else if(cause==='failure') o.status='failed'
   else if(o.task.kind==='tender_research') o.status=cause==='pause'?'paused':'failed'
   else {
@@ -63,10 +69,10 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number,ro
     }
   }
   const manual=cause==='temporary' && o.status==='waiting' && (o.recoveries??0)>=recoveryLimit(o)
-  const label=dy && atDeadline && o.status!=='stopped'?'执行窗口已结束':
+  const label=xhs && o.status==='partial'?'本单按实结束，未达目标':(dy||xhs) && atDeadline && o.status!=='stopped'?'执行窗口已结束':
     closedChannel?(met?'本渠道达标':'本渠道主动收尾，未达目标'):
-    dy && o.status==='review'?'本轮结束，等待核实':
-    dy && o.status==='waiting' && cause==='finish'?'本轮结束，剩余 '+summary.remaining+'，可续领':
+    (dy||xhs) && o.status==='review'?'本轮结束，等待核实':
+    (dy||xhs) && o.status==='waiting' && cause==='finish'?'本轮结束，剩余 '+summary.remaining+'，可续领':
     dy && o.status==='recovering'?'临时中断，原 DSH 对话可接续':
     manual?'自动续领已达上限，转人工处理':labels[cause]
   o.message=label+' · '+message
@@ -92,7 +98,8 @@ export function settleWindow(o:Order,now:number) {
 // 纠正只重新核算已有事实。不得因补证恢复写入、自动派发或延长窗口。
 export function afterEvidence(o:Order,now:number) {
   if (o.status==='running' || o.status==='stopped' || o.status==='paused') return
-  if(o.stats.uncertain || o.dyPending) o.status='review'
+  if(o.stats.uncertain || o.dyPending || xhsFollowExhausted(o) && o.stats.unresolved) o.status='review'
+  else if(xhsFollowExhausted(o)) o.status='partial'
   else if(achieved(o) && pendingDyHandoff(o) && now<o.deadline) {
     // 补证不能充当交接。已有续领保留原入口，否则由操作员显式恢复。
     if(!['waiting','recovering'].includes(o.status)) o.status='review'
@@ -111,7 +118,7 @@ export function handleIncident(o:Order,kind:'home'|'author'|typeof stopReasons[n
     const counters=o.failures??={home:0,author:0}
     counters[kind]++
     // 单个对象或作品不可用不代表账号或通道不可用。
-    if(isDyCommentTask(o.task.kind)||o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'||counters[kind]<3) return
+    if(isXhsCommentTask(o.task.kind)||isDyCommentTask(o.task.kind)||o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'||counters[kind]<3) return
     endRound(o,'limit','连续 3 个'+(kind==='home'?'用户主页':'作品作者')+'核实失败 · '+detail,now)
   } else {
     o.hold=detail

@@ -120,6 +120,15 @@ if (OP === 'end') {
   let error = null;
   try {
     if (entry && entry.ownership === 'agent') {
+      if(cfg.reviewIdentity) {
+        for(const p of await task.pages()) {
+          if(p.openedBy==='unknown' || p.spaceId!==task.spaceId || !await p.evaluate(()=>{
+            const editors=document.querySelectorAll('.engage-bar #content-textarea,.xhs-im-input-bar-editor,textarea:not([placeholder*="搜索"])');
+            return ![...editors].some(el=>(el.value||el.innerText||'').replace(/\u200b/g,'').trim()) &&
+              ![...document.querySelectorAll('.login-modal,.captcha,#captcha,iframe[src*="captcha"]')].some(el=>el.getClientRects().length);
+          })) throw Error('reviewRequired');
+        }
+      }
       await task.finish({ keep: [] });
       closed = true;
     } else {
@@ -165,7 +174,7 @@ if (!gate.ok) {
       await fs.rm(spaceFile, { force: true }).catch(() => {});
     }
   } catch { /* 收尾失败不影响停止结果 */ }
-  emit({ op: OP, ok: false, code: gate.code, ...(cfg.mutual ? {beforeSubmit:true} : {stop:true}), reason: gate.reason, budget, closed });
+  emit({ op: OP, ok: false, code: gate.code, ...(cfg.mutual || cfg.reviewIdentity ? {beforeSubmit:true} : {stop:true}), reason: gate.reason, budget, closed });
   process.exit(0);
 }
 
@@ -211,7 +220,7 @@ state.ops = (state.ops || 0) + 1;
 const ledger = await loadLedger();
 let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
-const restrictions=cfg.mutual || cfg.monitorKind==='xhs_leads' ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
+const restrictions=cfg.mutual || cfg.reviewIdentity || cfg.monitorKind==='xhs_leads' ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
 const prior=evidence && await evidence.beginEvidence(cfg,task);
 const restricted=prior || (restrictions && !checkOp && await restrictions(task));
 if(restricted) skip={code:restricted};
@@ -229,11 +238,11 @@ const pageSignal=!restricted && !checkOp && await page.evaluate(() => {
 const riskType=pageSignal && typeof pageSignal==='object' && classifyRisk({...pageSignal,visibleProbe:true});
 const pageRisk=typeof pageSignal==='string'?pageSignal:riskType==='rate'?'rateLimit':
   ['restrictedTarget','greetingLimit','captcha','login'].includes(riskType)?riskType:null;
-const unrelatedTarget=cfg.mutual && pageRisk==='restrictedTarget' && (cfg.chatLabel||cfg.label||'p1')!==page.label;
+const unrelatedTarget=(cfg.mutual || cfg.reviewIdentity) && pageRisk==='restrictedTarget' && (cfg.chatLabel||cfg.label||'p1')!==page.label;
 if(pageRisk && !skip && !unrelatedTarget) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit'].includes(pageRisk)?pageRisk:'blocked'};
-const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);
+const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release','relation'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
-if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
+if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','review_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
   if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
@@ -265,7 +274,7 @@ if (typeof action !== 'function') {
   try {
     out = await action(page, cfg, ctx);
   } catch (e) {
-    if(cfg.mutual && e.code?.startsWith?.('restricted')) {
+    if((cfg.mutual || cfg.reviewIdentity) && e.code?.startsWith?.('restricted')) {
       out={op:OP,ok:false,code:e.code,beforeSubmit:true};
     } else if(cfg.reviewIdentity) {
       const {pageFailure}=await import(SCRIPTS+'/comment-pages.js');
@@ -284,7 +293,7 @@ if(restrictions && !out?.code?.startsWith('restricted')) {
 // 进入编辑器后，必须核实已取消且仍在原账号和笔记上，才可跳过单条。
 if (OP === 'reply_comment' && !out.ok && !ctx.mayHaveSubmitted) {
   out.beforeSubmit = true;
-  out.skipTarget = (!ctx.openingEditor && ['notFound', 'targetMismatch'].includes(out.code)) ||
+  out.skipTarget = ((!ctx.openingEditor || out.canceled===true) && ['notFound','targetMismatch','noteChanged'].includes(out.code)) ||
     (['valueNotStuck', 'editorMissing'].includes(out.code) && out.canceled === true && !out.posted && !out.risk);
 }
 

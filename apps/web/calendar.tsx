@@ -872,7 +872,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       {channels!=='comment' && !!task.params.message && <div>私信参考　{String(task.params.message)}</div>}
                     </>}
                     {write && isCommentTask(task.kind) && !channels && <div>
-                      每篇最多 {Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条，同行评论跳过。
+                      每篇最多 {Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条。区分企业买家和同行推广。
+                      {!!task.params.criteria && <div>筛选要求　{String(task.params.criteria)}</div>}
+                      {!!(dm?task.params.message:task.params.replyHint) && <div>语义参考　{String(dm?task.params.message:task.params.replyHint)}</div>}
                       {dm?'本单确认新增关注后才发送首信，不发评论，同一用户只私信一次。':'根据评论上下文现场生成定向回复。'}按确认发送的条数计量。
                     </div>}
                     {isLeads(task.kind) && (

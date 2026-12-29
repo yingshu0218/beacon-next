@@ -20,6 +20,7 @@ import { appVersion } from '../client/version.ts'
 import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
+import {greetingBudget} from '../../packages/core/mutual.ts'
 import { publicContacts } from './contact-view.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
@@ -83,11 +84,17 @@ export function makeServer(opts: Options) {
   }
   const visible = (r: FastifyRequest, state: State) =>
     publicDebug(r) ? publicContacts(state) : {...state,businessRecords:publicContacts(state).businessRecords}
-  const webState = (r: FastifyRequest, state: State) => ({
-    ...visible(r, state),
-    now: Date.now(),
-    publicDebug: publicDebug(r),
-  })
+  const webState = (r: FastifyRequest, state: State) => {
+    const now=Date.now(), view=visible(r,state)
+    const budgets=new Map<string,ReturnType<typeof greetingBudget>>()
+    const orders=view.orders.map(o=>{
+      if(o.task.kind!=='xhs_comment_dm' || !o.write || o.status!=='running') return o
+      const account=o.account.account
+      if(!budgets.has(account)) budgets.set(account,greetingBudget(state,o,now))
+      return {...o,xhsGreetings:budgets.get(account)}
+    })
+    return {...view,orders,now,publicDebug:publicDebug(r)}
+  }
   // 测试站新发的凭据不带到正式站。此前配好的电脑仍使用原凭据。
   const tokenHash = (r: FastifyRequest, raw: string) =>
     publicDebug(r) ? 'debug:' + hash(debugOrigin + '/' + raw) : hash(raw)

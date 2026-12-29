@@ -151,7 +151,7 @@ export function invokeEgo(
 const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
   'expand_replies', 'scroll_comments', 'close_note', 'end']
 const ops: Record<string, string[]> = {
-  xhs_leads: [...xhsCommentOps, 'reply_comment'],
+  xhs_leads: [...xhsCommentOps, 'reply_comment','review_comment'],
   xhs_comment_dm: [...xhsCommentOps, 'inspect_comment_user','dm_comment_user'],
   xhs_mutual: [...xhsCommentOps, 'mutual_user'],
   dy_comment: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
@@ -400,7 +400,10 @@ export async function createTool(
       }
       const detail = (mutual||cfg.reviewIdentity) && result.identityDetail ? String(result.identityDetail).slice(0,180) : isCommentTask(kind) ? actionErrorDetail(result) :
         typeof result.message === 'string' ? result.message.trim().replace(/\s+/g, ' ').slice(0, 240) : ''
-      if(o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
+      if(usesXhsFlow(kind) && !result.stop && ['restrictedTarget','greetingLimit','restrictedSelf','restrictedUnknown'].includes(code) &&
+        (!result.risk || result.risk===code)) throw new ActionFailure(code,code,notSubmitted(result))
+      const technical=usesXhsFlow(kind) && ['noteUnavailable','network'].includes(result.risk) && !result.stop && code!=='blocked'
+      if(!technical && o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
       throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
         mutual && code==='identityUncertain' ? result.chatLabel : cfg.reviewIdentity ? result.homeLabel : undefined)
     }

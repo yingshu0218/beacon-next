@@ -717,7 +717,7 @@ const paramNames: Record<string, string> = {
 const paramsFor = (k: Kind) =>
   isMutual(k) ? ['keyword', 'criteria', 'target', 'message'] :
     isDyCommentTask(k) ? ['keyword','criteria','replyHint','message'] :
-    isCommentTask(k) ? ['keyword'] : isLeads(k)
+    isCommentTask(k) ? ['keyword','criteria',k==='xhs_leads'?'replyHint':'message'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -914,6 +914,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
       <select value={needsTemplate ? '' : kind} required disabled={!!initial || !!e.prepare}
         onChange={event => {
           const k = event.target.value as Kind
+          if(templates[k].platform!==t.platform) setHints({})
           setKind(k)
           choose(defaultIds(projectId, k))
           if ((isCommentTask(k) || isMutual(k)) && mode === 'script') setMode('hybrid')
@@ -1045,8 +1046,9 @@ export function TaskForm({ editor: e, close }: FormProps) {
               <Field label={dm?'每篇笔记私信上限（条）':'每篇笔记留言上限（条）'}>
                 <input key={kind} required type="number" min={1} max={3} name="perNoteLimit" defaultValue={Number(initial?.params.perNoteLimit??3)} />
               </Field>
-              <div className="banner info">由 Agent 根据项目资料和评论上下文现场生成，同行评论跳过。
-                {dm?'先确认本单新增关注，再发首信。不发评论，同一用户只私信一次。':'仅回复已有评论，每篇对同一用户最多回复一次。'}每篇最多 3 条，按确认发送数计量。
+              <div className="banner info">按项目要求和评论上下文判断需求，企业买方也可入选。排除纯推广和明确拒绝。
+                <p>{dm?'先确认本单新增关注，再发首信。新增关注上限与目标人数相同，同一项目跨笔记、跨账号每人只私信一次。与互关共用账号每日 10 人打招呼保护，已核实互关除外。':'仅定向回复已有评论。同一项目跨账号、跨执行单保护同一原评和同篇同一用户。'}每篇最多 3 条，按确认发送数计量。</p>
+                <p>Agent 现场生成首联内容，只概括业务方向。具体报价、参数及深入沟通交给人工。</p>
               </div>
             </>}
             {!s.deliveryOnly && mode === 'folder' && (
@@ -1085,13 +1087,13 @@ export function TaskForm({ editor: e, close }: FormProps) {
             </>}
             {fields.filter(k=>(k!=='reply'||content==='fixed') && !(dy && (channels==='dm' && k==='replyHint' || channels==='comment' && k==='message'))).map((k) => (
               <Field key={kind + k} label={
-                dy && k==='criteria' ? '本任务筛选要求（可选）'
-                  : dy && k==='replyHint' ? '留言语义参考（可选）' : dy && k==='message' ? '私信语义参考（可选）'
+                comment && k==='criteria' ? '本任务筛选要求（可选）'
+                  : comment && k==='replyHint' ? '留言语义参考（可选）' : comment && k==='message' ? '私信语义参考（可选）'
                   : k === 'criteria' && mutual ? '业务相关筛选要求'
                   : k === 'message' && mutual ? '私信语义参考（非固定原文）'
                   : paramNames[k]
               }>
-                {dy && (k==='criteria'||k==='message'||k==='replyHint') ? <textarea
+                {comment && (k==='criteria'||k==='message'||k==='replyHint') ? <textarea
                   name={k} rows={3} maxLength={k==='criteria'?3000:1000}
                   defaultValue={hints[k]??String(initial?.params[k]||'')}
                   onChange={event=>setHints({...hints,[k]:event.currentTarget.value})}
@@ -1100,7 +1102,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   name={k}
                   required={k === 'criteria' || (k === 'message' && mutual)}
                   defaultValue={String(initial?.params[k] || '')}
-                  placeholder={k === 'keyword' ? dy ? '未限定时由 Agent 结合项目选择搜索词' : '留空时使用项目关键词'
+                  placeholder={k === 'keyword' ? comment ? '未限定时由 Agent 结合项目选择搜索词' : '留空时使用项目关键词'
                     : k === 'criteria' && kind === 'xhs_mutual'
                       ? '如：尤克里里爱好者、老师、培训机构、乐器厂家及相关博主'
                       : k === 'message' && kind === 'xhs_mutual'

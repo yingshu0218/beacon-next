@@ -164,7 +164,11 @@ test('手册作为历史来源导入规范，不复用编排动作',()=>{
   addRunbook(s,content,4,'published')
   const preview=composePolicy(s,t,true)
   assert.equal(preview.sources[0].version,4)
-  assert.ok(preview.guide.includes(content.comments.decisionPrompt))
+  assert.ok(!preview.guide.includes(content.comments.decisionPrompt))
+  assert.match(preview.guide,/企业买方可以入选/)
+  content.comments.decisionPrompt='只接洽确有增购计划的车队'
+  addRunbook(s,content,5,'published')
+  assert.match(composePolicy(s,t,true).guide,/只接洽确有增购计划的车队/)
   assert.ok(!Object.hasOwn(preview,'workflow'))
 })
 

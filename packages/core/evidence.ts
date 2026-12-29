@@ -24,7 +24,7 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
   if(!p.receiptId) {
     if(!['send','followUp'].includes(i.action) || p.observed!=='persisted') return 'unknown'
   } else {
-    if(r.kind==='xhs_mutual' && i.action==='message' && !xhsMessageId(p.receiptId,r.account,i.target)) return 'unknown'
+    if((r.kind==='xhs_mutual'||r.kind==='xhs_comment_dm') && i.action==='message' && !xhsMessageId(p.receiptId,r.account,i.target)) return 'unknown'
     if(/^(-|0+$)/.test(p.receiptId) || p.receiptId===i.commentId ||
       (r.platform==='抖音' && i.action==='message' && !/^[1-9]\d*$/.test(p.receiptId))) return 'unknown'
     if(s.operations?.some(x=>x.id!==r.id && x.platform===r.platform && x.account===r.account &&
@@ -101,7 +101,7 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   const archived=s.archivedResults?.find(x=>x.id===r.orderId)
   requireFact(origin || archived,'找不到原成果索引')
   const prior=r.status
-  if(p.peerFollows) requireFact(r.kind==='xhs_mutual' && r.intent.action==='message' && prior==='pending' &&
+  if(p.peerFollows) requireFact((r.kind==='xhs_mutual'||r.kind==='xhs_comment_dm') && r.intent.action==='message' && prior==='pending' &&
     r.attemptId===a.id && r.deviceId===a.deviceId && r.orderId===source.id,'仅原操作首次回执可记录双方关系')
   const decision=verdict(s,r,p)
   if(correction) {
@@ -114,7 +114,7 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   if(p.result==='notSubmitted') requireFact(a.id===r.attemptId && a.deviceId===r.deviceId && !correction,'仅原执行端可证明未提交')
   if(decision!=='unknown') delete r.targetHold
   else if(prior==='pending' && p.result==='unknown' && r.intent.action==='follow' && source===origin &&
-    a.id===r.attemptId && a.deviceId===r.deviceId && isMutual(r.kind)) {
+    a.id===r.attemptId && a.deviceId===r.deviceId && (isMutual(r.kind)||r.kind==='xhs_comment_dm' && !!p.code)) {
     // 只隔离原执行轮次已回报的单目标结果。在途授权、冲突证据与独立安全事件不在此放行。
     if(p.code==='restrictedTarget'||p.code==='targetPageMissing') r.targetHold=p.code
     else if(!p.code || p.code==='followReverted' || p.code==='followUnverified') r.targetHold='followUnverified'

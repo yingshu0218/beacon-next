@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import {isXhsCommentTask,xhsCommentReview} from './model.ts'
+import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
 import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
 import {chatReply,secondSentence} from './recruitment.ts'
@@ -64,7 +66,7 @@ export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
 }
 export function blocksOrder(op:Operation) {
-  if(op.targetHold && op.status==='unknown' && op.intent.action==='follow' && isMutual(op.kind)) return false
+  if(op.targetHold && op.status==='unknown' && op.intent.action==='follow' && (isMutual(op.kind)||op.kind==='xhs_comment_dm')) return false
   if(isCommentTask(op.kind) && !isMutual(op.kind) && op.intent.commentId && op.intent.target &&
     op.status==='unknown' && op.intent.action!=='follow') return false
   return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
@@ -95,15 +97,27 @@ export function protectionKeys(o:Order,i:Intent,legacy=false) {
       keys.push([...project,action,'contact',target],[...project,action,'reply',commentId])
     } else keys.push([...project,o.id,'user',noteId,target],[...project,o.id,'reply',commentId])
   }
-  return keys.map(k=>digestKey(JSON.stringify(k)))
+  const result=keys.map(k=>digestKey(JSON.stringify(k)))
+  // 旧执行端保持原键握手，中台对所有版本另查项目历史。首信沿用自身的私信键。
+  if(xhsCommentReview(o)) {
+    if(action==='comment') result.push(...xhsIntentKeys(o,i))
+    if(action==='follow') result.push(xhsFirstContactKey(o.project.id,target))
+  }
+  return result
 }
 // 保护和计数分离。已纠正的成功不再计量，但仍参与目标去重。
-export function commentQuota(s:State,o:Order,noteId:string) {
+export function commentQuota(s:State,o:Order,noteId:string,preFollow=false) {
   const project=o.project.id,kind=o.task.kind,dm=kind==='dy_comment_dm'||kind==='xhs_comment_dm'
   const confirmed=s.contacts.filter(c=>c.projectId===project && c.platform===o.account.platform && !c.corrected &&
     c.noteId===noteId && (c.channel??'comment')===(dm?'dm':'comment')).length
   const pending=s.operations?.filter(r=>r.projectId===project && r.kind===kind && r.intent.noteId===noteId &&
     r.intent.action===(dm?'message':'comment') && openOperation(r)).length??0
+  // 前置关注也必须有可用首信余量。已获许可而未发信的用户只占一次。
+  if(preFollow && kind==='xhs_comment_dm') {
+    const rows=(s.operations??[]).filter(r=>r.projectId===project && r.kind===kind && r.intent.noteId===noteId)
+    const held=rows.filter(r=>r.intent.action==='follow' && openOperation(r)).length
+    return {noteId,confirmed,pending:pending+held+unfinishedInvitations(rows).length}
+  }
   return {noteId,confirmed,pending}
 }
 // 新版抖音调查历史供 Agent 参考。旧版未决若没有对象编号，仍需保护整篇作品。
@@ -136,6 +150,10 @@ function checkLegacy(o:Order,s:State,i:Intent) {
     requireFact(!protectedActions(s,o,target).message.blocked,'执行账号已有私信历史或保护')
   requireFact(noteId && commentId,'缺少目标作品或原评论')
   const p=o.project.id, dy=isDyCommentTask(kind), dm=action!=='comment'
+  if(isXhsCommentTask(kind)) {
+    const protections=xhsProtections(s,o)
+    requireFact(!xhsIntentKeys(o,i).some(key=>protections.has(key)),'项目已有原评、同篇用户、前置关注或私信保护')
+  }
   if(dy) requireFact(!dyWorkAccess(s,o,noteId).locked,'作品存在历史未决操作或原授权限制')
   else requireFact(!(dm?s.xhsDmHistory:s.xhsHistory)?.[p]?.includes(noteId),'该作品已经处理')
   const contacts=s.contacts.filter(c=>c.projectId===p && c.platform===platform)
@@ -146,7 +164,7 @@ function checkLegacy(o:Order,s:State,i:Intent) {
         (op.intent.target===target || op.intent.commentId===commentId)),'本项目该渠道已联系或占用此用户')
   } else requireFact(!contacts.some(c=>(dm && c.channel==='dm' && c.userId===target) ||
     (c.orderId===o.id && (c.commentId===commentId || (c.noteId===noteId && c.userId===target)))),'评论或用户已联系')
-  const {confirmed:count,pending:held}=commentQuota(s,o,noteId)
+  const {confirmed:count,pending:held}=commentQuota(s,o,noteId,action==='follow')
   const cap=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(dy?(dm?10:dyPerWorkDefault):3))
   requireFact(Number.isSafeInteger(cap) && count+held<(dy?cap:Math.min(cap,3)),'已达单篇上限或仍有未决占用')
 }
@@ -174,6 +192,16 @@ function validateIntent(o:Order,i:Intent) {
       requireFact(o.attempts.at(-1)?.readKeys?.includes(digestKey(o.id+'|'+i.noteId)),'本轮未核实该作品评论')
       requireFact(i.context && i.context.commentText.trim() && i.context.nickname===i.recipient,'缺少原评论或收件人依据')
       if(i.context.parentCommentId) requireFact(i.context.parentCommentId!==i.commentId && i.context.parentText?.trim(),'缺少上级评论依据')
+    }
+    if(isXhsCommentTask(k)) {
+      const a=o.attempts.at(-1)!, c=i.context
+      requireFact(i.noteId && i.commentId && a.readKeys?.includes(digestKey(o.id+'|'+i.noteId)),'本轮未核实此笔记和原评论')
+      if(xhsCommentReview(o)) {
+        requireFact(c?.commentText.trim() && c.nickname.trim() && c.nickname===i.recipient && !c.path &&
+          (!c.parentCommentId || c.parentCommentId!==i.commentId && c.parentText?.trim()),'原评论、上文或来源对象不完整')
+        const key=xhsReadKey(o.id,i.noteId,i.commentId)
+        requireFact(a.xhsReads?.[i.noteId]?.[key]===xhsSource(o.id,i),'原评论、作者、检索词或上文与本轮阅读不一致')
+      }
     }
     if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
     if (i.action==='message' || i.action==='comment') {
@@ -221,7 +249,12 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   checkLegacy(o,s,i)
   const metric=outcomeMetric(i.action)
   const primary=metric===goalMetric(o)
-  if(kFollowLimit(o,i.action)) requireFact(followSlots(o,mine)>0,'前置关注人数已达本单上限')
+  if(kFollowLimit(o,i.action)) {
+    requireFact(followSlots(o,mine)>0,'前置关注人数已达本单上限')
+    const greetings=greetingBudget(s,o,now)
+    if(greetings) requireFact(greetings.remaining>unfinishedInvitations(mine).length+(o.stats.pendingFollows||0),
+      '当天剩余私信名额已为原操作预留，先处理首信或未决')
+  }
   const parent=i.action==='followUp'?'greet':
     i.action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm')?'follow':undefined
   const linked=parent ? mine.find(r=>r.intent.action===parent && r.intent.target===i.target && r.status==='confirmed' &&
@@ -230,6 +263,10 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   if(parent) {
     requireFact(linked && !mine.some(r=>r.linked===linked.id && r.status!=='notSubmitted'),'缺少本单已核实的前置操作或已经处理')
     if(parent==='follow') requireFact(i.relation==='followed','需要重新核对当前关注关系')
+    if(o.task.kind==='xhs_comment_dm' && linked.intent.context && xhsCommentReview(o))
+      requireFact(linked.intent.context.commentText===i.context?.commentText &&
+        linked.intent.context.parentCommentId===i.context?.parentCommentId && linked.intent.context.parentText===i.context?.parentText &&
+        linked.intent.context.nickname===i.context?.nickname,'原评论已变化，禁止接续私信')
   }
   if(primary || !parent) requireFact(orderGoal(o).remaining>mine.filter(r=>r.primary && openOperation(r)).length,
     '目标已达成或剩余额度由未决操作占用')

@@ -27,6 +27,24 @@ function fixture() {
   return { s, save, call }
 }
 
+test('小红书 MCP 只保存各渠道的筛选要求和语义参考，不强制扩词起点，不授权派单',()=>{
+  const {s,call}=fixture()
+  const {project}=call('beacon_project_create',{purpose:'acquisition',name:'运输咨询',description:'企业运输服务',audience:'有需求者'})
+  for(const kind of ['xhs_leads','xhs_comment_dm']){
+    const projectId=project.id
+    const {revision}=call('beacon_project_get',{projectId})
+    const cfg={projectId,revision,kind,name:kind,criteria:'限企业采购，福建优先'}
+    const field=kind==='xhs_leads'?'replyHint':'message'
+    call('beacon_task_create',{...cfg,[field==='message'?'replyHint':'message']:'越界'},/语义参考/)
+    const {task}=call('beacon_task_create',{...cfg,[field]:'先了解用户诉求'})
+    assert.equal(task.params.criteria,cfg.criteria)
+    assert.equal(task.params[field],'先了解用户诉求')
+    assert.equal(task.limit,100)
+    assert.equal(task.params.perNoteLimit,3)
+    assert.equal(s.orders.length,0)
+  }
+})
+
 test('抖音留言配置与小红书隔离，管理 MCP 可保存配置但不能派单', () => {
   const { s, call, save } = fixture()
   const { project } = call('beacon_project_create', { purpose: 'acquisition', name: '示例',

@@ -1,12 +1,16 @@
 import {z} from 'zod'
 import {ActionFailure} from './ego.ts'
-import {dyExclusions} from '../core/task-protocol.ts'
+import {dyExclusions,xhsExclusions} from '../core/task-protocol.ts'
 import {digestKey,requireFact} from '../core/operations.ts'
 import {dyPerWorkDefault,handlesOnWork,isDyCommentTask,replyPool} from '../core/model.ts'
 import {action,type ActionContext,type Actions,type Observation} from './task-tools.ts'
 import {card,check,reason,ref,search,verified,retain} from './lead-tools.ts'
 import type {Result} from './ego.ts'
-import {followProof} from './mutual-tools.ts'
+import {isCommentOutreach,isXhsCommentTask} from '../core/model.ts'
+import {xhsReadKey,xhsSource} from '../core/xhs-work.ts'
+import {xhsMessageId} from '../core/mutual.ts'
+import {reviewComment,reviewMessages} from './xhs-review.ts'
+import {followProof,reviewedNotices} from './mutual-tools.ts'
 
 function current(ctx:ActionContext) {
   verified(ctx)
@@ -33,14 +37,14 @@ function workProgress(ctx:ActionContext,id:string) {
   const local=ctx.memory.get('work:'+id)??{}
   const confirmed=local.quota?.confirmed??saved?.confirmed??0
   const pending=local.quota?.pending??saved?.pending??0
-  const state=local.state??saved?.state
+  const state=local.state??saved?.state??o.surveys?.[id]?.state
   const processed=!!local.processed || !!o.processedNotes?.includes(id) || state==='done'||state==='empty'
   const locked=local.locked??saved?.locked??(!o.dyGenerated && processed)
   const limit=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(o.task.kind==='dy_comment_dm'?10:dyPerWorkDefault))
   const workRemaining=Math.max(0,limit-confirmed-pending)
   const available=!o.write || locked?0:Math.min(workRemaining,ctx.memory.get('channelAvailable')??workRemaining)
   return {state,processed,locked,confirmed,pending,limit,workRemaining,available,
-    comments:Math.max(saved?.comments??0,local.comments??0)}
+    comments:Math.max(saved?.comments??0,local.comments??0,o.xhsReadNotes?.[id]?.comments??0)}
 }
 function updateWork(ctx:ActionContext,id:string,changes:Result) {
   const key='work:'+id
@@ -68,7 +72,9 @@ function target(ctx:ActionContext,commentId:string,existing=false) {
   const r=n.comments.get(commentId)
   const id=ref.parse(r?.user_id)
   requireFact(id!==o.account.account && id!==n.author_id && !r.is_author && !r.unconfirmed &&
-    (o.task.kind==='dy_comment_dm' || r.replyable!==false) && r.nickname?.trim() && r.text?.trim(),'无法核实可联系的原评论及对象')
+    (isCommentOutreach(o.task.kind)||r.replyable!==false) && r.nickname?.trim() && r.text?.trim(),'无法核实可联系的原评论及对象')
+  if(isXhsCommentTask(o.task.kind) && r.is_sub)
+    requireFact(r.parent_comment_id && (r.parent_text?.trim() || n.comments.get(r.parent_comment_id)?.text?.trim()),'请先核实上级评论')
   if(isDyCommentTask(o.task.kind) && r.is_sub)
     requireFact(r.parent_comment_id && n.comments.has(r.parent_comment_id),'请先核实上级评论')
   if(isDyCommentTask(o.task.kind) && !existing) {
@@ -78,10 +84,13 @@ function target(ctx:ActionContext,commentId:string,existing=false) {
     requireFact((o.task.kind==='dy_comment_dm'||!r.has_our_reply) && !protectedUser(ctx,n.note_id,id),'已有历史联系或未决保护')
     if(r.parent_comment_id) requireFact(r.parent_comment_id!==commentId && n.comments.get(r.parent_comment_id)?.text?.trim(),'请核实上级评论原文')
   }
-  requireFact(!o.xhsAnswered?.includes(id),'已有历史联系')
+  if(isXhsCommentTask(o.task.kind) && !existing)
+    requireFact(!r.changed && !n.changed?.has(commentId) && !o.xhsAnswered?.includes(id) &&
+      (o.task.kind!=='xhs_leads'||!r.has_our_reply),'原评论已变化或已有联系，仅可复核')
   const intent={noteId:n.note_id,commentId,target:id,recipient:r.nickname.slice(0,200),keyword:n.keyword}
-  const params={...detail(n),homeLabel:binding?.label,expectedUserId:id,expectedText:r.text,nickname:r.nickname,
-    expectedParent:r.parent_comment_id||null,selfUserId:o.account.account,comment_id:commentId}
+  const params={...detail(n),homeLabel:binding?.label,chatLabel:binding?.chatLabel,expectedUserId:id,expectedText:r.text,nickname:r.nickname,
+    expectedParent:r.parent_comment_id||null,...(isXhsCommentTask(o.task.kind) && r.parent_comment_id &&
+      {expectedParentText:(r.parent_text||n.comments.get(r.parent_comment_id)?.text)?.slice(0,1500)}),selfUserId:o.account.account,comment_id:commentId}
   const desc=String(n.desc||'').trim()
   const comment={noteTitle:String(n.title||'').slice(0,500),nickname:String(r.nickname).slice(0,200),
     commentText:String(r.text).slice(0,4000),...(desc && {noteText:desc.slice(0,32768)}),
@@ -89,8 +98,22 @@ function target(ctx:ActionContext,commentId:string,existing=false) {
     dateText:String(r.date||'').trim().slice(0,100)||undefined,
     path:isDyCommentTask(o.task.kind)&&n.path?.replace(/\/$/,'')?.endsWith('/'+n.note_id)?n.path.replace(/\/$/,''):undefined,
     ...(r.parent_comment_id && {parentCommentId:ref.parse(r.parent_comment_id),
-      parentText:n.comments.get(r.parent_comment_id)?.text?.slice(0,1500)})}
+      parentText:(r.parent_text || n.comments.get(r.parent_comment_id)?.text)?.slice(0,1500)})}
   return {params,intent,comment}
+}
+
+// 可见评论按真实编号去重。无原文、无上文、作者本人或身份异常只能计入阅读。
+function xhsRead(ctx:ActionContext,n:Result,c:Result) {
+  const key=xhsReadKey(ctx.order.id,n.note_id,c.comment_id)
+  if(c.changed || c.user_id===ctx.order.account.account || c.user_id===n.author_id || c.is_author || c.unconfirmed ||
+    !c.user_id || !c.nickname?.trim() || !c.text?.trim() ||
+    ctx.order.task.kind==='xhs_leads' && (c.has_our_reply || c.replyable===false)) return {key}
+  const parent=c.parent_comment_id, parentText=(c.parent_text||n.comments.get(parent)?.text)?.slice(0,1500)
+  if(c.is_sub && (!parent || !parentText?.trim())) return {key}
+  const source=xhsSource(ctx.order.id,{noteId:n.note_id,keyword:n.keyword,commentId:c.comment_id,target:c.user_id,
+    context:{nickname:c.nickname.slice(0,200),noteTitle:n.title||'',commentText:c.text.slice(0,4000),
+      parentCommentId:parent||undefined,parentText:parent?parentText:undefined}})
+  return {key,source}
 }
 
 const workState=z.enum(['partial','technical','done','empty'])
@@ -100,6 +123,7 @@ const common:Actions={
     const r=await ctx.read('list_notes',{keyword:term(ctx),max:50})
     ctx.memory.set('results',r.notes)
     if(isDyCommentTask(ctx.order.task.kind)) return withProgress(ctx,r)
+    if(isXhsCommentTask(ctx.order.task.kind)) return withProgress(ctx,r)
     return {...r,notes:r.notes.map((n:Result)=>({...n,processed:ctx.order.processedNotes?.includes(n.note_id)}))}
   }),
   scroll_results:action('滚动当前结果',{},ctx=>ctx.read('scroll_results',{keyword:term(ctx)})),
@@ -132,7 +156,7 @@ const common:Actions={
       }
       ctx.memory.set('unavailable:'+noteId,true)
       await ctx.report({type:'incident',kind:'author',key:noteId,message:'作品作者无法核实，跳过本作品'})
-      return {skipped:true,code:e.code}
+      return {skipped:true,scope:'page',noteId,code:e.code,continueNext:true,skipWork:true}
     }
     ctx.memory.delete('unavailable:'+noteId)
     await ctx.report({type:'verified',kind:'author'})
@@ -156,12 +180,13 @@ const common:Actions={
     })
     requireFact(r.note_id===n.note_id && Array.isArray(r.comments),'评论与作品归属不符')
     const dy=isDyCommentTask(ctx.order.task.kind)
+    if(isXhsCommentTask(ctx.order.task.kind)) requireFact(!r.author_id||r.author_id===n.author_id,'笔记作者发生变化')
     if(dy) requireFact((!r.author_id||r.author_id===n.author_id) && (!n.path||!r.path||n.path===r.path),'作品作者或来源发生变化')
     for(const c of r.comments) if(c.comment_id) {
       const prior=n.comments.get(c.comment_id)
       // 页面局部重绘只影响变化的评论，保留已绑定会话供只读复核。
-      if(dy && prior && (prior.user_id!==c.user_id || prior.text!==c.text ||
-          prior.parent_comment_id!==c.parent_comment_id)) {
+      if((dy||isXhsCommentTask(ctx.order.task.kind)) && prior && (prior.user_id!==c.user_id || prior.text!==c.text ||
+          prior.parent_comment_id!==c.parent_comment_id || !dy && (prior.parent_text!==c.parent_text || prior.nickname!==c.nickname))) {
         c.changed=true
         if(ctx.memory.has('session:'+c.comment_id)) {
           c.protected=true
@@ -170,7 +195,7 @@ const common:Actions={
           continue
         }
       }
-      if(dy && n.changed?.has(c.comment_id)) c.protected=true
+      if(n.changed?.has(c.comment_id)) c.protected=true
       n.comments.set(c.comment_id,c)
     }
     if(ctx.order.task.kind==='dy_leads') {
@@ -200,6 +225,19 @@ const common:Actions={
       r.progress=workProgress(ctx,n.note_id)
       r.comments=r.comments.map((c:Result)=>({...c,protected:!!c.protected || (ctx.order.task.kind==='dy_comment' && !!c.has_our_reply) ||
         !!c.user_id && protectedUser(ctx,n.note_id,c.user_id)}))
+    } else if(isXhsCommentTask(ctx.order.task.kind)) {
+      const xhs=r.comments.filter((c:Result)=>c.comment_id).map((c:Result)=>xhsRead(ctx,n,c))
+      const ack=await ctx.report({type:'read',key:n.note_id,summary:'核实笔记及评论区',xhs,reading:reading()})
+      r.coverage={note:n.comments.size,order:ack.stats.readComments,unreported:ack.stats.unreported}
+      const visible=r.comments.filter((c:Result)=>c.comment_id && c.user_id)
+      const work=(await ctx.status({noteId:n.note_id,users:visible.map((c:Result)=>c.user_id),
+        commentIds:visible.map((c:Result)=>c.comment_id),preFollow:ctx.order.task.kind==='xhs_comment_dm'})).work
+      if(work) {
+        updateWork(ctx,n.note_id,{quota:work,processed:work.processed,locked:work.locked,state:work.survey?.state,comments:n.comments.size})
+        r.progress=workProgress(ctx,n.note_id)
+        r.comments=r.comments.map((c:Result)=>({...c,protected:c.protected || work.blocked.includes(c.user_id),
+          invitation:ack.invitations?.some(i=>i.target===c.user_id && i.commentId===c.comment_id && i.noteId===n.note_id)}))
+      }
     } else await ctx.report({type:'read',key:n.note_id,summary:'核实作品及评论区'})
     n.read=true
     if(ctx.order.write) ctx.memory.set('inspected:'+n.note_id,n)
@@ -231,8 +269,8 @@ const common:Actions={
       if(state==='empty') requireFact(!progress.confirmed,'已有确认联系，不能登记为空')
       if(state==='done'||state==='empty') requireFact(!(await ctx.status()).pending.some(p=>p.noteId===n.note_id),'未决联系只能登记 partial 或 technical')
     }
-    await ctx.report({type:'processed',noteId:n.note_id,reason,state,comments:n.comments.size,...(dy && excluded && {excluded})})
-    if(dy) updateWork(ctx,n.note_id,{state,comments:n.comments.size,...(['done','empty'].includes(state) && {processed:true})})
+    await ctx.report({type:'processed',noteId:n.note_id,reason,state,comments:n.comments.size,...(excluded && {excluded})})
+    if(handlesOnWork(ctx.order.task.kind)) updateWork(ctx,n.note_id,{state,comments:n.comments.size,...(['done','empty'].includes(state) && {processed:true})})
     if(['done','empty'].includes(state)) ctx.memory.delete('inspected:'+n.note_id)
     return {noteId:n.note_id,state}
   }),
@@ -309,7 +347,7 @@ const conversation:Actions={
   read_chat:action('复核原会话及本方消息，不发送',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'review')),
   close_chat:action('无未决、无草稿时关闭已核实的会话与主页',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'release')),
 }
-async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number,labels?:string[]) {
+async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number,labels?:string[],reviewed?:Result[]) {
   const {intent,params,comment}=target(ctx,commentId)
   const dy=isDyCommentTask(ctx.order.task.kind)
   const action=dm?'message':'comment'
@@ -323,9 +361,9 @@ async function contact(ctx:ActionContext,commentId:string,reason:string,text:str
   }
   const context={...comment,tags:labels}
   const outcome=await ctx.write({...intent,context,action,text,reason,template,relation},dm?'dm_comment_user':'reply_comment',
-    {...params,text,template,...(dm && !dy && {mode:'send'})},(r):Observation=>{
+    {...params,text,template,...(dm && !dy && {mode:'send',reviewed})},(r):Observation=>{
       if(r.rejected) {
-        if(dy && !(dm && r.code==='recipientRejected' && r.note_id===noteId &&
+        if(!(dm && r.code==='recipientRejected' && r.note_id===noteId &&
           r.target?.comment_id===commentId && r.target?.user_id===id && r.message_text===text))
           return {result:'unknown',detail:'仅见失败标记，保留原操作供只读复核'}
         return {result:'failed',observed:'rejected',outgoing:true,text,noteId,commentId,detail:'当前会话明确拒收，禁止重发'}
@@ -335,10 +373,12 @@ async function contact(ctx:ActionContext,commentId:string,reason:string,text:str
       const receipt=dm?r.message_id:r.our_comment_id
       const matched=dm?r.sent===true && r.message_text===text:
         r.posted===true && r.reply_text===text && (!dy || (r.self_user_id===ctx.order.account.account && r.reply_to===commentId))
-      if(!valid || !matched || !receipt || receipt===commentId)
+      if(!valid || !matched || !receipt || receipt===commentId ||
+        (!dy && dm && !xhsMessageId(String(receipt),ctx.order.account.account,id)) ||
+        (!dy && !dm && ((r.reply_to && r.reply_to!==commentId) || r.self_user_id!==ctx.order.account.account)))
         return {result:'unknown',detail:'联系回执无法确认，保护原评论和用户'}
       return {result:'confirmed',detail:dm?'核实新增私信及接收人':'核实定向回复及原评论',
-        outgoing:true,receiptId:String(receipt),noteId,commentId,comment,text}
+        outgoing:true,receiptId:String(receipt),noteId,commentId,comment,text,...(!dy && dm && r.peerFollows===true && {peerFollows:true as const})}
     })
   if(dy && ['confirmed','unknown','failed','submitted'].includes(outcome.result)) {
     ctx.memory.set('channelContact:'+id,true)
@@ -348,13 +388,13 @@ async function contact(ctx:ActionContext,commentId:string,reason:string,text:str
   return outcome
 }
 const generated={commentId:ref,reason,tags,text:z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/)}
-const dySearch=action('搜索授权范围内的作品并查看调查进度与本渠道单篇额度',{keyword:z.string().trim().min(1).max(120)},
+const commentSearch=action('搜索授权范围内的作品并查看调查进度与本渠道单篇额度',{keyword:z.string().trim().min(1).max(120)},
   async(ctx,args)=>{
     const result=await search.run(ctx,args)
     const seen:Set<string>=ctx.memory.get('seenResults')??new Set()
     const ids=new Set<string>((result.notes??[]).map((row:Result)=>row.note_id).filter(Boolean))
     const fresh=[...ids].filter(id=>!seen.has(id)).length
-    await ctx.report({type:'dySearch',keyword:args.keyword,results:ids.size,fresh})
+    await ctx.report({type:isXhsCommentTask(ctx.order.task.kind)?'xhsSearch':'dySearch',keyword:args.keyword,results:ids.size,fresh})
     for(const id of ids) seen.add(id)
     ctx.memory.set('seenResults',seen)
     return {...withProgress(ctx,result),newOnFirstPage:fresh}
@@ -366,11 +406,21 @@ const archivedReply:Actions={
     return contact(ctx,args.commentId,args.reason,text,false,args.template,args.tags)
   }),
 }
-export const xhsComments:Actions={...common,sort,
-  comment:action('按笔记及真实需求现场生成定向回复',generated,(ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false,undefined,r.tags)),
-}
 const message=action('核实评论上下文后发送 AI 生成私信，保护历史会话和草稿',generated,
   (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags))
+const xhsMessage=action('仅向本单已确认新增关注的对象发首信。纯系统提示可在 read_chat 后传全部 systemIds 和 reviewReason，真实消息、媒体或草稿绝不发送。',
+  {...generated,systemIds:z.array(ref).min(1).max(30).optional(),reviewReason:reason.optional()},async(ctx,r)=>{
+    let reviewed:Result[]|undefined
+    if(r.systemIds || r.reviewReason) {
+      requireFact(r.systemIds && r.reviewReason,'请同时提供系统提示编号与复核理由')
+      const view=await session(ctx,r.commentId,'review')
+      requireFact(view.matched && !view.draft && !view.readOnly && Array.isArray(view.messages) &&
+        view.messages.every((m:Result)=>m.notice && !m.media && !m.quota),'不能确认仅含系统提示的可写会话')
+      reviewed=reviewedNotices(view.messages,r.systemIds)
+      await ctx.report({type:'progress',message:'复核平台提示 '+reviewed.length+' 条 · '+r.reviewReason.slice(0,160)})
+    }
+    return contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags,reviewed)
+  })
 const checkLogin=action('首次完整核实登录。身份存疑时只读复核，可指定本轮页面 label，最终核实传 final:true',
   {label:z.string().regex(/^p\d+$/).optional(),final:z.boolean().optional()},async(ctx,{label,final})=>{
     const account=ctx.order.account.account
@@ -409,7 +459,16 @@ const reviewCommentMessage=action('凭本单未决操作编号只读复核原私
         {result:'confirmed' as const,receiptId:stable.id,detail:'两次只读核实原会话、唯一本方同文消息和正式编号'})}})
     return {operationId,target:user,result:ack.accepted,reviewOnly:true}
   })
-const dyWork:Actions={...common,...managedWorks,check:checkLogin,search:dySearch,
+const xhsWorks:Actions={...managedWorks,
+  processed:action('报告本篇明确状态。调查结束且意向用户都已处理用 done，确无有效目标用 empty。有待办、未决或待处理用户用 partial，技术中断用 technical。关页不等于完成。',{
+    reason,noteId:ref.optional(),state:workState,excluded:xhsExclusions.optional().describe('可选，按本篇去重评论累计分类，每条仅归一类。eligible 可联系、history 历史去重、excluded 明确排除、irrelevant 非目标、weak 意向不足、promotion 推广、chat 已有会话、noEntry 无入口、identity 身份待核、technical 技术不可达、remaining 待处理。仅填数量。')
+  },markProcessed.run),
+}
+export const xhsComments:Actions={...common,sort,check:checkLogin,...xhsWorks,search:commentSearch,
+  review_comment:reviewComment,
+  comment:action('按笔记及真实需求现场生成定向回复',generated,(ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false,undefined,r.tags)),
+}
+const dyWork:Actions={...common,...managedWorks,check:checkLogin,search:commentSearch,
   processed:{...managedWorks.processed,description:'按需记录本次调查结论。done 已完成，empty 无有效目标，partial 未完成或有未决，technical 技术中断。阅读或关页不自动登记。'},
 }
 export const legacyDyComments:Actions={...dyWork,...archivedReply}
@@ -421,7 +480,7 @@ export const dyCommentMessages:Actions={...dyWork,...conversation,message,review
   dismiss_inbox:action('仅收起原评论用户主页的消息列表，不操作会话或发送消息',{commentId:ref},
     (ctx,r)=>session(ctx,r.commentId,'dismiss')),
 }
-export const xhsCommentMessages:Actions={...common,check:checkLogin,...managedWorks,...conversation,sort,message,
+export const xhsCommentMessages:Actions={...common,check:checkLogin,...xhsWorks,...conversation,...reviewMessages,sort,search:commentSearch,message:xhsMessage,
   inspect_comment_user:action('只读核实对象与关注状态，不复筛意向。可直接用 follow，工具会核实关系',{commentId:ref},(ctx,{commentId})=>
     session(ctx,commentId,'inspect')),
   follow:action('核实原评论用户与关系，仅关注未关注者。确认后立即处理首信，本动作不发信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{

@@ -6,15 +6,15 @@ export const greetingLimit=10
 export const greetingDay=(ms:number)=>new Date(ms+28800000).toISOString().slice(0,10)
 export function xhsMessageId(id:string,account:string,target:string) {
   const [a,b,key,...rest]=id.split('.')
-  return !!key && !rest.length && account!==target && ((a===account && b===target)||(b===account && a===target))
+  return !!key && !/^(?:-|0+$|\d{13}-)/.test(key) && !/\s/.test(key) && !rest.length && account!==target && ((a===account && b===target)||(b===account && a===target))
 }
 // 按原操作日统计，不因补证、换项目、换设备或清理执行单重置。仅执行组件在发送时核实的互关关系可豁免。
 export function greetingBudget(s:State,o:Order,now:number) {
-  if(o.task.kind!=='xhs_mutual' || !o.write) return
+  if(!['xhs_mutual','xhs_comment_dm'].includes(o.task.kind) || !o.write) return
   const account=o.account.account,day=greetingDay(now)
   const used=new Set<string>(),held=new Set<string>(),pending=new Set<string>()
   for(const r of s.operations??[]) {
-    if(r.kind!=='xhs_mutual' || r.account!==account || r.intent.action!=='message' || greetingDay(r.at)!==day)continue
+    if(!['xhs_mutual','xhs_comment_dm'].includes(r.kind) || r.account!==account || r.intent.action!=='message' || greetingDay(r.at)!==day)continue
     if(r.evidence[0]?.peerFollows===true)continue
     if(r.status==='confirmed') used.add(r.intent.target)
     else if(r.status==='pending') pending.add(r.intent.target)

@@ -85,7 +85,7 @@ async function open_note(page, cfg, ctx) {
         ctx.state.opened.id!==cfg.note_id) return fail('noteChanged');
     return {ok:true,note_id:cfg.note_id,author_id:author};
   }
-  const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id, reportReason:!!ctx.reviewIdentity });
+  const lookup = () => page.evaluate(readResults, { keyword: cfg.keyword, id: cfg.note_id, reportReason:!!(ctx.reviewIdentity || ctx.comments) });
   const card = await lookup();
   if (card?.code) return fail(card.code);
   if (!card) return fail('cardChanged');
@@ -115,7 +115,7 @@ async function open_note(page, cfg, ctx) {
   if (!click.ok) return fail(changed || click.code);
   await page.waitForSelector('#noteContainer', { state: 'visible', timeout: 15000 });
   await page.waitForSelector('#noteContainer .author-wrapper a.name', { state: 'visible', timeout: 8000 })
-    .catch(error=>{ if (!ctx.mutual) throw error; });
+    .catch(error=>{ if (!ctx.mutual && !ctx.reviewIdentity) throw error; });
   const readDetail = () => page.evaluate(() => {
     const root = document.querySelector('#noteContainer');
     const author = root?.querySelector('.author-wrapper a.name');
@@ -129,7 +129,7 @@ async function open_note(page, cfg, ctx) {
     };
   });
   let detail = await readDetail();
-  if (ctx.mutual && !detail.author_id) {
+  if ((ctx.mutual || ctx.reviewIdentity) && !detail.author_id) {
     await delay(1200);
     detail = await readDetail();
     if (!detail.author_id && detail.note_id === cfg.note_id) {

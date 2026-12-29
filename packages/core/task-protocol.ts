@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import {isXhsCommentTask,xhsCommentReview} from './model.ts'
+import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
@@ -20,7 +22,10 @@ const tagList=z.array(z.string().trim().min(1).max(32)).max(12).optional()
 const tally=z.int().nonnegative()
 export const dyExclusions=z.strictObject({history:tally.optional(),irrelevant:tally.optional(),weak:tally.optional(),
   promotion:tally.optional(),chat:tally.optional(),technical:tally.optional(),remaining:tally.optional()})
+export const xhsExclusions=dyExclusions.extend({noEntry:tally.optional(),identity:tally.optional(),excluded:tally.optional(),eligible:tally.optional()})
 const dyReading=z.strictObject({keyword:z.string().max(120),title:z.string().max(500),comments:tally,hint:z.string().max(80).optional()})
+const hash=z.string().regex(/^[0-9a-f]{64}$/)
+const xhsPage=z.array(z.strictObject({key:hash,source:hash.optional()})).max(100)
 const surveyState=z.enum(['partial','done','empty','technical'])
 const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:ref.optional(),dateText:ref.optional(),parentText:z.string().max(1500).optional(),text:z.string().min(1).max(4000),
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
@@ -37,10 +42,11 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
   z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
+  z.strictObject({type:z.literal('xhsSearch'),keyword:z.string().min(1).max(120),results:tally,fresh:tally}),
   z.strictObject({type:z.literal('dySearch'),keyword:z.string().min(1).max(120),results:tally,fresh:tally}),
   z.strictObject({type:z.literal('dyUnavailable'),key:z.string().regex(/^\d{1,22}$/),reading:dyReading}),
-  z.strictObject({type:z.literal('read'),key:ref,summary:detail,reading:dyReading.optional(),survey:z.strictObject({state:surveyState,comments:z.int().positive(),author:ref}).optional(),leads:z.array(readLead).max(100).optional()}),
-  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,excluded:dyExclusions.optional(),state:surveyState.optional(),comments:z.int().nonnegative().optional()}),
+  z.strictObject({type:z.literal('read'),key:ref,summary:detail,xhs:xhsPage.optional(),reading:dyReading.optional(),survey:z.strictObject({state:surveyState,comments:z.int().positive(),author:ref}).optional(),leads:z.array(readLead).max(100).optional()}),
+  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,excluded:xhsExclusions.optional(),state:surveyState.optional(),comments:z.int().nonnegative().optional()}),
   z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
   z.strictObject({type:z.literal('notice'),packet:tenderReceipt,message:detail}),
   z.strictObject({type:z.literal('end'),roundOnly:z.boolean().optional(),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
@@ -75,11 +81,23 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(o.account.platform==='诚猎通' && o.account.account.startsWith('lp_') &&
     !d.liepinProfiles?.some(x=>x.profile===account.profile && x.account===account.account && x.status==='verified')) return 'stop'
 }
-const workQuery=z.strictObject({noteId:z.string().regex(/^\d{1,22}$/),users:z.array(ref).max(100)})
+const workQuery=z.strictObject({noteId:z.string().regex(/^(?:\d{1,22}|[a-f0-9]{24})$/),users:z.array(ref).max(100),
+  commentIds:z.array(ref).max(100).optional(),preFollow:z.boolean().optional()})
 export type WorkQuery=z.infer<typeof workQuery>
 const statusQuery=taskBinding.extend({work:workQuery.optional()})
 // 领取副本可能已过时。仅返回当前可见用户的保护状态，提交许可由独立事务裁决。
-function currentWork(s:State,o:Order,{noteId,users}:WorkQuery) {
+function currentWork(s:State,o:Order,{noteId,users,commentIds,preFollow}:WorkQuery) {
+  if(isXhsCommentTask(o.task.kind)) {
+    requireFact(/^[a-f0-9]{24}$/.test(noteId) && commentIds?.length===users.length,'请同时核实小红书笔记、原评与用户')
+    const project=o.project.id, dm=o.task.kind==='xhs_comment_dm', history=xhsProtections(s,o)
+    const processed=!!(dm?s.xhsDmHistory:s.xhsHistory)?.[project]?.includes(noteId)
+    const blocked=users.filter((target,i)=>dm?history.has(xhsMessageKey(project,target)) ||
+      !!preFollow && history.has(xhsFirstContactKey(project,target)):
+      xhsReplyKeys(project,noteId,commentIds![i],target).some(key=>history.has(key)))
+    return {...commentQuota(s,o,noteId,preFollow),processed,locked:processed,blocked,
+      survey:s.workSurveys?.[project+'|'+o.task.kind]?.[noteId]}
+  }
+  requireFact(/^\d{1,22}$/.test(noteId) && !commentIds && !preFollow,'请核对抖音作品编号')
   const project=o.project.id,dm=o.task.kind==='dy_comment_dm'
   const wanted=new Set(users),blocked=new Set<string>()
   for(const c of s.contacts) {
@@ -98,10 +116,10 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const {work,...b}=statusQuery.parse(input)
   const {o,a}=session(s,deviceId,b)
   const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
-  const dy=isDyCommentTask(o.task.kind)
+  const dy=isDyCommentTask(o.task.kind), comment=dy || xhsCommentReview(o)
   // 已结算的轮次没有工具权限。续领、正常结束和暂停均不构成强停指令。
-  const control=live?currentPermit(s,o,now):a!==o.attempts.at(-1)?'stop':dy && o.status==='paused'?'pause':
-    dy && !['stopped','expired'].includes(o.status) && now<o.deadline?undefined:'stop'
+  const control=live?currentPermit(s,o,now):a!==o.attempts.at(-1)?'stop':comment && o.status==='paused'?'pause':
+    comment && !['stopped','expired'].includes(o.status) && now<o.deadline?undefined:'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
     noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts,
@@ -115,6 +133,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     progress.reason=greetings.platform?'小红书已提示今日打招呼达上限':greetingStop
   }
   const invitations=unfinishedInvitations(ops)
+  if(greetings && o.task.kind==='xhs_comment_dm')
+    progress.newTargets=Math.min(progress.newTargets,Math.max(0,greetings.remaining-invitations.length-(o.stats.pendingFollows||0)))
   const reviewable=handlesOnWork(o.task.kind)
   const reviewing=reviewable && !!a.identityReview && o.status==='running' && !control
   const allowed=!live || reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
@@ -126,18 +146,20 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     return progress.available>0
   })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
-    ...(work && live && !control && isDyCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
+    ...(work && live && !control && isCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
     message:reviewing?progress.reason:o.message,...(reviewable&&{identityReview:reviewing}),...(greetings&&{greetings}),
     allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
-    pending:ops.filter(openOperation).map(r=>({...summary(r),...((mutualReview(o) || o.task.kind==='dy_comment_dm') && r.intent.action==='message' &&
-      r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword})})),
+    pending:ops.filter(openOperation).map(r=>({...summary(r),...(((mutualReview(o)||o.task.kind==='dy_comment_dm') && r.intent.action==='message' || xhsCommentReview(o)) &&
+      r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword,...(isXhsCommentTask(o.task.kind) &&
+        {source:r.intent.context && {nickname:r.intent.context.nickname,commentText:r.intent.context.commentText,
+          parentCommentId:r.intent.context.parentCommentId},recipient:r.intent.recipient})})})),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a===o.attempts.at(-1)?nextManualAttempt(o,now):undefined,
-    ...(dy && {roundEnded:!live,channel:{
+    ...(comment && {roundEnded:!live,channel:{
       stage:o.dyStage,remaining:progress.remaining,available:allowed.length?progress.available:0,
-      pending:progress.held,awaitingHandoff:pendingDyHandoff(o),finishKeepsRemainder:!!o.dyGenerated,
+      pending:progress.held,awaitingHandoff:pendingDyHandoff(o),finishKeepsRemainder:!!o.dyGenerated||xhsCommentReview(o),
     }}),
-    ...((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && o.failures && {targetFailures:{...o.failures}}),
+    ...((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && o.failures && {targetFailures:{...o.failures}}),
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
 
@@ -190,16 +212,18 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
 const surveyScope=(o:Order)=>o.project.id+'|'+o.task.kind
 function putSurvey(s:State,o:Order,note:string,state:string,comments:number,reason:string,at:number) {
   const rows=o.surveys??={}
+  if(isXhsCommentTask(o.task.kind)) comments=Math.max(comments,rows[note]?.comments??0,xhsCoverage(o,note))
   rows[note]={state,reason,comments,at}
   const index=(s.workSurveys??={})[surveyScope(o)]??={}
   const prior=index[note]
-  if(!isDyCommentTask(o.task.kind) || !prior) index[note]={state,comments,at}
+  if(!isCommentTask(o.task.kind) || !prior) index[note]={state,comments,at}
   else {
     // 每单保留自己的调查结论。跨账号迟到的部分调查不覆盖已经完成的作品。
     const terminal=(v:string)=>v==='done'||v==='empty'
     const keep=terminal(prior.state) && (!terminal(state)||prior.state==='done')
     index[note]={state:keep?prior.state:state,comments:Math.max(prior.comments,comments),at:Math.max(prior.at,at)}
   }
+  if(isXhsCommentTask(o.task.kind)) o.stats.unreported=Math.max(0,(o.stats.read??0)-Object.keys(rows).length)
   const list=Object.values(rows)
   o.stats.surveyedComments=list.reduce((total,x)=>total+x.comments,0)
   for(const k of ['partial','empty','technical','done']) o.stats['survey_'+k]=list.filter(x=>x.state===k).length
@@ -229,12 +253,23 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
       return
     }
   }
+  if(isXhsCommentTask(o.task.kind)) requireFact(!event.survey && !event.leads && /^[a-f0-9]{24}$/.test(event.key),'请使用笔记编号和阅读摘要')
+  if(event.xhs || xhsCommentReview(o)) {
+    requireFact(isXhsCommentTask(o.task.kind) && /^[a-f0-9]{24}$/.test(event.key) && event.xhs,'缺少本次笔记阅读摘要')
+    const keys=(a.xhsReads??={})[event.key]??={}
+    for(const row of event.xhs) keys[row.key]=row.source||''
+    o.stats.readComments=xhsCoverage(o)
+    const reads=o.xhsReadNotes??={}, previous=reads[event.key]
+    reads[event.key]={title:event.reading?.title||previous?.title||'',keyword:previous?.keyword||event.reading?.keyword||'',
+      at:now,comments:xhsCoverage(o,event.key)}
+  }
   if(!o.attempts.some(t=>t.readKeys?.includes(key))) {
     requireFact(o.write || orderGoal(o).remaining,'阅读目标已完成')
     o.stats.read=(o.stats.read||0)+1
     if(!o.write) a.accepted=(a.accepted||0)+1
   }
   if(!a.readKeys?.includes(key)) (a.readKeys??=[]).push(key)
+  if(isXhsCommentTask(o.task.kind)) o.stats.unreported=Math.max(0,(o.stats.read??0)-Object.keys(o.surveys??{}).length)
   for(const lead of event.leads??[]) {
     const u=new URL(lead.url)
     requireFact(o.task.kind==='dy_leads' && !o.write && /(^|\.)douyin\.com$/.test(u.hostname) &&
@@ -275,7 +310,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     const op=event.type==='proof'?s.operations?.find(x=>x.id===event.proof.operationId):undefined
     const noteId=event.type==='read'?event.key:event.type==='processed'?event.noteId:op?.intent.noteId
     return {result:{...taskStatus(s,deviceId,b,now),accepted:op?.status,
-      ...(isDyCommentTask(o.task.kind) && noteId && {workQuota:commentQuota(s,o,noteId)})},reports}
+      ...(isCommentTask(o.task.kind) && noteId && {workQuota:commentQuota(s,o,noteId,o.task.kind==='xhs_comment_dm')})},reports}
   }
   if(seq<=receipts.length) {
     requireFact(receipts[seq-1]===fingerprint,'相同回传序号的内容不一致')
@@ -291,6 +326,11 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   switch(event.type) {
+    case 'xhsSearch':
+      requireFact(isXhsCommentTask(o.task.kind) && event.fresh<=event.results &&
+        (!o.policy?.limits.keywords || o.policy.limits.keywords.includes(event.keyword)),'无效的小红书检索记录')
+      ;(o.xhsSearches??=[]).push({keyword:event.keyword,results:event.results,fresh:event.fresh,at:now})
+      break
     case 'dySearch':
       requireFact(isDyCommentTask(o.task.kind) && event.fresh<=event.results,'无效的抖音搜索记录')
       ;(o.dySearches??=[]).push({keyword:event.keyword,results:event.results,fresh:event.fresh,at:now})
@@ -305,7 +345,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       a.summary=event.message
       break
     case 'candidate': {
-      requireFact(!handlesOnWork(o.task.kind),'抖音评论区获客和小红书评论私信不暂存候选，请在原作品处理')
+      requireFact(!handlesOnWork(o.task.kind),'评论区获客不暂存候选，请在原作品处理')
       requireFact(o.write && (isMutual(o.task.kind)||isCommentTask(o.task.kind)) && event.target!==o.account.account,'仅限本单候选')
       const {type,...row}=event
       o.candidates=[...(o.candidates??[]).filter(x=>x.target!==row.target),row]
@@ -315,7 +355,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       requireFact(isMutual(o.task.kind)||isCommentTask(o.task.kind),'非社交任务')
       const groups=a.faults??={}
       const ids=groups[event.kind]??=[]
-      if(event.verified && event.kind==='receipt' && (mutualReview(o)||isDyCommentTask(o.task.kind))) break // 仅由原操作补证恢复
+      if(event.verified && event.kind==='receipt' && (mutualReview(o)||isCommentTask(o.task.kind))) break // 仅由原操作补证恢复
       if(event.verified) groups[event.kind]=[]
       else if(!ids.includes(event.target)&&ids.length<3) {
         ids.push(event.target)
@@ -342,13 +382,13 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       const origin=s.orders.find(x=>x.id===op.orderId)
       if(origin) afterEvidence(origin,now)
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
-        if(op.intent.action==='message' && (!mutualReview(o) || wasOpen)) {
-          if((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && !currentSubmission) {
+        if(op.intent.action==='message' && (!(mutualReview(o)||isXhsCommentTask(o.task.kind)) || wasOpen)) {
+          if((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && !currentSubmission) {
             if(a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
           } else {
             a.faults.receipt=[]
             a.faults.control=[]
-            if(isMutual(o.task.kind)||o.task.kind==='dy_comment_dm') {
+            if(isMutual(o.task.kind)||isCommentOutreach(o.task.kind)) {
               if(a.faults.editor) a.faults.editor=[]
               a.faults.chat=[]
               a.faults.recipient=[]
@@ -357,19 +397,23 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         }
         if(op.intent.action==='comment') {
           a.faults.reply=[]
-          if(o.task.kind==='dy_comment' && a.faults.receipt)
+          if((o.task.kind==='dy_comment'||o.task.kind==='xhs_leads') && a.faults.receipt)
             a.faults.receipt=currentSubmission?[]:a.faults.receipt.filter(id=>id!==op.intent.target)
         }
       }
       if(live) {
-        if(wasOpen && op.orderId===o.id && (mutualReview(o)||isDyCommentTask(o.task.kind)) && op.intent.action==='message' &&
+        if(wasOpen && op.orderId===o.id && (mutualReview(o)||isCommentTask(o.task.kind)) && op.intent.action==='message' &&
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
         if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
-        else if(greetingBudget(s,o,now)?.reached) endRound(o,'stop',greetingStop,now)
+        else if(greetingBudget(s,o,now)?.reached) {
+          if(o.task.kind==='xhs_comment_dm' && !orderGoal(o).remaining && !o.stats.invitations && !o.control && !o.hold)
+            endRound(o,'finish','已完成私信目标，当日打招呼名额已用完',now)
+          else endRound(o,'stop',greetingStop,now)
+        }
       }
       break
     }
@@ -397,16 +441,16 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'incident':
-      if(event.greetingLimit && o.task.kind==='xhs_mutual' && event.kind==='platform') {
+      if(event.greetingLimit && (o.task.kind==='xhs_mutual'||o.task.kind==='xhs_comment_dm') && event.kind==='platform') {
         (s.xhsGreetingStops??={})[o.account.account]=greetingDay(now)
       }
       if((event.kind==='home' || event.kind==='author') && event.key) {
         const digest=digestKey(a.id+'|'+event.kind+'|'+event.key)
-        if(a.unavailable?.includes(digest) || isMutual(o.task.kind) &&
+        if(a.unavailable?.includes(digest) || (isMutual(o.task.kind)||isXhsCommentTask(o.task.kind)) &&
           o.attempts.some(t=>t!==a && t.unavailable?.includes(digestKey(t.id+'|'+event.kind+'|'+event.key)))) break
         ;(a.unavailable??=[]).push(digest)
       }
-      if((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && (event.kind==='home'||event.kind==='author')) {
+      if((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && (event.kind==='home'||event.kind==='author')) {
         const count=(o.failures?.[event.kind]??0)+1
         const scope=isDyCommentTask(o.task.kind)?' · 仅影响当前对象，可重读或换目标':' · 仅跳过该对象，继续下一位'
         log(event.message+scope+(count>=3?'，可换搜索方向':''))
@@ -423,16 +467,28 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(isDyCommentTask(o.task.kind)) {
         const note=event.noteId, dm=o.task.kind==='dy_comment_dm'
         requireFact(/^\d{1,22}$/.test(note),'无效抖音作品')
-        if(event.excluded) (o.dyExclusions??={})[note]=event.excluded
+        if(event.excluded) (o.dyExclusions??={})[note]=dyExclusions.parse(event.excluded)
         const was=o.surveys?.[note]?.state
         if(!o.dyGenerated && (was==='done'||was==='empty')) requireFact(event.state===was,'本单已验收作品不能覆盖')
         if(event.state==='empty') requireFact(!s.contacts.some(c=>!c.corrected && c.projectId===o.project.id &&
           c.platform==='抖音' && c.noteId===note && (c.channel==='dm')===dm),'该作品已有确认联系，不能标为无有效目标')
       }
+      if(isXhsCommentTask(o.task.kind)) {
+        const covered=xhsCoverage(o,event.noteId)
+        if(xhsCommentReview(o)) requireFact((event.comments??0)<=covered,'调查数超过本单可核对的评论数')
+        if(event.state==='empty' && !o.stats.invitations) requireFact(!s.operations?.some(r=>r.orderId===o.id && r.intent.noteId===event.noteId &&
+          r.status==='confirmed'),'已有确认联系或关注，不能标为无有效目标')
+        if(event.excluded) {
+          requireFact(Object.values(event.excluded).reduce<number>((sum,n)=>sum+(n??0),0)<=covered,'分类数量超过本单已读评论数')
+          requireFact(event.state!=='empty'||!event.excluded.eligible,'已有可联系意向，不能登记为空')
+          requireFact(!event.excluded.remaining || !['done','empty'].includes(event.state!),'仍有待处理对象，只能报告部分或技术中断')
+          ;(o.xhsExclusions??={})[event.noteId]=event.excluded
+        }
+      }
       if(!event.state||['done','empty'].includes(event.state)) processed(s,o,event.noteId)
       else if(!o.dyGenerated) requireFact(!['done','empty'].includes(o.surveys?.[event.noteId]?.state??''),'已验收作品不能降为未完成')
-      putSurvey(s,o,event.noteId,event.state||'done',isDyCommentTask(o.task.kind)?
-        Math.max(o.surveys?.[event.noteId]?.comments??0,event.comments??0):event.comments??0,event.reason,now)
+      putSurvey(s,o,event.noteId,event.state||'done',Math.max(o.surveys?.[event.noteId]?.comments??0,
+        event.comments??0,isXhsCommentTask(o.task.kind)?xhsCoverage(o,event.noteId):0),event.reason,now)
       log(event.reason)
       break
     case 'read':
@@ -458,7 +514,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         o.coverage='服务端指定清单已逐份核实 · '+o.tenderNotices.length
       }
       // 已失去执行条件时不借结束回报解锁下一阶段。
-      const control=isDyCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
+      const control=isCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
       endRound(o,control??event.cause,event.message,now,event.roundOnly)
       break
   }

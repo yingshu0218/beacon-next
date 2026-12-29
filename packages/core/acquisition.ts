@@ -54,7 +54,8 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
     : 0
   const brief = !!(project?.description.trim() && project.audience.trim())
   const keywords = new Set(
-    [...(dy && task?.params.keyword ? [] : project?.keywords || []), ...(dy ? [] : project?.xhsKeywords || []), String(task?.params.keyword || '')]
+    [...(task?.params.keyword && (dy || task.params.strictKeywords || task.params.expandKeywords===false) ? [] : project?.keywords || []),
+      ...(dy || task?.params.strictKeywords || task?.params.expandKeywords===false ? [] : project?.xhsKeywords || []), String(task?.params.keyword || '')]
       .map((k) => k.trim())
       .filter(Boolean),
   )
@@ -110,7 +111,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
           : 'Hermes 实例未连接'
   const steps = {
     brief: brief || !!docCount,
-    keywords: !!keywords.size || !!(dy && task && !task.params.strictKeywords),
+    keywords: !!keywords.size || !!(task && !task.params.strictKeywords && task.params.expandKeywords!==false),
     replies: true,
     account: bound,
     task: !!task && task.mode !== 'script' && !staleTask,

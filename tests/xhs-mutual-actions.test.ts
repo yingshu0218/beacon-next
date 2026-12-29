@@ -25,7 +25,7 @@ function chatWorld(opts: { failure?:string; time?:string; id?:string; messages?:
       return msgs.map((text, i) => ({
         getBoundingClientRect:list.getBoundingClientRect,
         innerText:text,
-        matches: () => opts.notice,
+        matches: (selector:string) => selector.includes('chat-item--system') && opts.notice,
         getAttribute: (name: string) => name==='data-time'?opts.time:name === 'data-message-id' ? opts.id||'message-' + i : name==='data-sender-id' && opts.sender?'peer':null,
         querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' && !opts.plain ? [{ innerText: text }] : [],
         querySelector: (s: string) => opts.failure && s.includes('.xhs-im-send-failed')?
@@ -119,6 +119,26 @@ test('小红书无发送者的固定提示可复核，冒充提示的气泡、�
   }
 })
 
+test('评论首信只在空会话编辑，输入前后复核，非文本历史和失败气泡不能算成功',()=>{
+  const run=(opts:Parameters<typeof chatWorld>[0],action:string,readOnly=false)=>{
+    const {world,editor,document}=chatWorld(opts)
+    if(readOnly)editor.getAttribute=()=> 'false'
+    document.activeElement=editor
+    return runInPage(actions.readMutualChat,{target:TARGET,account:SELF,track:TRACK,action},world)
+  }
+  const id=SELF+'.'+TARGET+'.1'
+  assert.equal(run({},'inspect',true).readOnly,true)
+  assert.equal(run({messages:['图片'],plain:true,id},'editor').skip,'history')
+  assert.equal(run({draft:TRACK,messages:['新消息'],mine:false},'draft').skip,'history')
+  assert.ok(run({draft:TRACK},'draft').exact)
+  assert.equal(run({messages:['平台提醒'],mine:false,plain:true,notice:true},'editor').loc.kind,'css')
+  for(const invalid of ['1798505321868-abcdefgh','other.'+TARGET+'.123',SELF+'.other.123'])
+    assert.ok(!run({messages:[TRACK],id:invalid},'receipt').confirmed)
+  assert.ok(!run({messages:[TRACK],failure:'发送失败',id},'receipt').confirmed)
+  assert.equal(run({messages:[TRACK],failure:'对方接收私信数量已达到上限',id},'receipt').code,'recipientRejected')
+  assert.ok(run({messages:[TRACK],id},'receipt').confirmed)
+})
+
 test('互关只用可见导航登录证据判断三态',()=>{
   const verify=(...ids:string[])=>runInPage(actions.mutualLogin,SELF,{document:{querySelectorAll:()=>ids.map(id=>({
     pathname:'/user/profile/'+id,closest:(s:string)=>s.includes('.side-bar,'),getClientRects:()=>[{}]
@@ -202,8 +222,8 @@ test('readMutualChat 发送回执只认自己的且内容完全一致的一条�
   const composed = chatWorld({ draft: TRACK });
   composed.document.activeElement = composed.editor;
   assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'draft', track: TRACK }, composed.world) as any).exact, true);
-  const good = chatWorld({ messages: [TRACK], mine: true });
-  assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'receipt', track: TRACK }, good.world) as any).confirmed, true);
+  const good = chatWorld({ messages: [TRACK], mine: true, id: SELF+'.'+TARGET+'.1' });
+  assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'receipt', track: TRACK, account: SELF }, good.world) as any).confirmed, true);
   const wrong = chatWorld({ messages: ['别的话'], mine: true });
   assert.equal((runInPage(actions.readMutualChat, { target: TARGET, action: 'receipt', track: TRACK }, wrong.world) as any).skip, 'unverified');
   const incoming = chatWorld({ messages: [TRACK], mine: false });

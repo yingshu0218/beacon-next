@@ -218,6 +218,7 @@ test('回复前后在同一笔记读取目标快照，保留原文，只认当�
   const origin = ' 第一行  🐈\n第二行 ';
   const row = (id: string, user: string, text: string, nickname: string) => ({
     id: 'comment-' + id,
+    getAttribute:(key:string)=>key==='data-reply-to-comment-id' && id==='new'?'selected':null,
     closest: () => group, classList: { contains: () => true },
     querySelector(selector: string) {
       if (selector.includes('.name')) return { innerText: nickname, getAttribute: (attr:string) => attr === 'data-user-id' ? user : null };
@@ -247,7 +248,12 @@ test('回复前后在同一笔记读取目标快照，保留原文，只认当�
   assert.equal(before.note_id,note);
   assert.equal(newReply(before,snapshot(),'回复 内容'),null);
   replies.push(row('new',own,'回复  \n内容','我'));
-  assert.deepEqual(newReply(before,snapshot(),'回复 内容'),{comment_id:'new',text:'回复  \n内容'});
+  assert.deepEqual(newReply(before,snapshot(),'回复 内容'),{comment_id:'new',text:'回复  \n内容',reply_to:'selected'});
+  const sibling = snapshot();
+  sibling.replies.at(-1).reply_to = 'sibling';
+  assert.equal(newReply(before,sibling,'回复 内容'),null);
+  delete sibling.replies.at(-1).reply_to;
+  assert.equal(newReply(before,sibling,'回复 内容'),null);
   const changed = snapshot();
   changed.target.user_id = own;
   assert.equal(newReply(before,changed,'回复 内容'),null);

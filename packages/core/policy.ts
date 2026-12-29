@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import {DEFAULT_RUNBOOK_CONTENT} from './runbook-text.ts'
+import {isXhsCommentTask} from './model.ts'
 import { isMutual } from './mutual.ts'
 import { dyStages, type DyChannels, handlesOnWork, isDyCommentTask, legacyDyReply, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
 import { canonicalJson, pickRunbookForClaim, runbookSha } from './runbook.ts'
@@ -108,7 +110,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   const original=isDyCommentTask(k) && orderId?s.orders.find(o=>o.id===orderId):undefined
   const pool=!!original && legacyDyReply(original)
   const rules:PolicySnapshot['rules']=[
-    {nature:'required',title:'通用与 EGO',body:isDyCommentTask(k)?
+    {nature:'required',title:'通用与 EGO',body:handlesOnWork(k)?
       general.replace('账号或空间异常','确认错号或空间归属异常').replace('平台限制立即停止','本方或归属不明的平台限制立即停止。明确只针对对方的限制只影响该对象'):general},
     {nature:'required',title:'业务目标',body:pool?'旧单只允许按原授权编号定向回复，不改写。':defaults[k]},
     {nature:'required',title:'验收与保护',body:acceptance},
@@ -120,9 +122,14 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   }
   if(k==='xhs_comment_dm') rules.push({nature:'required',title:'前置关注',body:'以私信成功人数为目标，新增关注上限等于目标，原单跨轮次累计。仅可联系本单已核实的新增关注。达到关注上限时停止新增关注，处置全部首信后按实结算。'})
   if(handlesOnWork(k)) rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
-  if(k==='xhs_comment_dm') rules.push(
-    {nature:'required',title:'评论意向与联系',body:'依据作品、原评论和上下文，有明确或潜在业务意向即可入选。遵守明确排除条件，不要求具体采购计划、职业、地域或购买力证明。主页仅用于核实对象、关系和联系，不做二次筛选。不暂存候选，不攒名单。'+
-      (write?'发现意向立即在原作品按原评论核对历史、授权、额度和未决，符合条件即联系并核实结果，再处理下一人。受限则说明原因，结果不明只读核实，不重发。':'只读预演，禁止关注和私信。')},
+  if(isXhsCommentTask(k)) rules.push(
+    {nature:'required',title:'评论意向与联系',body:'依据项目资料、笔记、原评论和讨论上文自主判断明确或潜在业务意向。企业买方、实际使用方、经营者和个人均可入选。区分买方和纯推广、同行招揽，避免按账号身份一律排除。遵守任务明确限定，地区优先与仅限地区分别处理。没有明确限定时不额外要求具体采购计划、职业、地域或购买力证明。主页仅用于核实对象、关系和联系，不做二次筛选。不暂存候选，不攒名单。不联系本人、笔记作者、明确拒绝者。'+
+      (write?'发现意向立即在原作品按原评论核对历史、授权、额度和未决，符合条件即联系并核实结果，再处理下一人。受限则说明原因，结果不明只读核实，不重发。':'只读预演，禁止关注、留言和私信。')},
+    {nature:'required',title:'本渠道核验',body:(k==='xhs_leads'?
+      '仅在原评论下回复。同项目跨单、跨账号保护同一原评论和同一笔记的同一用户。回读本方新增回复、对象和原文。未决用 review_comment。':
+      '同一项目跨笔记、账号和执行单保护私信对象。关注不明只读复核，仍不明时该对象占额且禁止发信。用 review_follow 或 review_message 按本单 operationId 核实。真实历史、草稿、临时编号、失败标记和身份冲突均不可算成功。评论私信与小红书互关共用每日 10 人打招呼保护，已核实双向关注除外。')+
+      '明确只影响单人的限制隔离该对象。作者或页面变化时重读、跳过或调整方向。searchDetailOpen 先检查草稿和未决，安全时 close_note 后重读。不同对象连续三次同类通道故障仅暂停相应动作，按阶段只读复核。真实验证、账号风险或限制归属不明立即停止。'},
+    {nature:'recommendation',title:'自主检索与收尾',body:'未限定检索词时可结合资料自主选词、扩词、排序。自行选择笔记和调查深度，用 progress 报告进度。目标未满时 finish 默认结束本轮保留余量，需主动按实结束才传 roundOnly=false 并说明原因。前置关注已满且首信均已处置时按实收尾。'},
     {nature:'recommendation',title:'评论调查与页面管理',
     body:'保留搜索结果，一次调查一篇作品、处理一名客户。在原作品完成去重、核实、联系与回读，及时关闭用完的主页和会话。换作品或重新搜索前确认现场，必要时关闭详情，回到结果页重新读取卡片。保留真实草稿、风险和未决现场。遵守 EGO，根据可见评论、页面提示和滚动前后变化自主决定是否继续、调查深度和结束时机。'})
   if(isDyCommentTask(k)) {
@@ -140,7 +147,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
         (write?'按需用 processed 报告调查结论。阅读和关页不自动登记。':'')+
         '有额度且现场允许时继续推进，用 progress 汇报。达标后 finish。未达标结束本轮用 roundOnly=true 保留余量，主动提前结束渠道才传 roundOnly=false 并说明原因。临时技术中断用 interrupt 的 temporary。'})
   }
-  if(write && k==='xhs_comment_dm') rules.push({nature:'required',title:'作品完成时机',
+  if(write && isXhsCommentTask(k)) rules.push({nature:'required',title:'作品完成时机',
     body:'自主决定调查深度。调查结束且已发现的意向用户均有明确处置结果才登记 done，确无有效目标才用 empty。仍有人待处理、待发首信或结果未决用 partial，技术中断用 technical。仅看过主页、额度用完或关闭作品不代表完成。'})
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
@@ -164,7 +171,10 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
       requireFact(!conflict,'操作手册「'+book.title+'」'+field+' 与现场生成回复冲突，请核对后发布新版本')
     }
     sources.push({id:book.ref.id,title:book.title,version:book.ref.version,hash:book.ref.sha256})
-    rules.push({nature:'required',title:'原手册业务要求',body:comments.decisionPrompt+' '+comments.replyTemplateUsage},
+    // 只替换旧内置筛选原文，保留手工定制的要求及历史快照。来源摘要始终指向原件。
+    const inherited=comments.decisionPrompt===DEFAULT_RUNBOOK_CONTENT.comments.decisionPrompt
+    const decision=inherited?'按本单客户范围和原评中的需求判断，企业买方可以入选。排除无关讨论、明确拒绝和纯推广。':comments.decisionPrompt
+    rules.push({nature:'required',title:inherited?'小红书留言与客户判断':'原手册业务要求',body:decision+' '+comments.replyTemplateUsage},
       {nature:'recommendation',title:'检索建议',body:notes.selectionPrompt+' '+expansion+
         ' 推荐排序 '+sequence.sorts.join('、')+'。滚动区域缺失策略 '+exceptions.scrollRegionMissing})
   }
@@ -202,10 +212,10 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     combine(constraints,{keywords:words})
   }
   if(constraints.readOnly && write) throw Error('适用规范只允许读取，请取消写入授权或修正规范')
-  for(const [title,value] of [['筛选要求',p.criteria],['语义参考',p.message],['任务要求',p.requirements]]) {
+  for(const [title,value] of [['筛选要求',p.criteria],['语义参考',k==='xhs_leads'?p.replyHint:p.message],['任务要求',p.requirements]]) {
     if(title==='语义参考' && ['抖音','小红书'].includes(site) && contentMode(t)!=='generated') continue
     if(typeof title==='string' && typeof value==='string' && value.trim())
-      rules.push({nature:isDyCommentTask(k) && title==='语义参考'?'recommendation':'required',title,body:value})
+      rules.push({nature:handlesOnWork(k) && title==='语义参考'?'recommendation':'required',title,body:value})
   }
   for(const v of s.experiences??[]) {
     if(v.projectId===t.projectId && v.kind===k && (v.status==='reference'||v.status==='recommendation'))
