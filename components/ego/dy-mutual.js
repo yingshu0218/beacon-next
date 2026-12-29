@@ -236,8 +236,11 @@ export async function douyinMutual(space, cfg) {
     if(result.code) throw Error(result.code)
     if(write && result.self_user_id!==cfg.accountId) throw Error(result.self_user_id?'accountMismatch':'identityUncertain')
   }
-  const stableRelation = async (page, target, confirming) => {
+  const reloadDelay = 2500
+  const stableRelation = async (page, target, confirming, refreshed = false) => {
     const end = Date.now() + (confirming ? 15000 : 9000)
+    // 刷新后页面可能先显示默认的“关注”。只延后否定结论，期间继续读取真实关系。
+    const earliestNegative = refreshed ? Date.now() + reloadDelay + 2000 : 0
     let previous = '', since = 0, seenFollowed = false
     while (Date.now() < end) {
       checkLive()
@@ -248,7 +251,8 @@ export async function douyinMutual(space, cfg) {
       if (relation==='followed') seenFollowed=true
       if (confirming && seenFollowed && relation==='unfollowed') throw Error('followReverted')
       if (previous !== relation) { previous = relation; since = Date.now() }
-      if ((relation === 'followed' || relation === 'requested' || (!confirming && relation === 'unfollowed')) &&
+      if ((relation === 'followed' || relation === 'requested' ||
+          (!confirming && relation === 'unfollowed' && Date.now() >= earliestNegative)) &&
           Date.now() - since >= 2000) {
         await guardPage(page)
         const latest = await feedback(()=>readProfile(page,target),'relationStable')
@@ -263,10 +267,15 @@ export async function douyinMutual(space, cfg) {
   }
   const refreshRelation = async (page,target) => {
     await guardPage(page)
+    // 首次刷新和只读复核各等一次，复用关注复核计时，不再抽取点击间隔。
+    await sleep(reloadDelay,'relationStable')
+    checkLive()
+    await pageFor(space,cfg.label,target)
+    await guardPage(page)
     await page.reload({ waitUntil:'load',timeout:30000 })
     await pageFor(space,cfg.label,target)
     await guardPage(page)
-    return stableRelation(page,target,false)
+    return stableRelation(page,target,false,true)
   }
   const op = String(cfg.op || '')
 

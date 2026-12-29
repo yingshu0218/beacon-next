@@ -17,10 +17,11 @@ const hooks=registerHooks({load(url,ctx,next){
     }
     export const humanClickLocator=humanClick`:
     url===ego('mutual-wait')?'export const mutualWait=file=>async(ms,key)=>file.push(key)':
-    url===ego('step-clock')?'export const sleep=async()=>{};export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn()':null
+    url===ego('step-clock')?'export const clock={sleep:async()=>{}};export const sleep=(...args)=>clock.sleep(...args);export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn()':null
   return source?{format:'module',shortCircuit:true,source}:next(url,ctx)
 }})
 const {douyinMutual}=await import(ego('dy-mutual'))
+const {clock}=await import(ego('step-clock'))
 const {ACTIONS,classifyRisk,settleXhsReceipt}=await import(ego('xhs-actions'))
 hooks.deregister()
 const base={openedBy:'agent',spaceId:'s',label:'p2'}
@@ -113,6 +114,49 @@ test('小红书回读处理重绘和换号，保留两次原因，稳定等待�
   assert.equal(delays.filter(ms=>ms>=800).length,1)
   const stop=await settleXhsReceipt(async()=>({platformAlert:'greetingLimit'}),async()=>null,Infinity,assert.fail)
   assert.ok(stop.uncertain && stop.platformAlert==='greetingLimit')
+})
+test('抖音首次刷新和只读复核前各等 2.5 秒，刷新后关系延迟 3.5 秒仍能确认',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time)
+  const delays:string[]=[]
+  t.mock.method(clock,'sleep',async(ms:number,reason:string)=>{
+    if(ms===2500)delays.push(reason)
+    time+=ms
+  })
+  for(const lag of [0,3500,Infinity]){
+    delays.length=0
+    const {state,run,pressed,waits,page}=dy()
+    state.relation='unfollowed'
+    const start=time
+    let loaded=0
+    page.reload=async()=>{state.reloads++;loaded=time}
+    const original=page.evaluate
+    page.evaluate=async fn=>{
+      if(loaded)state.relation=time-loaded>=lag?'followed':'unfollowed'
+      return original(fn)
+    }
+    if(lag===Infinity)await assert.rejects(run('follow'),/followReverted/)
+    else assert.equal((await run('follow')).after,'followed')
+    assert.equal(loaded-start,4500)
+    assert.deepEqual(delays,['relationStable'])
+    if(lag===Infinity){
+      assert.ok(time-loaded>=4500)
+      const review=time
+      assert.equal((await run('verify_follow')).after,'unfollowed')
+      assert.equal(loaded-review,2500)
+      assert.ok(time-loaded>=4500)
+      assert.deepEqual(delays,['relationStable','relationStable'])
+    }else if(!lag)assert.equal(time-loaded,2000)
+    assert.deepEqual(pressed,['follow'])
+    assert.deepEqual(waits,['follow'])
+  }
+})
+test('抖音刷新等待中目标页变化，禁止刷新其它主页',async t=>{
+  const {page,run,state,pressed}=dy()
+  t.mock.method(clock,'sleep',async()=>{page.url=async()=>'https://www.douyin.com/user/another'})
+  await assert.rejects(run('verify_follow'),/targetHomeChanged/)
+  assert.equal(state.reloads,0)
+  assert.deepEqual(pressed,[])
 })
 test('抖音关注只点击一次，刷新后稳定回退不得确认',async t=>{
   let time=1000
