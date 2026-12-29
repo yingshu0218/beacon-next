@@ -1,9 +1,10 @@
 import {useEffect,useState,type FormEvent} from 'react'
-import {CalendarCheck,Plus,RefreshCw} from 'lucide-react'
+import {CalendarCheck,ChevronDown,Plus,RefreshCw} from 'lucide-react'
 import {intakeStates,tenderRoles} from '../../packages/core/tender-intake'
 import {tenderKinds} from '../../packages/core/tenders'
 import {localDay,zoneCN,priorities,outcomes,feedbackKinds,type Advice,type DailyJob,type DailyView,type Feedback} from '../../packages/core/tender-daily'
 import {api,localKey} from './api'
+import {contactPreview,topicPreview} from './daily-preview'
 import {Empty,External,Field,Sheet,day,time} from './ui'
 import './tender-daily.css'
 
@@ -27,23 +28,73 @@ function Connection({job,secret}:{job:DailyJob;secret:string}){
   </div>
 }
 
-function Card({item:a,entries,record}:{item:Advice;entries:Feedback[];record:()=>void}){
-  return <article className="daily-card">
-    <div className="mining-tags"><span className={'mining-level '+(a.priority==='now'?'conflict':a.priority==='watch'?'pending':'cross')}>{priorities[a.priority]}</span>
-      <span>{tenderKinds[a.stage]}</span>{a.code&&<span>{a.code}</span>}{a.lot&&<span>{a.lot}</span>}</div>
-    <h3>{a.group}</h3>
-    <p>{a.whyToday}</p>
-    <dl>{[['找谁',a.target],['谈什么',a.angle],['下一步',a.next],['关键时间',a.timing]].map(([key,value])=>
-      <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-    <details><summary>变化、依据及跟进记录 · {entries.length}</summary>
-      <p>最新变化　{a.change}</p><p>待核实　{a.unknowns}</p>
-      <div className="tools">{a.links.map((l,i)=><External key={l} href={l}>证据 {i+1}</External>)}
-        {a.rawIds.map(n=><small key={n}>原报 #{n}</small>)}</div>
-      {entries.map((e,i)=><p key={i}>{day(e.at)} {time(e.at)}　{feedbackKinds[e.kind]} · {e.note}{e.nextDate&&' · 复查 '+e.nextDate}</p>)}
+function AdviceRow({item:a,entries,record}:{item:Advice;entries:Feedback[];record:()=>void}){
+  const {name,role}=contactPreview(a.target)
+  const latest=entries[0]
+  const disputed=a.stage==='award'&&/候选/.test(a.unknowns)&&/未核|未确认|待核/.test(a.unknowns)
+  return <details className="daily-row">
+    <summary className="daily-grid">
+      <span className="daily-project">
+        <span className="daily-labels">
+          <span className={'daily-rank '+a.priority}>{priorities[a.priority]}</span>
+          {latest&&<small>{feedbackKinds[latest.kind]}{latest.nextDate&&' · '+latest.nextDate+' 复查'}</small>}
+        </span>
+        <strong>{a.group}</strong>
+      </span>
+      <span className="daily-cell"><span className="daily-key">找谁</span>
+        <span><span className="daily-excerpt">{name}</span>{(role||disputed)&&<small>{disputed?'成交待核实':role}</small>}</span>
+      </span>
+      <span className="daily-cell"><span className="daily-key">谈什么</span>
+        <span className="daily-excerpt">{topicPreview(a.angle)}</span>
+      </span>
+      <ChevronDown aria-hidden="true"/>
+    </summary>
+    <div className="daily-detail">
+      <div className="bar">
+        <div className="mining-tags"><span>{tenderKinds[a.stage]}</span>{a.code&&<span>{a.code}</span>}{a.lot&&<span>{a.lot}</span>}</div>
+        <button className="btn" onClick={record}>记录跟进</button>
+      </div>
+      <dl>{[['推荐理由',a.whyToday],['找谁',a.target],['谈什么',a.angle],['下一步',a.next],['关键时间',a.timing],
+        ['最新变化',a.change],['待核实',a.unknowns]].map(([label,value])=>
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        <div><dt>依据</dt><dd className="tools">{a.links.map((l,i)=><External key={i} href={l}>证据 {i+1}</External>)}
+          {a.rawIds.map((n,i)=><small key={i}>原报 #{n}</small>)}</dd></div>
+      </dl>
+      {!!entries.length&&<div className="daily-history"><b>跟进记录 · {entries.length}</b>
+        {entries.map((e,i)=><p key={i}>{day(e.at)} {time(e.at)}　{feedbackKinds[e.kind]} · {e.note}{e.nextDate&&' · 复查 '+e.nextDate}</p>)}
+      </div>}
+    </div>
+  </details>
+}
+
+function Recommendations({job,view,record}:{job:DailyJob;view:DailyView;record:(a:Advice)=>void}){
+  const result=job.result!
+  const follow=result.items.filter(a=>a.priority!=='watch')
+  const watch=result.items.filter(a=>a.priority==='watch')
+  function list(items:Advice[]){
+    return <div className="daily-list">
+      <div className="daily-grid daily-columns" aria-hidden="true"><span>项目</span><span>找谁</span><span>谈什么</span></div>
+      {items.map(item=><AdviceRow key={item.leadId} item={item} entries={view.feedback.filter(e=>e.leadId===item.leadId)} record={()=>record(item)}/>)}
+    </div>
+  }
+  return <div className="daily-results">
+    <details className="daily-report" open={result.outcome==='unavailable'}>
+      <summary>
+        <b>{follow.length?'建议跟进 '+follow.length+' 项':outcomes[result.outcome]}</b>
+        <span>任务详情 <ChevronDown aria-hidden="true"/></span>
+      </summary>
+      <div className="mining-source">
+        <small>{job.agent} · 已核查 {result.checked.length} / {job.count} 项 · 资料截至 {new Date(job.created).toLocaleString('zh-CN',{timeZone:job.zone})}（{job.zone}）</small>
+        {job.miningId&&<p>挖掘批次　{view.batches.find(b=>b.id===job.miningId)?.name||job.miningId}</p>}
+        <p>{result.summary}</p>
+      </div>
     </details>
-    <div className="bar"><small>{entries[0]&&[feedbackKinds[entries[0].kind],entries[0].nextDate&&'复查 '+entries[0].nextDate].filter(Boolean).join(' · ')}</small>
-      <button className="btn" onClick={record}>记录跟进</button></div>
-  </article>
+    {!!follow.length&&list(follow)}
+    {!!watch.length&&<details className="daily-watch">
+      <summary>持续观察 · {watch.length} 项<ChevronDown aria-hidden="true"/></summary>
+      {list(watch)}
+    </details>}
+  </div>
 }
 
 export function Daily({projectId}:{projectId:string}){
@@ -99,16 +150,16 @@ export function Daily({projectId}:{projectId:string}){
           <option value={zoneCN}>北京时间</option><option value="UTC">UTC</option>
           {Intl.supportedValuesOf('timeZone').filter(v=>v!==zoneCN&&v!=='UTC').map(z=><option key={z}>{z}</option>)}
         </select>
-        <button className="btn" onClick={()=>refresh(v=>v+1)}><RefreshCw/>刷新</button>
+        <button className="btn daily-refresh" aria-label="刷新推荐" title="刷新推荐" onClick={()=>refresh(v=>v+1)}><RefreshCw/><span>刷新</span></button>
         {canCreate&&<button className="primary" onClick={()=>launch('new')}><Plus/>新建推荐任务</button>}
       </div>
     </div>
     {error&&!form&&<p className="warn" role="alert">{error}</p>}
     {!view&&!error&&<small>{date?'读取推荐记录…':'请选择推荐日期'}</small>}
     {view&&!job&&<Empty><CalendarCheck/> 当天尚未创建任务。可选择已完成的挖掘批次，生成当天的跟进清单。</Empty>}
-    {job&&<section className="mining-source stack">
-      <b>{result?outcomes[result.outcome]:intakeStates[job.state]} · {job.agent}</b>
-      <small>{job.date} · {job.zone} · 已核查 {result?.checked.length||0} / {job.count} 项 · 资料截至 {new Date(job.created).toLocaleString('zh-CN',{timeZone:job.zone})}</small>
+    {job&&!result&&<section className="mining-source stack">
+      <b>{intakeStates[job.state]} · {job.agent}</b>
+      <small>{job.date} · {job.zone} · {job.count} 项 · 资料截至 {new Date(job.created).toLocaleString('zh-CN',{timeZone:job.zone})}</small>
       {job.miningId&&<small>挖掘批次　{view?.batches.find(b=>b.id===job.miningId)?.name||job.miningId}</small>}
       {active&&<><Connection job={job} secret={ticket?.id===job.id?ticket.secret:''}/>
         <button className="link" disabled={busy} onClick={async()=>{
@@ -116,11 +167,8 @@ export function Daily({projectId}:{projectId:string}){
           wait(true)
           try{await call('stop',{projectId,id:job.id});refresh(v=>v+1)}catch(e){fail((e as Error).message)}finally{wait(false)}
         }}>停止推荐任务</button></>}
-      {result&&<p>{result.summary}</p>}
     </section>}
-    {result&&result.items.length>0&&<div className="daily-cards">
-      {result.items.map(item=><Card key={job!.id+item.leadId} item={item} entries={view!.feedback.filter(e=>e.leadId===item.leadId)} record={()=>launch(item)}/>)}
-    </div>}
+    {view&&job&&result&&<Recommendations key={job.id} job={job} view={view} record={launch}/>}
     {view&&view.jobs.length>1&&<details><summary>当天历史任务 · {view.jobs.length-1}</summary>
       {view.jobs.slice(1).map(j=><p key={j.id}>{time(j.created)} · {intakeStates[j.state]} · {j.result?.summary||j.scope}</p>)}</details>}
     {form&&<Sheet title={form==='new'?'新建推荐任务':'记录跟进'} close={()=>{if(!busy){open(undefined);fail('')}}}>
