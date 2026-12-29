@@ -1,0 +1,16 @@
+.daily-head .tools {flex-wrap:wrap}
+.daily-head input,.daily-head select {width:auto;max-width:min(100%,13rem)}
+.daily-cards {display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));align-items:start}
+.daily-card {border:1px solid var(--rule);padding:1.15rem;border-radius:var(--radius);overflow-wrap:anywhere;line-height:1.6}
+.daily-card .mining-tags {margin-top:0}
+.daily-card h3,.daily-card p {margin:.65rem 0}
+.daily-card dl {margin:.85rem 0;background:var(--soft);padding:.8rem 1rem;border-radius:8px}
+.daily-card dl div {display:grid;grid-template-columns:4.7rem 1fr;gap:.5rem;padding:.22rem 0}
+.daily-card dd {margin:0}
+.daily-card dt {color:var(--muted)}
+.daily-card summary {cursor:pointer;font-size:.95rem;color:var(--primary)}
+.daily-card .bar {margin-top:.8rem}
+@media(max-width:600px){
+  .daily-head .tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .daily-head input,.daily-head select {max-width:100%;width:100%;min-width:0}
+}

@@ -2,8 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { State } from '../../packages/core/model.ts'
+import { checkRole } from '../../packages/core/tender-intake.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
-import { miningGuide, reportFormat, type MiningJob } from '../../packages/core/tender-mining.ts'
+import { miningGuide, reportFormat, type MiningJob, type MiningSeed } from '../../packages/core/tender-mining.ts'
 import { checkReport, miningGraph, snapshot, type MiningRecord, type MiningReport } from './mining-graph.ts'
 
 const id = z.string().trim().min(1).max(100)
@@ -11,7 +12,7 @@ const scope = z.strictObject({ projectId: id, jobId: id.optional() })
 const review = scope.required().extend({ version: z.int().nonnegative(), reason: z.string().trim().min(1).max(1400), report: z.unknown() })
 const start = z.strictObject({
   projectId: id, leadIds: z.array(id).min(1).max(100), name: z.string().trim().min(1).max(160),
-  region: id, months: z.int().min(1).max(60), agent: id, token: z.string().regex(/^[a-f0-9]{64}$/),
+  region: id, months: z.int().min(1).max(60), agent: id, profile: id.optional(), token: z.string().regex(/^[a-f0-9]{64}$/),
 })
 const packet = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('claim'), id }),
@@ -26,7 +27,8 @@ const unpack = (r: Entry): MiningRecord => ({
 const expired = (job: MiningJob) => !job.ended && Date.now() - job.created > 48 * 3600000
 
 // 挖掘回报与首轮线索、客户端执行单、心跳完全隔离。每次提交通过一次 SQL 同时落报告和状态。
-export function openMining(db: DatabaseSync, eligible: (s:State, projectId:string)=>NonNullable<State['tenders']>) {
+export function openMining(db: DatabaseSync, eligible: (s:State, projectId:string)=>
+    (NonNullable<State['tenders']>[number] & Pick<MiningSeed,'triage'>)[]) {
   db.exec('CREATE TABLE IF NOT EXISTS tender_mining(id TEXT PRIMARY KEY, project TEXT NOT NULL, token TEXT UNIQUE NOT NULL, ' +
     'created INTEGER NOT NULL, info TEXT NOT NULL, seeds TEXT NOT NULL, report TEXT);' +
     'CREATE INDEX IF NOT EXISTS tender_mining_project ON tender_mining(project,created);' +
@@ -59,16 +61,15 @@ export function openMining(db: DatabaseSync, eligible: (s:State, projectId:strin
   }
   return {
     create(state: State, input: unknown) {
-      const { projectId, leadIds, name, agent, months, region, token } = start.parse(input)
+      const { projectId, leadIds, name, agent, months, region, token, profile } = start.parse(input)
       tenderProject(state, projectId)
-      if (/^@?(?:招标线索|xiansuo-zhaobiao)$/i.test(agent))
-        throw Error('该智能体负责首轮采集。请将本批交给“招标线索深度挖掘”。')
+      checkRole('mine',agent,profile)
       if (new Set(leadIds).size !== leadIds.length) throw Error('请选择不同的线索')
       const hash = digest(token)
       const old = byKey.get(hash)
       if (old) {
         const { job, seeds } = unpack(old as Entry)
-        if (job.projectId !== projectId || job.name !== name || job.agent !== agent || job.months !== months ||
+        if (job.projectId !== projectId || job.name !== name || job.agent !== agent || job.profile !== profile || job.months !== months ||
           job.region !== region || seeds.map(t => t.id).join() !== leadIds.join()) throw Error('任务凭据已使用')
         return job
       }
@@ -76,10 +77,10 @@ export function openMining(db: DatabaseSync, eligible: (s:State, projectId:strin
       const seeds = leadIds.map((leadId, i) => {
         const row = index.get(leadId)
         if (!row) throw Error('只能深挖本项目已整理且标为有价值的有效线索')
-        return snapshot(row, i + 1)
+        return {...snapshot(row, i + 1),triage:row.triage}
       })
       const job: MiningJob = { id: randomUUID(), projectId, created: Date.now(), state: 'waiting', count: seeds.length,
-        name, agent, region, months }
+        name, agent, profile, region, months }
       db.prepare('INSERT INTO tender_mining(id,project,token,created,info,seeds) VALUES(?,?,?,?,?,?)')
         .run(job.id, projectId, hash, job.created, JSON.stringify(job), JSON.stringify(seeds))
       return job

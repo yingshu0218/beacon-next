@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, Building2, ChevronRight, ContactRound, FileStack, FolderKanban, Network, Search, Inbox, ListFilter } from 'lucide-react'
+import { CalendarCheck, ArrowLeft, Building2, ChevronRight, ContactRound, FileStack, FolderKanban, Network, Search, Inbox, ListFilter } from 'lucide-react'
 import type { IntakeView } from '../../packages/core/tender-intake'
 import type { Project } from '../../packages/core/model'
 import { tenderKinds, type TenderLead } from '../../packages/core/tenders'
@@ -11,7 +11,7 @@ import { TenderEditor } from './tender-editor'
 import './tender-mining.css'
 
 type Tab = keyof typeof miningTabs
-const icons = { tenders: FileStack, 'tenders-raw':Inbox, 'tenders-sort':ListFilter, 'tenders-works': FolderKanban, 'tenders-companies': Building2, 'tenders-people': ContactRound, 'tenders-mining': Network }
+const icons = { tenders: FileStack, 'tenders-raw':Inbox, 'tenders-sort':ListFilter, 'tenders-works': FolderKanban, 'tenders-companies': Building2, 'tenders-people': ContactRound, 'tenders-mining': Network, 'tenders-daily': CalendarCheck }
 const unique = (arr: (string | undefined)[]) => [...new Set(arr.filter(Boolean) as string[])]
 const stamp = (at: number) => day(at) + ' ' + time(at)
 
@@ -30,7 +30,7 @@ export function MiningNav({ project }: { project: Project }) {
 function Handoff({ ticket, job }: { ticket: MiningTicket; job: MiningJob }) {
   const { notify } = useApp()
   const file = 'mining-' + ticket.id + '.json'
-  const prompt = '请执行 Beacon 专用挖掘任务 ' + job.id + '。仅在本任务独立目录使用 node beacon-mining.cjs ' + file +
+  const prompt = (job.profile?'请使用 Hermes profile '+job.profile+' 和 beacon-tender-mining。':'')+'请执行 Beacon 专用挖掘任务 ' + job.id + '。仅在本任务独立目录使用 node beacon-mining.cjs ' + file +
     ' claim 读取 brief.json，按 guide、reportFormat 和任务区域时限查内部线索与公开网页。需要查询同项目历史时用同一命令将 claim 换为 lookup 关键词。' +
     '只写 result.json，使用同一命令将 claim 换为 report 进行一次回传。不要展示连接文件内容，不要调用收集工具，不登录、不联系、不派单、不改日报。'
   return <div className="stack">
@@ -70,7 +70,7 @@ export function StartMining({ project, rows: all, refresh }: { project: Project;
     fail('')
     try {
       const next = await api<MiningJob>('tenders/mining/start', {
-        ...form, months: Number(form.months), token, projectId: project.id, leadIds: selected,
+        ...form, profile:'xiansuowajue', months: Number(form.months), token, projectId: project.id, leadIds: selected,
       })
       setJob(next)
       try { sessionStorage.setItem('mining.' + next.id, token) } catch { /* 仍可下载一次 */ }
@@ -95,7 +95,7 @@ export function StartMining({ project, rows: all, refresh }: { project: Project;
         <form onSubmit={submit}>
           <div className="pad stack">
             <Field label="任务名称"><input required maxLength={160} name="name" defaultValue={project.name + ' · 线索深度挖掘'} /></Field>
-            <Field label="执行智能体"><input required maxLength={100} name="agent" defaultValue={miningAgent} /></Field>
+            <Field label="执行智能体 · xiansuowajue"><input name="agent" readOnly value={miningAgent} /></Field>
             <small>仅列出已整理且标为「有价值」的线索。<a href={'#projects/'+project.id+'/tenders-sort'} onClick={close}>查看线索整理</a></small>
             <div className="cols">
               <Field label="重点区域"><input name="region" maxLength={100} required defaultValue={rows[0]?.region.match(/^.{2,5}?[省市区]/)?.[0] || '全国'} /></Field>

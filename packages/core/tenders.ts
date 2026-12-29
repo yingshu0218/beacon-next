@@ -192,6 +192,7 @@ export function tenderLookupKeys(t: TenderDraft) {
 }
 export function duplicateTender(a: TenderDraft, b: TenderDraft) {
   if (a.kind !== b.kind || normalized(a.lot) !== normalized(b.lot)) return false
+  if (a.kind === 'change' && normalized(a.title) !== normalized(b.title)) return false
   if (a.code && b.code && normalized(a.code) !== normalized(b.code)) return false
   if (a.projectName && b.projectName && normalized(a.projectName) !== normalized(b.projectName)) return false
   if (a.published && b.published && a.published !== b.published) return false

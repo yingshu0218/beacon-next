@@ -1,17 +1,19 @@
 import type { TenderLead } from './tenders.ts'
+import type { SortEvidence } from './tender-intake.ts'
 
 export const miningLevels = { verified: '有据可查', cross: '交叉验证', pending: '待核实', conflict: '存在冲突' }
 export type MiningLevel = keyof typeof miningLevels
 export const miningStates = { waiting: '待领取', running: '挖掘中', done: '已完成', stopped: '已停止', expired: '已过期' }
 export type MiningJob = {
-  id: string; projectId: string; name: string; agent: string; region: string; months: number
+  id: string; projectId: string; name: string; agent: string; profile?:string; region: string; months: number
   created: number; started?: number; ended?: number; state: keyof typeof miningStates
   count: number; summary?: string; works?: number; findings?: number; sources?: number
   review?: { version: number; at: number; reason: string; summary: string; works: number; findings: number }
 }
 export type MiningSeed = Pick<TenderLead, 'id' | 'title' | 'projectName' | 'code' | 'lot' | 'kind' | 'published' |
   'url' | 'buyer' | 'supplier' | 'agency' | 'region' | 'amount' | 'scope' | 'deadline' | 'candidates' |
-  'parties' | 'contacts' | 'version' | 'summary' | 'qualification' | 'expected' | 'extras' | 'source'> & { ref: number }
+  'parties' | 'contacts' | 'version' | 'summary' | 'qualification' | 'expected' | 'extras' | 'source'> &
+  { ref: number; triage?: SortEvidence & {group:string;reason:string} }
 export type Evidence = {
   job: string; at: number; lead: string; title: string; date?: string; detail: string
   links: string[]; level: MiningLevel; origin: 'seed' | 'web' | 'review'
@@ -30,8 +32,8 @@ export type EngineeringWork = {
 export type MiningGraph = { works: EngineeringWork[]; associations: Association[]; jobs: MiningJob[] }
 export type MiningTicket = { id: string; endpoint: string; token: string }
 export const miningTabs = { tenders: '线索库', 'tenders-raw':'采集池', 'tenders-sort':'线索整理', 'tenders-works': '工程项目', 'tenders-companies': '企业库',
-  'tenders-people': '联系人', 'tenders-mining': '挖掘任务' }
-export const miningAgent = '招标线索深度挖掘'
+  'tenders-people': '联系人', 'tenders-mining': '挖掘任务', 'tenders-daily':'每日推荐' }
+export const miningAgent = '采购线索深度挖掘'
 export const companyKey = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase()
 
 export const miningGuide = [

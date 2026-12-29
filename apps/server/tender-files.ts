@@ -25,6 +25,7 @@ function differs(field:string,a:string,b:string){
 
 // 只合并同包同日的重复公告。合并公示保留两种法律阶段；同一采购的后续公告进入时间线。
 function matches(a:TenderLead,b:TenderLead) {
+  if (a.kind==='change' && norm(a.title)!==norm(b.title)) return false
   if (lot(a.lot)!==lot(b.lot) || (a.published && b.published && a.published!==b.published)) return false
   if (usable(a.code) && usable(b.code) && norm(a.code)!==norm(b.code)) return false
   if (a.url && b.url && sourceKey(a.url)===sourceKey(b.url)) {

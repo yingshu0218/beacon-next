@@ -11,6 +11,7 @@ import { taskAccounts } from '../../packages/core/accounts.ts'
 import { tick } from '../../packages/core/domain.ts'
 import { legacyContacts } from '../../packages/core/contacts.ts'
 import { openMining } from './tender-mining.ts'
+import { openDaily } from './tender-daily.ts'
 import { openIntake } from './tender-intake.ts'
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const secret = () => randomBytes(32).toString('hex')
@@ -145,8 +146,9 @@ export function openStore(folder: string, deliveryOnly = false) {
     live = next
   }
   const intake=openIntake(db,(state,reports,extra)=>persist({...live,state},reports,extra))
+  const mining=openMining(db,intake.eligible)
   return {
-    tx, tenderReports, intake, mining: openMining(db,intake.eligible), saveTime, times, saveIncident, incidents, incidentPhotos,
+    tx, tenderReports, intake, mining, daily:openDaily(db,intake,mining), saveTime, times, saveIncident, incidents, incidentPhotos,
     get data() {
       return live
     },

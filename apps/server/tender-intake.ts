@@ -5,22 +5,28 @@ import type { State } from '../../packages/core/model.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
 import { agentTenders, acceptAgentTenders } from '../../packages/core/tender-task.ts'
 import { allTenderKinds, collectionFields, type TenderReport } from '../../packages/core/tenders.ts'
-import { sortingGuide, type IntakeJob, type IntakeView, type RawEntry, type Revision, type FileEntry } from '../../packages/core/tender-intake.ts'
+import { checkRole, sortingGuide, type IntakeJob, type IntakeView, type RawEntry, type Revision, type FileEntry } from '../../packages/core/tender-intake.ts'
 import { activeFile, eligibleFile, prepareFiles } from './tender-files.ts'
 
 const id=z.string().trim().min(1).max(120)
 const project=z.strictObject({projectId:id})
 const target=project.extend({id})
-const worker=z.strictObject({agent:id,executor:id,scope:z.string().trim().min(1).max(1000),token:z.string().regex(/^[a-f0-9]{64}$/)})
+const worker=z.strictObject({agent:id,profile:id.optional(),executor:id,scope:z.string().trim().min(1).max(1000),token:z.string().regex(/^[a-f0-9]{64}$/)})
 const start=project.extend({stage:z.enum(['collect','sort']),name:id,workers:z.array(worker).min(1).max(20),
-  fields:z.array(z.string().trim().min(1).max(40)).max(20).default([]),source:id.optional(),retryOf:id.optional()})
+  fields:z.array(z.string().trim().min(1).max(40)).max(20).default([]),source:id.optional(),leadIds:z.array(id).min(1).max(100).optional(),retryOf:id.optional()})
 const verdict=z.strictObject({id,group:z.string().trim().min(1).max(400),reason:z.string().trim().min(1).max(800),
   value:z.enum(['high','watch','normal']),relevant:z.boolean()})
 const amend=project.extend({item:verdict,stamp:id,revision:z.int().nonnegative()})
+const decision=verdict.extend({
+  rawIds:z.array(z.int().positive()).optional(), primary:z.int().positive().optional(),
+  links:z.array(z.string().max(2000)).max(20).optional(), issues:z.array(id).max(30).optional(),
+  investigate:z.string().trim().min(1).max(800).optional()
+})
 const packet=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('claim'),id}),
+  z.strictObject({action:z.literal('status'),id}),
   z.strictObject({action:z.literal('collect'),id,seq:z.int().positive(),done:z.boolean(),rows:agentTenders.max(100)}),
-  z.strictObject({action:z.literal('sort'),id,items:z.array(verdict).min(1).max(100)}),
+  z.strictObject({action:z.literal('sort'),id,items:z.array(decision).min(1).max(100)}),
 ])
 type Job=IntakeJob & {input?:{id:string;stamp:string;revision:number}[];source?:string}
 type Commit=(state:State,reports:TenderReport[],extra:()=>void)=>void
@@ -82,7 +88,7 @@ export function openIntake(db:DatabaseSync,commit:Commit){
     const rawFor=(f:FileEntry)=>f.ids.flatMap(id=>raw.get(id)||[])
     return {view,rawFor,raw,tasks,entries}
   }
-  function write(pid:string,f:FileEntry,item:z.infer<typeof verdict>,by:string,job?:string){
+  function write(pid:string,f:FileEntry,item:z.infer<typeof decision>,by:string,job?:string){
     const {id,...decision}=item
     if(!decision.relevant&&decision.value==='high') throw Error('无关公告不能标为有价值')
     const revision=(f.verdict?.revision||0)+1
@@ -91,9 +97,15 @@ export function openIntake(db:DatabaseSync,commit:Commit){
     return value
   }
   return {
+    effective(s:State,pid:string){
+      const {entries,rawFor}=pool(s,pid)
+      return entries.filter(activeFile).map(f=>({file:f,originals:rawFor(f)}))
+    },
     eligible(s:State,pid:string){
       const leads=new Map(s.tenders?.filter(t=>t.projectId===pid).map(t=>[t.id,t]))
-      return pool(s,pid).entries.filter(eligibleFile).map(f=>({...leads.get(f.id)!,...f.data}))
+      return pool(s,pid).entries.filter(eligibleFile).map(f=>({...leads.get(f.id)!,...f.data,
+        triage:{group:f.verdict!.group,reason:f.verdict!.reason,investigate:f.verdict!.investigate,
+          rawIds:f.verdict!.rawIds,primary:f.verdict!.primary,issues:f.verdict!.issues,links:f.verdict!.links}}))
     },
     read(s:State,input:unknown){
       return pool(s,project.parse(input).projectId).view
@@ -115,9 +127,12 @@ export function openIntake(db:DatabaseSync,commit:Commit){
     },
     edit(s:State,input:unknown){
       const {projectId,item,stamp,revision}=amend.parse(input)
-      const f=pool(s,projectId).entries.find(e=>e.id===item.id)
+      const {entries,rawFor}=pool(s,projectId)
+      const f=entries.find(e=>e.id===item.id)
       if(!f||stamp!==f.stamp||revision!==(f.verdict?.revision||0)) throw Error('资料已有更新，请刷新后再调整')
-      return write(projectId,f,item,'人工修正')
+      const rawIds=rawFor(f).map(r=>r.serial)
+      return write(projectId,f,{...item,rawIds,primary:f.verdict?.primary||rawIds[0],
+        links:f.verdict?.links,issues:f.verdict?.issues,investigate:item.value==='high'?f.verdict?.investigate:undefined},'人工修正')
     },
     stop(s:State,input:unknown){
       const {projectId,id}=target.parse(input)
@@ -141,18 +156,21 @@ export function openIntake(db:DatabaseSync,commit:Commit){
         const prev=jobs(projectId).find(j=>j.id===retryOf)
         if(!prev||prev.stage!==stage||workers.length!==1||!['expired','stopped'].includes(prev.state)) throw Error('只能重试已停止或到期的同类任务')
       }
+      if(stage==='collect'&&(source||req.leadIds))throw Error('采集任务不接受整理范围')
       let frozen:Job['input']
       if(stage==='sort'){
         if(workers.length!==1) throw Error('每次整理只交给一个智能体')
         const {tasks,entries,rawFor}=pool(s,projectId)
         if(tasks.some(j=>j.stage==='sort'&&['running','waiting'].includes(j.state))) throw Error('本项目已有整理任务进行中')
-        const rows=entries.filter(f=>f.pending&&(!source||rawFor(f).some(r=>r.orderId===source))).slice(0,100)
+        const rows=entries.filter(f=>f.pending&&(!req.leadIds||req.leadIds.includes(f.id))&&
+          (!source||rawFor(f).some(r=>r.orderId===source))).slice(0,100)
+        if(req.leadIds&&rows.length!==req.leadIds.length) throw Error('所选事件有重复或超出待整理范围')
         if(!rows.length) throw Error('该范围没有待整理线索')
         frozen=rows.map(f=>({id:f.id,stamp:f.stamp,revision:f.verdict?.revision||0}))
       }
       return atomic(()=>workers.map(({token,...w})=>{
-        if(/^(?:招标线索深度挖掘|@?xiansuowajue)$/i.test(w.agent)||
-          (stage==='sort'&&/^(?:招标线索|@?xiansuo-zhaobiao)$/i.test(w.agent))) throw Error('请为采集、整理和深挖分别配置智能体')
+        checkRole(stage,w.agent,w.profile)
+        if(w.profile&&w.executor!=='Hermes')throw Error('仅 Hermes 使用 profile')
         const job:Job={...w,stage,projectId,name:req.name,fields:[...new Set(req.fields)],id:randomUUID(),batch,source,retryOf,
           state:'waiting',created:Date.now(),input:frozen,seq:0,count:frozen?.length||0}
         db.prepare('INSERT INTO tender_intake VALUES(?,?,?,?,?)').run(job.id,projectId,hash(token),request,JSON.stringify(job))
@@ -167,9 +185,11 @@ export function openIntake(db:DatabaseSync,commit:Commit){
       if(!row||unpack(row.info).id!==req.id) throw Object.assign(Error('任务凭据无效'),{statusCode:403})
       const job=unpack(row.info),pid=job.projectId
       const p=tenderProject(s,pid)
+      if(req.action==='status')return publicJob(job)
       const seq=req.action==='collect'?req.seq:1
       if(req.action!=='claim'){
         if(req.action!==job.stage) throw Error('任务阶段不符')
+        if(JSON.stringify(req).includes(token))throw Error('不得回传任务凭据')
         const receipt=db.prepare('SELECT digest FROM tender_intake_receipts WHERE job=? AND seq=?').get(job.id,seq)
         if(receipt){
           if(receipt.digest!==hash(req)) throw Error('该序号已接收其他内容')
@@ -193,10 +213,13 @@ export function openIntake(db:DatabaseSync,commit:Commit){
           if(job.stage==='collect') return {...common,template:collectionFields(allTenderKinds,job.fields),
             guide:'尽量覆盖所有阶段，不筛价值，不因其他来源已收录而跳过。仅公开资料，不联系、不报名、不投标。每次提交 {"seq":1,"done":true,"rows":[]}，序号逐次加一，重传保持内容与序号不变。'}
           const {rows,entries,rawFor}=selection()
-          const history=entries.filter(e=>e.verdict&&!e.pending&&rows.some(t=>t.suggested.group===e.suggested.group||
+          const history=entries.filter(e=>e.verdict&&!e.pending&&rows.some(t=>t.suggested.group===e.suggested.group||t.suggested.group===e.verdict?.group||
+            (t.data.buyer&&t.data.buyer===e.data.buyer&&t.data.region===e.data.region)||
             (t.data.code&&t.data.code===e.data.code&&t.data.buyer===e.data.buyer)))
           return {...common,guide:sortingGuide,items:rows.map(f=>({...f,originals:rawFor(f)})),
-            history:history.map(t=>({id:t.id,title:t.data.title,group:t.verdict!.group,stages:t.stages,code:t.data.code,lot:t.data.lot}))}
+            history:history.map(t=>({id:t.id,title:t.data.title,group:t.verdict!.group,stages:t.stages,code:t.data.code,lot:t.data.lot,
+              buyer:t.data.buyer,region:t.data.region,published:t.data.published,url:t.data.url,verdict:t.verdict,
+              conflicts:t.conflicts,rawIds:rawFor(t).map(r=>r.serial)}))}
         }
         const result=data()
         job.state='running';save(job)
@@ -217,16 +240,37 @@ export function openIntake(db:DatabaseSync,commit:Commit){
         job.count+=reports.length
         commit(state,reports.map(r=>({...r,agent:job.agent,executor:job.executor,batch:job.batch})),finish)
       }else{
-        const {rows}=selection()
+        const {rows,rawFor}=selection()
         const answers=new Map(req.items.map(a=>[a.id,a]))
         if(answers.size!==rows.length||req.items.length!==rows.length||rows.some(r=>!answers.has(r.id)))
           throw Error('整理结果须覆盖且仅覆盖本批全部公告，每项一次')
         atomic(()=>{
+          const groups=new Set<string>()
+          const stats=job.receipt={raw:0,duplicates:0,events:rows.length,groups:0,excluded:0,watch:0,manual:0,high:[] as string[]}
           for(const f of rows){
-            const prior=f.verdict
-            const v=prior?.manual?{id:f.id,group:prior.group,value:prior.value,reason:prior.reason,relevant:prior.relevant}:answers.get(f.id)!
-            write(pid,f,v,prior?.manual?prior.by:job.agent,prior?.manual?undefined:job.id)
+            const prior=f.verdict, a=answers.get(f.id)!, sources=rawFor(f)
+            const rawIds=sources.map(r=>r.serial)
+            const urls=new Set([f.data,...sources.map(r=>r.data)].flatMap(t=>[t.url,t.evidence,...t.references||[]]).filter(Boolean))
+            if((job.profile&&!a.rawIds)||(a.rawIds&&(a.rawIds.length!==rawIds.length||rawIds.some(n=>!a.rawIds!.includes(n))))||
+              (a.primary&&!rawIds.includes(a.primary))||a.links?.some(u=>!urls.has(u))) throw Error('原报编号、主记录或引用与事件不符')
+            if(job.profile&&((rawIds.length&&!a.primary)||(a.value==='high'&&!a.investigate)))
+              throw Error('请选择主原报，有价值的线索请写明待深挖范围')
+            const v=prior?.manual?{...a,group:prior.group,value:prior.value,reason:prior.reason,relevant:prior.relevant,
+              investigate:prior.investigate,primary:prior.primary||a.primary}:a
+            const result=write(pid,f,{...v,rawIds,primary:v.primary||rawIds[0],
+              issues:[...new Set([...f.conflicts,...(prior?.manual?prior.issues||[]:[]),...a.issues||[]])]},
+              prior?.manual?prior.by:job.agent,prior?.manual?undefined:job.id)
+            stats.raw+=rawIds.length
+            stats.duplicates+=Math.max(0,rawIds.length-1)
+            if(result.manual)stats.manual++
+            if(!result.relevant)stats.excluded++
+            else {
+              groups.add(result.group)
+              if(result.value==='high')stats.high.push(f.id)
+              if(result.value==='watch')stats.watch++
+            }
           }
+          stats.groups=groups.size
           finish()
         })
       }

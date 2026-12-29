@@ -12,6 +12,7 @@ import { loadTenderEntry, TenderEditor, type TenderEntry } from './tender-editor
 import { TenderReports } from './tender-reports'
 import { MiningNav, MiningWorkspace } from './tender-mining'
 import { Intake } from './tender-intake'
+import { Daily } from './tender-daily'
 import { miningTabs } from '../../packages/core/tender-mining'
 import './tenders.css'
 
@@ -62,6 +63,9 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
   }
   const paste = <button className="btn" disabled={!!loading} onClick={() => open({})}><ClipboardPaste />粘贴公告</button>
   const tab = route.tab || ''
+  if(saved&&tab==='tenders-daily') return <section className="stack tenders">
+    <MiningNav project={project}/><Daily key={project.id} projectId={project.id}/>
+  </section>
   if(saved&&(tab==='tenders-raw'||tab==='tenders-sort')) return <section className="stack tenders">
     <MiningNav project={project}/><Intake key={project.id+tab} project={project} rows={rows} raw={tab==='tenders-raw'}/>
   </section>
