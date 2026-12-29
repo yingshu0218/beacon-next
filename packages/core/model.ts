@@ -344,7 +344,8 @@ export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
 }
 export function faultBlocks(o:Order,kind:string,action:string) {
   if(kind==='reply') return action==='comment'
-  if(['receipt','chat','recipient','control'].includes(kind) && mutualReview(o)) return action==='message'
+  if(['receipt','chat','recipient','control'].includes(kind) &&
+    (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual')) return action==='message'
   return action==='message' || action==='follow'
 }
 export function socialProgress(o:Order,control?:string) {
@@ -362,7 +363,8 @@ export function socialProgress(o:Order,control?:string) {
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
   const canWrite=!reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
     !(held && !available && !o.stats.invitations)
-  const open=canWrite && (!faults.length || mutualReview(o) && !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
+  const open=canWrite && (!faults.length || (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') &&
+    !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
   const newTargets=Math.min(open,followRemaining??open)
   return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite}
 }

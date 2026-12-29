@@ -14,7 +14,8 @@ export function xhsRestriction(input) {
       (subject.test(t) && penalty.test(t.replace(subject,''))))
     if(!alerts.length) return
     const subjects=alerts.filter(t=>!heading.test(t)).map(t=>t.replace(/^因(?:违反|违规)[^，,。]{0,32}[，,。]/,''))
-    const self=alerts.some(t=>/(?:^|[，,。])(?:您|你|本人|当前账号|本账号)/.test(t))
+    const self=subjects.some(t=>/^(?:您|你|本人|当前账号|本账号)/.test(t) ||
+      /[，,。；;](?:您|你|本人|当前账号|本账号)(?!暂时无法(?:向其|与其|向对方|与对方)).{0,18}(?:封禁|封停|禁言|限制|处罚|冻结|禁止|无法关注|无法发送)/.test(t))
     const target=subjects.some(t=>/^(?:目前|当前)?(?:对方|该用户|此用户)/.test(t))
     if(self) return target?'restrictedUnknown':'restrictedSelf'
     return target && subjects.every(t=>/^(?:目前|当前)?(?:对方|该用户|此用户)/.test(t))
@@ -38,7 +39,7 @@ export function xhsRestriction(input) {
   const all=selector=>[...document.querySelectorAll(selector)]
   const selectors='[role="alert"],[role="alertdialog"],[role="dialog"],[aria-modal="true"],dialog[open],.ant-message-notice,.ant-notification-notice,.ant-im-message-notice,.reds-toast,[class*="toast" i],[class*="modal" i],[class*="dialog" i],[class*="punish" i],[class*="ban-notice"],[data-e2e*="toast"]'
   const content='.im-ui-message-item,.chat-item,.xhs-im-msg-list,[data-message-id],article,.comment-item,.note-item,[data-e2e="comment-item"],[contenteditable="true"]'
-  let popup='none',restriction,notice='none'
+  let popup='none',restriction,notice='none',warning
   const boxes=new Set(all(selectors))
   // 无语义类名的申诉浮层必须同时具备申诉按钮、定位容器与可见告警，不能凭正文判断。
   for(const button of all('button,[role="button"]')){
@@ -55,21 +56,23 @@ export function xhsRestriction(input) {
     const text=[box,...box.querySelectorAll('*')].filter(el=>!el.closest(content) &&
       [...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()) && shown(el))
       .map(el=>[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('')).join('\n')
-    const value=classify(text)
+    const normalized=normalize(text)
+    const other=normalized.replace(/(?:对方|该用户|此用户)操作频繁[，,]暂时无法接收(?:消息|私信)/g,'')
+    const value=classify(text) || (other!==normalized?'restrictedTarget':undefined)
+    const signal=other.replace(/(?:请勿|不要|切勿|请不要|不可|不得)(?:向任何人|向他人|向对方)?(?:泄露|透露|提供|转发|告知)(?:您的|你的|短信)?验证码/g,'')
+    if(/安全验证|验证码|滑块验证|扫码验证|请完成验证/.test(signal)) warning='verification'
+    else if(/一天最多可以和\d+个未关注自己的人打招呼/.test(signal)) warning='greetingLimit'
+    else if(!warning && /操作频繁|请求过于频繁|操作过快|访问频繁/.test(signal)) warning='rate'
+    else if(!warning && /请先登录|登录后继续/.test(signal)) warning='login'
     if(value){
       popup=kind
       if(restriction && restriction!==value) restriction='restrictedUnknown'
       else restriction=value
       notice='restriction'
-    } else if(!restriction) {
-      if(/安全验证|验证码|滑块验证|扫码验证/.test(text)) notice='verification'
-      else if(/操作频繁|请求过于频繁|操作过快|访问频繁|一天最多可以和\d+个未关注自己的人打招呼/.test(text)) notice='rate'
-      else if(/请先登录|登录后继续/.test(text)) notice='login'
     }
   }
-  if(restriction==='restrictedTarget' && [...boxes].some(el=>!el.closest(content) && shown(el) &&
-    /安全验证|验证码|滑块验证|扫码验证|请先登录|登录后继续|操作频繁|请求过于频繁|操作过快|访问频繁/.test(el.innerText)))
-    restriction='restrictedUnknown'
+  if(warning && restriction==='restrictedTarget') restriction='restrictedUnknown'
+  if(warning && !restriction) notice=warning
   if(!input?.inspect) return restriction||null
   const route=/^\/user\//.test(location.pathname)?'profile':/^\/(chat|im|message)/.test(location.pathname)?'chat':
     /^\/search/.test(location.pathname)?'search':/^\/(video|note|explore)\//.test(location.pathname)?'detail':'other'

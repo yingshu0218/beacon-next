@@ -123,7 +123,7 @@ export function classifyRisk(input = {}) {
   }
   if (input.hasLoginContainer || /website-login|\/login(?:[/?#]|$)/.test(href)) return 'login';
   if (/一天最多可以和\d+个未关注自己的人打招呼/.test(text)) return 'greetingLimit';
-  const other=text.replace(/(?:对(?:该用户|此用户|对方)发送(?:消息|私信)(?:次数|数量)|对方接收(?:消息|私信)(?:次数|数量))已?达到上限|对方设置了隐私权限(?:[，,]\s*请稍后再试)?/g,'');
+  const other=text.replace(/(?:对(?:该用户|此用户|对方)发送(?:消息|私信)(?:次数|数量)|对方接收(?:消息|私信)(?:次数|数量)|[你您]与对方的(?:消息|私信)数量)已?达到上限|(?:对方设置了隐私权限|(?:该用户|此用户|对方)暂不可联系)(?:[，,]\s*请稍后再试)?|(?:该用户|此用户|对方)操作频繁[，,]\s*暂时无法接收(?:消息|私信)/g,'');
   if (/操作频繁|请求过于频繁|操作过快|访问频繁|达到上限|请求频繁/.test(other)) return 'rate';
   if (other!==text && !/稍后再试|系统繁忙/.test(other)) return 'restrictedTarget';
   if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(text)) return 'noteUnavailable';
@@ -1341,6 +1341,7 @@ export async function settleXhsReceipt(read,check,deadline,delay=sleep) {
     const reason=id ? (!last?'正式编号':last===id?'编号一致':'正式编号变更') : row.reason||'会话未核实';
     if(trace.length<2 || trace.at(-1)!==reason) trace.push(reason);
     const detail=()=>('回读'+count+'次 · '+(trace.length>5?[...trace.slice(0,2),'…',...trace.slice(-2)]:trace).join(' → '));
+    if(row.code==='recipientRejected' && row.rejected) return {...row,platformAlert:alert,receiptDetail:detail()};
     if(id && id===last) return {...row,platformAlert:alert,receiptDetail:detail()};
     if(alert && !id || count>=60 || Date.now()>=deadline)
       return {uncertain:true,platformAlert:alert,receiptDetail:detail()};
@@ -1395,9 +1396,14 @@ export function readMutualChat({target,action,point,track,reviewed,mutual,accoun
     const tip=!sender && !bubble && /^(?:对方关注或回复你之前[，,](?:只能发送1条消息|24小时内最多只能发(?:送)?1条文字消息)|我们已相互关注，开始聊天吧)[。！]?$/.test(content);
     const quota=!sender && !bubble && /^一天最多可以和\d+个未关注自己的人打招呼(?:哦)?[～~。！!]*$/.test(content) && shown(el);
     const notice=!sender && (explicit || tip);
+    const failure=mutual && el.querySelector('.chat-item--failed,.xhs-im-send-failed,[data-send-status="failed"]');
+    const status=failure && el.querySelector('.xhs-im-send-failed,.chat-item__send-status,[data-send-status="failed"],[role="status"]');
+    const refusal=status && shown(status) && !status.closest?.('.xhs-im-bubble__text,blockquote,[class*="quote" i]') &&
+      !status.querySelector?.('.xhs-im-bubble__text,blockquote,[class*="quote" i]') &&
+      /^(?:对方仅接收互关(?:用户|好友)的私信|对方拒收(?:了)?(?:你的|您的|该)?消息|对方接收私信数量已达到上限|[你您]与对方的消息数量已达到上限|对该用户发送消息次数已达到上限)[。！!]*$/.test(clean(status.innerText));
     return {id:el.getAttribute('data-message-id')||'', text:content,
       ...(mutual && {notice,sender,bubble,...(quota && {quota:true,age:quotaAge(el)}),
-        ...(el.querySelector('.chat-item--failed,.xhs-im-send-failed,[data-send-status="failed"]') && {rejected:true})}),
+        ...(failure && {rejected:refusal?'recipientRejected':true})}),
       mine:Boolean(el.querySelector('.chat-item__bubble--me, .chat-item__content--right'))};
   }).filter(m=>mutual || (m.id && m.text));
   const quotas=messages.filter(m=>m.quota && !m.mine);
@@ -1434,6 +1440,8 @@ export function readMutualChat({target,action,point,track,reviewed,mutual,accoun
     if(!hits.length) return miss(own.length?'本方正文不符':'无本方新增消息');
     if(hits.length!==1) return miss('本方同文多条');
     const {id,rejected}=hits[0];
+    if(rejected==='recipientRejected' && hits[0].bubble)
+      return {matched:true,outgoing:true,code:'recipientRejected',rejected:true,skip:'对方拒收或本会话已达限',platformAlert};
     if(rejected) return miss('消息有失败标记');
     if(!id || /^(-|0+$)/.test(id)) return miss('无有效编号');
     if(mutual) {
@@ -1794,13 +1802,15 @@ export async function previewMutual(page, cfg, ctx) {
       if (blocked) return stop(blocked);
       const choice={target,action:'chat'};
       const state=await home.evaluate(readMutualHome,choice);
-      if (!state.ok || state.relation!=='followed') return stop('SITE_CHANGED');
+      if (!state.ok) return stop('SITE_CHANGED');
+      if (state.relation!=='followed') return stop(state.relation==='unfollowed'?'followReverted':'followUnverified');
       if (!chat) {
         if (!state.loc) return await skip(state.entrance?'unverified':'no_entry');
         // Current XHS opens the chat in a fresh tab. Start listening before the
         // click so the popup cannot be missed between the click and our read.
         await ctx.pace?.('message_open');
         const fresh=await home.evaluate(readMutualHome,choice);
+        if(fresh.ok && fresh.relation!=='followed') return stop(fresh.relation==='unfollowed'?'followReverted':'followUnverified');
         if(!fresh.loc||fresh.relation!=='followed') return skip('entryChanged');
         const popup=home.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
         const open=await measured('chat',()=>guardedClick(home,readMutualHome,choice,fresh.loc));

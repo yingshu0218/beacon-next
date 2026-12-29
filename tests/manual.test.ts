@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyState,templates,type Kind,type Order,orderGoal,nextManualAttempt } from '../packages/core/model.ts'
 import { composePolicy,editPolicy } from '../packages/core/policy.ts'
-import { actionCatalog } from '../packages/runtime/task-tools.ts'
+import { actionCatalog,TaskTools,type Port } from '../packages/runtime/task-tools.ts'
+import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {endRound,handleIncident} from '../packages/core/settlement.ts'
 import {taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
@@ -83,6 +84,21 @@ test('未提交不计人数，第十人只有临时编号也停止后续写入�
   assert.equal(o.stats.unknownMessages,1)
   assert.equal(o.status,'stopped')
   assert.equal(greetingBudget(s,o,22)?.remaining,0)
+})
+test('直接发送成功清除开聊和收件人异常，历史补证只清本条回执异常',()=>{
+  const {o,s,b,invite}=dailyFixture()
+  const a=o.attempts[0]
+  a.executorVersion='2.0.19-wintest'
+  for(const target of ['b','d']) {
+    a.faults={chat:['a','c'],recipient:['a','c'],control:['a','c']}
+    invite(target)
+    assert.deepEqual(a.faults,{chat:[],recipient:[],control:[],receipt:[]})
+  }
+  const pending=invite('u',{result:'unknown',receiptId:undefined})
+  a.faults={chat:['e'],recipient:['c'],control:['a'],receipt:['u','v','w']}
+  reportTask(s,'pc',{...b,seq:7,event:{type:'proof',proof:{operationId:pending.id,eventId:crypto.randomUUID(),
+    target:'u',account:'self',at:23,result:'confirmed',detail:'原会话补证',outgoing:true,text:pending.intent.text,receiptId:'self.u.abc'}}},23)
+  assert.deepEqual(a.faults,{chat:['e'],recipient:['c'],control:['a'],receipt:['v','w']})
 })
 test('既有客户端的临时编号不计成功，未决占位，平台明确达限即停',()=>{
   const {s,o,b,invite}=dailyFixture()
@@ -310,7 +326,7 @@ test('双平台会话、收件人、入口及回执诊断只限制私信，不�
     assert.deepEqual(taskStatus(s,'pc',b,3).allowed,[])
   }
 })
-test('互关三笔回执异常仅暂停首信，服务端核对原操作关联和正式编号后恢复，旧单保持原范围',()=>{
+test('互关三笔回执异常仅暂停首信，服务端核对原操作关联和正式编号后恢复',()=>{
   const {s,o,b,intent}=prepare('xhs_mutual')
   const a=o.attempts[0]
   a.executorVersion='2.0.16-wintest'
@@ -330,7 +346,7 @@ test('互关三笔回执异常仅暂停首信，服务端核对原操作关联�
   for(const target of ['u','v','w'])send({type:'diagnostic',target,kind:'receipt',verified:false})
   assert.deepEqual(status().allowed,['follow'])
   a.executorVersion='2.0.15-wintest'
-  assert.deepEqual(status().allowed,[])
+  assert.deepEqual(status().allowed,['follow'])
   a.executorVersion='2.0.16-wintest'
   const next={...intent,target:'new',operationId:crypto.randomUUID()}
   reserve(next)
@@ -348,7 +364,7 @@ test('互关三笔回执异常仅暂停首信，服务端核对原操作关联�
   assert.equal(s.operations?.find(r=>r.id===message.operationId)?.evidence.at(-1)?.commentId,'c')
   assert.throws(()=>reserve({...message,operationId:crypto.randomUUID()}))
 })
-test('DSH 最多自动续领三次，身份异常与第三次主页失败停止本轮',()=>{
+test('DSH 最多自动续领三次，身份异常停止，互关主页或作者失败持续跳过',()=>{
   for(const n of [0,1,2,3]) {
     const {o}=prepare()
     o.recoveries=n
@@ -368,12 +384,69 @@ test('DSH 最多自动续领三次，身份异常与第三次主页失败停止�
     for(let i=0;i<2;i++)handleIncident(o,k,'异常',2)
     assert.equal(o.status,'running')
     handleIncident(o,k,'异常',3)
-    assert.notEqual(o.status,'running')
+    assert.equal(o.status,'running')
+    assert.equal(o.failures?.[k],3)
   }
   const {o}=prepare()
   handleIncident(o,'identity','身份变化',2)
   assert.equal(o.status,'stopped')
 })
+for(const kind of ['dy_mutual','xhs_mutual'] as const) {
+  test(kind+' 连续六个主页及六个作者失败，重复对象不重试，第七人仍可关注',async()=>{
+    const {s,o,b}=prepare(kind)
+    o.task.limit=50
+    o.deadline=Date.now()+60000
+    o.attempts[0].executorVersion='2.0.19-wintest'
+    const notes=Array.from({length:6},(_,i)=>({note_id:'note'+i}))
+    const candidates=Array.from({length:7},(_,i)=>({id:'user'+i}))
+    let seq=0,homes=0,authors=0
+    const now=Date.now()
+    o.start=now-1
+    s.devices[0].lastSeen=now
+    const port:Port={binding:b,order:o,signal:new AbortController().signal,local:()=>{},
+      check:async()=>taskStatus(s,'pc',b),journal:{begin:()=>({arm(){},result(){}})} as unknown as Port['journal'],
+      report:async event=>reportTask(s,'pc',{...b,seq:++seq,event}).result,
+      reserve:async intent=>taskIntent(s,'pc',{...b,intent}),
+      tool:async(op:string,args:Result={})=>{
+        const step=args.step||op
+        if(step==='check')return {ok:true,self_user_id:'self'}
+        if(step==='open_note'){authors++;throw new ActionFailure('authorUnknown')}
+        if(step==='open_home') {
+          homes++
+          if(args.target!=='user6')throw new ActionFailure('profileLoadFailed')
+          return {ok:true,target:args.target,label:'p2',nickname:'同行',relation:'unfollowed'}
+        }
+        if(step==='follow_home'||step==='follow')return {ok:true,target:args.target,after:'followed'}
+        return {ok:true,notes,candidates}
+      }}
+    const tools=new TaskTools(port)
+    await tools.execute('check',{})
+    await tools.execute('search',{keyword:'行业',tab:'general'})
+    await tools.execute('scan',{})
+    for(const {note_id:noteId} of notes) assert.ok((await tools.execute('open_note',{noteId})).skipWork)
+    await assert.rejects(tools.execute('open_note',{noteId:'note0'}))
+    assert.equal(authors,6)
+    await tools.execute('search',{keyword:'行业',tab:'user'})
+    await tools.execute('scan',{})
+    const open=(target:string)=>tools.execute('open_home',{target,source:'用户搜索'})
+    for(let n=0;n<6;n++) {
+      const res=await open('user'+n)
+      assert.ok(res.skipTarget && res.continueNext)
+      if(n>=2)assert.ok(res.suggestion)
+    }
+    await assert.rejects(open('user0'))
+    assert.equal(homes,12)
+    assert.deepEqual(o.failures,{home:6,author:6})
+    assert.equal(o.attempts[0].unavailable?.length,12)
+    assert.equal((await port.check()).progress?.newTargets,50)
+    await open('user6')
+    await tools.execute('follow',{target:'user6',reason:'行业相关'})
+    assert.equal(o.stats.followed,1)
+    assert.equal(o.status,'running')
+    assert.equal(o.failures?.home,0)
+    assert.equal(o.attempts.length,1)
+  })
+}
 test('发布后不可修改，不改变在途快照，归档后停止固定引用',()=>{
   const {s,o}=prepare()
   const definition={title:'单条限制',category:'content',scope:{layer:'template',kind:o.task.kind},

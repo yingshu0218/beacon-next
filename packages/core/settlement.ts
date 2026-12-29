@@ -87,7 +87,9 @@ export function afterEvidence(o:Order,now:number) {
 export function handleIncident(o:Order,kind:'home'|'author'|typeof stopReasons[number],detail:string,now:number) {
   if(kind==='home' || kind==='author') {
     const counters=o.failures??={home:0,author:0}
-    if(++counters[kind]<3) return
+    counters[kind]++
+    // 互关的主页和作品失败只排除该对象。计数用于提示换方向，不消耗续领次数。
+    if(o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'||counters[kind]<3) return
     endRound(o,'limit','连续 3 个'+(kind==='home'?'用户主页':'作品作者')+'核实失败 · '+detail,now)
   } else {
     o.hold=detail

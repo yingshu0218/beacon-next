@@ -37,7 +37,7 @@ async function capture(page,view) {
 
 function alertOf(view) {
   if(view?.restriction) return view.restriction
-  if(active?.extended) return ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin'})[view?.notice]
+  if(active?.extended) return ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin',greetingLimit:'greetingLimit'})[view?.notice]
 }
 export async function beginEvidence(cfg,space) {
   active=undefined
@@ -77,16 +77,22 @@ export async function pageRestriction(page) {
   return alertOf(view)
 }
 export async function checkRestrictions(task) {
+  let local
   for(const page of await task.pages()){
     if(page.spaceId!==task.spaceId || page.openedBy==='unknown') continue
     const issue=await pageRestriction(page)
-    if(issue==='restrictedTarget' && active?.mutual && page.label!==active.label) {
+    if(issue==='restrictedTarget' && active?.mutual) {
       // 其他标签的对方限制不归给本次对象，也不能覆盖本页账号级告警。
-      if(active.trigger?.label===page.label) active.trigger=undefined
+      if(page.label===active.label) local=issue
+      else if(active.trigger?.label===page.label) active.trigger=undefined
       continue
     }
-    if(issue) return issue
+    if(issue) {
+      if(active?.trigger?.restriction==='restrictedTarget') active.trigger=await capture(page,await inspect(page))
+      return issue
+    }
   }
+  return local
 }
 
 export function trackPage(page) {
@@ -113,7 +119,8 @@ export async function finishEvidence(result) {
   try {
     const {page,before,trigger,closed}=active
     const view=await inspect(page).catch(()=>undefined)
-    const restriction=alertOf(trigger) || alertOf(view) || alertOf(closed)
+    const alerts=[trigger,view,closed].map(alertOf).filter(Boolean)
+    const restriction=alerts.find(code=>code!=='restrictedTarget')||alerts[0]
     const code=restriction || result.platformAlert || problem(result) ||
       (view?.notice && view.notice!=='none'?view.notice:view?.hint?'unverifiedText':undefined)
     if(!code) return result

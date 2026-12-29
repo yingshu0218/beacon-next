@@ -229,7 +229,8 @@ const pageSignal=!restricted && !checkOp && await page.evaluate(() => {
 const riskType=pageSignal && typeof pageSignal==='object' && classifyRisk({...pageSignal,visibleProbe:true});
 const pageRisk=typeof pageSignal==='string'?pageSignal:riskType==='rate'?'rateLimit':
   ['restrictedTarget','greetingLimit','captcha','login'].includes(riskType)?riskType:null;
-if(pageRisk && !skip) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit'].includes(pageRisk)?pageRisk:'blocked'};
+const unrelatedTarget=cfg.mutual && pageRisk==='restrictedTarget' && (cfg.chatLabel||cfg.label||'p1')!==page.label;
+if(pageRisk && !skip && !unrelatedTarget) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit'].includes(pageRisk)?pageRisk:'blocked'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {

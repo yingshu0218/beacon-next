@@ -9,6 +9,17 @@ const keyword=z.string().trim().min(1).max(120)
 const reason=z.string().trim().min(1).max(400)
 const clean=(v:unknown,n=200)=>String(v??'').replace(/\s+/g,' ').trim().slice(0,n)
 const homeKey=(target:string)=>'home:'+target
+const unavailable=(o:Order,kind:'home'|'author',key:string)=>
+  o.attempts.some(a=>a.unavailable?.includes(digestKey(a.id+'|'+kind+'|'+key)))
+async function skipUnavailable(ctx:ActionContext,kind:'home'|'author',key:string,code:string) {
+  const reason=(kind==='home'?'主页恢复后仍无法核实':'作品作者重读后仍不明')+' · '+clean(code,90)
+  ctx.memory.set((kind==='home'?'failed:':'unavailable:')+key,true)
+  const ack=await ctx.report({type:'incident',kind,key,message:reason})
+  const count=ack.targetFailures?.[kind]||0
+  return {skipped:true,scope:'target',code,reason,continueNext:true,
+    ...(kind==='home'?{target:key,skipTarget:true}:{noteId:key,skipWork:true}),
+    ...(count>=3 && {suggestion:'可换搜索词或来源，继续其他对象，无需中断或续领'})}
+}
 const identity=({order,memory}:ActionContext)=>{
   requireFact(memory.get('self')===order.account.account,'请先核实本轮登录身份')
 }
@@ -46,7 +57,8 @@ export async function followProof(target:string,r:Result,verify:()=>Promise<Resu
 }
 export function messageProof(r:Result,target:string,text:string):Observation {
   if(r.target!==target) return {result:'unknown',detail:'回执对象不一致'}
-  if(r.rejected) return {result:'failed',observed:'rejected',detail:'平台拒收 · '+clean(r.skip)}
+  if(r.rejected && r.code==='recipientRejected') return {result:'failed',observed:'rejected',detail:'收件人或会话拒收 · '+clean(r.skip)}
+  if(r.rejected) return {result:'unknown',detail:'仅见失败标记，保留未决，禁止重发'}
   if(r.skip && !r.sent && !r.uncertain && !r.mayHaveSubmitted && !r.needs_check)
     return {result:'notSubmitted',detail:'未发送 · '+clean(r.skip)}
   if(r.sent===true && !r.uncertain && !r.needs_check && r.message_text===text && (r.message_id||r.messageId))
@@ -112,7 +124,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const {keyword,tab}=search(ctx)
       const row=ctx.memory.get('results')?.notes?.find((r:Result)=>r.note_id===noteId)
       requireFact(tab==='general' && row && !ctx.memory.has('unavailable:'+noteId) &&
-        !ctx.order.attempts.at(-1)?.unavailable?.includes(digestKey(ctx.order.attempts.at(-1)!.id+'|author|'+noteId)),
+        !unavailable(ctx.order,'author',noteId),
         '作品不在已核实结果中或已跳过')
       let r:Result
       try {
@@ -121,9 +133,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         if(!r.author_id) throw new ActionFailure('authorUnknown')
       } catch(e) {
         if(!(e instanceof ActionFailure) || e.code!=='authorUnknown') throw e
-        ctx.memory.set('unavailable:'+noteId,true)
-        await ctx.report({type:'incident',kind:'author',key:noteId,message:'作者重读后仍不明，跳过本作品'})
-        return {skipped:true,code:e.code}
+        return skipUnavailable(ctx,'author',noteId,e.code)
       }
       ctx.memory.set('note',{...r,keyword})
       await ctx.report({type:'verified',kind:'author'})
@@ -152,7 +162,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const {order:o,memory:m}=ctx
       const limits=o.policy!.limits
       requireFact(target!==o.account.account && !limits.denyTargets?.includes(target) &&
-        !m.has('failed:'+target) && !o.attempts.at(-1)?.unavailable?.includes(digestKey(o.attempts.at(-1)!.id+'|home|'+target)),
+        !m.has('failed:'+target) && !unavailable(o,'home',target),
         '该用户不符合范围或已跳过')
       const direct=source==='指定名单'
       requireFact(direct?limits.targets?.includes(target):!limits.targets,'名单与来源不一致')
@@ -176,11 +186,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         } catch(e) {
           if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','opsLimit','writesLimit','budgetExceeded'].includes(e.code)) throw e
           if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
-          if(i===1) {
-            m.set('failed:'+target,true)
-            await ctx.report({type:'incident',kind:'home',key:target,message:'主页恢复失败，跳过 · '+clean(e.code)})
-            return {skipped:true,code:e.code}
-          }
+          if(i===1) return skipUnavailable(ctx,'home',target,e.code)
         }
       }
       requireFact(profile,'主页无法核实')
@@ -245,7 +251,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(check.after!=='followed') return {operationId,target,result:'unknown',skipTarget:true,detail:'保留原未决，禁止补点和私信'}
       const ack=await ctx.report({type:'proof',proof:{operationId,account:ctx.order.account.account,target,
         at:Date.now(),eventId:crypto.randomUUID(),result:'confirmed',relation:'followed',detail:'只读复核原目标主页已关注'}})
-      return {operationId,target,result:ack.accepted}
+      if(ack.accepted==='confirmed' && h===p) h.relation='followed'
+      return {operationId,target,result:ack.accepted,...(ack.accepted==='confirmed' && h!==p && {resumeHome:true,
+        detail:'原操作已确认，处理首信前须用 resume_home 重新核实主页'})}
     }),
     review_message:action('仅复核本单 pending 中未决首信，续领可用。只读原会话，按原操作自动补证，绝不发送',
       {operationId:z.uuid()},async(ctx,{operationId})=>{
@@ -274,6 +282,12 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         (xhs?m.mine===true && m.bubble===true:m.fromMe===true) && m.text===text)
       const msg=matches.length===1?matches[0]:undefined
       const account=ctx.order.account.account
+      if(msg && (xhs?msg.rejected==='recipientRejected':msg.rejected==='对方仅接收互关用户的私信')) {
+        const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
+          result:'failed',observed:'rejected',outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
+          detail:'原会话唯一本方同文消息明确遭收件人或会话拒收，保留关注，不重发'}})
+        return {operationId,target,result:ack.accepted,skipTarget:true}
+      }
       const [a,b,key,...rest]=String(msg?.id||'').split('.')
       const valid=xhs?key && !rest.length && ((a===account && b===target)||(b===account && a===target)):/^[1-9]\d*$/.test(msg?.id)
       if(!msg || msg.rejected || !valid) return {operationId,target,result:'unknown',detail:'原会话未取得唯一本方同文正式回执，保留未决，禁止重发'}
@@ -334,14 +348,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
       if(result.result==='notSubmitted') {
         result.reviewFirst=true
-        if(!xhs && ['followReverted','followUnverified'].includes(result.receipt?.code)) {
+        if(['followReverted','followUnverified'].includes(result.receipt?.code)) {
           const checked=await verify(ctx,h)
           requireFact(checked.target===target,'复核对象不一致')
           h.relation=checked.after
           result.relation=checked.after
-          if(checked.after==='unfollowed') {
-            await ctx.report({type:'relation',target,state:'lost',at:Date.now()})
-            await ctx.report({type:'skip',followId:pending.operationId,reason:'首信提交前复核已未关注，保留原关注记录，不补点'})
+          if(checked.after!=='followed') {
+            if(checked.after==='unfollowed') await ctx.report({type:'relation',target,state:'lost',at:Date.now()})
+            await ctx.report({type:'skip',followId:pending.operationId,reason:'首信提交前无法确认仍在关注，保留原关注记录，不补点'})
             result.skipTarget=true
           }
         }

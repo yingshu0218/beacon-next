@@ -350,7 +350,7 @@ export function readDouyinChat({ cfg, control, point }) {
     const body = one(all(el, '.MessageItemTextbubbleTextContent'))
     const rejected=all(el,retrySelector).some(r=>visible(r) &&
       !r.closest('.MessageItemTextbubbleTextContent,[class*="quote" i]'))
-    const setting=/^对方(?:设置了仅和(?:他|她|其|TA)互关的人可发消息|仅接收互关(?:用户|好友)的私信)(?:[，,。].*)?$/i
+    const setting=/^对方(?:设置了仅和(?:他|她|其|TA)互关的人可发消息|仅(?:接收|接受)互关(?:用户|好友|人)的?私信)(?:[，,。].*)?$/i
     const targetOnly=rejected && [el,el.nextElementSibling,el.parentElement?.nextElementSibling]
       .some(node=>node && dialog.contains(node) && visible(node) &&
         [node,...all(node,'.SystemNormalSystemcontainer,[class*="SystemMessage"],[class*="SendStatus"],[role="status"]')]

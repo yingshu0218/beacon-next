@@ -10,7 +10,7 @@ const TARGET = 'a'.repeat(24);
 const TRACK = '师傅您好，看到您分享的卡车生活，希望能互相关注下，以后多交流';
 const SELF = 'b'.repeat(24);
 
-function chatWorld(opts: { time?:string; id?:string; messages?: string[]; draft?: string; mine?: boolean; notice?:boolean; plain?:boolean; sender?:boolean } = {}) {
+function chatWorld(opts: { failure?:string; time?:string; id?:string; messages?: string[]; draft?: string; mine?: boolean; notice?:boolean; plain?:boolean; sender?:boolean } = {}) {
   const msgs = opts.messages ?? [];
   const editor: any = {
     innerText: opts.draft ?? '',
@@ -28,7 +28,9 @@ function chatWorld(opts: { time?:string; id?:string; messages?: string[]; draft?
         matches: () => opts.notice,
         getAttribute: (name: string) => name==='data-time'?opts.time:name === 'data-message-id' ? opts.id||'message-' + i : name==='data-sender-id' && opts.sender?'peer':null,
         querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' && !opts.plain ? [{ innerText: text }] : [],
-        querySelector: (s: string) => s.includes('chat-item__bubble--me') || s.includes('chat-item__content--right')
+        querySelector: (s: string) => opts.failure && s.includes('.xhs-im-send-failed')?
+          {innerText:opts.failure,getBoundingClientRect:list.getBoundingClientRect}:
+          s.includes('chat-item__bubble--me') || s.includes('chat-item__content--right')
           ? (opts.mine !== false ? {} : null) : null,
       }));
     },
@@ -146,11 +148,20 @@ test('互关拒绝时间戳占位和其他会话编号，区分本人气泡和�
 })
 test('明确指向收件人的提示不触发账号限频，混合风险仍拦截',()=>{
   const classify=(toast:string)=>actions.classifyRisk({toast,visibleProbe:true,href:'https://www.xiaohongshu.com/chat'})
-  for(const text of ['对该用户发送消息次数已达到上限','对方接收私信数量已达到上限','对方设置了隐私权限，请稍后再试']) {
+  for(const text of ['对该用户发送消息次数已达到上限','对方接收私信数量已达到上限','对方设置了隐私权限，请稍后再试',
+    '你与对方的消息数量已达到上限','该用户暂不可联系，请稍后再试','对方操作频繁，暂时无法接收消息']) {
     assert.equal(classify(text),'restrictedTarget')
     assert.equal(classify(text+' 操作频繁'),'rate')
     assert.equal(classify(text+' 安全验证'),'captcha')
     assert.equal(classify(text+' 一天最多可以和10个未关注自己的人打招呼哦～'),'greetingLimit')
+  }
+})
+test('仅将同文本方消息上的明确会话拒收记为失败，单独红标或网络问题不释放未决',()=>{
+  for(const failure of ['发送失败','网络异常','对方接收私信数量已达到上限']) {
+    const {world}=chatWorld({failure,messages:[TRACK]})
+    const view=runInPage(actions.readMutualChat,{action:'receipt',mutual:true,target:TARGET,account:SELF,track:TRACK},world) as any
+    assert.equal(view.code==='recipientRejected',failure.startsWith('对方'))
+    assert.ok(!view.confirmed)
   }
 })
 test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () => {

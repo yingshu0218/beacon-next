@@ -841,7 +841,8 @@ export async function douyinMutual(space, cfg) {
       if(matches.length>1) break
       const msg = matches[0]
       if (!msg) continue
-      if (msg.rejected) return skip(msg.rejected, { rejected:true,code:'recipientRejected' })
+      if (msg.rejected==='对方仅接收互关用户的私信') return skip(msg.rejected, { rejected:true,code:'recipientRejected' })
+      if (msg.rejected) break
       // 本地占位 ID（如 -1）不是平台回执。
       if (/^[1-9]\d+$/.test(msg.id)) fresh = msg
     }

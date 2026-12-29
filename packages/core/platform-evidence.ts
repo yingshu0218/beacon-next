@@ -6,7 +6,7 @@ const view=z.strictObject({
   at:stamp,label:z.string().regex(/^p\d{1,8}$/),
   route:z.enum(['profile','chat','search','detail','other']),
   popup:z.enum(['none','toast','dialog']),
-  notice:z.enum(['none','verification','rate','restriction','login']),
+  notice:z.enum(['none','verification','rate','restriction','login','greetingLimit']),
   restriction:z.enum(['restrictedSelf','restrictedTarget','restrictedUnknown']).optional(),
   hint:z.boolean(),editor:z.boolean(),relation:z.enum(['unknown','followed','unfollowed']),
   missing:z.enum(['capture','size','encryption','navigation']).optional(),

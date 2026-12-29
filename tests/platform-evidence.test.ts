@@ -12,7 +12,7 @@ import { compareViews, openPhotos } from '../apps/web/platform-incidents.tsx'
 import { evidenceUpload, localEvidence, type EvidenceUpload } from '../packages/core/platform-evidence.ts'
 
 const ego=(file:string)=>new URL('../components/ego/'+file+'.js',import.meta.url).href
-const {beginEvidence,beforeWrite,finishEvidence,pageRestriction}=await import(ego('platform-evidence'))
+const {beginEvidence,beforeWrite,finishEvidence,pageRestriction,checkRestrictions}=await import(ego('platform-evidence'))
 const {xhsRestriction}=await import(ego('xhs-restriction'))
 const folder=()=>mkdtempSync(join(tmpdir(),'beacon-images-'))
 const info=()=>({id:crypto.randomUUID(),attempt:crypto.randomUUID(),call:crypto.randomUUID(),op:'follow',at:Date.now()})
@@ -37,6 +37,29 @@ function site(xhs:boolean) {
 }
 for(const xhs of [true,false]){
   const platform=xhs?'小红书':'抖音'
+  test(platform+' 旧标签中的反诈提醒或对方限制不阻断新用户，实际验证和混合告警仍拦截',async()=>{
+    const cur=site(xhs),old=site(xhs)
+    cur.page.label='p1'
+    const task={spaceId:'s',pages:async()=>[cur.page,old.page]}
+    const cfg={...cur.cfg,label:'p1',mutualPreview:!xhs}
+    old.state.popup=true
+    for(const [text,expected] of [
+      ['谨防诈骗，请勿向任何人泄露验证码',undefined],
+      ['对方账号已被封禁，您暂时无法向其发送消息',undefined],
+      ['该用户已被禁言，您暂时无法与其互动',undefined],
+      ['对方操作频繁，暂时无法接收消息',undefined],
+      ['请输入验证码','platformVerification'],
+      ['该用户已被禁言，您的账号已被封禁','restrictedUnknown'],
+      ['对方操作频繁，暂时无法接收消息。操作频繁','restrictedUnknown'],
+      ['一天最多可以和10个未关注自己的人打招呼哦～','greetingLimit']
+    ] as const) {
+      old.state.text=text
+      await beginEvidence(cfg,task)
+      assert.equal(await checkRestrictions(task),expected,text)
+      const out=await finishEvidence({ok:true,verified:true})
+      assert.equal(out.platformAlert,expected,text)
+    }
+  })
   test(platform+' 正文、完全透明、屏外、遮挡和文章内的内容均不能判为限制',async()=>{
     const {state,inspect}=site(xhs)
     state.body=title

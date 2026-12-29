@@ -104,6 +104,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
       r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword})})),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
+    ...(isMutual(o.task.kind) && o.failures && {targetFailures:{...o.failures}}),
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
 
@@ -253,7 +254,8 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(event.verified) groups[event.kind]=[]
       else if(!ids.includes(event.target)&&ids.length<3) {
         ids.push(event.target)
-        if(ids.length===3) log(mutualReview(o) && event.kind==='receipt'?'三人首信回执未明，仅暂停首信，按原操作只读复核':
+        if(ids.length===3) log(isMutual(o.task.kind)?
+          '连续三个对象私信技术异常，仅暂停私信，按授权继续关注并只读复核 · '+event.kind:
           '连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
       }
       break
@@ -269,15 +271,22 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       requireFact(original && (a.id===original.attemptId ||
         (live && !currentPermit(s,o,now) && original.kind===o.task.kind)),'补证需要同一授权范围内的执行会话')
       const wasOpen=openOperation(original)
+      const currentSubmission=original.status==='pending' && original.attemptId===a.id
       const op=applyProof(s,o,event.proof,now,event.correction)
       const origin=s.orders.find(x=>x.id===op.orderId)
       if(origin) afterEvidence(origin,now)
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
         if(op.intent.action==='message' && (!mutualReview(o) || wasOpen)) {
-          if(mutualReview(o) && a.faults.receipt?.includes(op.intent.target))
-            a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
-          else a.faults.receipt=[]
-          a.faults.control=[]
+          if(isMutual(o.task.kind) && !currentSubmission) {
+            if(a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
+          } else {
+            a.faults.receipt=[]
+            a.faults.control=[]
+            if(isMutual(o.task.kind)) {
+              a.faults.chat=[]
+              a.faults.recipient=[]
+            }
+          }
         }
         if(op.intent.action==='comment') a.faults.reply=[]
       }
@@ -322,10 +331,14 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       }
       if((event.kind==='home' || event.kind==='author') && event.key) {
         const digest=digestKey(a.id+'|'+event.kind+'|'+event.key)
-        if(a.unavailable?.includes(digest)) break
+        if(a.unavailable?.includes(digest) || isMutual(o.task.kind) &&
+          o.attempts.some(t=>t!==a && t.unavailable?.includes(digestKey(t.id+'|'+event.kind+'|'+event.key)))) break
         ;(a.unavailable??=[]).push(digest)
       }
-      log(event.message)
+      if(isMutual(o.task.kind) && (event.kind==='home'||event.kind==='author')) {
+        const count=(o.failures?.[event.kind]??0)+1
+        log(event.message+' · 仅跳过该对象，继续下一位'+(count>=3?'，可换搜索方向':''))
+      } else log(event.message)
       handleIncident(o,event.kind,event.message,now)
       break
     case 'verified':

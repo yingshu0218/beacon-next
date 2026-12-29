@@ -65,7 +65,7 @@ function setup(kind:string) {
       if(step==='check') return {ok:true,self_user_id:'me'}
       if(step==='open_home') return {ok:true,target,label:'p2',relation:state.pending.length?'followed':'unfollowed',nickname:'测试'}
       if(step==='open_chat') return {ok:true,opened:true,target,chatLabel:'p3'}
-      if(step==='read_chat') return {ok:true,matched:true,target,draft:mock.draft,messages:mock.messages}
+      if(step==='read_chat') return {ok:true,matched:true,identityVerified:true,target,draft:mock.draft,messages:mock.messages}
       if(step==='message') return {ok:true,target,sent:true,message_id:'123',message_text:text}
       return {ok:true,target,after:'followed'}
     }
@@ -149,6 +149,50 @@ test('小红书技术预算仅结束当前轮次，不计账号风险或清理�
     assert.ok(!calls.some(c=>c.step==='end'))
   }
 })
+for(const kind of ['dy_mutual','xhs_mutual']) {
+  test(kind+' 延迟回读只有同目标本方同文明确拒收才补记失败，红标单独保留',async()=>{
+    const {run,mock,state,events,calls}=setup(kind)
+    await run('check')
+    const operationId=crypto.randomUUID()
+    state.pending=[{operationId,target,action:'message',status:'unknown',text}]
+    const rejected=kind==='dy_mutual'?'对方仅接收互关用户的私信':'recipientRejected'
+    for(const delta of [{text:'其他消息'},{mine:false,fromMe:false},{rejected:true},{rejected:'平台提示发送失败'},{}]){
+      mock.messages=[{mine:true,fromMe:true,bubble:true,text,rejected,...delta}]
+      const out=await run('review_message',{operationId})
+      assert.equal(out.result,Object.keys(delta).length?'unknown':'failed')
+    }
+    assert.equal(events.filter(e=>e.proof).length,1)
+    assert.equal(events.at(-1)?.proof.observed,'rejected')
+    assert.ok(!calls.some(c=>c.step==='message'))
+  })
+  test(kind+' 补证遇缺页按原对象清引用，重新核实后可处置合法首信',async()=>{
+    const {run,open,follow,state,mock,calls}=setup(kind)
+    await open()
+    Object.assign(mock,{fault:'followUnverified',after:'unknown'})
+    const {operationId}=await follow()
+    state.pending=[{operationId,target,action:'follow',status:'unknown',targetHold:'followUnverified'}]
+    Object.assign(mock,{fault:'targetPageMissing',clicked:true})
+    assert.equal((await run('review_follow',{operationId})).result,'unknown')
+    Object.assign(mock,{fault:'',clicked:false,after:'followed'})
+    const recovered=await run('review_follow',{operationId})
+    assert.ok(recovered.resumeHome)
+    assert.equal(calls.filter(c=>c.step==='open_home').length,2)
+    await run('resume_home',{target})
+    await run('message',{target,text})
+    assert.equal(calls.filter(c=>c.step==='message').length,1)
+  })
+  test(kind+' 草稿与关注关系不明不误计私信收件人和控件故障',async()=>{
+    for(const fault of ['draftMismatch','followUnverified','chatUnavailable']) {
+      const {open,run,mock,events}=setup(kind)
+      await open()
+      await run('verify_follow',{target})
+      mock.fault=fault
+      if(fault==='followUnverified') await run('open_chat',{target})
+      else await run('message',{target,text})
+      assert.deepEqual(events.filter(e=>e.type==='diagnostic').map(e=>e.kind),fault==='chatUnavailable'?['chat']:[])
+    }
+  })
+}
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')
   await run('check')
