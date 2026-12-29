@@ -6,7 +6,7 @@ const route = '#tasks/dy_comment/guide'
 export type GuideAction = { id: string; name: string; method: string; check: string; stop: string }
 
 const actionTitle = '拟人化操作指令'
-const verification = '平台动作供现场选择。执行时以领取快照和 EGO 操作规范为准，成果按客观证据验收。'
+const verification = '执行时以领取快照和 EGO 操作规范为准，成果按客观证据验收。'
 
 const ActionList = memo(function ActionList({ actions }: { actions: GuideAction[] }) {
   const text = [
@@ -16,12 +16,12 @@ const ActionList = memo(function ActionList({ actions }: { actions: GuideAction[
       '## ' + a.name + ' `' + a.id + '`',
       '- **操作**　' + a.method,
       '- **核验**　' + a.check,
-      '- **停止**　' + a.stop,
+      '- **异常处理**　' + a.stop,
     ].join('\n')),
   ].join('\n\n')
   return (
     <>
-      <p>以下 {actions.length} 项动作取自抖音留言脚本的动作目录。展开查看操作方法、核验要求和停止条件。{verification}</p>
+      <p>以下 {actions.length} 项动作供 Agent 按现场选择。单个对象或页面异常只影响当前操作。{verification}</p>
       <a className="guide-appendix" href={'data:text/markdown;charset=utf-8,' + encodeURIComponent(text)}
         download="douyin-comment-actions.md"><Download />下载动作说明</a>
       <div className="guide-actions">
@@ -31,7 +31,7 @@ const ActionList = memo(function ActionList({ actions }: { actions: GuideAction[
             <dl>
               <dt>操作</dt><dd>{action.method}</dd>
               <dt>核验</dt><dd>{action.check}</dd>
-              <dt className="warn">停止</dt><dd>{action.stop}</dd>
+              <dt className="warn">异常处理</dt><dd>{action.stop}</dd>
             </dl>
           </details>
         ))}
@@ -64,7 +64,7 @@ function inline(text: string) {
 
 function GuideTable({ lines }: { lines: string[] }) {
   const [headers, , ...rows] = lines.map(line => line.slice(1, -1).split('|').map(cell => cell.trim()))
-  const choices = headers[1] === '选择'
+  const choices = headers[1] === '处理方式'
   return (
     <div className="guide-table">
       <table className={choices ? 'guide-examples' : 'guide-checks'}>
@@ -73,10 +73,8 @@ function GuideTable({ lines }: { lines: string[] }) {
           {rows.map((row, i) => <tr key={i}>
             {row.map((cell, j) => (
               <td key={j} data-label={headers[j]}>
-                {choices && j === 1 && /^\d+$/.test(cell)
-                  ? <span className={'guide-choice' + (cell === '0' ? ' skip' : '')}>
-                      {cell === '0' ? '跳过（0）' : '话术 ' + cell}
-                    </span>
+                {choices && j === 1
+                  ? <span className={'guide-choice' + (cell === '跳过' ? ' skip' : '')}>{cell}</span>
                   : inline(cell)}
               </td>
             ))}

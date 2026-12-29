@@ -4,7 +4,7 @@ import { canonicalJson } from '../../packages/core/runbook.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { externalTender, orderGoal, templates, type Order } from '../../packages/core/model.ts'
+import { externalTender, isDyCommentTask, orderGoal, templates, type Order } from '../../packages/core/model.ts'
 
 // 生产版随 client.cjs 一起校验。开发和测试直接读取仓库中同一份规范。
 declare const BEACON_GUIDES: Record<string, string>
@@ -55,6 +55,17 @@ export function writeHandbook(dir:string, order:Order, version:string) {
       externalTender(task)?'仅调查公开资料，按指定范围回传公告明细及覆盖依据。':
         account.platform+'　'+account.account+'　Profile '+account.profile+
         '　目标 '+goal.metric+'　已验收 '+goal.completed+'　剩余 '+goal.remaining,
+      ...(isDyCommentTask(task.kind)?[
+        '## 抖音评论区获客 v2.0',
+        !order.write?'只读预演。阅读作品计量，不登记实发作品或保存联系对象。':
+          (task.kind==='dy_comment'?(policy.content==='pool'?'仅本历史单沿用原授权编号。':'定向留言。结合项目资料、作品和评论上下文现场生成，comment 传 text，禁止私信。'):'评论私信。按原评论上下文生成首信，禁止公开回复。')+
+          '不关注。每个作品本渠道最多 '+(policy.limits.maxPerWork??task.params.perNoteLimit??(task.kind==='dy_comment_dm'?10:3))+' 条，待核实占用额度。',
+        'Agent 决定检索方向、调查深度、客户匹配与何时收尾。重复页面异常只提示排查，不按次数终止。对方账号限制只跳过对象。本方或归属不明的风险、验证、接管、停单指令和授权过期须停写。',
+        '有可用额度时自主调整策略继续，过程用 progress。达标后 finish。未达标结束本轮用 roundOnly=true，明确提前结束渠道才用 roundOnly=false。仅正常收尾、无未决且原授权仍有效时才交接下一渠道。临时技术中断用 interrupt 的 temporary，恢复后核对身份、未决和余量。',
+        '当前单只执行本渠道。同一项目跨账号和作品每人可留言、私信各一次。企业买方身份可作为潜在需求依据，按项目资料及获准范围自主沟通。不要编造事实或作未授权承诺。',
+        'search 或 list_notes 查看作品进度。read_comments 核实评论上下文和保护标记。用 list_pages 查看现场，open_note 切回原作品。'+
+          (order.write?'按需用 processed 报告 done、empty、partial 或 technical。可用 excluded 报告作品累计排除分类人数，不暂存候选。未决保留现场，不重发。':'不使用 processed。')
+      ]:[]),
       '授权窗口 '+new Date(order.start).toISOString()+' 至 '+new Date(order.deadline).toISOString(),
       '组件 '+version+'　快照 '+policy.hash,
       ...policy.sources.map(row=>row.title+' v'+row.version+'　'+row.hash),

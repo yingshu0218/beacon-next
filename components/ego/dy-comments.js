@@ -1,4 +1,5 @@
 // 抖音采集、留言、私信及互关共用核验。页面函数只读取 DOM，所有输入和点按均在 Ego 侧执行。
+import { authorizedReply } from './dy-reply.js'
 import { checkPageRoom, pageFailure } from './comment-pages.js'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -209,7 +210,7 @@ export function readDouyin({ cfg, view, control, point }) {
       target.user_id === author || target.user_id === self || !target.text || !target.user_id ||
       (target.is_sub && !target.parent_comment_id)) return { code: 'targetChanged' }
   if (view === 'dm') {
-    if (rows.some(row => row.user_id === target.user_id && row.has_our_reply)) return { code: 'alreadyAnswered' }
+    // 已公开回复不代表已经私信。私信仍核实本人、目标及既有会话。
     const avatar = owned(el, 'a[href*="/user/"]').find(a => uid(a) === cfg.expectedUserId && a.querySelector('img'))
     if (!avatar) return { code: 'profileLinkMissing' }
     return { ...result, point: locate(avatar) }
@@ -272,6 +273,7 @@ export function readDouyinProfile({ cfg, point }) {
     if (full && document.title.replace(/的抖音\s*-\s*抖音$/, '').trim() === full) nickname = full
   }
   if (!nickname) return { code: 'profileUnavailable' }
+  if (cfg.profileOnly) return {ok:true,nickname}
   const detail = all(document, '[data-e2e="user-detail"]').filter(visible)[0] || document
   const buttons = all(detail, 'button,[role="button"]').filter(e => visible(e) && text(e) === '私信')
   const button = one(buttons)
@@ -310,7 +312,7 @@ export function readDouyinChat({ cfg, control, point }) {
   const headers = all(dialog, '[class*="ChatHeader" i], [data-e2e="chat-header"], [data-e2e="im-chat-header"]').filter(visible)
   const titles = all(dialog, '.StackLayoutStackChatHeadertitle,[class*="ChatHeader" i] [class*="title" i],[data-e2e="chat-header-title"],[data-e2e="im-chat-header"] [data-e2e="nickname"]').filter(visible)
   // 主页可能只弹出全局消息列表。列表中其他人的昵称、消息都不是目标身份凭据。
-  if (!titles.length && !headers.length && !dialog.querySelector('[contenteditable="true"],[data-message-server-id]') &&
+  if (!titles.length && !headers.length && !dialog.querySelector('[contenteditable="true"],textarea,[data-message-server-id]') &&
       all(dialog,'[data-e2e="conversation-item"]').some(visible)) {
     const controls=all(dialog,'svg.StackLayoutStackTitleBarcloseImPage').filter(visible)
     const close=one(controls)
@@ -335,10 +337,11 @@ export function readDouyinChat({ cfg, control, point }) {
   if (!nickname || (cfg.expectedUserId && ids.length && !linked))
     return {code:'chatIdentityUnknown',titleCount:names.length,profileLinks:ids.length,linked:!!linked}
   const rows=all(dialog,'[data-message-server-id]').filter(visible)
+  const includeFailures=cfg.mutual || cfg.commentReceipt
   // 拒收气泡可能没有服务端编号。仅接受本方消息内的可见失败控件，
   // 不从会话全文、对方气泡或引用中推断失败。
   const retrySelector='.ContentSideSendStatusretry,[class*="SendStatusretry"]'
-  if(cfg.mutual) for(const retry of all(dialog,retrySelector).filter(visible)) {
+  if(includeFailures) for(const retry of all(dialog,retrySelector).filter(visible)) {
     if(rows.some(row=>row.contains(retry))) continue
     const row=retry.closest('[data-message-id],.im-ui-message-item,[class*="isFromMe"]')
     if(row && dialog.contains(row) && visible(row) && !rows.includes(row)) rows.push(row)
@@ -359,14 +362,14 @@ export function readDouyinChat({ cfg, control, point }) {
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
-      ...(cfg.mutual && {sender:!!el.querySelector('[data-sender-id],a[href*="/user/"],[class*="Avatar"]') ||
+      ...(includeFailures && {sender:!!el.querySelector('[data-sender-id],a[href*="/user/"],[class*="Avatar"]') ||
         el.hasAttribute?.('data-sender-id')===true, bubble:!!body}),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
       text: clean((body || content || el).innerText),
       ...(rejected && { rejected: targetOnly
         ? '对方仅接收互关用户的私信' : '平台提示发送失败' }),
     }
-  }).filter(m => m.id || (cfg.mutual && m.fromMe && m.rejected && m.bubble))
+  }).filter(m => m.id || (includeFailures && m.fromMe && m.rejected && m.bubble))
   const editor = one(all(dialog, '.messageEditorinputArea[contenteditable="true"]').filter(visible))
   const sendButtons = all(dialog, 'svg.e2e-send-msg-btn')
   const send = one(sendButtons.filter(visible))
@@ -422,7 +425,7 @@ export async function douyinComments(space, cfg) {
     const { accountId, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, expectedUserId,
       expectedText, nickname, expectedParent, text } = cfg
     const state = await Promise.resolve(page.evaluate(readDouyin, {
-      cfg: { accountId, reuseIdentity:cfg.reviewIdentity && cfg.op!=='check' && view!=='identity' && cfg.identity===accountId,
+      cfg: { accountId, reuseIdentity:cfg.reviewIdentity && cfg.op!=='check' && view!=='identity' && !(cfg.op==='reply_comment' && control==='send' && point) && cfg.identity===accountId,
         mutual:cfg.mutualPreview, reviewIdentity:cfg.reviewIdentity, expectedNoteId, note_id, expectedAuthor, keyword, comment_id, checkedAvatar: cfg.profileProof?.avatar,
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
     })).catch(error=>{
@@ -579,7 +582,7 @@ export async function douyinComments(space, cfg) {
     await searchDouyinKeyword(home, cfg.keyword, { tab: 'general' })
     const state = await read(home, 'search')
     need(state.notes.length || state.empty, 'searchUnavailable')
-    return { ok: true, empty: state.empty }
+    return { ok: true, empty: state.empty, ...(cfg.reviewIdentity && {notes:state.notes}) }
   }
   if (cfg.op === 'list_notes') return { ok: true, ...await read(home, 'search') }
   if (cfg.op === 'scroll_results') return scroll(home, 'search')
@@ -625,7 +628,7 @@ export async function douyinComments(space, cfg) {
     need(state.ready && state.author_id === detail.author_id, 'commentUnavailable')
     return { ...state, ok: true, detailLabel: page.label }
   }
-  const existing=cfg.reviewIdentity && cfg.op==='inspect_comment_user' && cfg.homeLabel && ['review','release'].includes(cfg.view)
+  const existing=cfg.reviewIdentity && cfg.op==='inspect_comment_user' && cfg.homeLabel && ['review','release','dismiss'].includes(cfg.view)
   const page = existing?null:need((await space.pages()).find(p => p.label === cfg.detailLabel &&
     p.label !== home.label && p.openedBy !== 'unknown'), 'detailUnavailable')
   if(cfg.reviewIdentity && page) need(page.spaceId===space.spaceId,'spaceUnavailable')
@@ -673,7 +676,7 @@ export async function douyinComments(space, cfg) {
         need(home,'pageMissing')
         need(home.spaceId===space.spaceId && home.openedBy!=='unknown','spaceUnavailable')
       } else {
-      if(inspect && ['review','release'].includes(cfg.view)) return skip('noSession')
+      if(inspect && ['review','release','dismiss'].includes(cfg.view)) return skip('noSession')
       need(before?.point, 'avatarNotVisible')
 
       if(cfg.reviewIdentity) await checkPageRoom(space)
@@ -698,18 +701,43 @@ export async function douyinComments(space, cfg) {
 
       }
       stage='profileRead'
-      let profile = null
+      let profile = null, profileIssue='profileUnavailable'
       for (let i = 0; i < 40 && !profile; i++) {
         if (i) await sleep(250)
-        const p = await home.evaluate(readDouyinProfile, { cfg: { expectedUserId: targetUser } })
+        const p = await home.evaluate(readDouyinProfile, { cfg: { expectedUserId: targetUser, profileOnly:!!existing } })
         if (p.code === 'loginOrVerification' || p.code === 'wrongSite') throw Error(p.code)
         if (p.ok) profile = p
+        else profileIssue=p.code||'profileUnavailable'
       }
-      if (!profile) throw Error('profileUnavailable')
+      if (!profile) throw Error(profileIssue)
       if (norm(profile.nickname) !== norm(cfg.nickname)) throw Error('profileNicknameMismatch')
 
       stage='chatRead'
-      const chatCfg={expectedUserId:targetUser,expectedNickname:profile.nickname}
+      const chatCfg={commentReceipt:true,expectedUserId:targetUser,expectedNickname:profile.nickname}
+      const inspectChat=async(control,point)=>{
+        checkLive()
+        const state=await home.evaluate(readDouyinChat,{cfg:chatCfg,control,point})
+        if(state.code==='loginOrVerification'||state.code==='wrongSite') throw Error(state.code)
+        return state
+      }
+      if(inspect && cfg.view==='dismiss') {
+        // 只允许在原主页收起列表。出现真实会话、草稿或面板变化时不点。
+        const panel=await inspectChat()
+        if(panel.code!=='inboxOnly'||!panel.dismiss) return skip('notDismissible')
+        const tap=await humanClick(home,panel.dismiss,{beforePress:async point=>{
+          const fresh=await inspectChat('dismiss',point)
+          checkLive()
+          return fresh.code==='inboxOnly' && fresh.hit
+        }})
+        if(!tap.ok) return skip('dismissNotConfirmed')
+        for(let i=0;i<12;i++) {
+          await sleep(200)
+          const now=await inspectChat()
+          if(now.code==='chatUnavailable') return {ok:true,dismissed:true,target:targetUser,label:home.label}
+          if(now.code!=='inboxOnly') break
+        }
+        return skip('panelChanged')
+      }
       if(inspect && cfg.view==='release') {
         const drawer=await home.evaluate(readDouyinChat,{cfg:chatCfg})
         if(drawer.code==='loginOrVerification'||drawer.code==='wrongSite') throw Error(drawer.code)
@@ -720,7 +748,7 @@ export async function douyinComments(space, cfg) {
       let headerMismatch = false
       async function waitChat(ms) {
         const end = Date.now() + ms
-        let matchedSince=0
+        let matchedSince=0,readOnly=null
         for (;;) {
           checkLive()
           const cur = await home.evaluate(readDouyinChat, { cfg:chatCfg })
@@ -730,10 +758,11 @@ export async function douyinComments(space, cfg) {
             if(Date.now()-matchedSince>=1000) return cur
           } else {
             matchedSince=0
-            if(cur.ok && cur.editor) headerMismatch=true
+            readOnly=cur.ok && !cur.editor && norm(cur.nickname)===norm(profile.nickname)?cur:null
+            if(cur.ok && !readOnly) headerMismatch=true
           }
           if (cur.code === 'loginOrVerification' || cur.code === 'wrongSite') throw Error(cur.code)
-          if (Date.now() >= end) return null
+          if (Date.now() >= end) return readOnly
           await sleep(250)
         }
       }
@@ -773,10 +802,13 @@ export async function douyinComments(space, cfg) {
         if (error instanceof Error && error.message === 'targetMismatch') return skip('targetMismatch')
         throw error
       }
-      if (!chat || norm(chat.nickname) !== norm(profile.nickname)) return skip('targetMismatch',{label:home.label})
+      if(!chat) return skip(headerMismatch?'targetMismatch':'chatUnavailable',{label:home.label})
+      if(norm(chat.nickname)!==norm(profile.nickname)) return skip('targetMismatch',{label:home.label})
       if (inspect) return {ok:true,opened:true,matched:true,target:targetUser,label:home.label,
-        history:chat.messages.some(m=>!m.system),messages:chat.messages,draft:chat.editor.text,sendVisible:!!chat.sendPoint}
-      if (chat.messages.some(m => !m.system)) return skip('history')
+        readOnly:!chat.editor,editorVisible:!!chat.editor,history:chat.messages.some(m=>!m.system||m.fromMe||m.sender||m.rejected),
+        messages:chat.messages,draft:chat.editor?.text,sendVisible:!!chat.sendPoint}
+      if(!chat.editor) return skip('chatReadOnly')
+      if (chat.messages.some(m => !m.system || m.fromMe || m.sender || m.rejected)) return skip('history')
       if (!chat.sendPoint && chat.sendOffscreen) return skip('sendButtonOutsideViewport')
       if (chat.editor.placeholder !== '发送消息') throw Error('editorUnknown')
       if (chat.editor.text) return skip('draft')
@@ -799,12 +831,14 @@ export async function douyinComments(space, cfg) {
       if (norm(state.nickname) !== norm(chat.nickname)) throw Error('targetMismatch')
       if (!state.editor?.focused) throw Error('focusLost')
       if (state.editor.text !== text) throw Error('draftMismatch')
-      if (state.messages.some(m => !m.system)) return skip('history')
+      if (state.messages.some(m => !m.system || m.fromMe || m.sender || m.rejected)) return skip('history')
       need(state.sendPoint, 'sendButtonMissing')
       const known = new Set(state.messages.map(m => m.id).filter(Boolean))
       const beforeSend = state
 
       stage='send'
+      const issue=await beforeWrite(home)
+      if(issue) throw Error(issue)
       const sendTap = await humanClick(home, state.sendPoint, { beforePress: async point => {
         if (stopped()) return false
         if(cfg.reviewIdentity) {
@@ -813,7 +847,7 @@ export async function douyinComments(space, cfg) {
         }
         const now = await home.evaluate(readDouyinChat, { cfg:chatCfg, control: 'send', point })
         if (!now.ok || !now.hit || !now.editor || now.editor.text !== text || !now.editor.focused ||
-            now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system)) return false
+            now.nickname !== beforeSend.nickname || now.messages.some(m => !m.system || m.fromMe || m.sender || m.rejected)) return false
         pressed = true
         return true
       } })
@@ -828,21 +862,25 @@ export async function douyinComments(space, cfg) {
         const cur = await home.evaluate(readDouyinChat, { cfg:chatCfg })
         if (cur.code==='loginOrVerification' || cur.code==='wrongSite') throw Error(cur.code)
         if (!cur.ok) continue
-        const added = cur.messages.filter(m => m.id && !known.has(m.id))
-        if (added.length > 1) break
-        if (added.length === 1 && added[0].fromMe && !added[0].system && norm(added[0].text) === norm(text)) {
-          if(added[0].rejected) return {ok:true,rejected:true}
-          if(/^[1-9]\d*$/.test(added[0].id)) fresh = added[0]
-        }
-        if (added.some(m => !m.fromMe)) break
+        if(norm(cur.nickname)!==norm(profile.nickname)) break
+        // 同时收到对方消息不影响本方回执。失败图标本身不能证明拒收。
+        const matches=cur.messages.filter(m=>(m.id||m.rejected) && !known.has(m.id) && m.fromMe &&
+          norm(m.text)===norm(text) && (!m.system || m.bubble && m.rejected==='对方仅接收互关用户的私信'))
+        if(matches.length>1) break
+        const msg=matches[0]
+        if(!msg) continue
+        if(msg.rejected==='对方仅接收互关用户的私信') return {ok:true,code:'recipientRejected',rejected:true,
+          note_id:before.note_id,target:{comment_id:commentId,user_id:targetUser},message_text:text}
+        if(msg.rejected) break
+        if(/^[1-9]\d*$/.test(msg.id)) fresh=msg
       }
       if (!fresh) throw Error('submitUnconfirmed')
 
       await sleep(900)
-      const stable=await home.evaluate(readDouyinChat,{cfg:{expectedUserId:targetUser,expectedNickname:profile.nickname}})
-      if (!stable.ok || norm(stable.nickname)!==norm(chat.nickname) || !stable.messages.some(m =>
-        m.id===fresh.id && m.fromMe && !m.rejected && !m.system && norm(m.text)===norm(text)))
-        throw Error(stable.code||'submitUnconfirmed')
+      const stable=await inspectChat()
+      const same=stable.messages?.filter(m=>m.fromMe && !m.system && !known.has(m.id) && norm(m.text)===norm(text))
+      if(!stable.ok || norm(stable.nickname)!==norm(profile.nickname) || same?.length!==1 ||
+         same[0].id!==fresh.id || same[0].rejected) throw Error(stable.code||'submitUnconfirmed')
       return {
         op, ok: true, code: 'ok', sent: true, message_id: fresh.id, message_text: text,
         posted_at: new Date().toISOString(), note_id: before.note_id, note_title: before.title || '',
@@ -856,11 +894,10 @@ export async function douyinComments(space, cfg) {
       if(created && !sessionReady) await releaseTemporary(home).catch(()=>{})
     }
   }
-  need(cfg.op === 'reply_comment' && cfg.armed && !cfg.dryRun && cfg.selfUserId === cfg.accountId &&
-    cfg.expectedAuthor && cfg.text && cfg.template > 0 && cfg.maxReplies > 0 && cfg.perNoteLimit > 0, 'notAuthorized')
+  need(authorizedReply(cfg),'notAuthorized')
   let editing = false
   try {
-    if (cfg.profileProof) await verifyProfile(cfg.profileProof)
+    if (cfg.profileProof && !cfg.reviewIdentity) await verifyProfile(cfg.profileProof)
     const before = await read(page, 'reply', 'reply')
     const known = new Set(before.existing)
     await click(page, 'reply', 'reply')
@@ -887,8 +924,10 @@ export async function douyinComments(space, cfg) {
     }
     throw Error('submitUnconfirmed')
   } catch (error) {
-    if (pressed) throw Error('submitUnconfirmed')
+    // 已按下按钮后不能把风险信号覆盖成普通超时。原操作仍未决，不能把异常当未提交。
     const code = /^[\w]+$/.test(error.message) ? error.message : 'siteChanged'
-    return { ok: false, beforeSubmit: true, code, skipTarget: !editing && ['targetChanged', 'alreadyAnswered'].includes(code) }
+    if(pressed) return {ok:false,code:/^(loginOrVerification|wrongSite|accountMismatch|identityUncertain|spaceUnavailable|stopped|expired|takeover|platformVerification|rateLimit|restrictedSelf|restrictedUnknown)$/.test(code)?code:'submitUnconfirmed',
+      mayHaveSubmitted:true,uncertain:true}
+    return { ok: false, beforeSubmit: true, code, preserveDraft:editing, skipTarget: !editing && ['targetChanged', 'alreadyAnswered'].includes(code) }
   }
 }

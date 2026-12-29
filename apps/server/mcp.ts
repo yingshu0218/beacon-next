@@ -9,7 +9,7 @@ const tools = [
   {
     name: 'beacon_dispatch',
     description: '请求 Beacon 下发已有任务。管理 Agent 只可提交只读任务，站点写入需在中台明确授权。',
-    properties: { taskId: string, deviceId: string, accountIds: mcpAccountIds, start: { type: 'integer' } },
+    properties: { taskId: string, dyChannels:{type:'string',enum:['comment','dm','comment_dm','dm_comment']}, deviceId: string, accountIds: mcpAccountIds, start: { type: 'integer' } },
     required: ['taskId'],
   },
   { name: 'beacon_order', description: '查询执行单进度、统计、线索和已确认的联系记录', properties: { id: string }, required: ['id'] },
@@ -85,7 +85,7 @@ export function rpc(body: unknown, s: State, exec: (cmd: unknown) => State & { o
         })
       case 'beacon_dispatch': {
         const { orderIds } = exec({
-          op: 'run', taskId: a.taskId, deviceId: a.deviceId, accountIds: a.accountIds, start: a.start, write: false,
+          op: 'run', taskId: a.taskId, dyChannels:a.dyChannels, deviceId: a.deviceId, accountIds: a.accountIds, start: a.start, write: false,
         })
         if (!orderIds?.length) throw Error('未找到本次下发的执行单，请核对幂等键')
         return output({ id: orderIds[0], orderIds })

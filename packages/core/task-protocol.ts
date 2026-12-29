@@ -1,9 +1,9 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { externalTender, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
+import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
 import { greetingBudget, greetingDay, greetingStop, isMutual } from './mutual.ts'
-import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
+import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
@@ -17,6 +17,10 @@ const detail=z.string().trim().min(1).max(600).refine(s=>!/data:image\//i.test(s
 const ref=z.string().trim().min(1).max(250)
 const faultKind=z.enum(['recipient','chat','editor','control','receipt','reply'])
 const tagList=z.array(z.string().trim().min(1).max(32)).max(12).optional()
+const tally=z.int().nonnegative()
+export const dyExclusions=z.strictObject({history:tally.optional(),irrelevant:tally.optional(),weak:tally.optional(),
+  promotion:tally.optional(),chat:tally.optional(),technical:tally.optional(),remaining:tally.optional()})
+const dyReading=z.strictObject({keyword:z.string().max(120),title:z.string().max(500),comments:tally,hint:z.string().max(80).optional()})
 const surveyState=z.enum(['partial','done','empty','technical'])
 const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:ref.optional(),dateText:ref.optional(),parentText:z.string().max(1500).optional(),text:z.string().min(1).max(4000),
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
@@ -33,11 +37,13 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
   z.strictObject({type:z.literal('proof'),proof:proofSchema,correction:detail.optional()}),
   z.strictObject({type:z.literal('skip'),followId:z.uuid(),reason:detail}),
-  z.strictObject({type:z.literal('read'),key:ref,summary:detail,survey:z.strictObject({state:surveyState,comments:z.int().positive(),author:ref}).optional(),leads:z.array(readLead).max(100).optional()}),
-  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,state:surveyState.optional(),comments:z.int().nonnegative().optional()}),
+  z.strictObject({type:z.literal('dySearch'),keyword:z.string().min(1).max(120),results:tally,fresh:tally}),
+  z.strictObject({type:z.literal('dyUnavailable'),key:z.string().regex(/^\d{1,22}$/),reading:dyReading}),
+  z.strictObject({type:z.literal('read'),key:ref,summary:detail,reading:dyReading.optional(),survey:z.strictObject({state:surveyState,comments:z.int().positive(),author:ref}).optional(),leads:z.array(readLead).max(100).optional()}),
+  z.strictObject({type:z.literal('processed'),noteId:ref,reason:detail,excluded:dyExclusions.optional(),state:surveyState.optional(),comments:z.int().nonnegative().optional()}),
   z.strictObject({type:z.literal('tenders'),rows:agentTenders}),
   z.strictObject({type:z.literal('notice'),packet:tenderReceipt,message:detail}),
-  z.strictObject({type:z.literal('end'),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
+  z.strictObject({type:z.literal('end'),roundOnly:z.boolean().optional(),cause:z.enum(['finish','temporary','failure','pause','stop','limit','review']),
     message:detail,coverage:detail.optional()}),
 ])
 export type TaskEventBody=z.infer<typeof eventBody>
@@ -69,17 +75,39 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(o.account.platform==='诚猎通' && o.account.account.startsWith('lp_') &&
     !d.liepinProfiles?.some(x=>x.profile===account.profile && x.account===account.account && x.status==='verified')) return 'stop'
 }
+const workQuery=z.strictObject({noteId:z.string().regex(/^\d{1,22}$/),users:z.array(ref).max(100)})
+export type WorkQuery=z.infer<typeof workQuery>
+const statusQuery=taskBinding.extend({work:workQuery.optional()})
+// 领取副本可能已过时。仅返回当前可见用户的保护状态，提交许可由独立事务裁决。
+function currentWork(s:State,o:Order,{noteId,users}:WorkQuery) {
+  const project=o.project.id,dm=o.task.kind==='dy_comment_dm'
+  const wanted=new Set(users),blocked=new Set<string>()
+  for(const c of s.contacts) {
+    if(c.projectId===project && c.platform==='抖音' && wanted.has(c.userId) &&
+       (c.channel==='dm')===dm) blocked.add(c.userId)
+  }
+  for(const op of s.operations??[]) {
+    if(op.projectId!==project || op.kind!==o.task.kind || !wanted.has(op.intent.target) ||
+       op.status==='notSubmitted'||op.status==='skipped') continue
+    blocked.add(op.intent.target)
+  }
+  return {...commentQuota(s,o,noteId),...dyWorkAccess(s,o,noteId),blocked:[...blocked],
+    survey:s.workSurveys?.[project+'|'+o.task.kind]?.[noteId]}
+}
 export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now()) {
-  const b=taskBinding.parse(input)
+  const {work,...b}=statusQuery.parse(input)
   const {o,a}=session(s,deviceId,b)
   const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
-  const control=live?currentPermit(s,o,now):'stop'
+  const dy=isDyCommentTask(o.task.kind)
+  // 已结算的轮次没有工具权限。续领、正常结束和暂停均不构成强停指令。
+  const control=live?currentPermit(s,o,now):a!==o.attempts.at(-1)?'stop':dy && o.status==='paused'?'pause':
+    dy && !['stopped','expired'].includes(o.status) && now<o.deadline?undefined:'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
     noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts,
     ...(r.targetHold && {targetHold:r.targetHold,keyword:r.intent.keyword})})
   const social=['抖音','小红书'].includes(o.account.platform)
-  const progress=socialProgress(o,control)
+  const progress=socialProgress(o,live?control:'closed')
   const greetings=greetingBudget(s,o,now)
   if(greetings?.remaining===0) {
     progress.newTargets=0
@@ -87,9 +115,9 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     progress.reason=greetings.platform?'小红书已提示今日打招呼达上限':greetingStop
   }
   const invitations=unfinishedInvitations(ops)
-  const dm=o.task.kind==='dy_comment_dm'||o.task.kind==='xhs_comment_dm'
-  const reviewing=dm && !!a.identityReview && o.status==='running' && !control
-  const allowed=reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
+  const reviewable=handlesOnWork(o.task.kind)
+  const reviewing=reviewable && !!a.identityReview && o.status==='running' && !control
+  const allowed=!live || reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
     if(progress.faults.some(x=>faultBlocks(o,x,action))) return false
     if(action==='follow') return progress.newTargets>0
@@ -98,13 +126,18 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     return progress.available>0
   })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
-    message:reviewing?progress.reason:o.message,...(dm&&{identityReview:reviewing}),...(greetings&&{greetings}),
+    ...(work && live && !control && isDyCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
+    message:reviewing?progress.reason:o.message,...(reviewable&&{identityReview:reviewing}),...(greetings&&{greetings}),
     allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
-    pending:ops.filter(openOperation).map(r=>({...summary(r),...(mutualReview(o) && r.intent.action==='message' &&
+    pending:ops.filter(openOperation).map(r=>({...summary(r),...((mutualReview(o) || o.task.kind==='dy_comment_dm') && r.intent.action==='message' &&
       r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword})})),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
-    invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
-    ...(isMutual(o.task.kind) && o.failures && {targetFailures:{...o.failures}}),
+    invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a===o.attempts.at(-1)?nextManualAttempt(o,now):undefined,
+    ...(dy && {roundEnded:!live,channel:{
+      stage:o.dyStage,remaining:progress.remaining,available:allowed.length?progress.available:0,
+      pending:progress.held,awaitingHandoff:pendingDyHandoff(o),finishKeepsRemainder:!!o.dyGenerated,
+    }}),
+    ...((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && o.failures && {targetFailures:{...o.failures}}),
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
 }
 
@@ -113,7 +146,11 @@ export function taskIntent(s:State,deviceId:string,input:unknown,now=Date.now())
   const {o,a}=session(s,deviceId,b)
   requireFact(a===o.attempts.at(-1) && !currentPermit(s,o,now),'写入权限已失效或暂停')
   const op=reserveOperation(s,o,intent,now)
-  return {operationId:op.id,keys:op.keys,at:op.at,deadline:o.deadline}
+  // 老客户端在 arm 前逐项核对旧本机锁。中台仍按渠道保存新键，历史授权不重签。
+  const device=s.devices.find(d=>d.id===deviceId)
+  const files=device && componentFor(s,device)?.files
+  const legacy=isDyCommentTask(o.task.kind) && !o.dyGenerated && files?.includes('dy-comments.js') && !files.includes('dy-reply.js')
+  return {operationId:op.id,keys:legacy?protectionKeys(o,intent,true):op.keys,at:op.at,deadline:o.deadline}
 }
 
 // 客户端掉线后，查询登记状态不再次发放执行许可。原机持有本地意图时可对账。
@@ -135,7 +172,7 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
     r.platform===o.account.platform && r.kind===o.task.kind && (!operationId || r.id===operationId) &&
     (target?r.intent.target===target:operationId || r.orderId===o.id))
   const protection=target&&(isMutual(o.task.kind)||isCommentOutreach(o.task.kind))?protectedActions(s,o,target):undefined
-  const candidates=isCommentOutreach(o.task.kind)?[]:[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
+  const candidates=handlesOnWork(o.task.kind)?[]:[...(o.candidates??[]),...ops.filter(r=>r.orderId===o.id&&r.status==='notSubmitted').map(r=>{
     const {target,noteId,commentId,reason,source,keyword}=r.intent
     return {target,noteId,commentId,reason,source,keyword}
   })].filter(c=>(!target||c.target===target)&&!ops.some(r=>r.intent.target===c.target && r.status!=='notSubmitted'))
@@ -155,7 +192,14 @@ function putSurvey(s:State,o:Order,note:string,state:string,comments:number,reas
   const rows=o.surveys??={}
   rows[note]={state,reason,comments,at}
   const index=(s.workSurveys??={})[surveyScope(o)]??={}
-  index[note]={state,comments,at}
+  const prior=index[note]
+  if(!isDyCommentTask(o.task.kind) || !prior) index[note]={state,comments,at}
+  else {
+    // 每单保留自己的调查结论。跨账号迟到的部分调查不覆盖已经完成的作品。
+    const terminal=(v:string)=>v==='done'||v==='empty'
+    const keep=terminal(prior.state) && (!terminal(state)||prior.state==='done')
+    index[note]={state:keep?prior.state:state,comments:Math.max(prior.comments,comments),at:Math.max(prior.at,at)}
+  }
   const list=Object.values(rows)
   o.stats.surveyedComments=list.reduce((total,x)=>total+x.comments,0)
   for(const k of ['partial','empty','technical','done']) o.stats['survey_'+k]=list.filter(x=>x.state===k).length
@@ -165,6 +209,13 @@ function recordRead(s:State,o:Order,event:Extract<TaskEventBody,{type:'read'}>,n
   requireFact(o.task.kind!=='tender_research','公告必须使用专用回报')
   const a=o.attempts.at(-1)!
   const key=digestKey(o.id+'|'+event.key)
+  if(isDyCommentTask(o.task.kind)) {
+    requireFact(/^\d{1,22}$/.test(event.key) && !event.leads,'请按作品编号报告评论阅读，不接受采集线索')
+    requireFact(!event.survey,'作品调查结论由 processed 单独登记')
+    const reads=o.dyReads??={},prior=reads[event.key]
+    reads[event.key]={keyword:prior?.keyword||event.reading?.keyword||'',title:event.reading?.title||prior?.title||'',
+      at:now,comments:Math.max(prior?.comments??0,event.reading?.comments??0),hint:event.reading?.hint}
+  }
   if(o.task.kind==='dy_leads') {
     const note=/^https:\/\/www\.douyin\.com\/(?:video|note)\/(\d{1,22})$/.exec(event.key)?.[1]
     requireFact(!o.write && note && event.survey,'须提交只读作品及调查依据')
@@ -220,8 +271,12 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   const receipts=a.receipts!
   const fingerprint=digestKey(JSON.stringify(event))
   const reports:TenderReport[]=[]
-  const ack=()=>({result:{...taskStatus(s,deviceId,b,now),
-    accepted:event.type==='proof'?s.operations?.find(x=>x.id===event.proof.operationId)?.status:undefined},reports})
+  const ack=()=>{
+    const op=event.type==='proof'?s.operations?.find(x=>x.id===event.proof.operationId):undefined
+    const noteId=event.type==='read'?event.key:event.type==='processed'?event.noteId:op?.intent.noteId
+    return {result:{...taskStatus(s,deviceId,b,now),accepted:op?.status,
+      ...(isDyCommentTask(o.task.kind) && noteId && {workQuota:commentQuota(s,o,noteId)})},reports}
+  }
   if(seq<=receipts.length) {
     requireFact(receipts[seq-1]===fingerprint,'相同回传序号的内容不一致')
     return ack()
@@ -236,11 +291,21 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   switch(event.type) {
+    case 'dySearch':
+      requireFact(isDyCommentTask(o.task.kind) && event.fresh<=event.results,'无效的抖音搜索记录')
+      ;(o.dySearches??=[]).push({keyword:event.keyword,results:event.results,fresh:event.fresh,at:now})
+      break
+    case 'dyUnavailable': {
+      requireFact(isDyCommentTask(o.task.kind),'仅用于抖音作品读取异常')
+      const reads=o.dyReads??={}
+      if(!reads[event.key] || reads[event.key].unloaded) reads[event.key]={...event.reading,at:now,unloaded:true}
+      break
+    }
     case 'summary':
       a.summary=event.message
       break
     case 'candidate': {
-      requireFact(!isCommentOutreach(o.task.kind),'评论区私信不暂存候选，请在原作品处理')
+      requireFact(!handlesOnWork(o.task.kind),'抖音评论区获客和小红书评论私信不暂存候选，请在原作品处理')
       requireFact(o.write && (isMutual(o.task.kind)||isCommentTask(o.task.kind)) && event.target!==o.account.account,'仅限本单候选')
       const {type,...row}=event
       o.candidates=[...(o.candidates??[]).filter(x=>x.target!==row.target),row]
@@ -250,18 +315,19 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       requireFact(isMutual(o.task.kind)||isCommentTask(o.task.kind),'非社交任务')
       const groups=a.faults??={}
       const ids=groups[event.kind]??=[]
-      if(event.verified && event.kind==='receipt' && mutualReview(o)) break // 仅由原操作补证恢复
+      if(event.verified && event.kind==='receipt' && (mutualReview(o)||isDyCommentTask(o.task.kind))) break // 仅由原操作补证恢复
       if(event.verified) groups[event.kind]=[]
       else if(!ids.includes(event.target)&&ids.length<3) {
         ids.push(event.target)
-        if(ids.length===3) log(isMutual(o.task.kind)?
+        if(ids.length===3) log(isDyCommentTask(o.task.kind)?
+          '多个对象出现同类现象 · '+event.kind+'。建议核实页面或调整方向，未决对象不重发，其他对象按剩余额度处理':isMutual(o.task.kind)?
           '连续三个对象私信技术异常，仅暂停私信，按授权继续关注并只读复核 · '+event.kind:
           '连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
       }
       break
     }
     case 'progress':
-      if(event.identityReview!==undefined && (o.task.kind==='dy_comment_dm'||o.task.kind==='xhs_comment_dm'))
+      if(event.identityReview!==undefined && handlesOnWork(o.task.kind))
         a.identityReview=event.identityReview
       log(event.message)
       break
@@ -277,28 +343,32 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(origin) afterEvidence(origin,now)
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
         if(op.intent.action==='message' && (!mutualReview(o) || wasOpen)) {
-          if(isMutual(o.task.kind) && !currentSubmission) {
+          if((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && !currentSubmission) {
             if(a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
           } else {
             a.faults.receipt=[]
             a.faults.control=[]
-            if(isMutual(o.task.kind)) {
+            if(isMutual(o.task.kind)||o.task.kind==='dy_comment_dm') {
               if(a.faults.editor) a.faults.editor=[]
               a.faults.chat=[]
               a.faults.recipient=[]
             }
           }
         }
-        if(op.intent.action==='comment') a.faults.reply=[]
+        if(op.intent.action==='comment') {
+          a.faults.reply=[]
+          if(o.task.kind==='dy_comment' && a.faults.receipt)
+            a.faults.receipt=currentSubmission?[]:a.faults.receipt.filter(id=>id!==op.intent.target)
+        }
       }
       if(live) {
-        if(wasOpen && op.orderId===o.id && mutualReview(o) && op.intent.action==='message' &&
+        if(wasOpen && op.orderId===o.id && (mutualReview(o)||isDyCommentTask(o.task.kind)) && op.intent.action==='message' &&
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
         if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
-        else if(o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
+        else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
         else if(greetingBudget(s,o,now)?.reached) endRound(o,'stop',greetingStop,now)
       }
       break
@@ -336,9 +406,10 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
           o.attempts.some(t=>t!==a && t.unavailable?.includes(digestKey(t.id+'|'+event.kind+'|'+event.key)))) break
         ;(a.unavailable??=[]).push(digest)
       }
-      if(isMutual(o.task.kind) && (event.kind==='home'||event.kind==='author')) {
+      if((isMutual(o.task.kind)||isDyCommentTask(o.task.kind)) && (event.kind==='home'||event.kind==='author')) {
         const count=(o.failures?.[event.kind]??0)+1
-        log(event.message+' · 仅跳过该对象，继续下一位'+(count>=3?'，可换搜索方向':''))
+        const scope=isDyCommentTask(o.task.kind)?' · 仅影响当前对象，可重读或换目标':' · 仅跳过该对象，继续下一位'
+        log(event.message+scope+(count>=3?'，可换搜索方向':''))
       } else log(event.message)
       handleIncident(o,event.kind,event.message,now)
       break
@@ -348,10 +419,20 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     case 'processed':
       requireFact(o.write && isCommentTask(o.task.kind),'非实发作品')
       requireFact(a.readKeys?.includes(digestKey(o.id+'|'+event.noteId)),'本轮未核实此作品')
-      if (isCommentOutreach(o.task.kind)) requireFact(event.state, '评论私信必须明确作品调查状态')
+      if (handlesOnWork(o.task.kind)) requireFact(event.state, '必须明确作品调查状态')
+      if(isDyCommentTask(o.task.kind)) {
+        const note=event.noteId, dm=o.task.kind==='dy_comment_dm'
+        requireFact(/^\d{1,22}$/.test(note),'无效抖音作品')
+        if(event.excluded) (o.dyExclusions??={})[note]=event.excluded
+        const was=o.surveys?.[note]?.state
+        if(!o.dyGenerated && (was==='done'||was==='empty')) requireFact(event.state===was,'本单已验收作品不能覆盖')
+        if(event.state==='empty') requireFact(!s.contacts.some(c=>!c.corrected && c.projectId===o.project.id &&
+          c.platform==='抖音' && c.noteId===note && (c.channel==='dm')===dm),'该作品已有确认联系，不能标为无有效目标')
+      }
       if(!event.state||['done','empty'].includes(event.state)) processed(s,o,event.noteId)
-      else requireFact(!['done','empty'].includes(o.surveys?.[event.noteId]?.state??''),'已验收作品不能降为未完成')
-      putSurvey(s,o,event.noteId,event.state||'done',event.comments??0,event.reason,now)
+      else if(!o.dyGenerated) requireFact(!['done','empty'].includes(o.surveys?.[event.noteId]?.state??''),'已验收作品不能降为未完成')
+      putSurvey(s,o,event.noteId,event.state||'done',isDyCommentTask(o.task.kind)?
+        Math.max(o.surveys?.[event.noteId]?.comments??0,event.comments??0):event.comments??0,event.reason,now)
       log(event.reason)
       break
     case 'read':
@@ -376,7 +457,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         requireFact(o.tenderNotices?.length && o.tenderNotices.every(n=>o.tenderProcessed?.includes(n.url)),'公告清单存在未核实项')
         o.coverage='服务端指定清单已逐份核实 · '+o.tenderNotices.length
       }
-      endRound(o,event.cause,event.message,now)
+      // 已失去执行条件时不借结束回报解锁下一阶段。
+      const control=isDyCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
+      endRound(o,control??event.cause,event.message,now,event.roundOnly)
       break
   }
   receipts.push(fingerprint)

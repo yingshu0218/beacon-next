@@ -16,8 +16,7 @@ import {
   isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
-  replyPool,
-  dyPerWorkDefault,
+  dyPerWorkDefault, dyDmPerWorkDefault, dyChannels, dyChannelNames, dySummary, type DyChannels,
   projectPurposes,
   templates,
   type Account,
@@ -112,7 +111,6 @@ export function Projects() {
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare')}>小红书获客配置</button>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare-dm')}>小红书评论私信</button>
                   <button className="btn" onClick={() => go('projects', p.id, 'prepare-dy')}>抖音获客配置</button>
-                  <button className="btn" onClick={() => go('projects', p.id, 'prepare-dy-dm')}>抖音评论私信</button>
                 </>
               )}
               <button className="btn" onClick={() => edit({ type: 'project', id: p.id })}>
@@ -145,7 +143,7 @@ export function Projects() {
                       <b>{t.name}</b>{t.migrationHold&&<small className="warn">{t.migrationHold}</small>}
                       <small>
                         {t.kind === 'tender_research' ? <>{t.name !== templates[t.kind].name && '招投标线索收集 · '}{tenderSummary(t)}</> : <>
-                          {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {t.limit} {unit(t.kind)}
+                          {templates[t.kind].platform} · {accountSummary(s.devices, p, t)} · {s.deliveryOnly ? '仅下发' : executorLabel(t)} · 每账号 {isDyCommentTask(t.kind)?dySummary(t):t.limit+' '+unit(t.kind)}
                         </>}
                       </small>
                       {t.kind === 'tender_research' && <small>
@@ -175,7 +173,7 @@ export function Projects() {
                 {p.purpose === 'acquisition' && !!p.xhsKeywords?.length && <><h3>小红书拓展词</h3><p>{p.xhsKeywords.join('、')}</p></>}
                 {p.purpose === 'acquisition' && !!p.xhsReplies?.length && <><h3>小红书历史话术（仅备查）</h3>
                   {p.xhsReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
-                {p.purpose === 'acquisition' && !!p.dyReplies?.length && <><h3>抖音评论回复话术</h3>
+                {p.purpose === 'acquisition' && !!p.dyReplies?.length && <><h3>抖音历史回复（仅备查）</h3>
                   {p.dyReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
               </>
             )}
@@ -347,7 +345,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
       tenderIndustry: base?.tenderIndustry,
       xhsKeywords: acquisition ? splitList(val('xhsKeywords')) : base?.xhsKeywords,
       xhsReplies: acquisition ? val('xhsReplies').split(/\r?\n/).map(x => x.trim()).filter(Boolean) : base?.xhsReplies,
-      dyReplies: acquisition ? val('dyReplies').split(/\r?\n/).map(x => x.trim()).filter(Boolean) : base?.dyReplies,
+      dyReplies: base?.dyReplies,
       accounts: bindings,
     }
     const next = await command({ op: 'project', project }, siteOnly ? site + '账号已保存，未下发任务' : '项目已保存')
@@ -394,10 +392,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                 </Field>
               </div>
               <div hidden={!!e.prepare && site === '小红书'}>
-                <Field label="抖音评论回复话术" hint="每行一条，按编号原文回复。仅用于建立联系，不写具体产品、品牌、参数、服务细节或承诺。无合规选项时跳过。">
-                  <textarea name="dyReplies" rows={4} defaultValue={base?.dyReplies?.join('\n')}
-                    placeholder="填写已确认的抖音短回复，不用写编号" />
-                </Field>
+                <p>抖音评论区留言由 Agent 结合项目资料、作品和原评论现场生成。请在业务资料里写明服务范围与要求。</p>
               </div>
             </div>
             <hr />
@@ -614,7 +609,7 @@ export function Tasks() {
               </thead>
               <tbody>
                 {kinds
-                  .filter((k) => !filter || templates[k].platform === filter)
+                  .filter((k) => k!=='dy_comment_dm' && (!filter || templates[k].platform === filter))
                   .map((k) => (
                     <tr key={k}>
                       <td>{templates[k].platform}</td>
@@ -661,7 +656,7 @@ export function Tasks() {
                     </td>
                     <td>{s.deliveryOnly && t.kind !== 'tender_research' ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
-                      {t.mode === 'external' ? (t.params.maxReports ? '最多 '+t.params.maxReports+' 条' : '不定额') : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
+                      {isDyCommentTask(t.kind)?dySummary(t):t.mode === 'external' ? (t.params.maxReports ? '最多 '+t.params.maxReports+' 条' : '不定额') : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
                     </td>
                     <td>
                       <button className="link" onClick={() => setHistory(t)}>
@@ -720,7 +715,9 @@ const paramNames: Record<string, string> = {
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
-  isMutual(k) ? ['keyword', 'criteria', 'target', 'message'] : isCommentTask(k) ? ['keyword'] : isLeads(k)
+  isMutual(k) ? ['keyword', 'criteria', 'target', 'message'] :
+    isDyCommentTask(k) ? ['keyword','criteria','replyHint','message'] :
+    isCommentTask(k) ? ['keyword'] : isLeads(k)
     ? ['keyword', 'intent']
     : k === 'post'
       ? []
@@ -775,7 +772,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [initial] = useState(() => s.tasks.find((t) => t.id === e.id))
   const [projectId, project] = useState(initial?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const target = s.projects.find(p => p.id === projectId)
-  const [kind, setKind] = useState<Kind>(initial?.kind || e.kind || 'xhs_leads')
+  const priorKind=initial?.kind || e.kind || 'xhs_leads'
+  const [kind, setKind] = useState<Kind>(priorKind==='dy_comment_dm'?'dy_comment':priorKind)
+  const [channels,setChannels]=useState<DyChannels>(initial?dyChannels(initial):priorKind==='dy_comment_dm'?'dm':'comment')
+  const legacyDm=initial?.kind==='dy_comment_dm'
+  const [hints,setHints]=useState<Record<string,string>>({})
   const canUseReplies = target?.purpose === 'acquisition'
   const mutual = isMutual(kind)
   const comment = isCommentTask(kind)
@@ -837,7 +838,22 @@ export function TaskForm({ editor: e, close }: FormProps) {
       if(comment && dy) delete params.expandKeywords
     }
     for (const k of fields) if (val(k)) params[k] = k === 'intent' ? splitList(val(k)) : val(k)
-    if (comment) params.perNoteLimit = Number(val('perNoteLimit'))
+    if (comment) params.perNoteLimit = Number(val('perNoteLimit')||dyPerWorkDefault)
+    if(dy) {
+      params.dyChannels=channels
+      const saved=initial && isDyCommentTask(initial.kind)?initial:undefined
+      if(channels==='dm') {
+        params.perNoteLimit=legacyDm?dyPerWorkDefault:saved?.params.perNoteLimit??dyPerWorkDefault
+        const hint=hints.replyHint?.trim()??saved?.params.replyHint
+        if(hint) params.replyHint=hint
+      }
+      if(channels==='comment') {
+        const hint=hints.message?.trim()??saved?.params.message
+        if(hint) params.message=hint
+      }
+      params.dmLimit=Number(val('dmLimit')||(legacyDm?saved?.limit:saved?.params.dmLimit) || 10)
+      params.dmPerNoteLimit=Number(val('dmPerNoteLimit')||(legacyDm?saved?.params.perNoteLimit:saved?.params.dmPerNoteLimit) || dyDmPerWorkDefault)
+    }
     if (kind === 'post') {
       const base = (initial?.params.job || {}) as Record<string, unknown>
       params.job = { ...base, ...Object.fromEntries(Object.keys(jobFields).map((k) => [k, val('job.' + k)])) }
@@ -878,7 +894,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
       mode,
       dshModel: mode === 'dsh' && dshModel !== 'manual' ? dshModel : undefined,
       bot: s.deliveryOnly ? initial?.bot || 'default' : val('bot') || 'default',
-      limit: Number(val('limit')),
+      limit: Number(val('limit')||(dy?(legacyDm?10:initial?.limit??10):0)),
       version: initial?.version || 0,
     }
     if(await preview.request(ev,task)) return
@@ -904,7 +920,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
           rename(templates[k].name)
         }}>
         {needsTemplate && <option value="" disabled>选择任务模板</option>}
-        {kinds.filter(k => !(isCommentTask(k) || isMutual(k)) || canUseReplies).map(k =>
+        {kinds.filter(k => k!=='dy_comment_dm' && (!(isCommentTask(k) || isMutual(k)) || canUseReplies)).map(k =>
           <option key={k} value={k}>{templates[k].name}</option>)}
       </select>
     </Field>
@@ -976,7 +992,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   ))}
                 </select>}
               </Field>
-              <Field label={mutual ? '每账号互关目标人数' : comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
+              {dy ? <Field label="执行渠道与默认顺序">
+                <select value={channels} onChange={event=>setChannels(event.target.value as DyChannels)}>
+                  {Object.entries(dyChannelNames).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+                </select>
+              </Field> : <Field label={mutual ? '每账号互关目标人数' : comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
                 <input
                   key={kind}
                   name="limit"
@@ -986,7 +1006,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   max={500}
                   defaultValue={initial?.limit || (kind === 'post' ? 1 : defaultTaskLimit(kind))}
                 />
-              </Field>
+              </Field>}
             </div>
             {s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
             {!s.deliveryOnly && mode === 'dsh' && (
@@ -1006,32 +1026,29 @@ export function TaskForm({ editor: e, close }: FormProps) {
               </Field>
             )}
             {mutual && <div className="banner info">每确认新增关注一人，进度增加一人。用户、作品作者和评论者共用一个目标。私信由 AI 结合主页资料生成，失败或未确认不重发，不影响关注进度。</div>}
-            {comment && (
-              <>
-                <Field label={dy ? (dm ? '每个作品私信上限（条）' : '每个作品留言上限（条）')
-                  : dm ? '每篇笔记私信上限（条）' : '每篇笔记留言上限（条）'}>
-                  <input key={kind} required type="number" min={1} max={dy ? 500 : 3} name="perNoteLimit"
-                    defaultValue={Number(initial?.params.perNoteLimit ?? (dy ? dyPerWorkDefault : 3))} />
-                </Field>
-
-                <div className="banner info">
-                  {dyReply
-                    ? (target && replyPool(target, kind).length
-                        ? <>项目已配置 {replyPool(target, kind).length} 条{t.platform}回复话术。</>
-                        : <>下发前请在「编辑项目」填写{t.platform}评论回复话术。</>)
-                  : dm
-                    ? '私信由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不发私信。'
-                    : '回复由 AI 根据项目资料和评论上下文现场生成，不使用固定话术模板；同行评论不回复。'}
-                  {dyReply ? '仅回复需求明确的已有评论，AI 按编号选原文。同一作品下每人最多回复一次，不发一级评论或私信。'
-                    : dm
-                      ? (dy
-                          ? '只向已有评论中选出的非同行用户发送私信，不发评论、不关注；同一用户只私信一次，每个作品最多 5 条。'
-                          : '只向已有评论中选出的非同行用户发送私信：先核对主页关注状态，已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认后再发送；不发评论，同一用户只私信一次，每篇最多 3 条。')
-                      : '仅回复已有评论，每篇对同一用户最多回复一次；单篇最多 3 条。'}按确认发送数计量。
-                  {dyReply && <GuideLinks editing />}
-                </div>
-              </>
-            )}
+            {dy && <>
+              <div hidden={channels==='dm'}>
+                <Field label="留言 · 每账号目标人数"><input type="number" name="limit" min={1} max={500} required disabled={channels==='dm'} defaultValue={legacyDm?10:initial?.limit??10}/></Field>
+                <Field label="留言 · 单作品人数上限"><input type="number" name="perNoteLimit" min={1} max={500} required disabled={channels==='dm'} defaultValue={legacyDm?dyPerWorkDefault:Number(initial?.params.perNoteLimit??dyPerWorkDefault)}/></Field>
+              </div>
+              <div hidden={channels==='comment'}>
+                <Field label="私信 · 每账号目标人数"><input type="number" name="dmLimit" min={1} max={500} required disabled={channels==='comment'} defaultValue={legacyDm?initial?.limit:Number(initial?.params.dmLimit??10)}/></Field>
+                <Field label="私信 · 单作品人数上限"><input type="number" name="dmPerNoteLimit" min={1} max={500} required disabled={channels==='comment'} defaultValue={Number((legacyDm?initial?.params.perNoteLimit:initial?.params.dmPerNoteLimit)??dyDmPerWorkDefault)}/></Field>
+              </div>
+              <div className="banner info">同项目不同账号可并行，按渠道共享单作品额度。每人跨作品可留言一次、私信一次。下发时可选已配置的渠道及先后顺序。
+                <p>Agent 根据项目资料和评论上下文判断目标客户并现场生成内容。企业身份可作为潜在需求依据，排除纯推广。具体介绍范围以项目授权为准。</p>
+                {legacyDm && <p>保存后转入统一模板，原私信计划会停用，已派发的单据保持原样。</p>}
+                <GuideLinks editing />
+              </div>
+            </>}
+            {comment && !dy && <>
+              <Field label={dm?'每篇笔记私信上限（条）':'每篇笔记留言上限（条）'}>
+                <input key={kind} required type="number" min={1} max={3} name="perNoteLimit" defaultValue={Number(initial?.params.perNoteLimit??3)} />
+              </Field>
+              <div className="banner info">由 Agent 根据项目资料和评论上下文现场生成，同行评论跳过。
+                {dm?'先确认本单新增关注，再发首信。不发评论，同一用户只私信一次。':'仅回复已有评论，每篇对同一用户最多回复一次。'}每篇最多 3 条，按确认发送数计量。
+              </div>
+            </>}
             {!s.deliveryOnly && mode === 'folder' && (
               <div className="banner">
                 任务开始后，在执行电脑的 Beacon 队列点「复制任务指令」，交给能读写该目录的 Agent。
@@ -1066,17 +1083,24 @@ export function TaskForm({ editor: e, close }: FormProps) {
               </select></Field>
               {content==='pool'&&<Field label="获批原文，每行一条"><textarea required name="replies" defaultValue={Array.isArray(initial?.params.replies)?initial.params.replies.join('\n'):''}/></Field>}
             </>}
-            {fields.filter(k=>k!=='reply'||content==='fixed').map((k) => (
+            {fields.filter(k=>(k!=='reply'||content==='fixed') && !(dy && (channels==='dm' && k==='replyHint' || channels==='comment' && k==='message'))).map((k) => (
               <Field key={kind + k} label={
-                k === 'criteria' && mutual ? '业务相关筛选要求'
+                dy && k==='criteria' ? '本任务筛选要求（可选）'
+                  : dy && k==='replyHint' ? '留言语义参考（可选）' : dy && k==='message' ? '私信语义参考（可选）'
+                  : k === 'criteria' && mutual ? '业务相关筛选要求'
                   : k === 'message' && mutual ? '私信语义参考（非固定原文）'
                   : paramNames[k]
               }>
-                <input
+                {dy && (k==='criteria'||k==='message'||k==='replyHint') ? <textarea
+                  name={k} rows={3} maxLength={k==='criteria'?3000:1000}
+                  defaultValue={hints[k]??String(initial?.params[k]||'')}
+                  onChange={event=>setHints({...hints,[k]:event.currentTarget.value})}
+                  placeholder={k==='criteria'?'留空时由 Agent 结合项目资料判断。可说明服务范围、意向和排除条件。':'可说明希望如何打招呼，由 Agent 结合评论现场生成。'}
+                /> : <input
                   name={k}
                   required={k === 'criteria' || (k === 'message' && mutual)}
                   defaultValue={String(initial?.params[k] || '')}
-                  placeholder={k === 'keyword' ? '留空时使用项目关键词'
+                  placeholder={k === 'keyword' ? dy ? '未限定时由 Agent 结合项目选择搜索词' : '留空时使用项目关键词'
                     : k === 'criteria' && kind === 'xhs_mutual'
                       ? '如：尤克里里爱好者、老师、培训机构、乐器厂家及相关博主'
                       : k === 'message' && kind === 'xhs_mutual'
@@ -1088,7 +1112,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                             : k === 'target' && mutual
                               ? '留空则按搜索与筛选要求找人；仅指定名单时填'
                         : ''}
-                />
+                />}
               </Field>
             ))}
             {kind === 'post' && <JobFields params={initial?.params || {}} />}

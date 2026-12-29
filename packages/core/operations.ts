@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
 import {chatReply,secondSentence} from './recruitment.ts'
 import { greetingBudget, greetingStop, isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
-import { dyPerWorkDefault, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
+import { dyPerWorkDefault, handlesOnWork, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
 
 export const writes = {
@@ -78,7 +78,7 @@ export function outcomeMetric(action:Action) {
 }
 
 // 互关按执行账号永久去重。项目获客的作品、用户和渠道另有作用域。
-export function protectionKeys(o:Order,i:Intent) {
+export function protectionKeys(o:Order,i:Intent,legacy=false) {
   const {action,target,noteId,commentId,text}=i
   const platform=o.account.platform
   const user=[platform,o.account.account]
@@ -89,10 +89,30 @@ export function protectionKeys(o:Order,i:Intent) {
   else if (action==='send') keys.push([...user,action,target,text])
   else if (action!=='comment') keys.push([...user,action,action==='company'?i.recipient:target])
   if (!isMutual(o.task.kind) && isCommentTask(o.task.kind) && action!=='follow') {
-    const base=isDyCommentTask(o.task.kind) ? project : [...project,o.id]
-    keys.push([...base,'user',noteId,target],[...base,'reply',commentId])
+    if(isDyCommentTask(o.task.kind) && legacy) {
+      keys.push([...project,'user',noteId,target],[...project,'reply',commentId])
+    } else if(isDyCommentTask(o.task.kind)) {
+      keys.push([...project,action,'contact',target],[...project,action,'reply',commentId])
+    } else keys.push([...project,o.id,'user',noteId,target],[...project,o.id,'reply',commentId])
   }
   return keys.map(k=>digestKey(JSON.stringify(k)))
+}
+// 保护和计数分离。已纠正的成功不再计量，但仍参与目标去重。
+export function commentQuota(s:State,o:Order,noteId:string) {
+  const project=o.project.id,kind=o.task.kind,dm=kind==='dy_comment_dm'||kind==='xhs_comment_dm'
+  const confirmed=s.contacts.filter(c=>c.projectId===project && c.platform===o.account.platform && !c.corrected &&
+    c.noteId===noteId && (c.channel??'comment')===(dm?'dm':'comment')).length
+  const pending=s.operations?.filter(r=>r.projectId===project && r.kind===kind && r.intent.noteId===noteId &&
+    r.intent.action===(dm?'message':'comment') && openOperation(r)).length??0
+  return {noteId,confirmed,pending}
+}
+// 新版抖音调查历史供 Agent 参考。旧版未决若没有对象编号，仍需保护整篇作品。
+export function dyWorkAccess(s:State,o:Order,noteId:string) {
+  const project=o.project.id,dm=o.task.kind==='dy_comment_dm'
+  const processed=!!(dm?s.dyDmHistory:s.dyHistory)?.[project]?.includes(noteId)
+  const unresolved=!dm && (s.orders.some(x=>x.project.id===project && x.dyPending===noteId) ||
+    !!s.protectedOrders?.some(x=>x.projectId===project && x.noteId===noteId))
+  return {processed,locked:unresolved || (!o.dyGenerated && processed)}
 }
 function checkLegacy(o:Order,s:State,i:Intent) {
   const {action,target,noteId,commentId}=i
@@ -116,24 +136,25 @@ function checkLegacy(o:Order,s:State,i:Intent) {
     requireFact(!protectedActions(s,o,target).message.blocked,'执行账号已有私信历史或保护')
   requireFact(noteId && commentId,'缺少目标作品或原评论')
   const p=o.project.id, dy=isDyCommentTask(kind), dm=action!=='comment'
-  const processed=dm ? dy?s.dyDmHistory:s.xhsDmHistory : dy?s.dyHistory:s.xhsHistory
-  requireFact(!processed?.[p]?.includes(noteId),'该作品已经处理')
-  if (kind==='dy_comment') requireFact(!s.orders.some(x=>x.project.id===p && x.dyPending===noteId) &&
-    !s.protectedOrders?.some(x=>x.projectId===p && x.noteId===noteId),'作品存在历史未决操作')
+  if(dy) requireFact(!dyWorkAccess(s,o,noteId).locked,'作品存在历史未决操作或原授权限制')
+  else requireFact(!(dm?s.xhsDmHistory:s.xhsHistory)?.[p]?.includes(noteId),'该作品已经处理')
   const contacts=s.contacts.filter(c=>c.projectId===p && c.platform===platform)
-  requireFact(!contacts.some(c=>(dm && c.channel==='dm' && c.userId===target) ||
-    ((dy || c.orderId===o.id) && (c.commentId===commentId || (c.noteId===noteId && c.userId===target)))),'评论或用户已联系')
-  const count=contacts.filter(c=>!c.corrected && (c.channel??'comment')===(dm?'dm':'comment') && c.noteId===noteId).length
-  const held=s.operations?.filter(r=>r.projectId===p && r.kind===kind && r.intent.noteId===noteId &&
-    r.intent.action===(dm?'message':'comment') && openOperation(r)).length ?? 0
-  const cap=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(dy?dyPerWorkDefault:3))
+  if(dy) {
+    // 旧记录的锁按作品建立，必须直接比对原渠道与用户。历史锁、已纠正和未决操作均不改写。
+    requireFact(!contacts.some(c=>(c.channel==='dm')===dm && (c.userId===target || c.commentId===commentId)) &&
+      !s.operations?.some(op=>op.projectId===p && op.kind===kind && op.status!=='notSubmitted' && op.status!=='skipped' &&
+        (op.intent.target===target || op.intent.commentId===commentId)),'本项目该渠道已联系或占用此用户')
+  } else requireFact(!contacts.some(c=>(dm && c.channel==='dm' && c.userId===target) ||
+    (c.orderId===o.id && (c.commentId===commentId || (c.noteId===noteId && c.userId===target)))),'评论或用户已联系')
+  const {confirmed:count,pending:held}=commentQuota(s,o,noteId)
+  const cap=Number(o.policy?.limits.maxPerWork??o.task.params.perNoteLimit??(dy?(dm?10:dyPerWorkDefault):3))
   requireFact(Number.isSafeInteger(cap) && count+held<(dy?cap:Math.min(cap,3)),'已达单篇上限或仍有未决占用')
 }
 function validateIntent(o:Order,i:Intent) {
   const k=o.task.kind,p=o.task.params
   const policy=o.policy
   requireFact(policy && policy.allowed.includes(i.action),'规范未授权当前动作')
-  if(k==='dy_comment_dm'||k==='xhs_comment_dm') requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
+  if(handlesOnWork(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
   const limits=policy.limits
   requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
     '目标超出名单或受到保护')
@@ -149,11 +170,16 @@ function validateIntent(o:Order,i:Intent) {
     if (isMutual(k)) requireFact(i.source && i.recipient,'缺少互关来源或对象')
     else requireFact(i.noteId && i.commentId && /^[\w-]{1,128}$/.test(i.commentId) && i.target.length<=128 &&
       (isDyCommentTask(k)?/^\d{1,22}$/:/^[a-f0-9]{24}$/).test(i.noteId),'作品标识无效')
+    if (isDyCommentTask(k)) {
+      requireFact(o.attempts.at(-1)?.readKeys?.includes(digestKey(o.id+'|'+i.noteId)),'本轮未核实该作品评论')
+      requireFact(i.context && i.context.commentText.trim() && i.context.nickname===i.recipient,'缺少原评论或收件人依据')
+      if(i.context.parentCommentId) requireFact(i.context.parentCommentId!==i.commentId && i.context.parentText?.trim(),'缺少上级评论依据')
+    }
     if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
     if (i.action==='message' || i.action==='comment') {
       requireFact(i.text && !/[\r\n]/.test(i.text),'正文为空或不是单行')
-      requireFact(!/(?:承诺|保证|包)(?:成交|中标|盈利|回本)|(?:价格|报价|单价|费用)\s*[为是约]?\s*\d|\d+(?:\.\d+)?\s*(?:毫米|厘米|千瓦|吨位|mm\b|cm\b|kw\b|元\/)/i.test(i.text),'自动获客禁止具体参数、价格和商业承诺')
-      if(k==='dy_comment') requireFact(i.template && replyPool(o.project,k)[i.template-1]===i.text,'须使用获批话术原文')
+      if(!isDyCommentTask(k) || policy.content==='pool') requireFact(!/(?:承诺|保证|包)(?:成交|中标|盈利|回本)|(?:价格|报价|单价|费用)\s*[为是约]?\s*\d|\d+(?:\.\d+)?\s*(?:毫米|厘米|千瓦|吨位|mm\b|cm\b|kw\b|元\/)/i.test(i.text),'自动获客禁止具体参数、价格和商业承诺')
+      if(k==='dy_comment' && policy.content==='pool') requireFact(i.template && replyPool(o.project,k)[i.template-1]===i.text,'须使用获批话术原文')
       else requireFact(!i.template && i.text.length<=300,'请选择符合本单要求的生成内容')
       if (isMutual(k)) requireFact(i.text!==String(p.message).trim() &&
         !/https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(i.text),'互关内容违反客观限制')
@@ -270,7 +296,8 @@ export function recalculate(s:State,o:Order) {
   }
   o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
   o.stats.uncertain=Number(rows.some(blocksOrder) ||
-    (!isMutual(o.task.kind) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
+    // 抖音已知对象的未决只占额度。即使占满也要允许在原窗口续领只读补证。
+    (!isMutual(o.task.kind) && !isDyCommentTask(o.task.kind) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
   o.stats.unresolved=rows.filter(openOperation).length
   o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='skipped').length
   o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='failed').length

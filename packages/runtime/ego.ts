@@ -7,12 +7,12 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { monitoredKind, isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { monitoredKind, handlesOnWork, isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
 export function notSubmitted(r: Result) {
-  return r.beforeSubmit === true && !r.posted && !r.our_comment_id && !r.uncertain && !r.needs_check &&
+  return r.beforeSubmit === true && !r.posted && !r.our_comment_id && !r.sent && !r.message_id && !r.uncertain && !r.needs_check &&
     !r.mayHaveSubmitted && r.followUp?.code !== 'unconfirmed' && r.code !== 'submitUnconfirmed'
 }
 
@@ -225,20 +225,23 @@ export async function createTool(
     }
     if (isCommentTask(kind) || kind==='xhs_mutual' || kind==='dy_leads') {
       cfg.comments = true
-      cfg.reviewIdentity = kind==='dy_comment_dm' || kind==='xhs_comment_dm'
+      cfg.reviewIdentity = handlesOnWork(kind)
       cfg.commentMessage = kind==='dy_comment_dm' && o.write
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.attempts.at(-1)?.manual?.base ?? o.stats?.sent ?? 0)
-      cfg.perNoteLimit = isDyCommentTask(kind) ? Number(p.perNoteLimit ?? dyPerWorkDefault)
+      cfg.perNoteLimit = isDyCommentTask(kind) ? Number(p.perNoteLimit ?? (kind==='dy_comment_dm'?10:dyPerWorkDefault))
         : Math.min(3, Number(p.perNoteLimit ?? 3))
       cfg.perNoteLimit=Math.min(cfg.perNoteLimit,o.policy?.limits.maxPerWork??Infinity)
       if (op === 'reply_comment') {
-        if (kind === 'xhs_leads') {
+        const dyGenerated=kind==='dy_comment' && o.policy?.content==='generated'
+        if (kind === 'xhs_leads' || dyGenerated) {
           const text = String(params.text ?? '')
           if (params.template !== undefined || !text || text.trim() !== text || text.length > 300 || /[\r\n]/.test(text) ||
               params.selfUserId !== o.account.account || !o.write || Date.now() >= o.deadline)
-            throw Error('留言不符合本单账号、话术或授权范围，小红书回复必须使用 AI 现场生成文本')
+            throw Error('留言必须使用本单账号和授权范围内的现场生成正文')
+          if(dyGenerated) cfg.generatedReply=true
         } else {
+          if(kind!=='dy_comment'||o.policy?.content!=='pool') throw Error('本单没有使用旧编号话术的权限')
           const n = Number(params.template)
           const text = replyPool(o.project, kind)[n - 1]
           if (!Number.isInteger(n) || !text || text !== params.text || params.selfUserId !== o.account.account ||
@@ -356,21 +359,26 @@ export async function createTool(
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
     if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
-      if((kind==='dy_mutual'||(kind==='dy_comment_dm'&&!result.reusedPage)) && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
+      if((kind==='dy_mutual'||(isDyCommentTask(kind)&&!result.reusedPage)) && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
       if (op === 'check' && result.ok && result.profileProof) {
         session.profileProof = result.profileProof
         delete result.profileProof
       }
-      if (op === 'open_note' && result.ok && kind!=='dy_comment_dm') session.detailLabel = result.detailLabel
+      if (op === 'open_note' && result.ok && !isDyCommentTask(kind)) session.detailLabel = result.detailLabel
       if (op === 'close_note') delete session.detailLabel
     }
     if (usesXhsFlow(kind) && ['scroll_comments', 'scroll_results'].includes(op) && result.ok === false &&
         !result.stop && !result.risk && ['scrollBlocked', 'scrollMoveFailed', 'scrollRegionChanged', 'scrollRegionMissing'].includes(result.code))
       throw new ScrollFailure(result.code, actionErrorDetail(result))
+    if(isDyCommentTask(kind) && result.platformAlert && !result.ok && result.platformAlert!=='restrictedTarget') {
+      throw new ActionFailure(result.platformAlert, String(result.platformAlert),notSubmitted(result))
+    }
+    if (kind==='dy_comment' && op==='reply_comment' && notSubmitted(result) && result.code==='identityUncertain')
+      throw new ActionFailure('identityUncertain','回复前未能核实登录身份，保留草稿并只读复核',true)
     if (op === 'reply_comment' && notSubmitted(result)) {
       const reason = ['empty', 'mismatch', 'focusLost', 'changed', 'draft', 'unstable', 'editorMissing'].includes(result.reason)
         ? result.reason : undefined
-      return { beforeSubmit: true, skipTarget: result.skipTarget === true && !result.risk && !result.stop, code: result.code,
+      return { beforeSubmit: true, ...(result.preserveDraft && {preserveDraft:true}), skipTarget: result.skipTarget === true && !result.risk && !result.stop, code: result.code,
         diagnostic: actionErrorDetail(result),
         ...(result.risk && { risk: result.risk }), ...(result.stop === true && { stop: true }),
         ...(typeof result.canceled === 'boolean' && { canceled: result.canceled }),

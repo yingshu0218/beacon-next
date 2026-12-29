@@ -112,6 +112,24 @@
 
 线索保存在 `State.tenders`，旧库缺省为空。按项目和标包去重，关联时核对采购人、编号与标包。手动保存不触发派单。查询受限时转到原站核对。
 
+## 抖音评论区获客 v2.0
+
+抖音评论区新单以完成本渠道额度为目标。有可用额度且现场允许时，在原轮自主调整方向继续推进。用 progress 汇报进展。达标后用 beacon_task_finish 收尾。未达标时 finish 默认只结束本轮，保留原单余量。确需提前结束渠道才显式传 roundOnly=false 并说明原因。仅正常收尾、无未决且授权有效时，下一渠道才可领取。暂停、中断、到期或事后补证不会自动开启下一渠道。
+
+普通对象和页面异常留在本轮处理。临时技术中断用 interrupt 并传 temporary，原 DSH 对话可按授权恢复同单，新轮先核实身份、未决及余量。已达标但中断在交接前，可恢复原单核对收尾，不增加写入额度。同批同账号的第二渠道经明确安排后可在第一渠道原对话领取，须使用第二单自己的编号、授权和工具。 状态中 roundEnded 表示此轮结束，control 表示当前控制信号。channel.remaining 为距目标的差额，available 为当前获准新增量，pending 为未决占用，awaitingHandoff 表示已达标待交接。finishKeepsRemainder 为真时，省略 roundOnly 与传 true 一样保留未达标余量。状态 progress.advisories 提供重复异常提示，allowed 与 progress.available 分别表示当前授权动作和扣除未决后的可用量。
+
+- 统一配置模板为 dy_comment。dyChannels 选择 comment（仅留言，默认）、dm（仅私信）、comment_dm（先留言）或 dm_comment（先私信）。limit 和 dmLimit 分别设置每账号留言、私信目标，默认各 10 人。perNoteLimit 和 dmPerNoteLimit 分别设置单作品人数上限，默认 3 和 10。criteria 可选填筛选要求，replyHint、message 分别是留言和私信的语义参考。
+- 下发时可在已配置的渠道内选择子集或调整顺序。各账号并行，同一账号每渠道一单，在同一时间窗口内顺序执行。前一阶段达标或主动正常收尾且无未决时可进入下一阶段。实发只计确认结果。历史单沿用已冻结授权，原 dy_comment_dm 兼容单独私信。 调度和计划可传 dyChannels。同一项目跨作品、跨账号按用户分别去重，留言和私信各一次。两个渠道独立计算作品进度和额度，未决只占对应渠道。是否值得再次联系由 Agent 根据对话和明确拒绝等情况判断。
+- dySearch 记录关键词、首屏结果与本轮首次见到的作品数。read.reading 记录标题、检索词、已读数及页面提示。dyUnavailable 记录未加载或无法识别，不算已读。processed.excluded 可传作品累计分类数量 history、irrelevant、weak、promotion、chat、technical、remaining，不提交候选名单。
+- dy_comment 新实发单使用 generated 授权，要求组件包含 dy-reply.js。comment 接受 commentId、单行 text（1 至 300 字符）、reason 和可选 tags。旧 pool 授权沿用 template。
+- 同项目不同账号可使用独立 Profile 并行执行。任务状态请求可附 work，含 noteId 和至多 100 个 users。活动会话返回该作品的实时额度、受保护用户和调查进度。最终提交仍在中台事务内按项目去重，按渠道核算已确认和未决占用。
+- dy_comment_dm 的 dismiss_inbox 接受原 commentId，仅可收起已打开主页上的消息列表。review_message 接受本单未决私信的 operationId，仅回读原对象、原文与回执。跨轮先核实原作品和原评论。无法确认时保留未决，不产生第二次提交。
+
+- dy_comment 仅允许 comment，dy_comment_dm 仅允许 message。两者均在原作品处理，不接受 candidate。新客户端用 check、list_pages、open_note、read_comments 复核现场。只读预演不开放 processed 或提交工具。
+- 领取时 dyWorkProgress 提供按作品汇总的未完成进度。search 和 list_notes 的作品行及 read_comments 的 progress 包含 state、processed、comments、confirmed、pending、limit、available。后四项按项目、渠道和作品计算。原评论 protected 是跳过提示，最终许可由中台和本机共同核对。
+- read.key 为数字作品编号。阅读只记录已读作品，不附 survey，不修改作品处理状态。processed 明确提交 state、noteId、reason 和 comments，done 与 empty 才计入已处理历史。状态查询 work 和作品 progress 分开返回 processed 与 locked。抖音新单的 processed 表示本渠道有完成历史，locked 表示作品受保护。Agent 可回看已调查作品，核实原评论后，在剩余额度内联系本渠道尚未联系且未受保护的对象。旧单按冻结授权执行。重复回传使用原序号。read、processed 和对应 proof 的响应附 workQuota，含 noteId、confirmed 和 pending。
+- 仍沿用协议 2 和原渠道执行 ID。无须改写历史单或重建数据库，保留原阅读回执格式。只在新客户端使用新增工具字段。只读采集仍用 dy_leads。
+
 ## 获客项目管理 MCP
 
 项目的 `purpose` 可选 `acquisition`（获客）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
@@ -121,7 +139,7 @@
 | 工具 | 参数与行为 |
 | --- | --- |
 | `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及评论区获客任务、`revision` 及配置页路径。 |
-| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（仅历史备查）、`dyReplies`。重名时返回错误。 |
+| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（仅历史备查）、`dyReplies`（仅历史备查）。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
 | `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
 | `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`、`strictKeywords` 和已发布的规范版本 ID 数组 `policyIds`。keyword 默认只指定起始词。strictKeywords 为 true 或 expandKeywords 为 false 时只查指定词，未填词则使用项目关键词。`expandKeywords` 仅小红书可用。只新建配置，不接受授权或执行参数。 |

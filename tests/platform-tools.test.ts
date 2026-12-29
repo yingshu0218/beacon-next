@@ -1,7 +1,7 @@
 import '../packages/runtime/task-tools.ts'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {dyComments,xhsComments,dyCommentMessages,xhsCommentMessages} from '../packages/runtime/comment-tools.ts'
+import {dyComments,legacyDyComments,xhsComments,dyCommentMessages,xhsCommentMessages} from '../packages/runtime/comment-tools.ts'
 import {followProof,messageProof,searchScope} from '../packages/runtime/mutual-tools.ts'
 import {chatReply,secondSentence} from '../packages/core/recruitment.ts'
 import type {Order} from '../packages/core/model.ts'
@@ -9,14 +9,15 @@ import {reviewChoice} from '../packages/runtime/tender-research.ts'
 import {proofSchema} from '../packages/core/operations.ts'
 import {notSubmitted} from '../packages/runtime/ego.ts'
 
-test('留言和私信模板不混用，获批序号与生成原文分离',()=>{
+test('留言和私信均现场生成，旧单保留原编号授权',()=>{
   const base={commentId:'123',reason:'有明确需求'}
   const generated={...base,text:'请问您方便的时间？'}
-  assert.throws(()=>dyComments.comment.schema.parse(generated))
+  assert.throws(()=>legacyDyComments.comment.schema.parse(generated))
   assert.throws(()=>dyComments.comment.schema.parse({...base,template:0}))
   assert.throws(()=>dyComments.comment.schema.parse({...generated,template:1}))
-  assert.ok(dyComments.comment.schema.parse({...base,template:1}))
-  for(const op of [xhsComments.comment,dyCommentMessages.message,xhsCommentMessages.message]) {
+  assert.throws(()=>dyComments.comment.schema.parse({...base,template:1}))
+  assert.ok(legacyDyComments.comment.schema.parse({...base,template:1}))
+  for(const op of [dyComments.comment,xhsComments.comment,dyCommentMessages.message,xhsCommentMessages.message]) {
     assert.ok(op.schema.parse(generated))
     for(const text of ['','a\nb','a'.repeat(301)]) assert.throws(()=>op.schema.parse({...base,text}))
   }

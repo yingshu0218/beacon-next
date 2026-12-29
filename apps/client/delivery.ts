@@ -10,6 +10,8 @@ import { checkedText, saveText, writeHandbook } from './handbook.ts'
 import type { ManualRecord } from './manual.ts'
 
 export type Delivery = {
+  dyComment?:true
+  dyStage?:Order['dyStage']
   protocol?: 2
   policyHash?: string
   workspace: Workspace
@@ -36,7 +38,7 @@ export type Delivery = {
 export function taskProject(o:Order) {
   if(!['抖音','小红书'].includes(o.account.platform)) return o.project
   const {dyReplies,xhsReplies,accounts,...project}=o.project
-  return {...project,...(o.task.kind==='dy_comment' && o.write && {dyReplies})}
+  return {...project,...(o.task.kind==='dy_comment' && o.write && o.policy?.content==='pool' && {dyReplies})}
 }
 export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o
@@ -64,7 +66,8 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
       keywords: task.params.keywords, period: periods[task.params.period as keyof typeof periods] || '不限',
       requirements: task.params.requirements, maxReports: task.params.maxReports, previousSources: collection.sources,
     } }),
-    mutualHistory: o.mutualHistory, processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, previousStats: o.stats, goal, round,
+    mutualHistory: o.mutualHistory, processedNotes: o.processedNotes, dyAnswered: o.dyAnswered, dyContacted:o.dyContacted, dyStage:o.dyStage, dyGenerated:o.dyGenerated,
+    dyWorkProgress:o.dyWorkProgress, previousStats: o.stats, goal, round,
     history: o.attempts.filter(a => a.manual && a.end).map(a => ({
       attemptId: a.id, round: a.manual!.number, agent: a.manual!.agent, phase: a.manual!.phase,
       started: a.manual!.started, ended: a.end, completed: a.manual!.total, message: a.logs.at(-1)?.message,
@@ -83,6 +86,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   }
   return {
     workspace, projectDir, guides, protocol:o.protocol,policyHash:o.policy?.hash,
+    ...((task.kind==='dy_comment'||task.kind==='dy_comment_dm') && {dyComment:true as const,dyStage:o.dyStage}),
     ...(o.runbook && { runbook: o.runbook }), collection,
     name: task.name, project: project.name, platform: account.platform, profile: account.profile, round, goal,
     start, deadline, write, received: Date.now(),
@@ -136,7 +140,8 @@ export function manualPrompt(item: Delivery, bridge?: { path: string; folder: st
     ].join('\n')
   }
   return [
-    '在项目 '+item.projectDir+' 的独立会话内执行。仅领取 '+JSON.stringify(target)+'，后续调用沿用相同编号。',
+    '在项目 '+item.projectDir+(item.dyStage?.index===1?' 内执行，可沿用本账号上一渠道的原对话。':' 的独立会话内执行。')+'仅领取 '+JSON.stringify(target)+'，后续调用沿用相同编号。',
+    ...(item.dyComment?['以完成本渠道目标为方向。只要仍有可用额度且现场允许，自主调整策略继续推进，普通异常无需结束本轮。达标后用 finish，未达标主动结束渠道才显式传 roundOnly=false。']:[]),
     ...(bridge?['从该目录运行 node "'+bridge.path+'" "'+bridge.folder+'" Agent '+randomUUID()+
       '，按实际接入端将 Agent 替换为 Codex、Sol、Hermes 或 WorkBuddy，其他工具保留 Agent。每次调用使用同一命令。',
       '按行输入 UTF-8 JSON。领取示例 '+JSON.stringify({name:'beacon_task_claim',arguments:target})+'。可用 {"method":"tools/list","id":1} 查看参数。']:[]),

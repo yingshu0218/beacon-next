@@ -3,11 +3,11 @@ import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
 import { chat } from './chat-tools.ts'
-import { leads,dyComments, xhsComments,dyCommentMessages,xhsCommentMessages } from './comment-tools.ts'
+import { leads,dyComments, legacyDyComments, xhsComments,dyCommentMessages,xhsCommentMessages } from './comment-tools.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Order } from '../core/model.ts'
+import { dyPerWorkDefault, handlesOnWork, isDyCommentTask, type Order } from '../core/model.ts'
 import { intentSchema, proofSchema, requireFact, type Intent, type Proof } from '../core/operations.ts'
-import type { TaskEventBody, TaskBinding, taskStatus } from '../core/task-protocol.ts'
+import type { TaskEventBody, TaskBinding, taskStatus, WorkQuery } from '../core/task-protocol.ts'
 import type { OperationJournal } from './operation-journal.ts'
 import { ActionFailure, notSubmitted, type Result, type Tool } from './ego.ts'
 
@@ -20,7 +20,7 @@ export type Port={
   order:Order
   journal:OperationJournal
   signal:AbortSignal
-  check:()=>Promise<Status>
+  check:(work?:WorkQuery)=>Promise<Status>
   local:()=>void
   reserve:(intent:Intent)=>Promise<Permission>
   report:(body:TaskEventBody)=>Promise<Status>
@@ -55,8 +55,8 @@ const generic:Actions={
     return {waited:planned}
   }),
 }
-function adapters():Partial<Record<Order['task']['kind'],Actions>> {
-  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:dyComments,xhs_leads:xhsComments,
+function adapters(order?:Order):Partial<Record<Order['task']['kind'],Actions>> {
+  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:xhsComments,
     dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages,post,screen,chat}
 }
 export function toolInventory() {
@@ -65,7 +65,7 @@ export function toolInventory() {
   )]))
 }
 export function actionCatalog(order:Order) {
-  const actions=adapters()[order.task.kind]
+  const actions=adapters(order)[order.task.kind]
   if(!actions) return {}
   return Object.fromEntries(Object.entries({...generic,...actions}).filter(([name])=>permitted(order,name)).map(([key,value])=>
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
@@ -111,24 +111,30 @@ export class TaskTools {
   private mismatchDetail=''
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
+  updateWorkQuota({noteId,confirmed,pending}:{noteId:string;confirmed:number;pending:number}) {
+    const key='work:'+noteId
+    this.memory.set(key,{...this.memory.get(key),quota:{confirmed,pending}})
+  }
   constructor(private port:Port){}
   private targetIssue(code:string) {
     const kind=this.port.order.task.kind
+    if(isDyCommentTask(kind)) return ['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
     return (kind==='dy_mutual'||kind==='xhs_mutual') &&
       ['followReverted','followUnverified','restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
   }
-  private async guard() {
+  private async guard(work?:WorkQuery) {
     const {check,local,signal,order}=this.port
     signal.throwIfAborted()
-    const status=await check()
+    const status=await check(work)
     requireFact(!status.control && status.status==='running' && !this.stopping && !this.budgetStop && !this.closed,'本轮已暂停或结束')
     order.stats=status.stats
+    if(status.channel) this.memory.set('channelAvailable',status.channel.available)
     local()
     return status
   }
   private async invoke(op:string,args:Result={}) {
     const checking=(op==='check'||args.step==='check') &&
-      ['dy_mutual','xhs_mutual','dy_comment_dm','xhs_comment_dm'].includes(this.port.order.task.kind)
+      (handlesOnWork(this.port.order.task.kind) || ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))
     try {
       const result=await this.port.tool(op,args)
       if(this.port.order.task.kind==='xhs_mutual' && ['opsLimit','writesLimit','budgetExceeded'].includes(result.code) &&
@@ -144,10 +150,10 @@ export class TaskTools {
         this.stopping='platform'
         this.stopDetail=platformStops[result.platformAlert]
       }
-      if(this.targetIssue(result.code) && !result.risk && !result.stop)
+      if(this.targetIssue(result.code) && !result.risk && !result.stop && !result.sent && !result.posted)
         throw new ActionFailure(result.code,result.code,notSubmitted(result))
-      this.stopping??=stopKind(result)
-      if(Object.hasOwn(platformStops,result.code)) {
+      if(!this.targetIssue(result.code) || result.stop || result.risk) this.stopping??=stopKind(result)
+      if(Object.hasOwn(platformStops,result.code) && (!this.targetIssue(result.code) || result.stop || result.risk)) {
         this.stopDetail=platformStops[result.code]
         throw new ActionFailure(result.code,this.stopDetail,notSubmitted(result))
       }
@@ -159,16 +165,16 @@ export class TaskTools {
           this.budgetStop=e.code
           throw e
         }
-        if(this.targetIssue(e.code)) throw e
+        if(this.targetIssue(e.code) && !this.stopping) throw e
         this.stopping??=stopKind({code:e.code})
         if(Object.hasOwn(platformStops,e.code)) this.stopDetail=platformStops[e.code]
         if(this.stopping==='identity') {
           this.identityIssue=''
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
         }
-        if(e.code==='identityUncertain'||(checking && !this.stopping)){
+        if(!this.stopping && (e.code==='identityUncertain'||checking)){
           this.identityIssue=e.message
-          if(args.finalCheck) this.stopping='identity'
+          if(args.finalCheck && (!isDyCommentTask(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
         }
       }
       throw e
@@ -181,13 +187,38 @@ export class TaskTools {
   }
   private write:ActionContext['write']=async(spec,op,args,observe)=>{
     const {binding,order,journal,reserve,report,local}=this.port
-    const status=await this.guard()
+    const query=isDyCommentTask(order.task.kind) && spec.noteId ? {noteId:spec.noteId,users:[spec.target]} : undefined
+    const status=await this.guard(query)
     requireFact(!this.identityIssue,'登录身份待核实，禁止写入')
     requireFact(status.allowed.includes(spec.action),'本轮没有当前写入权限')
     requireFact(!this.memory.has('restricted:'+spec.target),'对方受限，本轮跳过该对象')
     const intent=intentSchema.parse({...spec,account:order.account.account,profile:order.account.profile,operationId:crypto.randomUUID()})
-    const row=journal.begin(order,binding,intent)
-    const permit=await reserve(intent)
+    const skip=(detail:string)=>({result:'notSubmitted',skipped:true,skipTarget:true,continueNext:true,detail})
+    const conflict=(work:Status['work'])=>{
+      if(!work) return
+      this.updateWorkQuota(work)
+      const limit=Number(order.policy?.limits.maxPerWork??order.task.params.perNoteLimit??(order.task.kind==='dy_comment_dm'?10:dyPerWorkDefault))
+      if(work.locked || work.confirmed+work.pending>=limit)
+        return {...skip('该作品受保护或额度已占用，请换作品'),skipWork:true}
+      if(work.blocked.includes(intent.target)) return skip('该对象已有联系或未决操作，请继续下一位')
+    }
+    const unavailable=conflict(status.work)
+    if(unavailable) return unavailable
+    let row:ReturnType<OperationJournal['begin']>,permit:Permission
+    try {
+      row=journal.begin(order,binding,intent)
+      permit=await reserve(intent)
+    } catch(e) {
+      // 同机独占或异机登记可能先一步成功。只有提交前明确冲突才跳过，网络异常仍由日志对账。
+      if(query && e instanceof Error) {
+        if((e.cause as {code?:string}|undefined)?.code==='EEXIST') return skip('本机已占用该对象，请继续下一位')
+        if('rejected' in e && e.rejected) {
+          const raced=conflict((await this.guard(query)).work)
+          if(raced) return raced
+        }
+      }
+      throw e
+    }
     const base={operationId:intent.operationId,target:intent.target,account:intent.account,eventId:crypto.randomUUID()}
     let observation:Observation={result:'unknown',detail:'提交后未能取得足够证据'}
     let invoked=false, observing=false, raw:Result={}
@@ -207,12 +238,19 @@ export class TaskTools {
         await observe(raw)
     } catch(e) {
       if(e instanceof ActionFailure && e.code==='ownershipMismatch') this.stopping='workspace'
+      if(e instanceof ActionFailure && isDyCommentTask(order.task.kind)) {
+        raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
+        // 编辑后出现技术问题，无法证明草稿已清理。保留现场，不把它升级为整单停止。
+        if(/draft|editor|focus|button|sendNotPressed|controlChanged/i.test(e.code)) this.preserve()
+      }
       if(e instanceof ActionFailure && e.code==='identityUncertain') raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
       if(e instanceof ActionFailure && this.targetIssue(e.code)) raw={code:e.code,beforeSubmit:!observing && e.beforeSubmit}
       // 只读复核的 beforeSubmit 不能证明此前的实际点击没有发生。
       observation={result:!invoked || (!observing && e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
     }
     const issue=raw.platformAlert||raw.code
+    if(isDyCommentTask(order.task.kind) && (raw.entered || raw.draft || raw.preserveDraft))
+      this.preserve()
     if(['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(issue) && this.targetIssue(issue) && !this.stopping) {
       if(issue==='restrictedTarget') this.memory.set('restricted:'+intent.target,true)
       else this.memory.delete('home:'+intent.target)
@@ -233,14 +271,15 @@ export class TaskTools {
     const proof:Proof=parsed.success?parsed.data:{...base,at,result:'unknown',detail:'现场证据格式异常，保留未决保护'}
     row.result(proof)
     const ack=await report({type:'proof',proof})
+    if(ack.channel) this.memory.set('channelAvailable',ack.channel.available)
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
       ...((this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || issue==='targetHomeChanged' || proof.observed==='rejected' ||
         proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
   }
   async execute(name:string,input:unknown) {
     const {order,report}=this.port
-    const dm=order.task.kind==='dy_comment_dm'||order.task.kind==='xhs_comment_dm'
-    const actions:Actions={...generic,...adapters()[order.task.kind]}
+    const reviewable=handlesOnWork(order.task.kind)
+    const actions:Actions={...generic,...adapters(order)[order.task.kind]}
     requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
     if(this.identityIssue) requireFact(['check','observe','wait','read_chat','list_pages'].includes(name),
       '身份暂未确认，已冻结写入。只读复核后使用 check，一致才可继续，最终无法核实使用 check({final:true}) 或停止')
@@ -250,16 +289,20 @@ export class TaskTools {
     const args=data as Result
     const review=name==='review_follow'||name==='review_message'
     const target=review?status.pending.find(p=>p.operationId===args.operationId)?.target:
-      args.target||(dm && this.memory.get('session:'+args.commentId)?.user)||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
+      args.target||(reviewable && this.memory.get('session:'+args.commentId)?.user)||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
     const diagnostic=async(kind:'recipient'|'chat'|'editor'|'control'|'receipt'|'reply',verified:boolean)=>{
       if(!target || this.stopping || this.closed || (verified && !status.diagnostics?.includes(kind))) return
       await report({type:'diagnostic',target,kind,verified})
     }
     const classify=async(issue:string)=>{
-      if(dm && (this.identityIssue || /^(page|profileOpen|contactInterrupted|timeout|site_?changed)/i.test(issue))) return
-      if(name==='comment') return diagnostic('reply',false)
+      if(reviewable && (this.identityIssue || /^(page|profileOpen|contactInterrupted|timeout|site_?changed)/i.test(issue))) return
+      if(name==='comment') {
+        if(order.task.kind==='dy_comment' && !/^(?:editorMissing|controlUnavailable|clickFailed|replyControlMissing|sendButtonMissing)$/i.test(issue)) return
+        return diagnostic('reply',false)
+      }
       if(!['open_chat','read_chat','message'].includes(name)) return
-      if(order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') {
+      if(order.task.kind==='dy_comment_dm' && (name==='read_chat'||issue==='inboxOnly'||issue==='targetMismatch')) return
+      if(order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual'||order.task.kind==='dy_comment_dm') {
         if(name==='read_chat' && issue==='chatUnavailable') return
         if(/^(chatIdentityUnknown|recipientMismatch|targetMismatch|chatMismatch|recipientUnknown)$/i.test(issue))
           return diagnostic('recipient',false)
@@ -283,11 +326,13 @@ export class TaskTools {
     }
     try {
       const r=await tool.run({order,onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      if(isDyCommentTask(order.task.kind) && (r.draft || r.skip==='draft' || r.skip==='draftMismatch')) this.preserve()
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
-        if(dm && this.identityIssue) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
+        if(reviewable && (this.identityIssue || status.identityReview)) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityIssue=''
       }
-      if(name==='message' && (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') && r.receipt?.target===target) {
+      if(name==='message' && ((order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') && r.receipt?.target===target ||
+        order.task.kind==='dy_comment_dm' && target && r.receipt?.target?.user_id===target)) {
         const refusal=r.receipt.code==='recipientRejected' && r.receipt.rejected && r.result==='failed'
         const stage=r.receipt.skip||r.receipt.code
         if(refusal || ['history','draft','draftMismatch','chatReadOnly'].includes(stage)) {
@@ -298,14 +343,14 @@ export class TaskTools {
         }
       }
       if(r.result==='unknown' && !r.skipTarget && ['message','comment'].includes(name))
-        await diagnostic(name==='message'?'receipt':'reply',false)
+        await diagnostic(name==='message'||order.task.kind==='dy_comment'?'receipt':'reply',false)
       else if(name==='dismiss_inbox' && r.dismissed) await diagnostic('chat',true)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
         await diagnostic('chat',true)
         await diagnostic('recipient',true)
         if(!r.readOnly && (r.editorVisible || r.sendVisible || r.opened && order.task.kind==='dy_mutual'))
           await diagnostic('editor',true)
-        if(!r.readOnly && (r.sendVisible||r.matched)) await diagnostic('control',true)
+        if(!r.readOnly && (r.sendVisible||r.matched && order.task.kind!=='dy_comment_dm')) await diagnostic('control',true)
       } else if(name==='read_comments' && r.comments?.some((x:Result)=>x.user_id && x.replyable===true)) {
         const c=r.comments.find((x:Result)=>x.user_id && x.replyable===true)
         if(status.diagnostics?.includes('reply')) await report({type:'diagnostic',target:c.user_id,kind:'reply',verified:true})
@@ -315,6 +360,9 @@ export class TaskTools {
       }
       return r
     } catch(e) {
+      if(e instanceof ActionFailure && this.targetIssue(e.code) && !target && isDyCommentTask(order.task.kind) && !this.stopping) {
+        return {code:e.code,scope:'page',skipped:true,continueNext:true,detail:'当前页面的对象不可用，可切换作品或重新核对页面'}
+      }
       if(e instanceof ActionFailure && this.targetIssue(e.code) && target && !this.stopping) {
         if(e.code==='restrictedTarget') this.memory.set('restricted:'+target,true)
         if(e.code==='targetPageMissing'||e.code==='targetHomeChanged') this.memory.delete('home:'+target)
@@ -322,7 +370,17 @@ export class TaskTools {
         return {target,code:e.code,skipTarget:true,reviewOnly:true,scope:'target',continueNext:true,
           ...(review && {operationId:args.operationId,result:'unknown'})}
       }
-      if(e instanceof ActionFailure) await classify(e.code)
+      if(e instanceof ActionFailure) {
+        await classify(e.code)
+        // 仅按动作是否只读区分。风险与身份问题已在 invoke 中单独处理。
+        if(isDyCommentTask(order.task.kind) && !this.stopping && !this.identityIssue &&
+          ['open_note','read_comments','scroll_comments','scroll_results','expand_replies','list_notes','search','open_chat','read_chat','list_pages','observe'].includes(name)) {
+          const page=e.code==='pageLimit'
+          return {ok:false,code:e.code,scope:page?'workspace':target?'target':'page',continueNext:true,
+            detail:e.message,advice:page?'用 list_pages 查看现场，自主释放已处理且无草稿和未决的页面':
+              '本次读取未完成，可重新观察、切换作品或更换方向，不据此登记空作品'}
+        }
+      }
       throw e
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,
@@ -331,7 +389,7 @@ export class TaskTools {
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})
       else if(this.budgetStop && !this.closed) await report({type:'end',cause:'limit',message:'执行技术预算已用尽，保留现场 · '+this.budgetStop})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
-        await report({type:'progress',...(dm && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
+        await report({type:'progress',...(reviewable && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }
   async close() {

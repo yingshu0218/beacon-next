@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Check, ChevronLeft } from 'lucide-react'
-import { online, profileLabel, dyPerWorkDefault } from '../../packages/core/model'
+import { online, profileLabel, dySummary } from '../../packages/core/model'
 import { acquisitionSetup } from '../../packages/core/acquisition'
 import { AcquisitionGuide } from './acquisition-guide'
 import { GuideLinks } from './operation-guide'
@@ -38,9 +38,9 @@ export function AcquisitionStart() {
   const { s, route, edit, scope, problem } = useApp()
   const dyDm = route.tab === 'prepare-dy-dm'
   const dy = route.tab === 'prepare-dy' || dyDm
-  const dm = route.tab === 'prepare-dm' || dyDm
+  const dm = route.tab === 'prepare-dm'
   const site = dy ? '抖音' : '小红书'
-  const kind = dyDm ? 'dy_comment_dm' : dy ? 'dy_comment' : dm ? 'xhs_comment_dm' : 'xhs_leads'
+  const kind = dy ? 'dy_comment' : dm ? 'xhs_comment_dm' : 'xhs_leads'
   const projects = s.projects.filter((p) => p.purpose === 'acquisition')
   const project = projects.find((p) => p.id === route.id)
   const [tid, pickTask] = useState('')
@@ -50,7 +50,7 @@ export function AcquisitionStart() {
   const { tasks, task, accounts, account, devices, device, steps } = r
   const ready = !!device && !r.issue && !problem
   const docs = r.docCount ? ' · ' + r.docCount + ' 份补充资料' : ''
-  const editProject = (focus: 'name' | 'description' | 'keywords' | 'dyReplies' | 'accounts') =>
+  const editProject = (focus: 'name' | 'description' | 'keywords' | 'accounts') =>
     edit({ type: 'project', id: project?.id, kind, prepare: project ? focus : 'name' })
   const editTask = () =>
     edit({
@@ -78,14 +78,14 @@ export function AcquisitionStart() {
     <div className="xhs-start">
       <Heading
         title={project ? '获客项目配置' : 'AI 引导创建获客项目'}
-        sub={site + (dm ? '评论区私信' : '评论区留言') + ' · 可用 AI 引导或手动填写。保存任务后不会自动发送。'}
+        sub={site + (dy?'评论区获客':dm ? '评论区私信' : '评论区留言') + ' · 可用 AI 引导或手动填写。保存任务后不会自动发送。'}
       >
-        <select aria-label="获客任务类型" value={route.tab}
+        <select aria-label="获客任务类型" value={dy?'prepare-dy':route.tab}
           onChange={e => go('projects', project?.id || 'new', e.target.value)}>
           <option value="prepare">小红书</option>
           <option value="prepare-dm">小红书 · 评论区私信</option>
           <option value="prepare-dy">抖音</option>
-          <option value="prepare-dy-dm">抖音 · 评论区私信</option>
+
         </select>
         <button className="btn" onClick={() => go('projects', project?.id)}>
           <ChevronLeft />
@@ -139,39 +139,15 @@ export function AcquisitionStart() {
                   {[...r.keywords].slice(0, 4).join('、')} · 共 {r.keywords.size} 个词
                 </p>
               ) : (
-                '从地区、业务名称、同行称呼和客户常用问法中选词。'
+                dy && task && !task.params.strictKeywords ? '由 Agent 结合项目和筛选要求自主选词。' : '从地区、业务名称、同行称呼和客户常用问法中选词。'
               )}
-              <p>{dy ? '在相关视频、图文和同行作品下查找明确需求。任务搜索词为起点，明确限定时仅查指定范围。'
+              <p>{dy ? '在相关视频、图文和同行作品下识别目标客户及潜在需求。任务搜索词为起点，明确限定时仅查指定范围。'
                 : '先看综合排序，优先同行笔记和求助帖，合适的笔记不足时切换排序。'}</p>
             </Item>
-            {kind === 'dy_comment' ? (
-              <Item
-                number={3}
-                title={site + '回复话术'}
-                done={steps.replies}
-                action={project && editLink('维护话术', () => editProject('dyReplies'))}
-              >
-                {r.replies.length ? (
-                  <details>
-                    <summary>查看 {r.replies.length} 条预设话术</summary>
-                    {r.replies.map((t, i) => (
-                      <p key={i}>
-                        {i + 1}. {t}
-                      </p>
-                    ))}
-                  </details>
-                ) : (
-                  '按常见需求准备已确认的抖音短回复，每行一条。'
-                )}
-                <p>模型只选编号，按原文回复。</p>
-              </Item>
-            ) : (
-              <Item number={3} title={dm ? 'AI 现场生成私信' : 'AI 现场生成回复'} done={steps.replies}>
-                <p>AI 根据项目资料、笔记和评论上下文现场生成{dm ? '私信' : '回复'}，不再使用固定话术模板。</p>
-                <p>{dm ? '同行评论不发私信；' + (dy ? '每个作品最多 ' + dyPerWorkDefault + ' 条' : '每篇最多 3 条') + '，同一用户只私信一次。'
-                  : '同行评论不回复；每篇最多 3 条，同一用户每篇最多回复一次。'}</p>
-              </Item>
-            )}
+            <Item number={3} title={dy?'按目标客户现场生成':dm?'现场生成私信':'现场生成回复'} done={steps.replies}>
+              <p>Agent 根据项目资料、作品与评论上下文判断客户并组织正文。</p>
+              <p>{dy?'可仅留言、仅私信或按顺序执行两项。同一项目每人各一次，跨账号和作品共享记录。':dm?'同一用户跨笔记只私信一次，每篇最多 3 条。':'同一用户在同一笔记下只回复一次，每篇最多 3 条。'}</p>
+            </Item>
             <Item
               number={4}
               title={site + '账号与浏览器'}
@@ -208,13 +184,13 @@ export function AcquisitionStart() {
             </Item>
             <Item
               number={5}
-              title={dm ? '私信任务' : '留言任务'}
+              title={dy?'评论区获客任务':dm?'私信任务':'留言任务'}
               done={steps.task}
               action={project && editLink(task ? '编辑任务' : '新建任务', editTask)}
             >
               {(tasks.length > 1 || (tasks.length === 1 && !task)) && (
                 <select
-                  aria-label={dm ? '私信任务' : '留言任务'}
+                  aria-label={dy?'评论区获客任务':dm?'私信任务':'留言任务'}
                   value={task?.id || ''}
                   onChange={(e) => {
                     pickTask(e.target.value)
@@ -222,7 +198,7 @@ export function AcquisitionStart() {
                     pickDevice('')
                   }}
                 >
-                  <option value="">{dm ? '选择私信任务' : '选择留言任务'}</option>
+                  <option value="">{dy?'选择获客任务':dm?'选择私信任务':'选择留言任务'}</option>
                   {tasks.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name}
@@ -232,22 +208,21 @@ export function AcquisitionStart() {
               )}
               {task ? (
                 <p>
-                  {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号目标 {task.limit} 条 · {dy ? '每个作品' : '每篇'}最多{' '}
-                  {dy ? Number(task.params.perNoteLimit ?? dyPerWorkDefault) : Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条
+                  {task.name} · {s.deliveryOnly ? '仅下发到客户端' : executorLabel(task)} · 每账号 {dy?dySummary(task):task.limit+' 条，每篇最多 '+Math.min(3,Number(task.params.perNoteLimit??3))+' 条'}
                 </p>
               ) : (
-                dy ? '按确认发送数计量。默认每账号目标 10 条，每个作品最多 ' + dyPerWorkDefault + ' 条。'
+                dy ? '默认每账号每渠道目标 10 人，单作品留言 3 人、私信 10 人，可分别设置。'
                   : dm
                     ? '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；私信由 AI 现场生成，同行评论不发。'
                     : '按确认发送数计量。默认每账号目标 100 条，每篇最多 3 条；回复由 AI 现场生成，同行评论不回复。'
               )}
+              {dy && !!task?.params.criteria && <p>筛选要求　{String(task.params.criteria)}</p>}
+              {dy && !!task?.params.replyHint && <p>留言参考　{String(task.params.replyHint)}</p>}
+              {dy && !!task?.params.message && <p>私信参考　{String(task.params.message)}</p>}
               {r.staleTask && <p className="warn">原任务账号已移除或更名，请编辑任务重新选择。</p>}
-              {kind === 'dy_comment' ? <p>只回复需求明确的已有评论，同一作品下每人最多一次。不发一级评论或私信。
-                <GuideLinks projectId={project?.id || 'new'} /></p>
-                : dm
-                  ? dy
-                    ? <p>点击评论区目标用户头像进入主页后发送私信，不发评论、不关注；同一用户只私信一次，跳过已处理作品。</p>
-                    : <p>点击评论区目标用户头像进入主页后先核对关注状态：已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认后再发送私信；不发评论，同一用户只私信一次，跳过已处理笔记。</p>
+              {dy?<p>按渠道独立记录作品进度和联系人数。不同账号使用独立 Profile 可并行。<GuideLinks projectId={project?.id || 'new'} /></p>
+                : dm ? <p>先核对主页关注状态，只接续本单已确认新增关注的待办首信。同一用户只私信一次。</p>
+
                   : <p>仅回复已有评论。同一用户在每篇笔记最多回复一次，跳过已处理笔记。</p>}
             </Item>
           </ol>

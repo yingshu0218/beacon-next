@@ -91,7 +91,7 @@ export function Runbooks(){
         <p>{site==='公开公告'?'仅公开来源和授权清单，核实原文和标包。':'核实设备、账号、Profile、工作空间和目标归属。凭平台真实回执验收。'}</p></div>)}
       {tab==='template'&&kinds.map(k=><details key={k}><summary>{templates[k].name.startsWith(templates[k].platform)?templates[k].name:templates[k].platform+' · '+templates[k].name}</summary>
         <p>{catalog.defaults[k]}</p><small>可授权动作　{catalog.writes[k].map(a=>actions[a]).join('、')||'只读'}</small></details>)}
-      {tab==='content'&&<><p>{catalog.mutual}</p><small>抖音定向留言仅选用获批原文。招聘跟进按授权采用固定原文、话术池或上下文生成。</small></>}
+      {tab==='content'&&<><p>{catalog.mutual}</p><small>抖音定向留言由 Agent 根据项目资料和评论上下文现场生成。招聘跟进按授权采用固定原文、话术池或上下文生成。</small></>}
       {tab==='exception'&&<><p>{catalog.acceptance}</p><p>DSH 仅在有效窗口内按原授权自动续领，遵守本单上限，最多三次。账号、空间异常或平台限制立即停止。</p></>}
     </section>}
     {tab==='experience'?<section className="box pad stack">

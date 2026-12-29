@@ -3,7 +3,6 @@ import {
   hasExecutor,
   isDyCommentTask,
   online,
-  replyPool,
   templates,
   type Account,
   type Device,
@@ -50,7 +49,6 @@ export function inspectXhs(s: State, project?: Project, task?: Task, account?: A
 }
 function inspectComments(kind: CommentKind, s: State, project?: Project, task?: Task, account?: Account, device?: Device) {
   const dy = isDyCommentTask(kind)
-  const dyReply = kind === 'dy_comment'
   const docCount = project
     ? new Set(s.documents.filter((d) => d.projectId === project.id && d.body.trim()).map((d) => d.id)).size
     : 0
@@ -60,7 +58,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
       .map((k) => k.trim())
       .filter(Boolean),
   )
-  const replies = (project ? replyPool(project, kind) : []).filter((t) => !!t.trim())
+  const replies:string[]=[]
   const release = componentFor(s, device)
   const scoped = commentAccounts(project, task, kind)
   const staleTask = Array.isArray(task?.accountIds) && !scoped.length
@@ -112,8 +110,8 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
           : 'Hermes 实例未连接'
   const steps = {
     brief: brief || !!docCount,
-    keywords: !!keywords.size,
-    replies: dyReply ? !!replies.length : true,
+    keywords: !!keywords.size || !!(dy && task && !task.params.strictKeywords),
+    replies: true,
     account: bound,
     task: !!task && task.mode !== 'script' && !staleTask,
   }
@@ -121,7 +119,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
 }
 
 export function acquisitionSetup(s: State, project?: Project, tid = '', uid = '', did = '', kind: CommentKind = 'xhs_leads') {
-  const tasks = s.tasks.filter((t) => t.kind === kind && t.projectId === project?.id)
+  const tasks = s.tasks.filter((t) => (t.kind===kind || kind==='dy_comment' && t.kind==='dy_comment_dm') && t.projectId === project?.id)
   const task = tasks.find((t) => t.id === tid) ?? (tasks.length === 1 && !tid ? tasks[0] : undefined)
   const accounts = commentAccounts(project, task, kind)
   const account =

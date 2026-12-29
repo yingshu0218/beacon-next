@@ -38,7 +38,11 @@ function inboxState(item, now = Date.now()) {
       !item.available ? '等待中台确认或批次已变更' : '已送达 · 待领取')
   if (review) text = (active ? text + ' · ' : '') + '待核实' + (m?.stats?.uncertain ? ' · 提交待核对，请勿重复提交' : '')
   else if (expired && !terminal && !active && !legacy) text = '已过期'
-  if (claimable && m) text += ' · 待续领'
+  if (claimable && m) {
+    if(item.dyComment && !review) text=item.dyStage?.index===0 && item.dyStage.mode.includes('_') && item.goal?.remaining===0
+      ? '已达标 · 待续领核对交接' : m.orderStatus==='recovering'?'原 DSH 对话恢复中':'待续领'
+    else text += ' · 待续领'
+  }
   const archive = !review && !active && !claimable && (legacy || expired || terminal)
   return {text, active, claimable, archive, attention: review || (!archive && ['blocked','failed'].includes(m?.phase))}
 }
@@ -287,7 +291,7 @@ function render(d) {
       } else if (active) {
         const end = el('button', '结束本轮')
         end.onclick = () => {
-          if (confirm('结束本轮并保留已核验进度？未达标时需要手动续领。')) act('manual-end', id)
+          if (confirm('结束本轮并保留已核验进度？未达标时需要手动续领。若已达标，已授权的后续执行单可能进入待领取状态。')) act('manual-end', id)
         }
         buttons.append(end)
       }

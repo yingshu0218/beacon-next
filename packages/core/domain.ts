@@ -1,3 +1,4 @@
+import { douyinWorkSnapshot } from './douyin-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
 import { acceptMutual, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
@@ -11,19 +12,19 @@ import { runbookByRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
 import { currentPermit } from './task-protocol.ts'
-import { bindPolicy, composePolicy } from './policy.ts'
+import { bindPolicy, composePolicy, composeTaskPreview, channelTasks } from './policy.ts'
 import {
   agentNames,
   mutualReview,
   externalTender,
-  isLegacyDm,
-  isCommentOutreach,
+  isLegacyDm, legacyDyReply,
+  handlesOnWork, isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
   isXhsCommentTask, usesXhsFlow, compatibleNodes, defaultTaskLimit,
-  dyPerWorkDefault,
+  dyPerWorkDefault, dyDmPerWorkDefault, dyChannels, dyStages,
   orderGoal,
-  nextManualAttempt,
+  nextManualAttempt, recoveryLimit, hasRoundWork, pendingDyHandoff,
   templates,
   projectPurposes,
   online,
@@ -97,7 +98,10 @@ const taskSchema = z.object({
   nodes: z.array(z.unknown()).refine(compatibleNodes,'旧流程有额外条件或时间限制，须先人工转换为业务规则').default([]).transform(()=>[]),
   version: z.int().optional(),
 }).transform(task => ({ ...task, limit: task.limit ?? defaultTaskLimit(task.kind) }))
+const dyMode=z.enum(['comment','dm','comment_dm','dm_comment'])
+const dyCount=z.int().min(1).max(500)
 const scope = {
+  dyChannels:dyMode.optional(),
   taskId: key,
   accountIds: accountSelection.optional(),
   deviceId: str,
@@ -172,9 +176,23 @@ function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[]
   }
   const accounts = resolveAccounts(project, task, p.accountIds)
   if (p.write && accounts.length > 1) need(p.accountIds, '请明确确认本次提交使用的全部账号')
-  const batchId = accounts.length > 1 ? id() : undefined
-  // 在整批通过设备、权限、组件等检查后才入队。
-  return accounts.map((account) => snapshot(s, p, now, task, project, account, planId, batchId))
+  if(p.dyChannels) need(isDyCommentTask(task.kind),'仅抖音评论区任务可指定渠道')
+  // 未带渠道字段的既有计划只保留原模板的单一授权。
+  const mode=p.dyChannels??(planId?(task.kind==='dy_comment_dm'?'dm':'comment'):dyChannels(task))
+  const stages=channelTasks(s,task,mode)
+  const batchId = accounts.length * stages.length > 1 ? id() : undefined
+  return accounts.flatMap(account=>{
+    const rows=stages.map(stage=>snapshot(s,p,now,stage,project,account,planId,batchId))
+    if(isDyCommentTask(task.kind)) rows.forEach((row,index)=>{
+      row.dyStage={mode,index}
+      if(stages.length>1) row.task.name+=' · '+(index+1)+'/'+stages.length+' '+(row.task.kind==='dy_comment'?'留言':'私信')
+      if(index) {
+        row.dependsOn=rows[index-1].id
+        row.message='等待本账号上一渠道完成'
+      }
+    })
+    return rows
+  })
 }
 
 function snapshot(
@@ -188,6 +206,9 @@ function snapshot(
   batchId?: string,
 ): Order {
   need(!p.deviceId || !account.deviceId || account.deviceId === p.deviceId, '这个账号绑定在另一台电脑')
+  const legacyPool=task.kind==='dy_comment' && p.write && !!planId && !s.plans.find(x=>x.id===planId)?.dyGenerated
+  const generated=task.kind==='dy_comment' && !legacyPool
+  const unified=generated || task.kind==='dy_comment_dm' && (!planId || !!p.dyChannels)
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
   const tender = task.kind === 'tender_research'
@@ -211,6 +232,7 @@ function snapshot(
     : !device && isDyCommentTask(task.kind)
     ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
         !profileTaken(s, account, d.id) && componentFor(s, d)?.files.includes('dy-comments.js') &&
+        (!unified || !p.write || componentFor(s,d)?.files.includes('dy-reply.js')) &&
         (s.deliveryOnly ? d.canDeliver : hasExecutor(d, task)))
     : !s.deliveryOnly && !device && task.dshModel
     ? s.devices.find(d => d.windowsTest && d.autoUpdate && matches(d) && componentFor(s, d)?.dshAuto)
@@ -240,11 +262,12 @@ function snapshot(
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if (isDyCommentTask(task.kind)) {
     const dyDm = task.kind === 'dy_comment_dm'
-    need(task.mode !== 'script', dyDm ? '评论区私信任务需要 Agent 判断意向并生成私信' : '抖音留言任务需要 Agent 判断需求和选择话术编号')
+    need(task.mode !== 'script', dyDm ? '评论区私信任务需要 Agent 判断意向并生成私信' : '抖音留言任务需要 Agent 根据项目资料和原评论生成回复')
     need(dyProfileId(account.account) === account.account, '请核对抖音个人主页用户 ID')
     if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的抖音 Profile')
-    need(task.params.keyword || project.keywords.length, '请先填写搜索关键词')
-    if (!dyDm) need(project.dyReplies?.length, '请先在项目中填写抖音评论回复话术')
+    if(task.params.strictKeywords) need(task.params.keyword || project.keywords.length, '限定检索时请指定关键词')
+    if(legacyPool) need(project.dyReplies?.length,'旧计划缺少原授权话术，请重新保存计划')
+    if(unified && p.write && !planId) need(selected.files.includes('dy-reply.js'),'请升级至支持统一抖音评论区获客的客户端')
     need(selected.files.includes('dy-comments.js'), '请更新支持抖音评论区获客的客户端或选择已更新的设备')
   }
   if (isMutual(task.kind)) {
@@ -272,6 +295,7 @@ function snapshot(
   return structuredClone({
     id: id(),
     protocol: 2 as const,
+    ...(unified && {dyGenerated:true as const}),
     batchId,
     task: { ...task, accountIds: [account.account], params,
       ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
@@ -280,7 +304,7 @@ function snapshot(
       id: project.id, name: project.name, purpose: project.purpose, description: project.description, audience: project.audience,
       keywords: params.keywords as string[], accounts: [],
     } : isDyCommentTask(task.kind)
-      ? { ...project, xhsReplies: undefined, xhsKeywords: undefined, accounts: [account] }
+      ? { ...project, dyReplies:legacyPool?project.dyReplies:undefined, xhsReplies: undefined, xhsKeywords: undefined, accounts: [account] }
       : { ...project, dyReplies: undefined, accounts: [account] },
     account,
     planId,
@@ -425,8 +449,14 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
         t.params = dy ? z.strictObject({
           keyword: key.optional(),
+          criteria: z.string().trim().max(3000).optional(),
+          message:z.string().trim().max(1000).optional(),
+          ...(t.kind==='dy_comment'?{
+            dyChannels:dyMode.default('comment'),dmLimit:dyCount.default(t.params.dyChannels==='dm'?t.limit:10),
+            dmPerNoteLimit:dyCount.default(dyDmPerWorkDefault),replyHint:z.string().trim().max(1000).optional(),
+          }:{}),
           strictKeywords:z.boolean().optional(),
-          perNoteLimit: z.int().min(1).max(500).default(dyPerWorkDefault),
+          perNoteLimit: dyCount.default(t.kind==='dy_comment_dm'?dyDmPerWorkDefault:dyPerWorkDefault),
         }).parse(t.params) : isMutual(t.kind) ? z.looseObject({
           keyword: key.optional(),
           expandKeywords: z.boolean().default(true),
@@ -465,7 +495,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
-      const preview=composePolicy(s,{...t,version:prev+1},false)
+      const preview=composeTaskPreview(s,{...t,version:prev+1},false)
       if(input.previewHash) need(input.previewHash===preview.hash,'适用规范或任务条件已变化，请重新预览差异')
       put(s.tasks, { ...t,migrationHold:undefined, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
         accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
@@ -488,11 +518,17 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const p = planSchema.parse(input.plan)
       const previous = s.plans.find((plan) => plan.id === p.id)
       if (previous?.taskId === p.taskId) p.accountIds ??= previous.accountIds
+      const planned=find(s.tasks,p.taskId)
+      if(isDyCommentTask(planned.kind)) {
+        p.dyChannels??=previous?.taskId===p.taskId?(previous.dyChannels??(planned.kind==='dy_comment_dm'?'dm':'comment')):dyChannels(planned)
+        dyStages(planned,p.dyChannels)
+      }
       if (p.enabled) {
         const orders = snapshots(s, { ...p, start: p.repeat === 'once' ? p.start : Math.max(p.start, now) }, now)
-        p.accountIds = orders.map((o) => o.account.account)
+        p.accountIds = [...new Set(orders.map((o) => o.account.account))]
       }
-      put(s.plans, { ...p,migrationHold:undefined, accountIds: p.accountIds })
+      const dyGenerated=s.tasks.find(t=>t.id===p.taskId)?.kind==='dy_comment'
+      put(s.plans, { ...p,...(dyGenerated && {dyGenerated:true as const}),migrationHold:undefined, accountIds: p.accountIds })
       break
     }
     case 'move': {
@@ -517,9 +553,15 @@ export function command(s: State, body: unknown, now = Date.now()) {
       if (action === 'stop' || action === 'pause') {
         need(active(o) || (o.status === 'waiting' && o.attempts.at(-1)?.deliveryOnly), '该任务已结束')
         if (o.status === 'running') {
+          if(o.control==='stop' && action==='pause') break
           o.control = action
           o.message = '已请求' + (action === 'pause' ? '暂停' : '停止') + '，等待客户端确认'
         } else {
+          if(isDyCommentTask(o.task.kind)) {
+            delete o.recoverUntil
+            const manual=o.attempts.at(-1)?.manual
+            if(manual) delete manual.nextAttempt
+          }
           o.status = action === 'stop' ? 'stopped' : 'paused'
           o.message = action === 'stop' ? '已停止' : '已暂停'
         }
@@ -529,7 +571,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           need(now<o.deadline && !o.control && !o.hold && !o.stats.uncertain && !o.dyPending,
             '执行窗口已结束，或仍需核对停止原因与未决操作')
           const a=o.attempts.at(-1)!
-          need(a.end && !externalTender(o.task) && (orderGoal(o).remaining || o.stats.invitations),
+          need(a.end && !externalTender(o.task) && hasRoundWork(o),
             '原单当前无法恢复或已经达标')
           need(action==='resume'?o.status==='paused':['review','waiting','failed'].includes(o.status),'当前状态不能接续')
           if (a.manual) {
@@ -537,7 +579,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
             a.manual.nextAttempt ??= id()
             o.status='waiting'
           } else o.status=a.status==='waiting'?'waiting':'queued'
-          o.message='原授权窗口内恢复，保留已核实成果'
+          o.message=pendingDyHandoff(o)?'已达标，待续领确认交接，无新增额度':'原授权窗口内恢复，保留已核实成果'
           break
         }
         need(
@@ -640,6 +682,7 @@ export function tick(s: State, now = Date.now()) {
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
   if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return
+  if(o.write && (o.dyGenerated || o.task.kind==='dy_comment' && !legacyDyReply(o)) && !componentFor(s,d)?.files.includes('dy-reply.js')) return
   if (!o.component.endsWith('-wintest')) {
     const installed=componentFor(s,d)
     if(o.protocol===2 && installed?.taskProtocol===2 && d.version===installed.version &&
@@ -660,7 +703,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   if (isDyCommentTask(o.task.kind) && !installed.files.includes('dy-comments.js')) return
   return installed.version
 }
-function eligible(o: Order, d: Device, s: State, now: number) {
+function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false) {
   if (o.hold || o.protocol!==2 || d.taskProtocol!==2 || (s.schemaVersion===2 && componentFor(s,d)?.taskProtocol!==2)) return false
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
@@ -681,9 +724,20 @@ function eligible(o: Order, d: Device, s: State, now: number) {
     if (o.task.dshModel && !o.deviceId && !d.autoUpdate && d.component && d.component !== o.component) return false
     if (!hasExecutor(d, o.task)) return false
   }
+  if(ignoreLocks) return true
   const commentProject = o.write && isCommentTask(o.task.kind) ? o.project.id : undefined
-  return !s.orders.some(a => a.status === 'running' && a.start < o.deadline && a.deadline > o.start &&
+  return !s.orders.some(a => a!==o && (a.status === 'running' ||
+    (isDyCommentTask(a.task.kind) && a.status==='recovering' && (a.recoverUntil??0)>now)) &&
+    a.start < o.deadline && a.deadline > o.start &&
     orderConflicts(a, o.account, d.id, commentProject))
+}
+function predecessorReady(s:State,o:Order) {
+  if(!o.dependsOn) return true
+  const prior=find(s.orders,o.dependsOn)
+  if(!o.dyStage?.index) return prior.status==='done'
+  return !!prior.dyStage?.completed && prior.batchId===o.batchId && prior.account.account===o.account.account &&
+    (prior.status==='done'||prior.status==='partial' && prior.attempts.at(-1)?.manual?.phase==='finished') &&
+    !prior.stats.uncertain && !prior.stats.pendingQuota && !prior.stats.unresolved && !prior.hold
 }
 export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal = false) {
   const device = find(s.devices, deviceId)
@@ -694,7 +748,16 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     .reverse()
     .sort((a, b) => a.start - b.start)) {
     if (o.status !== 'queued' && !(o.status === 'scheduled' && o.offline && o.start <= now + 86400_000)) continue
-    if (o.dependsOn && find(s.orders, o.dependsOn).status !== 'done') continue
+    if (!predecessorReady(s,o)) {
+      if(o.dyStage?.index && o.dependsOn) {
+        const prior=find(s.orders,o.dependsOn)
+        o.message=prior.stats.unresolved || prior.stats.pendingQuota || prior.status==='review'
+          ?'上一渠道有待核实操作，补证不会自动开启新渠道'
+          :['failed','stopped','expired','skipped','done','partial'].includes(prior.status)
+            ?'上一渠道未正常交接，本渠道未启动':'等待本账号上一渠道正常收尾'
+      }
+      continue
+    }
     if (onlyExternal && !externalTender(o.task)) continue
     if (o.task.kind === 'tender_research' && !externalTender(o.task) && !o.tenderNotices?.length) continue
     if(o.protocol!==2||o.hold)continue
@@ -704,7 +767,9 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
       continue
     }
     if (!eligible(o, device, s, now)) {
-      if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now))) {
+      // 只有可执行设备上的资源互斥才是排期冲突。离线、等待升级或暂不可用不消耗整单。
+      if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now)) &&
+          (!isDyCommentTask(o.task.kind) || s.devices.some(d=>eligible(o,d,s,now,true)))) {
         o.status = 'skipped'
         o.message = '执行资源冲突'
       }
@@ -758,7 +823,7 @@ export function forDevice(s: State, o: Order, device: Device) {
   const runbook = runbookByRef(s, runbookRef)
   if (runbookRef && !runbook) return
   if (isMutual(o.task.kind)) return { ...o, component, mutualHistory: mutualHistory(s, o) }
-  if (isCommentOutreach(o.task.kind) && o.candidates) o = { ...o, candidates: undefined }
+  if (handlesOnWork(o.task.kind) && o.candidates) o = { ...o, candidates: undefined }
   const book = runbook ? { runbook: runbook.ref, runbookContent: runbook.content } : {}
   if (isXhsCommentTask(o.task.kind)) {
     const dm = isCommentOutreach(o.task.kind)
@@ -769,28 +834,7 @@ export function forDevice(s: State, o: Order, device: Device) {
       : undefined
     return { ...o, component, processedNotes: history || [], ...book, ...(xhsAnswered?.length ? { xhsAnswered } : {}) }
   }
-  if (o.task.kind === 'dy_comment') {
-    const done = new Set(s.dyHistory?.[o.project.id])
-    for (const r of s.protectedOrders || []) if (r.projectId===o.project.id && r.noteId) done.add(r.noteId)
-    for (const previous of s.orders) {
-      if (previous.project.id === o.project.id && previous.dyPending) done.add(previous.dyPending)
-    }
-    const dyAnswered: Record<string, string[]> = {}
-    for (const c of s.contacts) {
-      if (c.platform !== '抖音' || c.projectId !== o.project.id || (c.channel ?? 'comment') !== 'comment' ||
-          done.has(c.noteId)) continue
-      const hash = createHash('sha256').update(c.noteId + '|' + c.userId).digest('hex')
-      ;(dyAnswered[c.noteId] ??= []).push(hash)
-    }
-    return { ...o, component, processedNotes: [...done], dyAnswered }
-  }
-  if (o.task.kind === 'dy_comment_dm') {
-    const dyDmAnswered = [...new Set(s.contacts
-      .filter(c => c.projectId === o.project.id && c.platform === '抖音' && c.channel === 'dm')
-      .map(c => c.userId))]
-    return { ...o, component, processedNotes: s.dyDmHistory?.[o.project.id] || [], ...book,
-      ...(dyDmAnswered.length ? { dyDmAnswered } : {}) }
-  }
+  if (isDyCommentTask(o.task.kind)) return { ...o, component, ...book, ...douyinWorkSnapshot(s,o) }
   return component === o.component ? o : { ...o, component }
 }
 const leadSchema = z.object({
@@ -862,14 +906,19 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     need((o.status === 'waiting' || o.status === 'recovering') && (a.status === 'waiting' || continuing) && a.end && !o.stats.uncertain, '请等待收单确认或核对上次回执')
     const external = externalTender(o.task)
     const goal = orderGoal(o)
-    need(external || goal.remaining || o.stats.invitations, '任务已达标')
-    need(!s.orders.some(row => row !== o && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
+    need(external || hasRoundWork(o), '任务已达标')
+    // 同批、同任务、同账号的两段可由原对话顺序领取。仍必须显式领取第二张单。
+    const prior=o.dyStage?.index===1 && o.batchId && o.dependsOn?s.orders.find(row=>row.id===o.dependsOn):undefined
+    const previous=prior && prior.dyStage?.completed && prior.batchId===o.batchId && prior.task.id===o.task.id &&
+      prior.project.id===o.project.id && prior.account.account===o.account.account && prior.account.profile===o.account.profile &&
+      prior.deviceId===deviceId && prior.attempts.at(-1)?.manual?.owner===owner?prior:undefined
+    need(!s.orders.some(row => row !== o && row!==previous && row.attempts.some(t => t.deviceId === deviceId && t.manual?.owner === owner)),
       '每单请使用独立的项目新对话')
     need(eligible(o, d, s, now) && (externalTender(o.task) || d.profiles.includes(o.account.profile)) &&
-      (!o.dependsOn || find(s.orders, o.dependsOn).status === 'done'), '账号、设备、前置任务或执行资源不可用')
+      predecessorReady(s,o), '账号、设备、前置任务或执行资源不可用')
     if (continuing) {
       if (o.status === 'recovering') {
-        need(agent === 'DSH' && owner === a.manual?.owner && (o.recoveries ?? 0) < 3 && (o.recoverUntil || 0) > now,
+        need(agent === 'DSH' && owner === a.manual?.owner && (o.recoveries ?? 0) < recoveryLimit(o) && (o.recoverUntil || 0) > now,
           '自动续领仅限原 DSH 对话')
         o.recoveries = (o.recoveries || 0) + 1
         delete o.recoverUntil
@@ -1055,9 +1104,9 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
         !completed && !keywords, dm ? '私信记录必须对应本次新增的一条已核实私信' : '联系记录必须对应本次新增的一条已核实留言')
       need(!s.contacts.some(c => c.projectId === o.project.id && c.platform === o.account.platform &&
         (c.replyId === contact.replyId ||
-          (dm && c.channel === 'dm' && c.userId === contact.userId) ||
-          ((r.dy || c.orderId === o.id) && (c.commentId === contact.commentId ||
-            (c.noteId === contact.noteId && c.userId === contact.userId))))), '联系记录重复')
+          (r.dy ? (c.channel==='dm')===dm && (c.userId===contact.userId || c.commentId===contact.commentId) :
+            (dm && c.channel==='dm' && c.userId===contact.userId) ||
+            (c.orderId===o.id && (c.commentId===contact.commentId || c.noteId===contact.noteId && c.userId===contact.userId))))), '联系记录重复')
       if (r.dy) {
         if (dyReply) {
           need(o.dyPending === contact.noteId, '抖音留言回执与待核对作品不符')
@@ -1065,7 +1114,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
         }
         need(s.contacts.filter(c => c.projectId === o.project.id && c.platform === '抖音' &&
           (c.channel ?? 'comment') === (dm ? 'dm' : 'comment') && c.noteId === contact.noteId).length <
-          Number(o.task.params.perNoteLimit ?? dyPerWorkDefault),
+          Number(o.task.params.perNoteLimit ?? (dm?dyDmPerWorkDefault:dyPerWorkDefault)),
           dm ? '超过单个作品私信上限' : '超过单个作品留言上限')
       }
       if (r.xhs && o.task.kind !== 'xhs_mutual') {
@@ -1131,6 +1180,11 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
   if (r.status !== 'running') {
     a.end = now
     o.status = a.status = r.status
+    // 收单确认可能晚于操作员的暂停或停止。保留真实送达记录，恢复时不重复下发。
+    if(isDyCommentTask(o.task.kind) && a.deliveryOnly && !a.manual && o.control) {
+      o.status=o.control==='pause'?'paused':'stopped'
+      o.message=o.control==='pause'?'已暂停，保留收单进度':'已停止'
+    }
     if (now >= o.deadline && (expiredStop || r.status==='stopped' && !o.control)) {
       const goal=orderGoal(o)
       o.status = o.stats.uncertain ? 'review' : !goal.remaining ? 'done' : goal.completed ? 'partial' : 'expired'

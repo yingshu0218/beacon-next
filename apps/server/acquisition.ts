@@ -21,7 +21,7 @@ const content = {
   keywords: fields.keywords.removeDefault().optional(),
   xhsKeywords: fields.xhsKeywords.unwrap().removeDefault().optional(),
   xhsReplies: fields.xhsReplies.describe('仅供历史资料备查，新任务按现场上下文生成回复'),
-  dyReplies: fields.dyReplies.describe('抖音专用的预设回复，每行一条，按顺序从 1 开始编号'),
+  dyReplies: fields.dyReplies.describe('仅供旧单备查。新留言由 Agent 根据项目资料与评论上下文生成'),
 }
 const count = z.int().min(1).max(500)
 function project(s: State, projectId: string, expected?: string) {
@@ -31,6 +31,8 @@ function project(s: State, projectId: string, expected?: string) {
   return p
 }
 function describe(s: State, p: Project) {
+  const first=s.tasks.find(t=>t.projectId===p.id && acquisitionCommentKind(t.kind))
+  const dy=first?isDyCommentTask(first.kind):p.accounts.some(a=>a.platform==='抖音') && !p.accounts.some(a=>a.platform==='小红书')
   return {
     project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书' || a.platform === '抖音') },
     revision: revision(p),
@@ -46,7 +48,7 @@ function describe(s: State, p: Project) {
         limit,
         params,
       })),
-    path: '/#projects/' + p.id + (p.dyReplies?.length && !p.xhsReplies?.length ? '/prepare-dy' : '/prepare'),
+    path: '/#projects/' + p.id + (dy ? first?.kind==='dy_comment_dm'?'/prepare-dy-dm':'/prepare-dy' : first?.kind==='xhs_comment_dm'?'/prepare-dm':'/prepare'),
   }
 }
 function saveProject(s: State, save: Save, input: Partial<Project> & { name: string }) {
@@ -138,7 +140,6 @@ export const acquisitionTools = [
       const missing = [
         !steps.brief && '补充业务、地区和适用人群（可填不限）或项目资料',
         !steps.keywords && '补充搜索词',
-        !steps.replies && selected === 'dy_comment' && '确认抖音专用回复话术',
         !steps.account && !(r.staleTask && p.accounts.some(a => a.platform === platform)) &&
           (r.accounts.length > 1 && !r.account
             ? '指定要核对的' + platform + '账号'
@@ -152,7 +153,7 @@ export const acquisitionTools = [
         missing,
         deviceIssue: r.issue || null,
         keywordCount: r.keywords.size,
-        replyCount: r.replies.length,
+        replyCount: r.replies.length, contentMode:'generated',
         taskId: r.task?.id,
         revision: revision(p),
       }
@@ -160,7 +161,7 @@ export const acquisitionTools = [
   ),
   tool(
     'beacon_task_create',
-    '仅保存评论区获客任务，不下发、不排期。抖音 dy_comment 默认每账号 10 条、每作品 5 条，按话术编号回复。抖音 dy_comment_dm 同区间与上限，AI 按评论上下文生成私信，点击评论作者头像进入主页后发送，不发评论。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
+    '仅保存评论区获客任务，不下发、不排期。抖音统一使用 dy_comment，dyChannels 决定只留言、只私信或先后顺序。每账号每渠道目标默认 10 人，单作品默认留言 3 人、私信 10 人。不同账号并行，同项目每人各渠道一次。Agent 自主筛选及生成。dy_comment_dm 兼容旧任务。小红书 xhs_leads 默认每账号 100 条、每篇最多 3 条，回复由 AI 按评论现场生成，同行评论不回复。小红书 xhs_comment_dm 同区间与上限，改为点击评论区目标用户后发送私信，不发评论。',
     {
       ...edit,
       kind: commentKind,
@@ -171,12 +172,18 @@ export const acquisitionTools = [
       dshModel: z.string().max(200).optional().describe('保留模型偏好，实际由项目会话领取'),
       limit: count.optional(),
       perNoteLimit: count.optional(),
+      dyChannels:z.enum(['comment','dm','comment_dm','dm_comment']).optional().describe('抖音渠道及顺序，默认仅留言'),
+      dmLimit:count.optional().describe('统一模板的每账号私信目标人数'),
+      dmPerNoteLimit:count.optional().describe('统一模板的单作品私信人数上限'),
+      replyHint:z.string().trim().max(1000).optional().describe('抖音留言语义参考，无需固定原文'),
+      criteria:z.string().trim().max(3000).optional().describe('抖音评论区业务筛选要求，留空沿用项目资料'),
+      message:z.string().trim().max(1000).optional().describe('仅抖音评论私信可用的语义参考，现场生成正文'),
       keyword: z.string().trim().min(1).max(120).optional(),
       expandKeywords: z.boolean().optional(),
       strictKeywords:z.boolean().optional().describe('为 true 时只查 keyword，未传 keyword 则限定项目关键词'),
       policyIds:z.array(z.uuid()).max(100).optional().describe('固定适用的已发布规范版本'),
     },
-    (s, { revision, keyword, perNoteLimit, expandKeywords, strictKeywords, ...task }, save) => {
+    (s, { revision, keyword, perNoteLimit, dyChannels, dmLimit, dmPerNoteLimit, replyHint, expandKeywords, strictKeywords, criteria, message, ...task }, save) => {
       const p = project(s, task.projectId, revision)
       if (s.tasks.some((t) => t.projectId === p.id && t.name.trim() === task.name))
         throw Error('项目已有同名任务，请先核对现有配置')
@@ -185,7 +192,11 @@ export const acquisitionTools = [
         throw Error('请明确选择任务使用的已绑定' + platform + '账号')
       const dy = isDyCommentTask(task.kind)
       if (dy && expandKeywords !== undefined) throw Error('抖音任务不接受 expandKeywords')
-      const params = { ...(keyword && { keyword }), perNoteLimit,strictKeywords, ...(!dy && { expandKeywords }) }
+      if(!dy && criteria) throw Error('此筛选字段仅适用于抖音评论区获客')
+      if(task.kind!=='dy_comment' && [dyChannels,dmLimit,dmPerNoteLimit,replyHint].some(x=>x!==undefined)) throw Error('请使用抖音评论区获客统一模板')
+      if(!dy && message) throw Error('此语义参考仅适用于抖音评论私信')
+      const params = { ...(keyword && { keyword }), perNoteLimit,strictKeywords, ...(!dy && { expandKeywords }),
+        ...(criteria && {criteria}), ...(message && {message}), ...(task.kind==='dy_comment' && {dyChannels,dmLimit,dmPerNoteLimit,replyHint}) }
       const next = save({ op: 'task', task: { ...task, params } })
       const saved = next.tasks.find(
         (t) => t.projectId === p.id && t.name === task.name && t.kind === task.kind,

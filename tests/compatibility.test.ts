@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {claim,command} from '../packages/core/domain.ts'
+import {reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
+import {claim,command,report,manualClaim} from '../packages/core/domain.ts'
 import {emptyState,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
 import {upgrade} from '../packages/core/migration.ts'
@@ -13,13 +14,114 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
   const device={id:'pc',name:'test',os:'Windows',version:'test',lastSeen:s.now,canWorkspace:true,canDeliver:true,
     profiles:['A','B'],paused:false,env:{'Ego Browser':'已就绪'},group:'',component:'test',autoUpdate:true,bots:['default'],taskProtocol:2 as const}
   s.devices.push(device)
-  s.components.push({version:'test',active:true,taskProtocol:2,taskWorkspace:true,published:s.now,files:['xhs-comments.js','dy-comments.js']})
+  s.components.push({version:'test',active:true,taskProtocol:2,taskWorkspace:true,published:s.now,files:['xhs-comments.js','dy-comments.js','dy-reply.js']})
   command(s,{op:'project',project:{name:'项目',purpose:'acquisition',keywords,dyReplies:['测试'],
     accounts:device.profiles.map(profile=>({platform,account:'user'+profile,profile,deviceId:device.id}))}})
   command(s,{op:'task',task:{name:'任务',kind,projectId:s.projects[0].id,accountIds:['userA','userB'],params}})
   const task=s.tasks[0]
   return {s,task,device,run:(write=false,accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
 }
+for(const kind of ['dy_comment','dy_comment_dm'] as const) test(kind+' 同项目独立账号可并行，无需配置话术',()=>{
+  const {s,task,run}=setup(kind,{},['关键词'])
+  delete s.projects[0].dyReplies
+  if(kind==='dy_comment') assert.equal(composePolicy(s,task,true).content,'generated')
+  run(true,['userA','userB'])
+  const a=claim(s,'pc')!,b=claim(s,'pc')!
+  assert.notEqual(a.account.account,b.account.account)
+  assert.ok(orderConflicts(a,a.account,'pc'))
+  assert.ok(orderConflicts(a,{...b.account,profile:a.account.profile},'pc'))
+})
+test('统一模板按账号顺序拆分渠道并隔离授权和额度',()=>{
+  const {s,task}=setup('dy_comment',{dyChannels:'comment_dm',dmLimit:18,replyHint:'回应问题',message:'询问需求'})
+  const orders=command(s,{op:'run',taskId:task.id,write:true,accountIds:['userA','userB'],dyChannels:'dm_comment'})
+  assert.equal(orders.length,4)
+  for(const account of ['userA','userB']) {
+    const [dm,reply]=orders.filter(o=>o.account.account===account)
+    assert.equal(reply.dependsOn,dm.id)
+    assert.equal(reply.batchId,dm.batchId)
+    assert.deepEqual([dm.task.kind,dm.task.limit,dm.task.params.perNoteLimit,dm.task.params.message],['dy_comment_dm',18,10,'询问需求'])
+    assert.deepEqual([reply.task.kind,reply.task.limit,reply.task.params.perNoteLimit,reply.task.params.message],['dy_comment',10,3,'回应问题'])
+    assert.deepEqual(composePolicy(s,dm.task,true).allowed,['message'])
+    assert.deepEqual(composePolicy(s,reply.task,true).allowed,['comment'])
+  }
+  const a=claim(s,'pc')!,b=claim(s,'pc')!
+  assert.notEqual(a.account.account,b.account.account)
+  assert.equal(a.task.kind,'dy_comment_dm')
+  assert.equal(b.task.kind,'dy_comment_dm')
+  assert.equal(claim(s,'pc'),undefined)
+  const predecessor=s.orders.find(o=>o.id===a.id)!
+  predecessor.status='done'
+  assert.equal(claim(s,'pc'),undefined)
+  predecessor.dyStage!.completed=true
+  const next=claim(s,'pc')!
+  assert.equal(next.dependsOn,a.id)
+  assert.equal(next.account.account,a.account.account)
+})
+test('仅留言任务不能通过下发参数追加私信',()=>{
+  const {s,task}=setup('dy_comment')
+  assert.throws(()=>command(s,{op:'run',taskId:task.id,write:true,accountIds:['userA'],dyChannels:'dm'}),/超出任务/)
+})
+test('抖音同账号双渠道在暂停、续领和临时中断后保留额度，已达标恢复只交接',()=>{
+  const {s,task,device}=setup('dy_comment',{dyChannels:'comment_dm',dmLimit:2})
+  task.limit=2
+  const [one,two]=command(s,{op:'run',taskId:task.id,accountIds:['userA'],write:true})
+  const owner='a'.repeat(64)
+  const deliver=(id:string)=>{
+    const d=claim(s,device.id)!
+    assert.equal(d.id,id)
+    const attempt=d.attempts.at(-1)!.id
+    report(s,device.id,{id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    return attempt
+  }
+  const start=(id:string,attempt:string)=>{
+    const b={id,attempt,owner}
+    const o=manualClaim(s,device.id,{...b,agent:'DSH'})
+    let seq=0
+    const send=(event:object)=>reportTask(s,device.id,{...b,seq:++seq,event}).result
+    const status=()=>taskStatus(s,device.id,b)
+    const submit=(user:string,receiptId:string)=>{
+      const noteId='101',commentId=user,operationId=crypto.randomUUID(),target='u'+user
+      send({type:'read',key:noteId,summary:'读取作品'})
+      const action=o.task.kind==='dy_comment'?'comment':'message'
+      const intent={action,operationId,noteId,commentId,target,account:o.account.account,profile:o.account.profile,
+        recipient:'测试',reason:'隔离流程',text:'模拟正文',keyword:'模拟',context:{noteTitle:'模拟作品',nickname:'测试',commentText:'模拟评论'}}
+      taskIntent(s,device.id,{...b,intent})
+      return send({type:'proof',proof:{operationId,eventId:crypto.randomUUID(),account:intent.account,target,
+        result:'confirmed',text:intent.text,noteId,commentId,outgoing:true,receiptId,detail:'替身确认',at:Date.now()}})
+    }
+    return {send,status,submit}
+  }
+  let round=start(one.id,deliver(one.id))
+  assert.equal(round.submit('11','701').goal.remaining,1)
+  command(s,{op:'control',id:one.id,action:'pause'})
+  assert.equal(round.status().control,'pause')
+  assert.equal(round.send({type:'end',cause:'finish',message:'暂停先到'}).status,'paused')
+  assert.equal(claim(s,device.id),undefined)
+  command(s,{op:'control',id:one.id,action:'resume'})
+  round=start(one.id,round.status().nextAttempt!)
+  assert.equal(round.status().channel?.available,1)
+  const retry=round.send({type:'end',cause:'temporary',message:'网络中断'})
+  assert.equal(retry.status,'recovering')
+  round=start(one.id,retry.nextAttempt!)
+  assert.equal(round.status().recoveries,1)
+  assert.equal(round.submit('12','702').goal.remaining,0)
+  const paused=round.send({type:'end',cause:'pause',message:'交接前暂停'})
+  assert.equal(paused.status,'paused')
+  assert.equal(claim(s,device.id),undefined)
+  command(s,{op:'control',id:one.id,action:'resume'})
+  round=start(one.id,round.status().nextAttempt!)
+  assert.deepEqual(round.status().allowed,[])
+  assert.equal(round.send({type:'end',cause:'finish',message:'交接'}).status,'done')
+  round=start(two.id,deliver(two.id))
+  assert.equal(round.status().channel?.available,2)
+  assert.equal(round.submit('11','703').goal.remaining,1)
+  const more=round.send({type:'end',cause:'finish',message:'待接续'})
+  assert.equal(more.status,'waiting')
+  round=start(two.id,more.nextAttempt!)
+  assert.equal(round.submit('12','704').goal.remaining,0)
+  assert.equal(round.send({type:'end',cause:'finish',message:'结束'}).status,'done')
+  assert.equal(s.contacts.length,4)
+})
 const direct={criteria:'行业相关',message:'相互关注',target:'someone',strictKeywords:true}
 for(const kind of ['xhs_mutual','dy_mutual'] as const) test(kind+' 指定名单无需关键词，独立账号可并行，同账号和同 Profile 仍互斥',()=>{
   const {s,task,run}=setup(kind,direct)

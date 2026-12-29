@@ -48,7 +48,7 @@ export class OperationJournal {
     if(['follow','message','publish','send','greetById'].includes(action))
       requireFact(!existsSync(join(account,digestKey(action+'|'+key))),'本机存在历史或未决操作')
     if(action==='follow') requireFact(!this.protection(o,i.target).message,'本机已有私信或保护')
-    if(i.noteId && !isMutual(o.task.kind)) {
+    if(i.noteId && !isMutual(o.task.kind) && o.task.kind!=='dy_comment_dm') {
       requireFact(/^[\w-]+$/.test(i.noteId),'作品标识无效')
       const file=join(receipts,isDyCommentTask(o.task.kind)?'dy':'xhs',digestKey(o.project.id),i.noteId+'.json')
       if(existsSync(file)) {

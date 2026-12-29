@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { isMutual } from './mutual.ts'
-import { isCommentOutreach, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
+import { dyStages, type DyChannels, handlesOnWork, isDyCommentTask, legacyDyReply, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
 import { canonicalJson, pickRunbookForClaim, runbookSha } from './runbook.ts'
 import { digestKey, requireFact, writes, type Action } from './operations.ts'
 
@@ -57,7 +57,7 @@ const defaults:Record<Kind,string>={
   dy_mutual:'关注成功为唯一目标。仅本次新增关注确认后发互关邀请。待批准不计数、不发信。',
   xhs_mutual:'以新增关注为目标，首信前核实本次关注、聊天页归属和历史会话。',
   dy_leads:'只读采集。核实作品、作者、来源与有效原评论后，自主判断调查深度，用 survey 或 retain 提交依据。完成调查或确认无有效目标计入作品数。留存明确意向和潜在意向两级线索并去重。禁止联系。',
-  dy_comment:'仅定向回复有实际需求的评论。按项目获批编号选择原文，不改写、不发一级评论。',
+  dy_comment:'在真实原评论下定向回应符合项目的客户。由 Agent 结合本项目资料、作品内容、原评论和讨论上文现场生成一条自然、贴合需求的回复。不发一级评论，不关注，不私信。',
   dy_comment_dm:'依据作品、原评论和上下文判断明确或潜在业务意向并现场生成私信。无关注或公开留言权限。',
   xhs_leads:'结合笔记、项目与评论现场生成回复。明确拒绝、同行招揽或无关评论不回复。',
   xhs_comment_dm:'跳过既有关注，只允许本单经核实的新增关注跨轮次接续私信。按私信验收，关注另记。',
@@ -99,38 +99,55 @@ export function policyHash({hash,...body}:PolicySnapshot) {
   return digestKey(canonicalJson(body))
 }
 function contentMode(t:Task):PolicySnapshot['content'] {
-  if(t.kind==='dy_comment') return 'pool'
   if(t.kind==='chat') return t.params.contentMode==='context'?'context':t.params.contentMode==='pool'?'pool':'fixed'
   if(t.kind==='screen') return 'fixed'
   return ['post','dy_leads','tender_research'].includes(t.kind)?'none':'generated'
 }
 export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   const k=t.kind,p=t.params,site=templates[k].platform
+  const original=isDyCommentTask(k) && orderId?s.orders.find(o=>o.id===orderId):undefined
+  const pool=!!original && legacyDyReply(original)
   const rules:PolicySnapshot['rules']=[
-    {nature:'required',title:'通用与 EGO',body:general},
-    {nature:'required',title:'业务目标',body:defaults[k]},
+    {nature:'required',title:'通用与 EGO',body:isDyCommentTask(k)?
+      general.replace('账号或空间异常','确认错号或空间归属异常').replace('平台限制立即停止','本方或归属不明的平台限制立即停止。明确只针对对方的限制只影响该对象'):general},
+    {nature:'required',title:'业务目标',body:pool?'旧单只允许按原授权编号定向回复，不改写。':defaults[k]},
     {nature:'required',title:'验收与保护',body:acceptance},
   ]
   if(site==='抖音'||site==='小红书') {
-    rules.push({nature:'required',title:'业务判断与线索',body:'结合通用规范、项目业务资料与本单独立要求判断，遵守明确限制。意向强弱、需求早晚、历史互动、成交概率只作标签，不单独排除有意向线索。保留原始需求和判断依据，不为达标降低筛选标准。允许如实未达标。'})
-    if(write) rules.push({nature:'required',title:'首次联系边界',body:'自动获客仅建立联系。只可概括业务方向，不提具体品牌、产品、参数、用途、服务细节或商业承诺，后续专业沟通由真人接手。此限制优先于项目资料和语义参考。按本单话术模式自审，固定库无合规选项就跳过，不自行改写。'})
-    rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。'+(k==='xhs_mutual'||k==='dy_mutual'?'连续三个不同对象同类私信异常仅暂停相应私信，按中台权限继续其他关注。':'连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。')})
+    if(!isDyCommentTask(k)) rules.push({nature:'required',title:'业务判断与线索',body:'结合通用规范、项目业务资料与本单独立要求判断，遵守明确限制。意向强弱、需求早晚、历史互动、成交概率只作标签，不单独排除有意向线索。保留原始需求和判断依据，不为达标降低筛选标准。允许如实未达标。'})
+    if(write && (!isDyCommentTask(k)||pool)) rules.push({nature:'required',title:'首次联系边界',body:'自动获客仅建立联系。只可概括业务方向，不提具体品牌、产品、参数、用途、服务细节或商业承诺，后续专业沟通由真人接手。此限制优先于项目资料和语义参考。遵守本单的内容授权。'})
+    if(!isDyCommentTask(k)) rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。'+(k==='xhs_mutual'||k==='dy_mutual'?'连续三个不同对象同类私信异常仅暂停相应私信，按中台权限继续其他关注。':'连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。')})
   }
   if(k==='xhs_comment_dm') rules.push({nature:'required',title:'前置关注',body:'以私信成功人数为目标，新增关注上限等于目标，原单跨轮次累计。仅可联系本单已核实的新增关注。达到关注上限时停止新增关注，处置全部首信后按实结算。'})
-  if(isCommentOutreach(k)) rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
-  if(isCommentOutreach(k)) rules.push(
+  if(handlesOnWork(k)) rules.push({nature:'required',title:'登录身份复核',body:'每轮开始用 check 完整核验一次。正常浏览、读取、输入、关闭复用本轮身份，工具在实际'+(k==='xhs_comment_dm'?'关注和发送前各':'发送前')+'核验一次，无需额外 check。identityUncertain 或 identityReview 时暂停写入并保留现场，可用已有页面 label 只读复核。check 一致后才可在原轮继续，不续领。最终无法核实或确认不符立即停止。可能已提交的操作只读核实，不重发。'})
+  if(k==='xhs_comment_dm') rules.push(
     {nature:'required',title:'评论意向与联系',body:'依据作品、原评论和上下文，有明确或潜在业务意向即可入选。遵守明确排除条件，不要求具体采购计划、职业、地域或购买力证明。主页仅用于核实对象、关系和联系，不做二次筛选。不暂存候选，不攒名单。'+
       (write?'发现意向立即在原作品按原评论核对历史、授权、额度和未决，符合条件即联系并核实结果，再处理下一人。受限则说明原因，结果不明只读核实，不重发。':'只读预演，禁止关注和私信。')},
     {nature:'recommendation',title:'评论调查与页面管理',
     body:'保留搜索结果，一次调查一篇作品、处理一名客户。在原作品完成去重、核实、联系与回读，及时关闭用完的主页和会话。换作品或重新搜索前确认现场，必要时关闭详情，回到结果页重新读取卡片。保留真实草稿、风险和未决现场。遵守 EGO，根据可见评论、页面提示和滚动前后变化自主决定是否继续、调查深度和结束时机。'})
-  if(write && isCommentOutreach(k)) rules.push({nature:'required',title:'作品完成时机',
+  if(isDyCommentTask(k)) {
+    const history=original && !original.dyGenerated?'原授权已完成作品仅可复查。':
+      '作品调查历史供参考，回看后仍可按本渠道余量联系未受保护的新对象。'
+    if(!pool) rules.push(
+      {nature:'recommendation',title:'客户判断与表达',body:'按项目资料和筛选要求，结合原评论、讨论及现场信息自主判断。目标身份可以构成潜在需求依据，无需明确询价。区分企业买家与同行招揽。自主决定是否值得联系、何时联系、如何回应。参考文案可不用。'},
+      {nature:'required',title:'内容范围',body:'可以介绍项目授权且已核实的产品、服务、参数及报价。不编造事实、不擅自承诺、不留联系方式或链接。'})
+    rules.push(
+      {nature:'required',title:'评论来源与授权',body:'核对原作品、评论者及上文，不联系本人或作品作者，不暂存候选。'+
+        (write?history+'同项目跨账号、跨作品按用户分渠道去重，留言和私信各一次。未决占用相应额度。'+
+          (k==='dy_comment_dm'?'只向无私信历史的评论者发一条首信。':'仅验收本账号在目标原评论下的新增同文回复。'):
+          '只读预演，按核实阅读的作品计量，禁止联系。')},
+      {nature:'recommendation',title:'调查与收尾',body:'自主选择检索词、作品、调查深度、处理顺序和复核方法。搜索无结果、单人受限、页面异常或未决占满额度不代表整单失败。重复异常只提示排查。'+
+        (write?'按需用 processed 报告调查结论。阅读和关页不自动登记。':'')+
+        '有额度且现场允许时继续推进，用 progress 汇报。达标后 finish。未达标结束本轮用 roundOnly=true 保留余量，主动提前结束渠道才传 roundOnly=false 并说明原因。临时技术中断用 interrupt 的 temporary。'})
+  }
+  if(write && k==='xhs_comment_dm') rules.push({nature:'required',title:'作品完成时机',
     body:'自主决定调查深度。调查结束且已发现的意向用户均有明确处置结果才登记 done，确无有效目标才用 empty。仍有人待处理、待发首信或结果未决用 partial，技术中断用 technical。仅看过主页、额度用完或关闭作品不代表完成。'})
   if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}
-  if(site==='抖音'||site==='小红书') constraints.maxLength=k==='dy_comment'?500:300
+  if(site==='抖音'||site==='小红书') constraints.maxLength=pool?500:300
   if(['dy_comment','dy_comment_dm','xhs_comment_dm','xhs_leads'].includes(k))
-    constraints.maxPerWork=Number(p.perNoteLimit??(site==='小红书'?3:5))
+    constraints.maxPerWork=Number(p.perNoteLimit??(k==='dy_comment_dm'?10:3))
   if(k==='xhs_leads') {
     const book=pickRunbookForClaim(s,t)!
     const {notes,comments,sequence,exceptions}=book.content
@@ -188,7 +205,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   for(const [title,value] of [['筛选要求',p.criteria],['语义参考',p.message],['任务要求',p.requirements]]) {
     if(title==='语义参考' && ['抖音','小红书'].includes(site) && contentMode(t)!=='generated') continue
     if(typeof title==='string' && typeof value==='string' && value.trim())
-      rules.push({nature:'required',title,body:value})
+      rules.push({nature:isDyCommentTask(k) && title==='语义参考'?'recommendation':'required',title,body:value})
   }
   for(const v of s.experiences??[]) {
     if(v.projectId===t.projectId && v.kind===k && (v.status==='reference'||v.status==='recommendation'))
@@ -202,9 +219,30 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     ...rules.map(r=>'## '+names[r.nature]+'　'+r.title+'\n\n'+r.body),
     '## 客观限制\n\n'+JSON.stringify(constraints)].join('\n\n')
   const snapshot:PolicySnapshot={schema:2,hash:'',taskVersion:t.version,kind:k,platform:site,
-    projectId:t.projectId,sources,rules,allowed,content:contentMode(t),limits:constraints,guide}
+    projectId:t.projectId,sources,rules,allowed,content:pool?'pool':contentMode(t),limits:constraints,guide}
   snapshot.hash=policyHash(snapshot)
   return snapshot
+}
+
+// 用户锁定某渠道的规范时，另一渠道不继承该规范。未知或不适用的引用仍由 composePolicy 报错。
+export function channelTasks(s:State,t:Task,mode?:DyChannels) {
+  const stages=dyStages(t,mode)
+  if(!isDyCommentTask(t.kind) || !t.policyIds?.length) return stages
+  const configured=dyStages(t)
+  return stages.map(stage=>({...stage,policyIds:t.policyIds?.filter(id=>{
+    const v=s.policies?.find(p=>p.id===id)
+    return !v || applies(v.scope,stage) || !configured.some(other=>applies(v.scope,other))
+  })}))
+}
+// 预览合并显示各阶段规范。实际授权在领取时只签发当前阶段。
+export function composeTaskPreview(s:State,t:Task,write:boolean):PolicySnapshot {
+  const parts=channelTasks(s,t).map(stage=>composePolicy(s,stage,write))
+  if(parts.length===1) return parts[0]
+  const combined={...parts[0],allowed:parts.flatMap(p=>p.allowed),sources:parts.flatMap(p=>p.sources),
+    rules:parts.flatMap(p=>p.rules.map(r=>({...r,title:(p.kind==='dy_comment'?'留言':'私信')+' · '+r.title}))),
+    guide:parts.map(p=>p.guide).join('\n\n')}
+  combined.hash=policyHash(combined)
+  return combined
 }
 
 function pickDefinition(v:Policy):Definition {
@@ -303,10 +341,10 @@ export function editPolicy(s:State,input:unknown,actor:string,now=Date.now()) {
   v.publisher=actor
   v.published=now
   v.revision++
-  for(const t of s.tasks.filter(t=>applies(v.scope,t))) composePolicy(s,t,false)
+  for(const t of s.tasks.filter(t=>dyStages(t).some(stage=>applies(v.scope,stage)))) composeTaskPreview(s,t,false)
   for(const p of s.plans.filter(p=>p.enabled)) {
     const t=s.tasks.find(t=>t.id===p.taskId)
-    if(t && applies(v.scope,t)) composePolicy(s,t,p.write)
+    if(t) for(const stage of channelTasks(s,t,p.dyChannels)) if(applies(v.scope,stage)) composePolicy(s,stage,p.write)
   }
   for(const o of s.orders.filter(o=>!o.policy && o.protocol===2 && applies(v.scope,o.task,o.id) &&
     ['scheduled','queued','waiting','running'].includes(o.status))) composePolicy(s,o.task,o.write,o.id)

@@ -26,7 +26,7 @@ import { detailInput, readNotice, searchInput, searchTenders } from '../../packa
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
 import { lookupIntent, reportTask, taskHistory, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
-import { policyCatalog, applies, composePolicy, editPolicy } from '../../packages/core/policy.ts'
+import { policyCatalog, applies, composePolicy, composeTaskPreview, editPolicy } from '../../packages/core/policy.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
@@ -312,9 +312,9 @@ export function makeServer(opts: Options) {
     const row=draft && state.policies?.find(v=>v.id===draft)
     if(draft && !row) throw Error('规范不存在')
     if(row && row.status==='draft') editPolicy(state,{op:'publish',id:row.id,revision:row.revision},'预览')
-    const preview=order?.policy??(task?composePolicy(state,task,order?.write??write,order?.id):undefined)
+    const preview=order?(order.policy??composePolicy(state,order.task,order.write,order.id)):task?composeTaskPreview(state,task,write):undefined
     return {
-      available:order?.policy?.allowed??(task && !preview?.limits.readOnly?composePolicy(state,task,true,order?.id).allowed:[]),
+      available:order?.policy?.allowed??(task && !preview?.limits.readOnly?(order?composePolicy(state,task,true,order.id):composeTaskPreview(state,task,true)).allowed:[]),
       affected:row?state.tasks.filter(t=>applies(row.scope,t)).map(t=>t.id):[],
       orders:row?state.orders.filter(o=>!o.policy && applies(row.scope,o.task,o.id)).map(o=>o.id):[],
       snapshot:order?.policy??preview,
@@ -562,15 +562,15 @@ export function makeServer(opts: Options) {
               (externalTender(o.task) && a.logs.at(-1)?.phase === 'claimed'))))
         }).map(o => o.attempts.at(-1)!.id),
         // 续领编号仅供显示和人工领取，不进入自动派单队列。
-        continuations: s.deliveryOnly ? s.orders.flatMap(o => {
-          if (o.deviceId !== id) return []
+        continuations: s.orders.flatMap(o => {
+          if (o.deviceId !== id || !o.attempts.at(-1)?.deliveryOnly) return []
           const next = nextManualAttempt(o, s.now)
-          if (next) return [{ previous: o.attempts.at(-1)!.id, next }]
+          if (next) return [{ previous: o.attempts.at(-1)!.id, next, recovering:o.status==='recovering' }]
           // 续领响应丢失时，原对话仍能用同一编号取回未启动的轮次。
           const prev = o.attempts.at(-2), current = o.attempts.at(-1)
           return o.status === 'running' && (current?.manual?.phase === 'claimed' || current?.receipts?.length===0) &&
-            prev && prev.manual?.nextAttempt === current.id ? [{ previous: prev.id, next: current.id }] : []
-        }) : [],
+            prev && prev.manual?.nextAttempt === current.id ? [{ previous: prev.id, next: current.id, recovering:true }] : []
+        }),
         deliveryOnly: s.deliveryOnly,
         profilePermit,
         diagnostic,

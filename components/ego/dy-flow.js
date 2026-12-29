@@ -30,7 +30,7 @@ async function action() {
   }
   if(evidence) {
     const issue=await evidence.beginEvidence(cfg,space)
-    if(issue) return {ok:false,code:issue,beforeSubmit:true}
+    if(issue) return {ok:false,code:issue,beforeSubmit:true,...(cfg.reviewIdentity && {spaceId:space.spaceId})}
   }
   if (cfg.comments) {
     const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')
@@ -41,7 +41,11 @@ async function action() {
       // 首次 check 也可能证据不足。保留原空间，否则下次会被误判为占用。
       const { pageFailure }=await import(SCRIPTS+'/comment-pages.js')
       const fault=error.detail?error:await pageFailure(space,cfg.op,error)
-      return {ok:false,code:fault.code,detail:fault.detail,identityDetail:fault.identityDetail,spaceId:space.spaceId}
+      // 仅入口定位明确失败才能证明没有点发送。超时、进程退出和点击后异常仍按未决处理。
+      const beforeSubmit=['reply_comment','dm_comment_user'].includes(cfg.op) &&
+        ['detailUnavailable','notAuthorized'].includes(fault.code)
+      return {ok:false,code:fault.code,detail:fault.detail,identityDetail:fault.identityDetail,spaceId:space.spaceId,
+        ...(beforeSubmit && {beforeSubmit:true})}
     }
   }
   if (cfg.mutualPreview === true) {

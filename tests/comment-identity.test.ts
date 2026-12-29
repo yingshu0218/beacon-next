@@ -4,13 +4,13 @@ import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
 import {TaskTools,type Port} from '../packages/runtime/task-tools.ts'
 
 const noteId='1234567890123456',commentId='123',target='buyer'
-function fixture(kind:string) {
+function fixture(kind:string,write=true,available=1) {
   const events:Result[]=[], calls:Result[]=[]
-  const state={allowed:['message','follow'],status:'running',stats:{},pending:[],invitations:[{target,commentId}]}
+  const state={channel:{available},allowed:write?['message','follow']:[],status:'running',stats:{},pending:[],invitations:[{target,commentId}]}
   const mock={fault:'',self:'me',submitted:false}
   const port={
     signal:new AbortController().signal,
-    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:state.allowed,limits:{}},task:{kind,params:{}}},
+    order:{account:{account:'me',profile:'p'},write,policy:{allowed:state.allowed,limits:{}},task:{kind,params:{}}},
     check:async()=>state,local:()=>{},journal:{begin:()=>({arm(){},result(){}})},reserve:async()=>({}),
     report:async(e:Result)=>{events.push(e);return {...state,accepted:e.proof?.result}},
     tool:async(op:string,args:Result={})=>{
@@ -52,6 +52,18 @@ test('小红书仍在详情时换词失败，允许关详情后按原词重读�
   await run('open_note',{noteId:'2345'})
   assert.equal(events.some(e=>e.type==='incident'),false)
 })
+for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 只读余额为零，单篇剩余额度不能放大整单权限',async()=>{
+  for(const [write,available] of [[false,0],[true,1],[true,0]] as const){
+    const {run}=fixture(kind,write,available)
+    await run('check')
+    const result=await run('search',{keyword:'测试'})
+    assert.equal(result.notes[0].progress.available,available)
+    await run('open_note',{noteId})
+    const {progress}=await run('read_comments')
+    assert.equal(progress.available,available)
+    assert.equal(progress.workRemaining,kind==='dy_comment'?3:10)
+  }
+})
 for(const kind of ['dy_comment_dm','xhs_comment_dm']){
   test(kind+' 打开会话后复核证据不足，保留现场并在原轮恢复',async()=>{
     const {run,open,send,tools,events,calls,mock}=fixture(kind)
@@ -85,7 +97,13 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm']){
     assert.equal(calls.at(-1)?.detailLabel,'p2')
     if(kind==='dy_comment_dm') assert.equal((await run('list_pages')).notes[0].current,true)
     mock.fault='pageOpenFailed'
-    await assert.rejects(run('read_chat',{commentId}),/pageOpenFailed/)
+    if(kind==='dy_comment_dm') {
+      const failed=await run('read_chat',{commentId})
+      assert.equal(failed.code,'pageOpenFailed')
+      assert.equal(failed.continueNext,true)
+      assert.equal(failed.scope,'target')
+      assert.equal(failed.ok,false)
+    } else await assert.rejects(run('read_chat',{commentId}),/pageOpenFailed/)
     assert.ok(!events.some(e=>e.type==='diagnostic'))
     mock.fault=''
     await run('read_chat',{commentId})

@@ -6,7 +6,7 @@ import { PlatformTimes } from './platform-times'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, manualLabels, nextManualAttempt, orderGoal, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -204,6 +204,84 @@ export function Orders() {
     </>
   )
 }
+const exclusionNames:Record<string,string>={history:'历史去重',irrelevant:'非目标',weak:'意向不足',promotion:'推广',chat:'已有会话',technical:'技术不可达',remaining:'未处理'}
+const surveyLabels:Record<string,string>={partial:'部分调查',technical:'技术中断',empty:'无有效目标',done:'调查完成'}
+function DouyinWorkResults({order}:{order:Order}) {
+  const {s}=useApp()
+  const [unfinished,setUnfinished]=useState(false)
+  const rows=new Map<string,{title:string;confirmed:number;pending:number;survey?:NonNullable<Order['surveys']>[string]}>()
+  function work(id:string) {
+    let row=rows.get(id)
+    if(!row) {
+      row={title:'',confirmed:0,pending:0,survey:order.surveys?.[id]}
+      rows.set(id,row)
+    }
+    return row
+  }
+  const words=new Map<string,{searches:number;empty:number;repeat:number;read:number;effective:number;sent:number}>()
+  function word(k:string) {
+    if(!words.has(k)) words.set(k,{searches:0,empty:0,repeat:0,read:0,effective:0,sent:0})
+    return words.get(k)!
+  }
+  for(const x of order.dySearches??[]) {
+    const row=word(x.keyword)
+    row.searches++
+    if(!x.results) row.empty++
+    else if(!x.fresh) row.repeat++
+  }
+  for(const [id,x] of Object.entries(order.dyReads??{})) {
+    work(id).title=x.title
+    if(!x.unloaded) word(x.keyword).read++
+  }
+  const converted=new Map<string,Set<string>>()
+  for(const id of Object.keys(order.surveys??{})) work(id)
+  for(const c of s.contacts) {
+    if(c.orderId!==order.id || c.corrected) continue
+    const row=work(c.noteId)
+    const byWord=word(c.keyword)
+    byWord.sent++
+    if(!converted.has(c.keyword)) converted.set(c.keyword,new Set())
+    converted.get(c.keyword)!.add(c.noteId)
+    byWord.effective=converted.get(c.keyword)!.size
+    row.title ||= c.noteTitle
+    row.confirmed++
+  }
+  for(const op of s.businessRecords??[]) {
+    if(op.orderId===order.id && op.noteId && ['pending','unknown','submitted'].includes(op.status)) work(op.noteId).pending++
+  }
+  if(!rows.size && !words.size) return null
+  const open=({survey,pending}:{survey?:{state:string};pending:number})=>
+    !survey || pending>0 || survey?.state==='partial' || survey?.state==='technical'
+  const sorted=[...rows].sort(([,a],[,b])=>b.pending-a.pending || Number(open(b))-Number(open(a)) ||
+    (b.survey?.at??0)-(a.survey?.at??0))
+  const outstanding=sorted.filter(([,row])=>open(row))
+  const visible=unfinished?outstanding:sorted
+  return <section className="box pad stack">
+    <div className="bar">
+      <h2>作品调查 · {rows.size} 篇</h2>
+      <label><input type="checkbox" checked={unfinished} onChange={e=>setUnfinished(e.target.checked)}/> 未完成或待核实（{outstanding.length}）</label>
+    </div>
+    {!!words.size && <details open><summary>检索效果 · {words.size} 个词</summary>
+      <div style={{overflowX:'auto'}}><table><thead><tr>{['关键词','搜索','首屏空','首屏全重复','已读作品','有联系作品','确认联系'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{[...words].map(([k,x])=><tr key={k}><td>{k||'未记录'}</td><td>{x.searches}</td><td>{x.empty}</td><td>{x.repeat}</td><td>{x.read}</td><td>{x.effective}</td><td>{x.sent}</td></tr>)}</tbody>
+      </table></div><small>重复按本轮此前搜索首屏计算。已读归首次阅读词，联系归实际提交词。旧单缺失的搜索记录不补算。</small>
+    </details>}
+    <small>按本单作品合并各轮记录。调查状态与{order.task.kind==='dy_comment'?'留言':'私信'}确认数分别统计。</small>
+    {visible.map(([id,{survey,title,confirmed,pending}])=><details key={id} style={{overflowWrap:'anywhere'}}>
+      <summary>{survey?surveyLabels[survey.state]??survey.state:order.dyReads?.[id]?.unloaded?'评论未能读取':order.dyReads?.[id]?'已读未登记':'未登记调查状态'} · {title||'作品 '+id}
+        {survey && <> · 调查 {survey.comments} 条评论</>} · 确认 {confirmed} 条
+        {pending>0 && <strong className="warn"> · 待核实 {pending} 条</strong>}
+      </summary>
+      <small>作品 {id}{survey && <> · {dateTime(survey.at)}</>}</small>
+      {order.dyReads?.[id] && <p>检索词 {order.dyReads[id].keyword||'未记录'} · 读取 {order.dyReads[id].comments} 条 · {order.dyReads[id].hint||'未见结束提示'}</p>}
+      {survey && <p>{survey.reason}</p>}
+      {order.dyExclusions?.[id] && <p>Agent 分类汇总　{Object.entries(order.dyExclusions[id]).map(([k,n])=>(exclusionNames[k]||k)+' '+n).join(' · ')}</p>}
+      {pending>0 && <a href={'#data/'+order.id+'/evidence'}>查看本单操作与证据</a>}
+    </details>)}
+    {!visible.length && <p>没有未完成或待核实的作品。</p>}
+  </section>
+}
+
 function OrderDetail({ o }: { o: Order }) {
   const { s, command, busy, edit } = useApp()
   const binding = orderBinding(s, o)
@@ -220,7 +298,8 @@ function OrderDetail({ o }: { o: Order }) {
   const resume = nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
-  const retry = o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && !!goal.remaining && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
+  const handoff=pendingDyHandoff(o) && !o.hold && o.deadline>s.now
+  const retry = o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && (!!goal.remaining || handoff) && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
   const rounds = o.attempts.filter(a => a.manual?.number)
   const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
     ...entry, attemptId: a.id, round: a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次',
@@ -275,7 +354,7 @@ function OrderDetail({ o }: { o: Order }) {
           <>
             {o.status === 'paused' ? (
               <button className="btn" disabled={busy || uncertain || blocked} onClick={() => change('resume')}>
-                恢复执行
+                {handoff?'恢复交接':'恢复执行'}
               </button>
             ) : (
               <button className="btn" disabled={busy} onClick={() => change('pause')}>
@@ -288,8 +367,9 @@ function OrderDetail({ o }: { o: Order }) {
           </>
         )}
         {retry && !uncertain && (
-          <Confirm title="恢复原单" disabled={blocked} action={() => change('retry')}>
-            仅允许在原窗口内接续剩余目标。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}
+          <Confirm title={handoff?"恢复交接":"恢复原单"} disabled={blocked} action={() => change('retry')}>
+            {isDyCommentTask(o.task.kind) && !!o.stats.pendingQuota && <p>未决操作继续占用额度。占满时只能复核，不能重发。补证后按实际余量执行。</p>}
+            {handoff?'本渠道已达标。恢复后仅核对结果并结束渠道，无新增联系额度。':<>仅允许在原窗口内接续剩余目标。{o.write ? '本单包含对外提交权限，请先确认已完成的操作。' : '保留此前的执行记录。'}</>}
           </Confirm>
         )}
         <button
@@ -320,12 +400,20 @@ function OrderDetail({ o }: { o: Order }) {
           </div>
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
+              handoff && ['paused','failed','review','waiting'].includes(o.status) ? <>本渠道已达标，待{resume?'在客户端续领':'恢复原单'}核对交接。不会增加额度或自动领取下一单。</> :
               o.status==='recovering' ? <>原 DSH 对话正在恢复，已自动续领 {o.recoveries || 0} / {recoveryLimit(o)} 次。</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
               o.status === 'waiting' && o.deadline <= s.now ? external ? '授权已到期。' : <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
               latest?.manual && latest.end && isMutual(o.task.kind) ? <>{metric.label} {goal.completed} / {goal.target} {metric.unit}{o.write && <> · 私信成功 {o.stats.sent || 0} 条</>}</> :
               latest?.manual && latest.end && isCommentTask(o.task.kind)
                 ? <>累计{metric.label} {goal.completed} / {goal.target} {metric.unit} · 各轮详情见执行记录</>
                 : o.message || '等待回报'}
+            {isDyCommentTask(o.task.kind) && <>
+              {(o.status==='paused'||o.status==='failed'||o.status==='stopped'||o.status==='review'||o.status==='partial') && <p>{o.message}</p>}
+              {!!quota?.advisories?.length && <p>多个对象出现相同现象（{quota.advisories.join('、')}），仅供排查，不会因此停单。</p>}
+              {!!o.stats.pendingQuota && <p>待核实占用 {o.stats.pendingQuota} 人，剩余可新增 {quota?.available??0} 人。原操作只读复核，不重发。</p>}
+              {latest?.end && <p>{o.message}</p>}
+              {o.dyStage?.index===1 && o.dependsOn && <p><a href={'#orders/'+o.dependsOn}>查看同账号上一渠道的结算</a></p>}
+            </>}
             {d && !online(d, s.now) && (
               <p>
                 设备离线，最后于 {dateTime(d.lastSeen)} 回报。{o.control ? '设备可能仍在执行，请在本机确认。' : ''}
@@ -461,6 +549,7 @@ function OrderDetail({ o }: { o: Order }) {
               <p>尚未开始执行</p>
             )}
           </section>
+          {isDyCommentTask(o.task.kind) && <DouyinWorkResults key={o.id} order={o} />}
           {isMutual(o.task.kind) ? <a href={'#data/'+o.id+'/mutual'}>查看互关记录 · 关注 {o.stats.followed || 0} 人，私信 {o.stats.sent || 0} 条</a> :
             isCommentTask(o.task.kind) && <OrderContacts order={o} />}
         </div>

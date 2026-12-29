@@ -11,7 +11,7 @@ import {
   Plus,
   Pause,
 } from 'lucide-react'
-import { externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, replyPool, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
+import { dyChannels, dyChannelNames, dyChoices, dySummary, type DyChannels, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, hasExecutor, online, orderConflicts, templates, type Order, type Plan, type Device } from '../../packages/core/model'
 import { accountLabel, bindingBlocked, isLocal } from './bindings'
 import { AccountPicker, accountSummary, allowedAccounts, initialAccounts } from './accounts'
 import { tenderSummary } from './tender-task'
@@ -594,7 +594,7 @@ function PlanAccounts({ plan }: { plan: Plan }) {
   const task = s.tasks.find((t) => t.id === plan.taskId)
   if (!task) return <>任务已移除</>
   const project = s.projects.find((p) => p.id === task.projectId)
-  return <>{task.name}<small>{accountSummary(s.devices, project, task, plan.accountIds)}</small></>
+  return <>{task.name}{plan.dyChannels && <small>{dyChannelNames[plan.dyChannels]}</small>}<small>{accountSummary(s.devices, project, task, plan.accountIds)}</small></>
 }
 
 function MoveOrder({ order: o, start, close }: { order: Order; start: number; close: () => void }) {
@@ -683,6 +683,9 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
   const dm = isCommentOutreach(task?.kind)
+  const [requested,selectChannels]=useState<DyChannels|undefined>(existing?.dyChannels)
+  const channels=task && isDyCommentTask(task.kind)?requested && dyChoices(task).includes(requested)?requested:dyChannels(task):undefined
+  const orderCount=channels?.includes('_')?2:1
   const tender = task?.kind === 'tender_research'
   const external = externalTender(task)
   const authorized = s.devices.filter(d => (external ? task && s.deliveryOnly && d.canReportUnlimitedTenders && hasExecutor(d, task) : d.tenderAccess?.projects.includes(projectId)) &&
@@ -711,8 +714,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || (tender && plan ? 'daily' : 'once'))
   const [enabled, enable] = useState(existing?.enabled ?? true)
   const [authorization, authorize] = useState('')
-  const replies = task && project ? replyPool(project, task.kind) : []
-  const signature = JSON.stringify([taskId, replies, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
+  const signature = JSON.stringify([taskId, channels, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
   const blocked = accounts.some(a => bindingBlocked(s.devices, a, deviceId))
   const write = !blocked && authorization === signature
   if (authorization && !write) authorize('')
@@ -725,6 +727,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     allowOffline(false)
   }
   function changeTask(id: string) {
+    selectChannels(undefined)
     const next = s.tasks.find((t) => t.id === id)
     pickTask(id)
     chooseAccounts(initialAccounts(s.projects.find((p) => p.id === next?.projectId), next))
@@ -743,13 +746,12 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     (enabled && (blocked || (tender && !authorized.some(d => d.id === deviceId))))
   const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
     !readonly && !write ? '下发只读预演' :
-    accounts.length > 1 ? '下发 ' + accounts.length + ' 张执行单' : '下发执行单'
+    accounts.length*orderCount > 1 ? '下发 ' + (accounts.length*orderCount) + ' 张执行单' : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
-    if (task.kind === 'dy_comment' && !replies.length) return notify('请先编辑项目，填写' + templates[task.kind].platform + '评论回复话术')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写私信语义参考')
     if (write && task.kind.endsWith('mutual') && !task.params.criteria)
@@ -757,6 +759,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     if (write && task.kind === 'chat' && !['pool','context'].includes(String(task.params.contentMode)) && !task.params.reply) return notify('请先编辑任务，填写已批准的回复话术')
     const params = {
       taskId,
+      ...(channels && {dyChannels:channels}),
       accountIds: accounts.map((a) => a.account),
       deviceId,
       group: deviceId || routed ? '' : group,
@@ -851,30 +854,27 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   </> : <>
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   <div className="banner">
-                    <b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {metricDisplay({task,write}).unit}</b>
-                    <div>每个账号生成一张独立执行单。{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
+                    {channels?<><Field label="本次执行渠道及顺序">
+                      <select value={channels} onChange={event=>selectChannels(event.target.value as DyChannels)}>
+                        {dyChoices(task).map(k=><option key={k} value={k}>{dyChannelNames[k]}</option>)}
+                      </select>
+                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {metricDisplay({task,write}).unit}</b>}
+                    <div>每个账号生成 {orderCount} 张执行单。{orderCount===2 && '同一账号按顺序执行，共用本次时间窗口。'}{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
                     {!write && (task.kind.endsWith('_mutual') || isCommentTask(task.kind)) && <div>只读预演按核实的{task.kind.endsWith('_mutual') ? '主页' : '作品'}计量，不对外提交。</div>}
                     {write && task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
-                    {write && isCommentTask(task.kind) && (
-                      <>
-                        <br />{task.kind === 'dy_comment'
-                          ? `每个作品最多 ${Number(task.params.perNoteLimit)} 条 · ${replies.length} 条预设话术`
-                          : dm
-                            ? `${isDyCommentTask(task.kind) ? '每个作品' : '每篇'}最多 ${
-                              isDyCommentTask(task.kind) ? Number(task.params.perNoteLimit ?? 5) : Math.min(3, Number(task.params.perNoteLimit ?? 3))
-                            } 条 · 私信由 AI 现场生成，同行评论不发`
-                            : `每篇最多 ${Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条 · 回复由 AI 现场生成，同行评论不回复`}
-                        <br />{dm ? (isDyCommentTask(task.kind)
-                          ? '点击选定评论作者头像进入主页后发送私信，不发评论、不关注，同一用户只私信一次，按确认发送的条数计量。'
-                          : '点击选定评论作者头像进入主页后先核对关注状态：已关注仅接续本单已确认新增关注的待发首信，其他跳过。未关注先关注并回读确认再发送私信；不发评论，同一用户只私信一次，按确认发送的条数计量。')
-                          : `只回复${task.kind === 'dy_comment' ? '需求明确的' : '非同行的'}已有评论，按确认发送的条数计量。`}
-                        {task.kind === 'dy_comment' && !!replies.length && <details>
-                          <summary>核对抖音话术编号与原文</summary>
-                          {replies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}
-                        </details>}
-                      </>
-                    )}
+                    {isDyCommentTask(task.kind) && <>
+                      {write && <div>按确认发送人数累计。未达标时结束本轮会保留余量，临时中断可在原窗口续领。{orderCount===2 && '上一渠道达标收尾或主动提前结束且没有未决，下一渠道才可领取。'}</div>}
+                      <div>检索范围　{task.params.strictKeywords?'仅限定词':'允许结合项目自主选词'}</div>
+                      {!!task.params.criteria && <div>筛选要求　{String(task.params.criteria)}</div>}
+                      {channels!=='dm' && !!task.params.replyHint && <div>留言参考　{String(task.params.replyHint)}</div>}
+                      <div>不同账号使用独立 Profile 并行，按渠道共享单作品额度。每人跨作品可留言一次、私信一次，正文由 Agent 根据项目资料和评论上下文生成。</div>
+                      {channels!=='comment' && !!task.params.message && <div>私信参考　{String(task.params.message)}</div>}
+                    </>}
+                    {write && isCommentTask(task.kind) && !channels && <div>
+                      每篇最多 {Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条，同行评论跳过。
+                      {dm?'本单确认新增关注后才发送首信，不发评论，同一用户只私信一次。':'根据评论上下文现场生成定向回复。'}按确认发送的条数计量。
+                    </div>}
                     {isLeads(task.kind) && (
                       <>
                         <br />
@@ -1055,7 +1055,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <div className="banner warn">
                       <label className="check">
                         <input type="checkbox" checked={write} onChange={(e) => authorize(e.target.checked ? signature : '')} />
-                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map(a => accountLabel(s.devices, a)).join('、')}」真实提交「{templates[task.kind].name}」
+                        我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map(a => accountLabel(s.devices, a)).join('、')}」真实提交「{templates[task.kind].name}{channels && ' · '+dyChannelNames[channels]}」
                       </label>
                       <small>
                         {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}未勾选时仅只读预演，不对外提交。

@@ -31,6 +31,103 @@ function prepare(kind:Kind='dy_mutual',write=true) {
     source:'用户搜索',reason:'符合行业',profile:'P',relation:'unfollowed'}
   return {s,o,b,intent}
 }
+function parallelComments() {
+  const {s,o,b}=prepare('dy_comment')
+  const other=structuredClone(o)
+  const second={...b,id:'order2',attempt:'attempt2'}
+  other.id=second.id
+  other.attempts[0].id=second.attempt
+  other.account.account='second'
+  other.account.profile='Q'
+  s.projects[0].accounts.push(other.account)
+  s.devices[0].profiles.push('Q')
+  s.orders.push(other)
+  const noteId='1234'
+  for(const binding of [b,second]) reportTask(s,'pc',{...binding,seq:1,event:{type:'read',key:noteId,summary:'已读评论'}},2)
+  return {s,o,b,second,other,noteId}
+}
+test('抖音留言只向老授权提供编号工具，已有话术不改变新单正文模式',()=>{
+  const {s,o}=prepare('dy_comment')
+  o.project.dyReplies=['历史内容']
+  o.dyGenerated=true
+  o.policy=composePolicy(s,o.task,true,o.id)
+  assert.ok(actionCatalog(o).comment.input.required?.includes('text'))
+  delete o.dyGenerated
+  delete o.policy
+  o.policy=composePolicy(s,o.task,true,o.id)
+  assert.ok(actionCatalog(o).comment.input.required?.includes('template'))
+})
+test('同项目并行留言共享未决额度，重复目标与满额作品均不再获准提交',()=>{
+  const {s,o,b,second,other,noteId}=parallelComments()
+  for(const order of [o,other]) order.policy!.limits.maxPerWork=1
+  const intent={operationId:crypto.randomUUID(),action:'comment',account:'self',profile:'P',noteId,
+    commentId:'12',target:'visitor',recipient:'访客',text:'您打算什么时候开始学习？',reason:'本人正在咨询',
+    context:{noteTitle:'吉他入门',nickname:'访客',commentText:'想学吉他，怎么入门？'}}
+  taskIntent(s,'pc',{...b,intent},3)
+  const work=taskStatus(s,'pc',{...second,work:{noteId,users:['visitor','other']}},4).work!
+  assert.equal(work.pending,1)
+  assert.deepEqual(work.blocked,['visitor'])
+  const next={...intent,operationId:crypto.randomUUID(),account:'second',profile:'Q'}
+  assert.throws(()=>taskIntent(s,'pc',{...second,intent:next},5),/占用/)
+  assert.throws(()=>taskIntent(s,'pc',{...second,intent:{...next,target:'other',commentId:'13'}},5),/单篇上限/)
+})
+for(const kind of ['dy_comment','dy_comment_dm'] as const) {
+  test(kind+' 新单可按剩余额度联系已调查作品中的新用户，旧授权仍尊重完成历史',()=>{
+    const {s,o,b}=prepare(kind)
+    const noteId='321'
+    const history=kind==='dy_comment'?(s.dyHistory??={}):(s.dyDmHistory??={})
+    history[o.project.id]=[noteId]
+    const query={...b,work:{noteId,users:['newUser']}}
+    reportTask(s,'pc',{...b,seq:1,event:{type:'read',key:noteId,summary:'核对新增评论'}},2)
+    const intent={operationId:crypto.randomUUID(),action:kind==='dy_comment'?'comment':'message',
+      account:'self',profile:'P',noteId,commentId:'89',target:'newUser',recipient:'访客',
+      text:'平时主要跑哪些路线？',reason:'经营车队',context:{noteTitle:'运输',nickname:'访客',commentText:'我有40台挂车'}}
+    assert.ok(taskStatus(s,'pc',query,3).work?.locked)
+    assert.throws(()=>taskIntent(s,'pc',{...b,intent},3),/原授权限制/)
+    o.dyGenerated=true
+    const work=taskStatus(s,'pc',query,4).work!
+    assert.ok(work.processed && !work.locked)
+    assert.ok(taskIntent(s,'pc',{...b,intent},5))
+    assert.deepEqual(taskStatus(s,'pc',query,6).work?.blocked,['newUser'])
+  })
+}
+test('同项目并行调查的迟到部分进度不覆盖已完成结论',()=>{
+  const {s,b,second,noteId}=parallelComments()
+  reportTask(s,'pc',{...b,seq:2,event:{type:'processed',noteId,state:'done',comments:5,reason:'调查完毕'}},3)
+  reportTask(s,'pc',{...second,seq:2,event:{type:'processed',noteId,state:'partial',comments:3,reason:'部分调查'}},4)
+  const work=taskStatus(s,'pc',{...second,work:{noteId,users:[]}},5).work!
+  assert.ok(work.processed)
+  assert.equal(work.survey?.state,'done')
+  assert.equal(work.survey?.comments,5)
+})
+test('留言与私信分别跨作品保护，不因另一渠道已有联系而拦截',()=>{
+  const {s,o,b,other,second,noteId}=parallelComments()
+  const intent={operationId:crypto.randomUUID(),action:'comment',account:o.account.account,profile:'P',noteId,
+    commentId:'12',target:'visitor',recipient:'访客',text:'您平时主要跑哪些路线？',reason:'目标客户经营车队',
+    context:{noteTitle:'车队经营',nickname:'访客',commentText:'我有40台挂车'}}
+  taskIntent(s,'pc',{...b,intent},3)
+  const next={...intent,operationId:crypto.randomUUID(),account:'second',profile:'Q'}
+  reportTask(s,'pc',{...second,seq:2,event:{type:'read',key:'876',summary:'读取另一作品'}},4)
+  assert.throws(()=>taskIntent(s,'pc',{...second,intent:{...next,noteId:'876',commentId:'13'}},5),/占用|已联系/)
+  other.task.kind='dy_comment_dm'
+  other.policy=composePolicy(s,other.task,true)
+  assert.deepEqual(taskStatus(s,'pc',{...second,work:{noteId,users:['visitor']}},5).work?.blocked,[])
+  assert.ok(taskIntent(s,'pc',{...second,intent:{...next,action:'message'}},6))
+})
+test('仅阅读作品也能回查，未能读取不计数，调查统计不保存排除者资料',()=>{
+  const {s,b,o}=prepare('dy_comment')
+  const reading={title:'车队讨论',keyword:'车队',comments:0}
+  reportTask(s,'pc',{...b,seq:1,event:{type:'dySearch',keyword:'车队',results:2,fresh:1}},2)
+  reportTask(s,'pc',{...b,seq:2,event:{type:'dyUnavailable',key:'321',reading}},3)
+  assert.ok(o.dyReads?.['321'].unloaded)
+  assert.equal(o.stats.read??0,0)
+  reportTask(s,'pc',{...b,seq:3,event:{type:'read',key:'321',summary:'已读',reading:{...reading,comments:4}}},4)
+  assert.equal(o.dyReads?.['321'].comments,4)
+  assert.equal(o.surveys?.['321'],undefined)
+  reportTask(s,'pc',{...b,seq:4,event:{type:'processed',noteId:'321',state:'partial',reason:'还有目标未处理',comments:4,excluded:{promotion:1,remaining:3}}},5)
+  assert.deepEqual(o.dyExclusions?.['321'],{promotion:1,remaining:3})
+  assert.ok(!s.dyHistory?.[o.project.id]?.includes('321'))
+})
 function dailyFixture() {
   const {s,o,b,intent}=prepare('xhs_mutual')
   b.id=o.id=crypto.randomUUID()
@@ -187,13 +284,17 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const)test(kind+' 身份
   assert.equal(o.attempts[0].logs[0].message,'暂停写入，身份不明')
 })
 for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const) {
-  test(kind+' 原作品即办，不暂存或恢复未联系候选，保留操作和首信',()=>{
+  test(kind+' 不暂存或恢复未联系候选，按渠道保留操作和首信',()=>{
     const {s,o,b,intent}=prepare(kind)
     const now=Date.now()
     o.deadline=now+60000
     s.devices[0].lastSeen=now
     const rules=o.policy!.rules.filter(r=>r.nature==='required').map(r=>r.body).join(' ')
-    assert.match(rules,/潜在业务意向.*不做二次筛选.*不暂存候选.*立即在原作品/)
+    if(kind==='xhs_comment_dm') assert.match(rules,/潜在业务意向.*不做二次筛选.*不暂存候选.*立即在原作品/)
+    else {
+      assert.match(rules,/不暂存候选/)
+      assert.doesNotMatch(rules,/不做二次筛选|立即在原作品|跳过已处理作品/)
+    }
     const processed=actionCatalog(o).processed
     assert.match(processed.description,/done.*empty.*partial.*technical/)
     assert.ok(processed.input.required?.includes('state'))
@@ -316,6 +417,96 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
     }
   })
 }
+for(const kind of ['dy_comment','dy_comment_dm'] as const) {
+  test(kind+' 页面故障次数只作提示，真实身份与平台风险仍能停写',()=>{
+    const {s,b,o}=prepare(kind)
+    const action=kind==='dy_comment'?'comment':'message'
+    const fault=kind==='dy_comment'?'reply':'chat'
+    for(let i=1;i<=4;i++) reportTask(s,'pc',{...b,seq:i,event:{type:'diagnostic',kind:fault,target:'u'+i,verified:false}},i+1)
+    const state=taskStatus(s,'pc',b,7)
+    assert.deepEqual(state.allowed,[action])
+    assert.ok(state.progress?.advisories?.includes(fault))
+    assert.equal(state.progress?.canWrite,true)
+    assert.equal(o.status,'running')
+    handleIncident(o,'platform','本方账号受限',8)
+    assert.equal(o.status,'stopped')
+    assert.deepEqual(taskStatus(s,'pc',b,9).allowed,[])
+  })
+  test(kind+' 新单未达标默认保留续领，主动结束渠道必须明确表达',()=>{
+    for(const roundOnly of [undefined,true,false]) {
+      const {s,o,b}=prepare(kind)
+      o.dyGenerated=true
+      o.dyStage={index:0,mode:kind==='dy_comment'?'comment_dm':'dm_comment'}
+      const {result}=reportTask(s,'pc',{...b,seq:1,event:{type:'end',cause:'finish',message:'本轮结束',roundOnly}},3)
+      assert.equal(result.status,roundOnly===false?'partial':'waiting')
+      assert.equal(!!result.nextAttempt,roundOnly!==false)
+      assert.equal(o.dyStage.completed,roundOnly===false)
+      assert.equal(result.roundEnded,true)
+      assert.equal(result.control,undefined)
+      assert.deepEqual(result.allowed,[])
+    }
+  })
+  test(kind+' 达标后中断允许恢复交接，恢复不增加可发送人数',()=>{
+    const {s,o,b}=prepare(kind)
+    o.dyGenerated=true
+    o.dyStage={index:0,mode:kind==='dy_comment'?'comment_dm':'dm_comment'}
+    o.stats.sent=o.task.limit
+    endRound(o,'temporary','技术中断',3)
+    const state=taskStatus(s,'pc',b,4)
+    assert.equal(state.status,'recovering')
+    assert.ok(state.nextAttempt)
+    assert.equal(state.channel?.awaitingHandoff,true)
+    assert.equal(state.channel?.available,0)
+    assert.equal(o.dyStage.completed,false)
+  })
+  test(kind+' 主动结束渠道、结束本轮与临时中断分别结算',()=>{
+    const stage=()=>{
+      const {o}=prepare(kind)
+      o.dyStage={index:0,mode:kind==='dy_comment'?'comment_dm':'dm_comment'}
+      return o
+    }
+    const done=stage()
+    endRound(done,'finish','未发现其他合适客户',3)
+    assert.equal(done.status,'partial')
+    assert.equal(done.dyStage?.completed,true)
+    const more=stage()
+    endRound(more,'finish','只结束本轮',3,true)
+    assert.equal(more.status,'waiting')
+    assert.ok(nextManualAttempt(more,4))
+    assert.equal(more.dyStage?.completed,false)
+    for(const cause of ['temporary','failure','pause','review','stop'] as const) {
+      const order=stage()
+      order.stats.sent=order.task.limit
+      endRound(order,cause,'非正常交接',3)
+      assert.equal(order.dyStage?.completed,false)
+    }
+    const identity=stage()
+    identity.attempts[0].identityReview=true
+    endRound(identity,'finish','暂时未读到身份',3)
+    assert.equal(identity.status,'paused')
+    assert.equal(identity.dyStage?.completed,false)
+    const pending=stage()
+    pending.stats.pendingQuota=pending.stats.unresolved=1
+    endRound(pending,'finish','尚未核实',3)
+    assert.equal(pending.status,'review')
+    assert.equal(pending.dyStage?.completed,false)
+  })
+}
+test('抖音未决占满额度后只读补证，不能继续新增或自动交接',()=>{
+  const {s,b,o,noteId}=parallelComments()
+  const operationId=crypto.randomUUID()
+  taskIntent(s,'pc',{...b,intent:{operationId,action:'comment',account:'self',profile:'P',noteId,commentId:'c',
+    target:'visitor',recipient:'访客',text:'请问您主要跑哪条线路？',reason:'经营车队',
+    context:{noteTitle:'运输',nickname:'访客',commentText:'有40台挂车'}}},3)
+  reportTask(s,'pc',{...b,seq:2,event:{type:'proof',proof:{operationId,eventId:crypto.randomUUID(),account:'self',
+    target:'visitor',at:4,result:'unknown',detail:'平台未显示正式编号'}}},5)
+  const state=taskStatus(s,'pc',b,6)
+  assert.equal(o.stats.uncertain,0)
+  assert.equal(state.progress?.available,0)
+  assert.equal(state.pending.length,1)
+  assert.deepEqual(state.allowed,[])
+  assert.equal(o.status,'running')
+})
 test('双平台会话、收件人、入口及回执诊断只限制私信，不扩大授权',()=>{
   for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const key of ['chat','recipient','control','receipt']){
     const {s,o,b}=prepare(kind)

@@ -27,12 +27,12 @@ export const templates = {
   },
   dy_comment: {
     platform: '抖音',
-    name: '抖音评论区留言获客',
-    steps: ['核对账号与授权', '搜索作品', '读取评论', '确认需求并选话术编号', '核验定向回复'],
+    name: '抖音评论区获客 v2.0',
+    steps: ['核对账号与授权', '搜索作品', '读取评论', '结合项目与评论生成回复', '核验定向回复'],
   },
   dy_comment_dm: {
     platform: '抖音',
-    name: '抖音评论区私信获客',
+    name: '抖音评论区私信获客 v2.0',
     steps: ['核对账号与授权', '搜索作品', '读取评论', '判断意向并生成私信', '核验私信'],
   },
   dy_mutual: {
@@ -73,12 +73,44 @@ export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 1
 export const usesXhsFlow = (kind?: Kind) => isXhsCommentTask(kind) || kind === 'xhs_mutual'
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
 export const isCommentOutreach = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
+// 在原作品核对并处理，不暂存待联系对象。
+export const handlesOnWork = (kind?: Kind) => isDyCommentTask(kind) || kind === 'xhs_comment_dm'
 // 历史回执中小红书互关曾与评论私信共用渠道。
 export const isLegacyDm = (kind?: Kind) => isCommentOutreach(kind) || kind === 'xhs_mutual'
 export const isCommentTask = (kind?: Kind) => isXhsCommentTask(kind) || isDyCommentTask(kind)
 export const replyPool = (project: Pick<Project,'dyReplies'|'xhsReplies'>, kind: Kind) =>
   (kind === 'dy_comment' ? project.dyReplies : kind === 'xhs_leads' ? project.xhsReplies : undefined) ?? []
-export const dyPerWorkDefault = 5
+export const dyPerWorkDefault = 3
+export const dyDmPerWorkDefault = 10
+export const dyChannelNames = {
+  comment:'仅留言', dm:'仅私信', comment_dm:'先留言后私信', dm_comment:'先私信后留言',
+} as const
+export type DyChannels=keyof typeof dyChannelNames
+export function dyChannels(t:Pick<Task,'kind'|'params'>):DyChannels {
+  if(t.kind==='dy_comment_dm') return 'dm'
+  const mode=t.params.dyChannels
+  return typeof mode==='string' && Object.hasOwn(dyChannelNames,mode)?mode as DyChannels:'comment'
+}
+export function dyChoices(t:Pick<Task,'kind'|'params'>) {
+  const mode=dyChannels(t)
+  return (Object.keys(dyChannelNames) as DyChannels[]).filter(k=>mode.includes('_') || mode===k)
+}
+// 一个业务模板，按所选顺序生成独立的渠道快照。执行器只获得当前渠道的正文参考和额度。
+export function dyStages(t:Task,mode:DyChannels=dyChannels(t)):Task[] {
+  if(!isDyCommentTask(t.kind)) return [t]
+  if(!dyChoices(t).includes(mode)) throw Error('执行范围超出任务已配置的抖音渠道')
+  const {dyChannels:_,dmLimit,dmPerNoteLimit,replyHint,message,perNoteLimit,...shared}=t.params
+  return mode.split('_').map((channel):Task=>{
+    const dm=channel==='dm',legacy=t.kind==='dy_comment_dm'
+    const limit=dm && !legacy?Number(dmLimit??(mode==='dm'?t.limit:10)):t.limit
+    const cap=Number(dm?(legacy?perNoteLimit:dmPerNoteLimit)??dyDmPerWorkDefault:perNoteLimit??dyPerWorkDefault)
+    return {...t,kind:dm?'dy_comment_dm':'dy_comment',limit,
+      params:{...shared,perNoteLimit:cap,...((dm?message:replyHint)?{message:dm?message:replyHint}:{})}}
+  })
+}
+export function dySummary(t:Task,mode=dyChannels(t)) {
+  return dyStages(t,mode).map(stage=>(stage.kind==='dy_comment'?'留言':'私信')+' '+stage.limit+' 人，单作品 '+stage.params.perNoteLimit+' 人').join(' → ')
+}
 export type Platform = (typeof templates)[Kind]['platform']
 export type Mode = 'script' | 'hybrid' | 'hermes' | 'workbuddy' | 'folder' | 'dsh' | 'external'
 export const externalTender = (task?: Pick<Task, 'kind' | 'mode'>) =>
@@ -200,6 +232,8 @@ export type Task = {
   version: number
 }
 export type Plan = {
+  dyChannels?:DyChannels
+  dyGenerated?:true
   migrationHold?:string
   id: string
   taskId: string
@@ -255,6 +289,12 @@ export type Attempt = {
   runbook?: RunbookRef
 }
 export type Order = {
+  dyStage?:{mode:DyChannels;index:number;completed?:boolean}
+  dyContacted?:string[]
+  dyReads?:Record<string,{keyword:string;title:string;at:number;comments:number;hint?:string;unloaded?:boolean}>
+  dyExclusions?:Record<string,Partial<Record<'history'|'irrelevant'|'weak'|'promotion'|'chat'|'technical'|'remaining',number>>>
+  dySearches?:{keyword:string;at:number;results:number;fresh:number}[]
+  dyGenerated?:true
   policy?: import('./policy.ts').PolicySnapshot
   protocol?: 2
   /** 切换前已核实的累计数量，只初始化一次。后续仅从操作事实累计。 */
@@ -298,6 +338,7 @@ export type Order = {
   recoveries?: number
   recoverUntil?: number
   processedNotes?: string[]
+  dyWorkProgress?: Record<string,{state?:string;comments:number;confirmed:number;pending:number;locked?:boolean}>
   dyAnswered?: Record<string, string[]>
   /** 抖音评论区私信按平台用户 ID 跨作品去重。 */
   dyDmAnswered?: string[]
@@ -343,6 +384,8 @@ export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
   return major>2 || major===2 && (minor>0 || minor===0 && patch>=16)
 }
 export function faultBlocks(o:Order,kind:string,action:string) {
+  // 抖音评论任务的对象故障只作诊断。真实平台风险、身份和未决额度有独立的授权判断。
+  if(isDyCommentTask(o.task.kind)) return false
   if(kind==='reply') return action==='comment'
   if(['receipt','chat','recipient','editor','control'].includes(kind) &&
     (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual')) return action==='message'
@@ -353,25 +396,35 @@ export function socialProgress(o:Order,control?:string) {
   const held=o.stats.pendingQuota||0, available=Math.max(0,remaining-held)
   const pre=o.task.kind==='xhs_comment_dm'
   const followRemaining=pre?o.stats.followSlots??Math.max(0,target-(o.stats.followed||0)):undefined
-  const faults=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
-  const reviewing=(pre||o.task.kind==='dy_comment_dm') && !!o.attempts.at(-1)?.identityReview
+  const repeated=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
+  const dy=isDyCommentTask(o.task.kind)
+  const faults=dy?[]:repeated
+  const reviewing=handlesOnWork(o.task.kind) && !!o.attempts.at(-1)?.identityReview
   const reason=o.hold?'已触发安全停止':o.status==='done'?'已达目标':control||o.control||o.status!=='running'?'当前执行单不可写':
     reviewing?'登录身份待复核，暂停写入':!o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
     faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available && held?
-      (o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
+      dy?'待核实的联系已占满本单额度，只读复核':(o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
     !available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
-  const canWrite=!reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
+  const canWrite=(!dy || available>0) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
     !(held && !available && !o.stats.invitations)
   const open=canWrite && (!faults.length || (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') &&
     !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
   const newTargets=Math.min(open,followRemaining??open)
-  return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite}
+  return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite,...(dy && {advisories:repeated})}
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
+// 双渠道第一阶段达标后若在收尾前中断，原单还需要一次明确交接。不会增加可写额度。
+export function pendingDyHandoff(o:Order) {
+  return isDyCommentTask(o.task.kind) && o.dyStage?.index===0 && o.dyStage.mode.includes('_') &&
+    !o.dyStage.completed && !orderGoal(o).remaining
+}
+export function hasRoundWork(o:Order) {
+  return !!(orderGoal(o).remaining || o.stats.invitations || pendingDyHandoff(o))
+}
 export function nextManualAttempt(o: Order, now: number) {
   if (externalTender(o.task) || !['waiting','recovering'].includes(o.status) || o.control || o.hold || o.stats.uncertain || now >= o.deadline ||
-    now < o.start || (!orderGoal(o).remaining && !o.stats.invitations)) return
+    now < o.start || o.dyPending || !hasRoundWork(o)) return
   return o.attempts.at(-1)?.manual?.nextAttempt
 }
 export type Doc = { id: string; projectId: string; title: string; body: string; version: number; updated: number }
@@ -390,7 +443,7 @@ export type Component = {
   active: boolean
 }
 type OperationView=Pick<import('./operations.ts').Operation,'id'|'orderId'|'attemptId'|'agent'|'projectId'|'account'|'platform'|'at'|'status'|'taskName'|'policy'> &
-  Pick<import('./operations.ts').Intent,'target'|'action'|'reason'> & {
+  Pick<import('./operations.ts').Intent,'target'|'action'|'reason'|'noteId'> & {
     evidence:Pick<import('./operations.ts').Operation['evidence'][number],'eventId'|'accepted'|'detail'|'agent'|'attemptId'|'orderId'|'recorded'|'correction'|'receiptId'>[]
   }
 export type State = {
@@ -449,9 +502,15 @@ export function emptyState(): State {
   }
 }
 export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
-// 留言单按项目和平台串行，领取时读取上一单的最新处理记录。
+// 新单只下发生成式授权。历史实发单按冻结规范或原单自带的编号库识别。
+export function legacyDyReply(o:Order) {
+  return o.task.kind==='dy_comment' && o.write &&
+    (o.policy ? o.policy.content==='pool' : !o.dyGenerated && !!o.project.dyReplies?.length)
+}
+
+// 抖音项目共享事务内的联系保护与单篇额度，独立执行账号和 Profile 可同时运行。
 export function orderConflicts(other: Order, account: Account, deviceId: string, commentProject?: string) {
-  if (commentProject && other.write && isCommentTask(other.task.kind) && other.project.id === commentProject &&
+  if (commentProject && account.platform!=='抖音' && other.write && isCommentTask(other.task.kind) && other.project.id === commentProject &&
       other.account.platform === account.platform)
     return true
   return other.account.platform === account.platform &&
