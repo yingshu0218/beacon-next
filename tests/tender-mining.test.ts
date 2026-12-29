@@ -77,6 +77,10 @@ test('公开业务手机和办公地址须关联有据的联系人或单位，�
   const contact={...finding,related:'',person:'测试员',mobile:'13000000000',address:'示例路一号',publicBusiness:true}
   const check=(patch:object)=>checkReport({summary:'核实',works:[work],findings:[{...contact,...patch}]},seeds)
   assert.equal(check({}).findings[0].mobile,contact.mobile)
+  const group={projectPhones:[contact.mobile],person:'',mobile:''}
+  assert.deepEqual(check(group).findings[0].projectPhones,group.projectPhones)
+  for(const patch of [{person:'甲'},{companyOnly:true},{publicBusiness:false},{level:'pending'},
+    {projectPhones:[contact.mobile,contact.mobile]}])assert.throws(()=>check({...group,...patch}))
   for(const patch of [{publicBusiness:false},{level:'pending'},{level:'conflict'},{company:''},{person:''},{mobile:'0591-00000000'},
     {address:'家庭住址'},{detail:contact.mobile},{channel:contact.mobile},{mobile:'',publicBusiness:false}])assert.throws(()=>check(patch))
 })

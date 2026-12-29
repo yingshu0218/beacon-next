@@ -7,7 +7,7 @@ import {allTenderKinds,safeTenderLink,tenderKinds} from '../../packages/core/ten
 import {tenderRoles} from '../../packages/core/tender-intake.ts'
 import type {MiningGraph} from '../../packages/core/tender-mining.ts'
 import {zoneCN,localDay,feedbackKinds,priorities,outcomes,dailyGuide,dailyFormat,
-  type DailyJob,type DailyView,type DailyContact,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
+  type DailyJob,type DailyView,type DailyContact,type ContactSource,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
 import type {openIntake} from './tender-intake.ts'
 import type {openMining} from './tender-mining.ts'
 
@@ -76,7 +76,8 @@ function validate(data:z.infer<typeof report>,job:DailyJob,rows:Input[]){
 }
 
 // 推荐可能合并同一标包的多个公告。仅使用核查范围内的证据，不从同名企业或外延工程借用联系人。
-export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<string,string[]>()){
+export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<string,string[]>(),source?:ContactSource){
+  const batch=source?.miningId||job.miningId
   const ids=(id:string)=>aliases.get(id) || [id]
   const checked=new Set(job.result?.checked.flatMap(ids))
   const groups=new Map<string,DailyContact[]>()
@@ -87,16 +88,16 @@ export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<str
       if(!leads.size)continue
       const contacts=new Map<string,DailyContact>()
       for(const a of graph.associations){
-        const {work,contact,evidence,company,role,person,position,department,channel,mobile,address}=a
+        const {work,contact,evidence,company,role,person,position,department,channel,mobile,address,projectPhones}=a
         if(!contact||work!==w.id||!leads.has(evidence.lead)||!evidence.links.length||
-          !['verified','cross'].includes(evidence.level)||evidence.at>job.created||
-          (job.miningId&&evidence.job!==job.miningId))continue
-        const key=JSON.stringify([company,role,person,position,department,channel,mobile,address])
+          !['verified','cross'].includes(evidence.level)||evidence.at>(source?.at??job.created)||
+          (batch&&evidence.job!==batch))continue
+        const key=JSON.stringify([company,role,person,position,department,channel,mobile,address,projectPhones])
         const links=[...new Set([...(contacts.get(key)?.links||[]),...evidence.links])]
-        contacts.set(key,{company,role,person,position,department,channel,mobile,address,links})
+        contacts.set(key,{company,role,person,position,department,channel,mobile,address,projectPhones,links})
       }
       const all=[...contacts.values()]
-      const list=all.filter(c=>c.person||c.address||!c.channel||
+      const list=all.filter(c=>c.person||c.address||c.projectPhones||!c.channel||
         !all.some(n=>n.person&&n.company===c.company&&n.channel===c.channel))
       for(const id of leads)groups.set(id,list)
     }
@@ -110,7 +111,15 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
     id TEXT PRIMARY KEY,project TEXT NOT NULL,day TEXT NOT NULL,zone TEXT NOT NULL,token TEXT UNIQUE NOT NULL,
     request TEXT NOT NULL,info TEXT NOT NULL,snapshot TEXT NOT NULL,digest TEXT);
     CREATE INDEX IF NOT EXISTS daily_day ON tender_daily(project,zone,day);
-    CREATE TABLE IF NOT EXISTS tender_follow(project TEXT NOT NULL,nonce TEXT NOT NULL,info TEXT NOT NULL,PRIMARY KEY(project,nonce));`)
+    CREATE TABLE IF NOT EXISTS tender_follow(project TEXT NOT NULL,nonce TEXT NOT NULL,info TEXT NOT NULL,PRIMARY KEY(project,nonce));
+    CREATE TABLE IF NOT EXISTS tender_daily_contacts(
+      daily TEXT NOT NULL,miningId TEXT NOT NULL,version INTEGER NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(daily,miningId,version));`)
+  const lastSource=db.prepare('SELECT miningId,version,at FROM tender_daily_contacts WHERE daily=? ORDER BY rowid DESC LIMIT 1')
+  const aliasesFor=(jobId:string)=>{
+    const row=db.prepare('SELECT snapshot FROM tender_daily WHERE id=?').get(jobId)!
+    const {rows}=JSON.parse(String(row.snapshot)) as {rows:{id:string;ids?:string[]}[]}
+    return new Map(rows.map(r=>[r.id,r.ids||[r.id]]))
+  }
   const byToken=db.prepare('SELECT id,info,request,digest,snapshot FROM tender_daily WHERE token=?')
   const jobs=(pid:string,d:string,z:string)=>db.prepare('SELECT info FROM tender_daily WHERE project=? AND zone=? AND day=? ORDER BY rowid DESC').all(pid,z,d).map(unpack)
   const log=(pid:string)=>db.prepare('SELECT info FROM tender_follow WHERE project=? ORDER BY rowid DESC').all(pid)
@@ -127,13 +136,37 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       const leads=new Set(list.flatMap(j=>j.result?.items.map(a=>a.leadId)||[]))
       const graph=mining.read(s,{projectId})
       const batches=graph.jobs.filter(j=>j.state==='done').map(({id,name,count})=>({id,name,count}))
+      const contactSources:Record<string,ContactSource>={}
       const contacts=Object.fromEntries(list.filter(j=>j.result?.items.length).map(j=>{
-        const row=db.prepare('SELECT snapshot FROM tender_daily WHERE id=?').get(j.id)!
-        const {rows}=JSON.parse(String(row.snapshot)) as {rows:{id:string;ids?:string[]}[]}
-        const aliases=new Map(rows.map(r=>[r.id,r.ids||[r.id]]))
-        return [j.id,dailyContacts(j,j.miningId?mining.read(s,{projectId,jobId:j.miningId}):graph,aliases)]
+        const source=lastSource.get(j.id) as ContactSource|undefined
+        if(source)contactSources[j.id]=source
+        const data=source?mining.reviewedGraph(s,projectId,source.miningId,source.version):
+          j.miningId?mining.read(s,{projectId,jobId:j.miningId}):graph
+        return [j.id,dailyContacts(j,data,aliasesFor(j.id),source)]
       }))
-      return {date,zone,jobs:list,contacts,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
+      return {date,zone,jobs:list,contacts,contactSources,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
+    },
+    // 仅更新联系方式的来源，不改推荐原文和快照。其他批次及后续复核不会自动替换。
+    contacts(s:State,input:unknown){
+      const {projectId,jobId,miningId,version}=project.extend({jobId:id,miningId:id,version:z.int().positive()}).parse(input)
+      tenderProject(s,projectId)
+      const row=db.prepare('SELECT info FROM tender_daily WHERE id=? AND project=?').get(jobId,projectId)
+      const j=row&&unpack(row)
+      if(!j||j.state!=='done'||!j.result?.items.length)throw Error('请选择本项目已有建议的每日推荐')
+      const last=lastSource.get(jobId) as ContactSource|undefined
+      if(last?.miningId===miningId&&last.version===version)return last
+      const data=mining.read(s,{projectId,jobId:miningId}),m=data.jobs[0]
+      if(!m||m.state!=='done'||m.review?.version!==version||m.created<j.created||m.review.at<=(last?.at||0))
+        throw Error('请指定同项目新完成的复挖及最新复核版本')
+      const aliases=aliasesFor(jobId)
+      const scope=new Set(data.works.flatMap(w=>w.purchases.flatMap(p=>p.notices.map(n=>n.id))))
+      if(scope.size!==j.result.checked.length||j.result.checked.some(k=>!(aliases.get(k)||[k]).some(i=>scope.delete(i))))
+        throw Error('复挖范围与原推荐核查范围不一致')
+      const source={miningId,version,at:Date.now()}
+      if(!Object.values(dailyContacts(j,data,aliases,source)).some(v=>v.length))
+        throw Error('复挖没有可展示的联系方式')
+      db.prepare('INSERT INTO tender_daily_contacts VALUES(?,?,?,?)').run(jobId,miningId,version,source.at)
+      return source
     },
     start(s:State,input:unknown){
       const req=start.parse(input)

@@ -237,7 +237,7 @@ export function makeServer(opts: Options) {
     rate(r,120)
     return db.intake.agent(db.data.state,bearer(r),r.body)
   })
-  for (const action of ['read','start','stop','feedback'] as const) {
+  for (const action of ['read','start','stop','feedback','contacts'] as const) {
     api.post('/api/tenders/daily/'+action, async r => {
       webAccess(r)
       rate(r,action==='start'?20:120)

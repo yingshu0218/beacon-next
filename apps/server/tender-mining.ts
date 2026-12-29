@@ -42,14 +42,16 @@ export function openMining(db: DatabaseSync, eligible: (s:State, projectId:strin
     return job
   }
   const latest = db.prepare('SELECT version,at,reason,report FROM tender_mining_reviews WHERE job=? ORDER BY version DESC LIMIT 1')
-  function records(projectId: string, jobId?: string, original = false) {
+  const reviewed = db.prepare('SELECT version,at,reason,report FROM tender_mining_reviews WHERE job=? AND version=?')
+  function records(projectId: string, jobId?: string, original = false, version?: number) {
     const data = db.prepare('SELECT info,seeds,report FROM tender_mining WHERE project=? AND (? IS NULL OR id=?) ORDER BY created DESC')
       .all(projectId, jobId ?? null, jobId ?? null)
     return data.map(row => {
       const record = unpack(row as Entry)
       if (expired(record.job)) record.job.state = 'expired'
       if (record.report && !original) {
-        const r = latest.get(record.job.id)
+        const r = version === undefined ? latest.get(record.job.id) : reviewed.get(record.job.id, version)
+        if (version !== undefined && !r) throw Error('未找到指定的挖掘复核版本')
         if (r) {
           record.report = JSON.parse(String(r.report)) as MiningReport
           record.job.review = { version: Number(r.version), at: Number(r.at), reason: String(r.reason),
@@ -60,6 +62,10 @@ export function openMining(db: DatabaseSync, eligible: (s:State, projectId:strin
     })
   }
   return {
+    reviewedGraph(state:State,projectId:string,jobId:string,version:number) {
+      tenderProject(state,projectId)
+      return miningGraph(records(projectId,jobId,false,version))
+    },
     create(state: State, input: unknown) {
       const { projectId, leadIds, name, agent, months, region, token, profile } = start.parse(input)
       tenderProject(state, projectId)

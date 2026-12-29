@@ -20,6 +20,7 @@ const reportSchema = z.strictObject({
     companyOnly: z.boolean().optional(), publicBusiness: z.boolean().optional(),
     position: z.string().trim().max(80).optional(), address: z.string().trim().max(240).optional(),
     mobile: z.string().trim().regex(/^(?:1[3-9]\d{9})?$/).optional(),
+    projectPhones: z.array(z.string().regex(/^1[3-9]\d{9}$/)).max(6).optional(),
     department: field, channel: field, title: text, date: z.union([z.iso.date(), z.literal('')]).optional(),
     links: z.array(link).min(1).max(6), detail: z.string().trim().min(1).max(1600), level,
   })).max(300),
@@ -59,7 +60,7 @@ export function checkReport(input: unknown, seeds: MiningSeed[], review = false)
   const ids = report.works.flatMap(w => w.refs)
   if (ids.length !== seeds.length || new Set(ids).size !== seeds.length || ids.some(i => !seeds[i-1]))
     throw Error('工程分组需要覆盖本任务全部线索，每个 ref 恰好一次')
-  const otherFields = { ...report, findings: report.findings.map(({ mobile: _, ...rest }) => rest) }
+  const otherFields = { ...report, findings: report.findings.map(({ mobile: _, projectPhones: __, ...rest }) => rest) }
   if (mobile.test(JSON.stringify(otherFields))) throw Error('仅可在 mobile 填写经核实的公开业务手机')
   for (const w of report.works) {
     if (w.level === 'cross') w.level = 'verified'
@@ -70,7 +71,10 @@ export function checkReport(input: unknown, seeds: MiningSeed[], review = false)
     if (!row) throw Error('证据引用超出任务范围')
     if ((f.channel || f.person || f.department || f.role || f.related || f.position || f.address || f.mobile) && !valid(f.company))
       throw Error('联系渠道、角色和扩展工程必须关联具体单位')
-    if ((f.mobile || f.address) && (!f.publicBusiness || !['verified','cross'].includes(f.level)))
+    if (f.projectPhones?.length && (!valid(f.company) || f.person || f.mobile || f.companyOnly || f.related ||
+        new Set(f.projectPhones).size !== f.projectPhones.length))
+      throw Error('项目共用手机需单列项目参与单位，不得关联到个人、通用渠道或其他工程')
+    if ((f.mobile || f.address || f.projectPhones?.length) && (!f.publicBusiness || !['verified','cross'].includes(f.level)))
       throw Error('手机和地址需要核实官方原文并确认是公开业务联系方式')
     if ((f.mobile || f.position) && !valid(f.person)) throw Error('手机和职务须对应具体业务联系人')
     if (f.address && /住宅|家庭住址|户籍|私人地址|居住地|住家/.test(f.address)) throw Error('仅限单位办公或项目部联系地址')
@@ -133,11 +137,12 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
     const position = valid(details?.position) || (person && role.match(/^(?:候选单位|结果公告)?(拟派项目经理|拟派项目总工|项目经理|项目总工|项目负责人)$/)?.[1]) || ''
     const address = valid(details?.address) || (details && legacyOffice(details)) || ''
     const mobile = details?.mobile || ''
-    const extra = mobile || address || position ? [position, mobile, address] : []
-    const contact = person || channel || mobile || address ? key(company, person, department, channel || evidence.links[0] || evidence.lead,
+    const projectPhones = details?.projectPhones?.length ? details.projectPhones : undefined
+    const extra = mobile || address || position || projectPhones ? [position, mobile, address, ...projectPhones || []] : []
+    const contact = person || channel || mobile || address || projectPhones ? key(company, person, department, channel || evidence.links[0] || evidence.lead,
       role, w.id ? 'project' : 'company', ...extra) : undefined
     const id = key(w.id, company, role, contact || '', evidence.lead, evidence.origin, evidence.detail, ...evidence.links)
-    if (!edges.has(id)) edges.set(id, { work: w.id, company, role, person, channel, department, contact, evidence, position, mobile, address })
+    if (!edges.has(id)) edges.set(id, { work: w.id, company, role, person, channel, department, contact, evidence, position, mobile, address, projectPhones })
   }
   // 最新归组优先，重复挖掘不叠加同一条公告。旧版报告和佐证仍可在各自批次查阅。
   for (const { job, seeds, report } of records) {

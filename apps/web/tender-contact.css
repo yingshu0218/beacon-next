@@ -6,6 +6,8 @@
 .business-fields.compact {display:grid;grid-template-columns:auto minmax(0,1fr);gap:.12rem .85rem;margin-top:.35rem;font-size:.9rem}
 .business-fields.compact .business-value,.business-fields.compact .business-empty {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .business-fields.compact>span:nth-child(odd) {max-width:10rem}
+.business-fields.compact>span.business-shared {grid-column:1/-1;max-width:100%}
+.business-shared {font-variant-numeric:tabular-nums;flex-wrap:wrap}
 .business-fields.compact>span:nth-child(4):has(.business-value) {grid-column:1/-1}
 @media(max-width:360px){
   .business-fields.compact {grid-template-columns:minmax(0,1fr)}

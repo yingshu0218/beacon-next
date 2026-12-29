@@ -32,6 +32,7 @@ function Connection({job,secret}:{job:DailyJob;secret:string}){
 
 function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feedback[];contacts?:DailyContact[];record:()=>void}){
   const {name,role,primary}=contactSummary(a.target,contacts)
+  const shared=[...new Set(contacts.filter(c=>c.company===primary?.company).flatMap(c=>c.projectPhones||[]))]
   const ordered=primary?[primary,...contacts.filter(c=>c!==primary)]:contacts
   const latest=entries[0]
   const disputed=a.stage==='award'&&/候选/.test(a.unknowns)&&/未核|未确认|待核/.test(a.unknowns)
@@ -47,7 +48,7 @@ function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feed
       <span className="daily-cell"><span className="daily-key">找谁</span>
         <span><span className="daily-excerpt">{name}</span>
           {(role||disputed)&&<small>{disputed?'成交待核实':role}</small>}
-          <ContactFields contact={primary} compact/>
+          <ContactFields contact={primary} compact shared={shared}/>
         </span>
       </span>
       <span className="daily-cell"><span className="daily-key">谈什么</span>
@@ -84,6 +85,7 @@ function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feed
 
 function Recommendations({job,view,record}:{job:DailyJob;view:DailyView;record:(a:Advice)=>void}){
   const result=job.result!
+  const source=view.contactSources?.[job.id]
   const follow=result.items.filter(a=>a.priority!=='watch')
   const watch=result.items.filter(a=>a.priority==='watch')
   function list(items:Advice[]){
@@ -102,6 +104,8 @@ function Recommendations({job,view,record}:{job:DailyJob;view:DailyView;record:(
       <div className="mining-source">
         <small>{job.agent} · 已核查 {result.checked.length} / {job.count} 项 · 资料截至 {new Date(job.created).toLocaleString('zh-CN',{timeZone:job.zone})}（{job.zone}）</small>
         {job.miningId&&<p>挖掘批次　{view.batches.find(b=>b.id===job.miningId)?.name||job.miningId}</p>}
+        {source&&<p>联系方式更新　{view.batches.find(b=>b.id===source.miningId)?.name} · 复核版 {source.version}
+          {' · '}{new Date(source.at).toLocaleString('zh-CN',{timeZone:job.zone})}</p>}
         <p>{result.summary}</p>
       </div>
     </details>

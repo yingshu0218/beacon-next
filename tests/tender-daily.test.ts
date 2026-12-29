@@ -106,6 +106,26 @@ test('采购岗位分离，原报对账，挖掘批次可追溯，按日推荐�
   assert.deepEqual(view.contacts[job.id][id],[{company:'工程公司',role:'中标单位',person:'测试员',position:'项目经理',
     mobile:'13000000000',address:'示例路一号项目部',channel:'',department:'',links:[url]}])
   assert.equal((await call('daily/read',{...day,zone:'UTC'})).jobs.length,0)
+  const fresh=await call('mining/start',{...mine,token:key('2')})
+  const attach={projectId,jobId:job.id,miningId:fresh.id,version:1}
+  await call('daily/contacts',attach,'',400)
+  await call('mining/agent',{id:fresh.id,action:'claim'},key('2'))
+  await call('mining/agent',{id:fresh.id,action:'report',report},key('2'))
+  await call('daily/contacts',attach,'',400)
+  const shared={...report.findings[0],person:'',position:'',mobile:'',projectPhones:['13000000001','13000000002']}
+  const review={projectId,jobId:fresh.id,version:0,reason:'核实共用手机',report:{...report,findings:[shared]}}
+  await call('mining/review',review)
+  assert.deepEqual((await call('daily/read',day)).contacts,view.contacts)
+  for(const bad of [{version:2},{projectId:other},{miningId:mining.id}])await call('daily/contacts',{...attach,...bad},'',400)
+  const source=await call('daily/contacts',attach)
+  assert.deepEqual(await call('daily/contacts',attach),source)
+  await call('mining/review',{...review,version:1,report})
+  const updated=await call('daily/read',day)
+  assert.deepEqual(updated.jobs,view.jobs)
+  assert.deepEqual(updated.feedback,view.feedback)
+  assert.deepEqual(updated.contactSources[job.id],source)
+  assert.deepEqual(updated.contacts[job.id][id][0].projectPhones,shared.projectPhones)
+  assert.equal(updated.contacts[job.id][id][0].mobile,'')
   const next={...req,date:'2026-12-30',token:key('e')}
   const second=await call('daily/start',next)
   const input=await call('daily/agent',{id:second.id,action:'claim'},next.token)

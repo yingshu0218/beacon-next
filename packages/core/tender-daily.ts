@@ -22,7 +22,9 @@ export type DailyJob={
 }
 export type Feedback={jobId:string;leadId:string;kind:keyof typeof feedbackKinds;note:string;nextDate?:string;at:number}
 export type DailyContact=BusinessContact & {links:string[]}
+export type ContactSource={miningId:string;version:number;at:number}
 export type DailyView={date:string;zone:string;jobs:DailyJob[];feedback:Feedback[];batches:{id:string;name:string;count:number}[]
+  contactSources?:Record<string,ContactSource>
   contacts?:Record<string,Record<string,DailyContact[]>>}
 export const dailyGuide=[
   'target 先写首选单位全称，括号内注明角色、公开姓名或称呼和职务，其他单位用分号隔开。不要在建议中复制号码或地址，Beacon 从同批次同标包的深挖证据展示。',
