@@ -5,9 +5,9 @@ import type {State} from '../../packages/core/model.ts'
 import {tenderProject} from '../../packages/core/tender-save.ts'
 import {allTenderKinds,safeTenderLink,tenderKinds} from '../../packages/core/tenders.ts'
 import {tenderRoles} from '../../packages/core/tender-intake.ts'
-import type {MiningGraph} from '../../packages/core/tender-mining.ts'
-import {zoneCN,localDay,feedbackKinds,priorities,outcomes,dailyGuide,dailyFormat,
-  type DailyJob,type DailyView,type DailyContact,type ContactSource,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
+import {companyKey,contactParty,type MiningGraph} from '../../packages/core/tender-mining.ts'
+import {zoneCN,localDay,feedbackKinds,priorities,outcomes,dailyGuide,dailyFormat,dailyFocus,
+  type DailyJob,type DailyView,type DailyFocus,type DailyContact,type DailyUnits,type ContactSource,type Feedback,type Advice} from '../../packages/core/tender-daily.ts'
 import type {openIntake} from './tender-intake.ts'
 import type {openMining} from './tender-mining.ts'
 
@@ -76,22 +76,30 @@ function validate(data:z.infer<typeof report>,job:DailyJob,rows:Input[]){
 }
 
 // 推荐可能合并同一标包的多个公告。仅使用核查范围内的证据，不从同名企业或外延工程借用联系人。
-export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<string,string[]>(),source?:ContactSource){
+type ContactRow={id:string;ids?:string[];buyer?:string;supplier?:string;agency?:string}
+export function dailyDirectory(job:DailyJob,graph:MiningGraph,rows:ContactRow[]=[],source?:ContactSource){
+  const snapshot=new Map(rows.map(r=>[r.id,r]))
   const batch=source?.miningId||job.miningId
-  const ids=(id:string)=>aliases.get(id) || [id]
+  const ids=(id:string)=>snapshot.get(id)?.ids || [id]
   const checked=new Set(job.result?.checked.flatMap(ids))
   const groups=new Map<string,DailyContact[]>()
+  const companies=new Map<string,DailyUnits>()
   for(const w of graph.works){
     if(w.relatedTo)continue
     for(const p of w.purchases){
       const leads=new Set(p.notices.map(n=>n.id).filter(id=>checked.has(id)))
       if(!leads.size)continue
       const contacts=new Map<string,DailyContact>()
+      const roles=new Map<string,{company:string;roles:Set<string>}>()
       for(const a of graph.associations){
         const {work,contact,evidence,company,role,party,person,position,department,channel,mobile,address,projectPhones}=a
-        if(!contact||work!==w.id||!leads.has(evidence.lead)||!evidence.links.length||
+        if(work!==w.id||!leads.has(evidence.lead)||!evidence.links.length||
           !['verified','cross'].includes(evidence.level)||evidence.at>(source?.at??job.created)||
           (batch&&evidence.job!==batch))continue
+        const org=JSON.stringify([evidence.lead,companyKey(company)])
+        if(!roles.has(org))roles.set(org,{company,roles:new Set()})
+        roles.get(org)!.roles.add(contactParty([role]))
+        if(!contact)continue
         const key=JSON.stringify([company,role,party,person,position,department,channel,mobile,address,projectPhones])
         const links=[...new Set([...(contacts.get(key)?.links||[]),...evidence.links])]
         contacts.set(key,{company,role,party,person,position,department,channel,mobile,address,projectPhones,links})
@@ -99,11 +107,31 @@ export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<str
       const all=[...contacts.values()]
       const list=all.filter(c=>c.person||c.address||c.projectPhones||!c.channel||
         !all.some(n=>n.person&&n.company===c.company&&n.channel===c.channel))
-      for(const id of leads)groups.set(id,list)
+      // 合并公示可能同时列为供应商和候选人，不能用标题或“找谁”的措辞认定中标。
+      const firms=[...roles.values()]
+      const winners=[...new Set(firms.filter(f=>f.roles.has('winner')&&!f.roles.has('candidate')&&
+        !f.roles.has('agency')&&!f.roles.has('buyer')).map(f=>f.company))]
+      const units:DailyUnits={
+        buyer:firms.find(f=>f.roles.has('buyer')&&!f.roles.has('agency'))?.company,
+        winner:winners.length===1?winners[0]:undefined,
+        disputed:!winners.length&&firms.some(f=>f.roles.has('candidate')),
+      }
+      for(const id of leads){groups.set(id,list);companies.set(id,units)}
     }
   }
-  return Object.fromEntries((job.result?.items||[]).map(({leadId})=>[leadId,
-    [...new Set(ids(leadId).flatMap(id=>groups.get(id)||[]))]]))
+  const contacts:Record<string,DailyContact[]>={},focus:Record<string,DailyFocus>={}
+  for(const {leadId,stage} of job.result?.items||[]){
+    const keys=ids(leadId),row=snapshot.get(leadId)
+    const units=keys.map(k=>companies.get(k)).find(u=>u!==undefined)
+    const list=[...new Set(keys.flatMap(id=>groups.get(id)||[]))]
+    const fallback=(company?:string)=>company&&companyKey(company)!==companyKey(row?.agency||'')&&
+      !list.some(c=>c.party==='agency'&&companyKey(c.company)===companyKey(company))?company:undefined
+    contacts[leadId]=list
+    focus[leadId]=dailyFocus(stage,list,{
+      buyer:units?.buyer||fallback(row?.buyer),winner:units?.winner||fallback(row?.supplier),disputed:units?.disputed,
+    })
+  }
+  return {contacts,focus}
 }
 
 export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,mining:ReturnType<typeof openMining>){
@@ -115,10 +143,9 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
     CREATE TABLE IF NOT EXISTS tender_daily_contacts(
       daily TEXT NOT NULL,miningId TEXT NOT NULL,version INTEGER NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(daily,miningId,version));`)
   const lastSource=db.prepare('SELECT miningId,version,at FROM tender_daily_contacts WHERE daily=? ORDER BY rowid DESC LIMIT 1')
-  const aliasesFor=(jobId:string)=>{
+  const rowsFor=(jobId:string)=>{
     const row=db.prepare('SELECT snapshot FROM tender_daily WHERE id=?').get(jobId)!
-    const {rows}=JSON.parse(String(row.snapshot)) as {rows:{id:string;ids?:string[]}[]}
-    return new Map(rows.map(r=>[r.id,r.ids||[r.id]]))
+    return (JSON.parse(String(row.snapshot)) as {rows:ContactRow[]}).rows
   }
   const byToken=db.prepare('SELECT id,info,request,digest,snapshot FROM tender_daily WHERE token=?')
   const jobs=(pid:string,d:string,z:string)=>db.prepare('SELECT info FROM tender_daily WHERE project=? AND zone=? AND day=? ORDER BY rowid DESC').all(pid,z,d).map(unpack)
@@ -137,14 +164,17 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       const graph=mining.read(s,{projectId})
       const batches=graph.jobs.filter(j=>j.state==='done').map(({id,name,count})=>({id,name,count}))
       const contactSources:Record<string,ContactSource>={}
+      const focus:Record<string,Record<string,DailyFocus>>={}
       const contacts=Object.fromEntries(list.filter(j=>j.result?.items.length).map(j=>{
         const source=lastSource.get(j.id) as ContactSource|undefined
         if(source)contactSources[j.id]=source
         const data=source?mining.reviewedGraph(s,projectId,source.miningId,source.version):
           j.miningId?mining.read(s,{projectId,jobId:j.miningId}):graph
-        return [j.id,dailyContacts(j,data,aliasesFor(j.id),source)]
+        const directory=dailyDirectory(j,data,rowsFor(j.id),source)
+        focus[j.id]=directory.focus
+        return [j.id,directory.contacts]
       }))
-      return {date,zone,jobs:list,contacts,contactSources,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
+      return {date,zone,jobs:list,contacts,focus,contactSources,feedback:log(projectId).filter(f=>leads.has(f.leadId)),batches}
     },
     // 仅更新联系方式的来源，不改推荐原文和快照。其他批次及后续复核不会自动替换。
     contacts(s:State,input:unknown){
@@ -158,12 +188,12 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       const data=mining.read(s,{projectId,jobId:miningId}),m=data.jobs[0]
       if(!m||m.state!=='done'||m.review?.version!==version||m.created<j.created||m.review.at<=(last?.at||0))
         throw Error('请指定同项目新完成的复挖及最新复核版本')
-      const aliases=aliasesFor(jobId)
+      const rows=rowsFor(jobId),aliases=new Map(rows.map(r=>[r.id,r.ids||[r.id]]))
       const scope=new Set(data.works.flatMap(w=>w.purchases.flatMap(p=>p.notices.map(n=>n.id))))
       if(scope.size!==j.result.checked.length||j.result.checked.some(k=>!(aliases.get(k)||[k]).some(i=>scope.delete(i))))
         throw Error('复挖范围与原推荐核查范围不一致')
       const source={miningId,version,at:Date.now()}
-      if(!Object.values(dailyContacts(j,data,aliases,source)).some(v=>v.length))
+      if(!Object.values(dailyDirectory(j,data,rows,source).contacts).some(v=>v.length))
         throw Error('复挖没有可展示的联系方式')
       db.prepare('INSERT INTO tender_daily_contacts VALUES(?,?,?,?)').run(jobId,miningId,version,source.at)
       return source
@@ -189,14 +219,14 @@ export function openDaily(db:DatabaseSync,intake:ReturnType<typeof openIntake>,m
       const rows=selected.map(({file:f,originals})=>{
         const t=f.data
         const proof=graph.works.flatMap(w=>w.notes.filter(n=>f.ids.includes(n.lead)).map(n=>({...n,work:w.name,related:!!w.relatedTo})))
-        const parties=graph.associations.filter(a=>f.ids.includes(a.evidence.lead)).map(({work,company,role,person,position,department,evidence})=>
-          ({company,role,person,position,department,work:graph.works.find(w=>w.id===work)?.name,links:evidence.links,level:evidence.level}))
+        const parties=graph.associations.filter(a=>f.ids.includes(a.evidence.lead)).map(({work,company,role,party,person,position,department,evidence})=>
+          ({company,role,party,person,position,department,work:graph.works.find(w=>w.id===work)?.name,links:evidence.links,level:evidence.level}))
         const links=[...new Set([t.url,t.evidence,...t.references||[],...originals.map(r=>r.data.url),
           ...proof.flatMap(n=>n.links),...parties.flatMap(a=>a.links)].filter(Boolean))]
         const lead=s.tenders?.find(l=>l.id===f.id)
         return {id:f.id,ids:f.ids,stamp:f.stamp,group:f.verdict!.group,revision:f.verdict!.revision,value:f.verdict!.value,reason:f.verdict!.reason,
           title:t.title,code:t.code,lot:t.lot,stages:f.stages,published:t.published,region:t.region,buyer:t.buyer,
-          supplier:t.supplier,candidates:t.candidates,deadline:t.deadline,scope:t.scope,summary:t.summary,amount:t.amount,
+          supplier:t.supplier,agency:t.agency,candidates:t.candidates,deadline:t.deadline,scope:t.scope,summary:t.summary,amount:t.amount,
           status:lead?.status,nextStep:lead?.nextStep,opportunity:lead?.opportunity,conflicts:f.conflicts,
           rawIds:originals.map(r=>r.serial),proof,parties,links}
       })

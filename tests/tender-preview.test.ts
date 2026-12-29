@@ -1,23 +1,43 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {contactPreview,contactSummary,topicPreview} from '../apps/web/daily-preview.ts'
+import {contactSummary,topicPreview} from '../apps/web/daily-preview.ts'
+import {dailyFocus,type DailyContact} from '../packages/core/tender-daily.ts'
 
-test('首选单位按全称匹配，不将代理机构的手机套给候选方，保留候选身份',()=>{
-  const agency={company:'建设公司代理中心',role:'代理',person:'陈工',mobile:'13000000000',links:[]}
-  const manager={company:'建设公司',role:'拟派项目经理',person:'陈工',links:[]}
-  const target='建设公司（第一中标候选人，拟派项目经理陈工）；建设公司代理中心'
-  assert.equal(contactSummary(target,[agency]).primary,undefined)
-  assert.deepEqual(contactSummary(target,[agency,manager]),{name:'建设公司',role:'第一中标候选人',primary:manager})
+const agency:DailyContact={party:'agency',company:'代理单位',role:'项目联系人',person:'陈工',projectPhones:['13000000000'],links:[]}
+const winner:DailyContact={party:'winner',company:'施工单位',role:'项目经理',person:'王工',links:[]}
+const buyer:DailyContact={party:'buyer',company:'采购单位',role:'采购人',person:'林先生',links:[]}
+const candidate:DailyContact={...winner,party:'candidate',company:'候选单位'}
+test('按结构化阶段选择首选方，候选不算中标，代理始终排在详情最后',()=>{
+  const list=[agency,candidate,winner,buyer]
+  for(const stage of ['candidate','notice','plan','intent','failed','subcontract'] as const){
+    const view=contactSummary(dailyFocus(stage,list),list)
+    assert.equal(view.primary,buyer)
+    assert.equal(view.ordered.at(-1),agency)
+    assert.deepEqual(view.shared,[])
+  }
+  for(const stage of ['award','contract','progress','acceptance'] as const){
+    const view=contactSummary(dailyFocus(stage,list),list)
+    assert.equal(view.primary,winner)
+    assert.equal(view.ordered[0],winner)
+    assert.equal(view.ordered.at(-1),agency)
+  }
+  assert.equal(contactSummary(dailyFocus('award',list,{disputed:true}),list).primary,buyer)
+  assert.equal(list[0],agency)
+})
+test('缺联系人时保留该方单位，不借用另一方或同名代理的电话',()=>{
+  const list=[agency,candidate,buyer]
+  const focus=dailyFocus('award',list,{winner:'施工单位'})
+  assert.equal(focus.company,'施工单位')
+  assert.equal(focus.primaryIndex,null)
+  assert.equal(contactSummary(focus,list).primary,undefined)
+  assert.equal(dailyFocus('candidate',[agency,candidate]).primaryIndex,null)
+  const conflict=[{...agency,company:winner.company},winner,{...winner,person:'黄工',mobile:'13000000001'}]
+  const summary=contactSummary(dailyFocus('award',conflict),conflict)
+  assert.equal(summary.primary?.person,'黄工')
+  assert.equal(summary.more,1)
+  assert.deepEqual(summary.shared,[])
 })
 
-test('每日推荐速览保留机构名、主要联系人和候选身份，区分括号内说明与下一家单位',()=>{
-  assert.deepEqual(contactPreview('建设（福建）有限公司（第一中标候选人，拟派项目经理林工；直联待查）；代理单位王经理'),
-    {name:'建设（福建）有限公司',role:'第一中标候选人 · 拟派项目经理林工'})
-  assert.deepEqual(contactPreview('交通中心（采购联系人陈工、李工，渠道见公告）；实施单位采购部'),
-    {name:'交通中心',role:'采购联系人陈工、李工'})
-  assert.deepEqual(contactPreview('材料采购部（东区）'),{name:'材料采购部（东区）',role:''})
-  assert.equal(contactPreview('项目负责人待核实').name,'项目负责人待核实')
-})
 test('谈什么保留规格和数量，无明确主题时保留第一句',()=>{
   assert.equal(topicPreview('核实采购时点，围绕400m波形护栏的安装配套对接；待确认交期。'),'400 米波形护栏的安装配套')
   assert.equal(topicPreview('围绕钢管立柱23.846吨的交货计划沟通，数量以签收为准。'),'钢管立柱23.846吨的交货计划')

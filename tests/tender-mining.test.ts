@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeServer } from '../apps/server/api.ts'
 import { checkReport, miningGraph, snapshot } from '../apps/server/mining-graph.ts'
-import { dailyContacts } from '../apps/server/tender-daily.ts'
+import { dailyDirectory } from '../apps/server/tender-daily.ts'
 import type { DailyJob } from '../packages/core/tender-daily.ts'
 import { emptyTender, type TenderLead } from '../packages/core/tenders.ts'
 import {contactParty, type MiningJob} from '../packages/core/tender-mining.ts'
@@ -112,13 +112,25 @@ test('每日推荐仅补全同一批次、同标包已核查的业务联系人�
     {...contact,person:'疑点',level:'conflict'}]},seeds)
   const graph=miningGraph([{job,seeds,report}])
   const daily={miningId:job.id,created:6,result:{checked:['alias','b','c'],items:[{leadId:'alias'}]}} as DailyJob
-  const read=()=>dailyContacts(daily,graph,new Map([['alias',['a']]])).alias.filter(c=>c.person)
+  const read=()=>dailyDirectory(daily,graph,[{id:'alias',ids:['a']}]).contacts.alias.filter(c=>c.person)
   assert.deepEqual(read().map(c=>[c.person,c.position,c.address]),[['测试员','拟派项目经理','示例市测试路一号']])
   daily.result!.checked=['alias','c']
   assert.deepEqual(read(),[])
   daily.result!.checked.push('b')
   daily.miningId='other'
   assert.deepEqual(read(),[])
+})
+
+test('同一标包候选公示之后有独立中标结果时取中标方，合并公告中身份冲突时取采购人',()=>{
+  const rows=[{...seeds[0],kind:'candidate' as const,candidates:'第一名：山海建设有限公司'},
+    {...seeds[1],kind:'award' as const,candidates:'',supplier:'山海建设有限公司'}]
+  const report=checkReport({summary:'核对',works:[{...work,refs:[1,2]}],findings:[]},rows)
+  const daily={miningId:job.id,created:6,result:{checked:['a','b'],items:[{leadId:'b',stage:'award'}]}} as DailyJob
+  const focus=()=>dailyDirectory(daily,miningGraph([{job,seeds:rows,report}])).focus.b
+  assert.deepEqual(focus(),{party:'winner',company:'山海建设有限公司',primaryIndex:null,disputed:false})
+  rows[1].candidates=rows[0].candidates
+  assert.equal(focus().party,'buyer')
+  assert.equal(focus().disputed,true)
 })
 
 test('中台独立领取、项目隔离、只读快照、停止、结果幂等和跨重启留存，不影响第一轮', async t=>{

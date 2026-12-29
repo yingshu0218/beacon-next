@@ -2,11 +2,10 @@ import {useEffect,useState,type FormEvent} from 'react'
 import {CalendarCheck,ChevronDown,Plus,RefreshCw} from 'lucide-react'
 import {intakeStates,tenderRoles} from '../../packages/core/tender-intake'
 import {tenderKinds} from '../../packages/core/tenders'
-import {localDay,zoneCN,priorities,outcomes,feedbackKinds,type Advice,type DailyJob,type DailyView,type Feedback} from '../../packages/core/tender-daily'
+import {localDay,zoneCN,priorities,outcomes,feedbackKinds,dailyFocus,type Advice,type DailyJob,type DailyView,type Feedback,
+  type DailyContact,type DailyFocus} from '../../packages/core/tender-daily'
 import {api,localKey} from './api'
 import {contactSummary,topicPreview} from './daily-preview'
-import type {DailyContact} from '../../packages/core/tender-daily'
-import {contactParty} from '../../packages/core/tender-mining'
 import {ContactFields,PartyBadge} from './tender-contact'
 import {Empty,External,Field,Sheet,day,time} from './ui'
 import './tender-daily.css'
@@ -31,29 +30,26 @@ function Connection({job,secret}:{job:DailyJob;secret:string}){
   </div>
 }
 
-function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feedback[];contacts?:DailyContact[];record:()=>void}){
-  const {name,role,primary}=contactSummary(a.target,contacts)
-  const shared=[...new Set(contacts.filter(c=>c.company===primary?.company).flatMap(c=>c.projectPhones||[]))]
-  const ordered=primary?[primary,...contacts.filter(c=>c!==primary&&c.company===primary.company),
-    ...contacts.filter(c=>c.company!==primary.company)]:contacts
+function AdviceRow({item:a,entries,contacts=[],focus,record}:{
+  item:Advice;entries:Feedback[];contacts?:DailyContact[];focus?:DailyFocus;record:()=>void
+}){
+  const selection=focus??dailyFocus(a.stage,contacts)
+  const {party,company,disputed}=selection
+  const {primary,shared,more,ordered}=contactSummary(selection,contacts)
   const latest=entries[0]
-  const disputed=a.stage==='award'&&/候选/.test(a.unknowns)&&/未核|未确认|待核/.test(a.unknowns)
-  const party=primary?.party??(disputed?'unknown':contactParty([primary?.role||role]))
-  const note=disputed?'成交待核实':role.split(' · ')
-    .filter(t=>!['采购方','采购人','招标人','采购联系人','中标方','招标代理机构'].includes(t))
-    .map(t=>party==='candidate'?t.replace(/^(第[一二三\d]+)(中标|成交)候选人$/,'$1名'):t).join(' · ')
   return <details className="daily-row">
     <summary className="daily-grid">
       <span className="daily-project">
         <span className="daily-labels">
           <span className={'daily-rank '+a.priority}>{priorities[a.priority]}</span>
+          <small>{disputed?'成交待核实':tenderKinds[a.stage]}</small>
           {latest&&<small>{feedbackKinds[latest.kind]}{latest.nextDate&&' · '+latest.nextDate+' 复查'}</small>}
         </span>
         <strong>{a.group}</strong>
       </span>
       <span className="daily-cell"><span className="daily-key">找谁</span>
-        <span><span className="daily-excerpt">{name}</span>
-          <span className="daily-party"><PartyBadge party={party}/>{note&&<small>{note}</small>}</span>
+        <span><span className="daily-excerpt">{company||'单位暂无'}</span>
+          <span className="daily-party"><PartyBadge party={party}/>{more>0&&<small>另有{more}位联系人</small>}</span>
           <ContactFields contact={primary} compact shared={shared}/>
         </span>
       </span>
@@ -77,7 +73,7 @@ function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feed
           {c.channel&&<span>{/^0[\d -]+$/.test(c.channel)?'办公座机':'单位渠道'}　{c.channel}</span>}
         </div>)}
       </div>}
-      <dl>{[['推荐理由',a.whyToday],['找谁',a.target],['谈什么',a.angle],['下一步',a.next],['关键时间',a.timing],
+      <dl>{[['推荐理由',a.whyToday],['原联系建议',a.target],['谈什么',a.angle],['下一步',a.next],['关键时间',a.timing],
         ['最新变化',a.change],['待核实',a.unknowns]].map(([label,value])=>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         <div><dt>依据</dt><dd className="tools">{a.links.map((l,i)=><External key={i} href={l}>证据 {i+1}</External>)}
@@ -98,7 +94,7 @@ function Recommendations({job,view,record}:{job:DailyJob;view:DailyView;record:(
   function list(items:Advice[]){
     return <div className="daily-list">
       <div className="daily-grid daily-columns" aria-hidden="true"><span>项目</span><span>找谁</span><span>谈什么</span></div>
-      {items.map(item=><AdviceRow key={item.leadId} item={item} contacts={view.contacts?.[job.id]?.[item.leadId]}
+      {items.map(item=><AdviceRow key={item.leadId} item={item} contacts={view.contacts?.[job.id]?.[item.leadId]} focus={view.focus?.[job.id]?.[item.leadId]}
         entries={view.feedback.filter(e=>e.leadId===item.leadId)} record={()=>record(item)}/>)}
     </div>
   }

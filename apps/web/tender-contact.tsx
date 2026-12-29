@@ -20,5 +20,7 @@ export function ContactFields({contact:c,compact=false,shared=c?.projectPhones}:
     {!!shared?.length&&<span className="business-shared"><span className="business-label">项目共用手机</span>
       <span>{shared.join('、')}</span>
     </span>}
+    {compact&&!c?.mobile&&c?.channel&&/^0[\d -]+$/.test(c.channel)&&
+      <span className="business-shared"><span className="business-label">办公座机</span><span>{c.channel}</span></span>}
   </span>
 }
