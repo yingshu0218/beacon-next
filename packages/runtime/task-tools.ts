@@ -106,6 +106,7 @@ export class TaskTools {
   private stopping?:ReturnType<typeof stopKind>
   private closed=false
   private retained=false
+  private budgetStop=''
   private identityIssue=''
   private mismatchDetail=''
   get needsIdentityReview(){return !!this.identityIssue}
@@ -113,14 +114,14 @@ export class TaskTools {
   constructor(private port:Port){}
   private targetIssue(code:string) {
     const kind=this.port.order.task.kind
-    return (kind==='dy_mutual' && ['followReverted','followUnverified'].includes(code)) ||
-      ((kind==='dy_mutual'||kind==='xhs_mutual') && ['restrictedTarget','targetPageMissing'].includes(code))
+    return (kind==='dy_mutual'||kind==='xhs_mutual') &&
+      ['followReverted','followUnverified','restrictedTarget','targetPageMissing'].includes(code)
   }
   private async guard() {
     const {check,local,signal,order}=this.port
     signal.throwIfAborted()
     const status=await check()
-    requireFact(!status.control && status.status==='running' && !this.stopping && !this.closed,'本轮已暂停或结束')
+    requireFact(!status.control && status.status==='running' && !this.stopping && !this.budgetStop && !this.closed,'本轮已暂停或结束')
     order.stats=status.stats
     local()
     return status
@@ -130,6 +131,8 @@ export class TaskTools {
       ['dy_mutual','xhs_mutual','dy_comment_dm','xhs_comment_dm'].includes(this.port.order.task.kind)
     try {
       const result=await this.port.tool(op,args)
+      if(this.port.order.task.kind==='xhs_mutual' && ['opsLimit','writesLimit','budgetExceeded'].includes(result.code) &&
+        !result.stop && !result.risk) throw new ActionFailure(result.code,result.code,true)
       if(!stopKind(result) && checking){
         const self=result.self_user_id||result.identity
         if(!result.ok || !self || (result.self_user_id && result.identity && result.self_user_id!==result.identity))
@@ -151,6 +154,11 @@ export class TaskTools {
       return result
     } catch(e) {
       if(e instanceof ActionFailure) {
+        if(this.port.order.task.kind==='xhs_mutual' && ['opsLimit','writesLimit','budgetExceeded'].includes(e.code)) {
+          this.preserve()
+          this.budgetStop=e.code
+          throw e
+        }
         if(this.targetIssue(e.code)) throw e
         this.stopping??=stopKind({code:e.code})
         if(Object.hasOwn(platformStops,e.code)) this.stopDetail=platformStops[e.code]
@@ -198,6 +206,7 @@ export class TaskTools {
       observation=notSubmitted(raw)?{result:'notSubmitted',detail:reason(raw.diagnostic||raw.code||'提交前取消')}:
         await observe(raw)
     } catch(e) {
+      if(e instanceof ActionFailure && e.code==='ownershipMismatch') this.stopping='workspace'
       if(e instanceof ActionFailure && e.code==='identityUncertain') raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
       if(e instanceof ActionFailure && this.targetIssue(e.code)) raw={code:e.code,beforeSubmit:!observing && e.beforeSubmit}
       // 只读复核的 beforeSubmit 不能证明此前的实际点击没有发生。
@@ -210,13 +219,21 @@ export class TaskTools {
       if(observation.result==='unknown' && spec.action==='follow') observation.code=issue
       observation.detail=(issue==='restrictedTarget'?'限制明确指向对方':'单个目标标签已消失')+'，跳过该对象，不重试 · '+observation.detail
     }
+    if(spec.action==='follow' && observation.result==='unknown' && !observation.code &&
+        (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual')) {
+      if(this.stopping || this.identityIssue || !observing || this.port.signal.aborted) observation.code='followContextLost'
+      else {
+        observation.code='followUnverified'
+        observation.detail+=' · 该目标关注未决占一格，禁止补点和发私信，继续其他目标'
+      }
+    }
     const at=Date.now()
     const parsed=proofSchema.safeParse({...observation,...base,at})
     const proof:Proof=parsed.success?parsed.data:{...base,at,result:'unknown',detail:'现场证据格式异常，保留未决保护'}
     row.result(proof)
     const ack=await report({type:'proof',proof})
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
-      ...(this.memory.has('restricted:'+intent.target) && {skipTarget:true})}
+      ...((this.memory.has('restricted:'+intent.target) || proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
   }
   async execute(name:string,input:unknown) {
     const {order,report}=this.port
@@ -278,6 +295,7 @@ export class TaskTools {
         ...(this.stopDetail===platformStops.greetingLimit && {greetingLimit:true as const}),message:'EGO 已强制停止 · '+
         (this.stopDetail || (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})
+      else if(this.budgetStop && !this.closed) await report({type:'end',cause:'limit',message:'执行技术预算已用尽，保留现场 · '+this.budgetStop})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
         await report({type:'progress',...(dm && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }

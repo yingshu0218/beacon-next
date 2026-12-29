@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyState,templates,type Kind,type Order,orderGoal } from '../packages/core/model.ts'
+import { emptyState,templates,type Kind,type Order,orderGoal,nextManualAttempt } from '../packages/core/model.ts'
 import { composePolicy,editPolicy } from '../packages/core/policy.ts'
 import { actionCatalog } from '../packages/runtime/task-tools.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
@@ -243,30 +243,63 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注�
   endRound(o,'finish','结束',8)
   assert.equal(o.status,'done')
 })
-for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 对方限制和单页消失只占本次额度，普通未决、最后名额仍保护整单',()=>{
-  for(const code of ['restrictedTarget','targetPageMissing','followUnverified']) {
-    const {s,o,b,intent}=prepare(kind)
-    o.task.limit=2
-    o.attempts[0].executorVersion='2.0.16-wintest'
-    const submit=(target:string,seq:number)=>{
-      const i={...intent,target,operationId:crypto.randomUUID()}
-      taskIntent(s,'pc',{...b,intent:i},2+seq)
-      reportTask(s,'pc',{...b,seq,event:{type:'proof',proof:{operationId:i.operationId,eventId:crypto.randomUUID(),
-        account:'self',target,at:3+seq,result:'unknown',detail:'未决',code}}},3+seq)
-    }
-    submit('u',1)
-    if(code!=='followUnverified') {
-      const r=taskStatus(s,'pc',b,5)
-      assert.equal(r.progress?.newTargets,1)
+for(const kind of ['dy_mutual','xhs_mutual'] as const) {
+  test(kind+' 单目标复核不明只占一格，禁止重复关注及私信，允许续领',()=>{
+    for(const code of ['restrictedTarget','targetPageMissing','followUnverified','followReverted',undefined]) {
+      const {s,o,b,intent}=prepare(kind)
+      o.task.limit=50
+      const rules=o.policy!.rules.map(r=>r.body).join('')
+      assert.match(rules,/review_follow/)
+      assert.doesNotMatch(rules,/仍不明停本轮|无法恢复则停止本轮/)
+      taskIntent(s,'pc',{...b,intent},2)
+      reportTask(s,'pc',{...b,seq:1,event:{type:'proof',proof:{operationId:intent.operationId,eventId:crypto.randomUUID(),
+        account:'self',target:'u',at:3,result:'unknown',detail:'复核未明',code}}},3)
+      const r=taskStatus(s,'pc',b,4)
+      assert.equal(r.progress?.newTargets,49)
       assert.equal(r.stats.pendingQuota,1)
-      assert.ok(r.allowed.includes('follow'))
-      assert.throws(()=>submit('u',2))
-      submit('v',2)
+      assert.equal(r.pending.length,1)
+      assert.equal(r.invitations.length,0)
+      assert.deepEqual(r.allowed,['follow'])
+      const next={...intent,operationId:crypto.randomUUID()}
+      assert.throws(()=>reserveOperation(s,o,next,5))
+      assert.throws(()=>reserveOperation(s,o,{...next,action:'message',relation:'followed',text:'一起交流行业信息'},5))
+      endRound(o,'temporary','技术中断',6)
+      assert.equal(o.status,'recovering')
+      assert.ok(nextManualAttempt(o,7))
     }
-    assert.equal(o.status,'review')
-    assert.equal(o.stats.followed,0)
-  }
-})
+  })
+  test(kind+' 最后一格未决只禁止新增，已确认对象仍可发首信，原操作补证只重算一次',()=>{
+    for(const ok of [true,false]) {
+      const {s,o,b,intent}=prepare(kind)
+      o.task.limit=2
+      let seq=0
+      const reserve=(i:Intent)=>taskIntent(s,'pc',{...b,intent:i},10+seq)
+      const proof=(i:Intent,fields:object)=>reportTask(s,'pc',{...b,seq:++seq,event:{type:'proof',proof:{
+        eventId:crypto.randomUUID(),operationId:i.operationId,target:i.target,account:'self',detail:'隔离测试',at:10+seq,...fields}}},10+seq)
+      const good={result:'confirmed',relation:'followed'}
+      const pending={...intent,target:'v',operationId:crypto.randomUUID()}
+      reserve(intent)
+      proof(intent,good)
+      reserve(pending)
+      proof(pending,{result:'unknown',code:'followUnverified'})
+      const status=()=>taskStatus(s,'pc',b,20)
+      assert.deepEqual(status().allowed,['message'])
+      assert.equal(status().progress?.newTargets,0)
+      assert.throws(()=>reserve({...intent,target:'w',operationId:crypto.randomUUID()}))
+      const msg:Intent={...intent,action:'message',relation:'followed',text:'一起交流行业信息',operationId:crypto.randomUUID()}
+      reserve(msg)
+      proof(msg,{result:'confirmed',text:msg.text,outgoing:true,receiptId:kind==='dy_mutual'?'123':'self.u.abc'})
+      assert.equal(o.stats.sent,1)
+      assert.deepEqual(status().allowed,[])
+      proof(pending,ok?good:{result:'failed',relation:'unfollowed'})
+      assert.equal(o.stats.pendingQuota,0)
+      assert.equal(o.stats.followed,ok?2:1)
+      assert.equal(status().progress?.newTargets,ok?0:1)
+      assert.deepEqual(status().allowed,ok?['message']:['follow'])
+      assert.throws(()=>reserve({...pending,operationId:crypto.randomUUID()}))
+    }
+  })
+}
 test('双平台会话、收件人、入口及回执诊断只限制私信，不扩大授权',()=>{
   for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const key of ['chat','recipient','control','receipt']){
     const {s,o,b}=prepare(kind)

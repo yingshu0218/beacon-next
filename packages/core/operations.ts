@@ -54,7 +54,7 @@ export type Operation = {
   intent:Intent; keys:string[]; status:Outcome; evidence:Evidence[]
   metric?:string; primary:boolean; linked?:string; policy?:string
   rejectedDrafts?:number
-  targetHold?:'restrictedTarget'|'targetPageMissing'
+  targetHold?:'restrictedTarget'|'targetPageMissing'|'followUnverified'
 }
 export const digestKey = (value:string) => createHash('sha256').update(value).digest('hex')
 export function requireFact(ok:unknown, message:string):asserts ok {
@@ -270,7 +270,7 @@ export function recalculate(s:State,o:Order) {
   }
   o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
   o.stats.uncertain=Number(rows.some(blocksOrder) ||
-    (o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
+    (!isMutual(o.task.kind) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
   o.stats.unresolved=rows.filter(openOperation).length
   o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='skipped').length
   o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='failed').length

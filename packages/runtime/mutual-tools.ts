@@ -142,6 +142,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user',...(!xhs && {expectFollowed:true})}
       const p=await open(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
+      await ctx.report({type:'verified',kind:'home'})
       ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId,commentId:item.commentId})
       return p
     }),
@@ -173,6 +174,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
           profile=r
           break
         } catch(e) {
+          if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','opsLimit','writesLimit','budgetExceeded'].includes(e.code)) throw e
           if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
           if(i===1) {
             m.set('failed:'+target,true)
@@ -213,13 +215,37 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       h.reason=reason
       const result=await ctx.write({...primary(h),relation:'unfollowed',action:'follow'},xhs?'mutual_user':'follow',
         xhs?{...h.args,step:'follow_home',tab:'user'}:h.args,async r=>{
-          const proof=await followProof(target,r,()=>verify(ctx,h))
+          const proof=await followProof(target,r,async()=>{
+            const check=await verify(ctx,h)
+            if(check.target && check.target!==target) throw new ActionFailure('ownershipMismatch')
+            return check
+          })
           if(r.code) proof.detail=clean(r.code,80)+' · 同一主页只读复核 · '+proof.detail
           return {...proof,profile,region}
         })
       if(result.result==='confirmed') h.relation='followed'
+      if(result.result==='unknown') h.relation='unknown'
       if(result.result==='failed') { h.relation='failed';result.skipTarget=true }
       return result
+    }),
+    review_follow:action('只读核对本单 pending 的未决关注，按原 operationId 补证，绝不补点或发私信',
+      {operationId:z.uuid()},async(ctx,{operationId})=>{
+      identity(ctx)
+      const item=(await ctx.status()).pending.find(p=>p.operationId===operationId && p.action==='follow' &&
+        p.status==='unknown' && p.targetHold)
+      requireFact(item,'本单没有可复核的未决关注')
+      const {target}=item,keyword=item.keyword||'原关注只读复核'
+      const h=ctx.memory.get(homeKey(target))
+      const p=h?.target===target && h.label?h:await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
+      requireFact(p.target===target && p.label,'无法核实原目标主页')
+      const check=await user(ctx,'verify_follow',{target,label:p.label,keyword})
+      requireFact(check.target===target,'回读归属不符')
+      if(['followed','unfollowed','requested'].includes(check.after)) await ctx.report({type:'verified',kind:'home'})
+      // 后续未关注不能证明原点击失败，不凭关系变化释放历史名额。
+      if(check.after!=='followed') return {operationId,target,result:'unknown',skipTarget:true,detail:'保留原未决，禁止补点和私信'}
+      const ack=await ctx.report({type:'proof',proof:{operationId,account:ctx.order.account.account,target,
+        at:Date.now(),eventId:crypto.randomUUID(),result:'confirmed',relation:'followed',detail:'只读复核原目标主页已关注'}})
+      return {operationId,target,result:ack.accepted}
     }),
     review_message:action('仅复核本单 pending 中未决首信，续领可用。只读原会话，按原操作自动补证，绝不发送',
       {operationId:z.uuid()},async(ctx,{operationId})=>{
@@ -234,6 +260,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(!args) {
         const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
         requireFact(p.target===target && p.label && p.relation==='followed','无法核实原目标与关注关系')
+        await ctx.report({type:'verified',kind:'home'})
         args={target,label:p.label,keyword}
       }
       if(!h?.prepared && !args.chatLabel) {

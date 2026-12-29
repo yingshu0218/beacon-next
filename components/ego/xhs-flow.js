@@ -18,7 +18,7 @@ const cfg = __BEACON_OP__;
 const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js');
 const OP = cfg && cfg.op ? String(cfg.op) : '';
 
-const { ACTIONS, budgetGate, budgetSnapshot } = await import(`${SCRIPTS}/xhs-actions.js`);
+const { ACTIONS, budgetGate, budgetSnapshot, classifyRisk } = await import(`${SCRIPTS}/xhs-actions.js`);
 const { usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
 
 const SPACE_DIR = `${STATE}/xhs`;
@@ -156,7 +156,7 @@ if (!gate.ok) {
   });
   // 评论私信保留原会话及草稿，预算停止不能清理未决现场。
   let closed = false;
-  if(!cfg.reviewIdentity) try {
+  if(!cfg.reviewIdentity && !cfg.mutual) try {
     const spaces = await api.list().catch(() => []);
     const entry = spaces.find((row) => row.id === task.spaceId);
     if (entry && entry.ownership === 'agent') {
@@ -165,7 +165,7 @@ if (!gate.ok) {
       await fs.rm(spaceFile, { force: true }).catch(() => {});
     }
   } catch { /* 收尾失败不影响停止结果 */ }
-  emit({ op: OP, ok: false, code: gate.code, stop: true, reason: gate.reason, budget, closed });
+  emit({ op: OP, ok: false, code: gate.code, ...(cfg.mutual ? {beforeSubmit:true} : {stop:true}), reason: gate.reason, budget, closed });
   process.exit(0);
 }
 
@@ -215,7 +215,7 @@ const restrictions=cfg.mutual || cfg.monitorKind==='xhs_leads' ? (await import(S
 const prior=evidence && await evidence.beginEvidence(cfg,task);
 const restricted=prior || (restrictions && !checkOp && await restrictions(task));
 if(restricted) skip={code:restricted};
-const pageRisk=!restricted && !checkOp && await page.evaluate(() => {
+const pageSignal=!restricted && !checkOp && await page.evaluate(() => {
   const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
     !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
   const warnings=[...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')]
@@ -224,11 +224,12 @@ const pageRisk=!restricted && !checkOp && await page.evaluate(() => {
   if (/扫码验证身份|安全验证|请完成验证/.test(warnings) ||
       [...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"]')].some(visible)) return 'captcha';
   if ([...document.querySelectorAll('.login-modal')].some(visible)) return 'loginRequired';
-  if (/请求过于频繁|操作频繁|访问频繁|操作过快|达到上限|请求频繁/.test(warnings)) return 'rateLimit';
-  if (/稍后再试|系统繁忙/.test(warnings) &&
-    !/网络异常|网络连接失败|主页加载失败|笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(warnings)) return 'rateLimit';
+  return {toast:warnings,href:location.href};
 });
-if(pageRisk) skip={code:cfg.reviewIdentity?pageRisk:'blocked'};
+const riskType=pageSignal && typeof pageSignal==='object' && classifyRisk({...pageSignal,visibleProbe:true});
+const pageRisk=typeof pageSignal==='string'?pageSignal:riskType==='rate'?'rateLimit':
+  ['restrictedTarget','greetingLimit','captcha','login'].includes(riskType)?riskType:null;
+if(pageRisk && !skip) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit'].includes(pageRisk)?pageRisk:'blocked'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {

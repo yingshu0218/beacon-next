@@ -76,7 +76,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const control=live?currentPermit(s,o,now):'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
-    noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts})
+    noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts,
+    ...(r.targetHold && {targetHold:r.targetHold,keyword:r.intent.keyword})})
   const social=['抖音','小红书'].includes(o.account.platform)
   const progress=socialProgress(o,control)
   const greetings=greetingBudget(s,o,now)
@@ -285,7 +286,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
-        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && (!op.targetHold || o.stats.uncertain))
+        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
         else if(greetingBudget(s,o,now)?.reached) endRound(o,'stop',greetingStop,now)

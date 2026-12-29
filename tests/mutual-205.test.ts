@@ -102,6 +102,53 @@ for(const kind of ['dy_mutual','xhs_mutual']) test(kind+' 提交与复核持续�
     assert.equal(events.some(e=>e.kind==='platform'||e.kind==='workspace'),false)
   }
 })
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 关注复核不明仅跳过当前人，续领可只读补证，成功重置主页失败计数',async()=>{
+  const first=setup(kind)
+  await first.open()
+  Object.assign(first.mock,{fault:'followUnverified',after:'unknown'})
+  const result=await first.follow()
+  assert.ok(result.skipTarget)
+  assert.equal(first.events.find(e=>e.proof)?.proof.code,'followUnverified')
+  assert.equal(first.calls.filter(c=>c.step==='verify_follow').length,1)
+  await assert.rejects(first.follow())
+  assert.equal(first.calls.filter(c=>['follow','follow_home'].includes(c.step)).length,1)
+  const {state,run,mock,calls,events}=setup(kind)
+  await run('check')
+  state.invitations=[]
+  state.allowed=[]
+  const operationId=result.operationId
+  state.pending=[{operationId,target,action:'follow',status:'unknown',targetHold:'followUnverified'}]
+  await assert.rejects(run('review_follow',{operationId:crypto.randomUUID()}))
+  for(const after of ['unknown','unfollowed','followed']) {
+    mock.after=after
+    const r=await run('review_follow',{operationId})
+    assert.equal(r.result,after==='followed'?'confirmed':'unknown')
+  }
+  assert.equal(events.filter(e=>e.proof).length,1)
+  assert.equal(events.at(-1)?.proof.operationId,operationId)
+  assert.ok(events.some(e=>e.type==='verified'&&e.kind==='home'))
+  assert.ok(!calls.some(c=>['follow','follow_home','message','open_chat'].includes(c.step)))
+})
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 续领成功恢复主页后重置连续失败',async()=>{
+  const {open,run,events,state}=setup(kind)
+  await open()
+  state.pending=[{target:'other'}]
+  events.length=0
+  await run('resume_home',{target})
+  assert.ok(events.some(e=>e.type==='verified' && e.kind==='home'))
+})
+test('小红书技术预算仅结束当前轮次，不计账号风险或清理现场',async()=>{
+  for(const fault of ['opsLimit','writesLimit','budgetExceeded']) {
+    const {open,follow,mock,events,tools,calls}=setup('xhs_mutual')
+    await open()
+    mock.fault=fault
+    assert.equal((await follow()).result,'notSubmitted')
+    assert.equal(events.at(-1)?.cause,'limit')
+    assert.ok(!events.some(e=>e.type==='incident'))
+    await tools.close()
+    assert.ok(!calls.some(c=>c.step==='end'))
+  }
+})
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')
   await run('check')

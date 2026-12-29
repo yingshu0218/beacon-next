@@ -13,7 +13,8 @@ export function achieved(o:Order) {
 }
 
 function expired(o:Order):Status {
-  if(o.stats.uncertain || o.stats.pendingQuota || o.dyPending) return 'review'
+  const mutual=o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'
+  if(o.stats.uncertain || (!mutual && o.stats.pendingQuota) || o.dyPending) return 'review'
   if(achieved(o)) return 'done'
   return orderGoal(o).completed ? 'partial' : 'expired'
 }
