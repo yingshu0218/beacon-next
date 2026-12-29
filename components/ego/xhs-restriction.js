@@ -13,9 +13,12 @@ export function xhsRestriction(input) {
     const alerts=lines.filter(t=>heading.test(t) || direct.test(t) ||
       (subject.test(t) && penalty.test(t.replace(subject,''))))
     if(!alerts.length) return
-    const self=alerts.some(t=>/^(?:您|你|本人|当前账号|本账号)|[，,](?:您|你)的账号/.test(t))
-    const target=alerts.some(t=>/^(?:对方|该用户|此用户)/.test(t))
-    return self===target?'restrictedUnknown':self?'restrictedSelf':'restrictedTarget'
+    const subjects=alerts.filter(t=>!heading.test(t)).map(t=>t.replace(/^因(?:违反|违规)[^，,。]{0,32}[，,。]/,''))
+    const self=alerts.some(t=>/(?:^|[，,。])(?:您|你|本人|当前账号|本账号)/.test(t))
+    const target=subjects.some(t=>/^(?:目前|当前)?(?:对方|该用户|此用户)/.test(t))
+    if(self) return target?'restrictedUnknown':'restrictedSelf'
+    return target && subjects.every(t=>/^(?:目前|当前)?(?:对方|该用户|此用户)/.test(t))
+      ?'restrictedTarget':'restrictedUnknown'
   }
   if(!dom) return classify(input.toast)||null
   function shown(el) {
@@ -60,10 +63,13 @@ export function xhsRestriction(input) {
       notice='restriction'
     } else if(!restriction) {
       if(/安全验证|验证码|滑块验证|扫码验证/.test(text)) notice='verification'
-      else if(/操作频繁|请求过于频繁|操作过快|访问频繁/.test(text)) notice='rate'
+      else if(/操作频繁|请求过于频繁|操作过快|访问频繁|一天最多可以和\d+个未关注自己的人打招呼/.test(text)) notice='rate'
       else if(/请先登录|登录后继续/.test(text)) notice='login'
     }
   }
+  if(restriction==='restrictedTarget' && [...boxes].some(el=>!el.closest(content) && shown(el) &&
+    /安全验证|验证码|滑块验证|扫码验证|请先登录|登录后继续|操作频繁|请求过于频繁|操作过快|访问频繁/.test(el.innerText)))
+    restriction='restrictedUnknown'
   if(!input?.inspect) return restriction||null
   const route=/^\/user\//.test(location.pathname)?'profile':/^\/(chat|im|message)/.test(location.pathname)?'chat':
     /^\/search/.test(location.pathname)?'search':/^\/(video|note|explore)\//.test(location.pathname)?'detail':'other'

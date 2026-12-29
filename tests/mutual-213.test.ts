@@ -21,13 +21,13 @@ const hooks=registerHooks({load(url,ctx,next){
   return source?{format:'module',shortCircuit:true,source}:next(url,ctx)
 }})
 const {douyinMutual}=await import(ego('dy-mutual'))
-const {ACTIONS,classifyRisk}=await import(ego('xhs-actions'))
+const {ACTIONS,classifyRisk,settleXhsReceipt}=await import(ego('xhs-actions'))
 hooks.deregister()
 const base={openedBy:'agent',spaceId:'s',label:'p2'}
 type Row=Record<string,any>
 function dy(){
   const waits:string[]=[],pressed:string[]=[]
-  const state={relation:'followed',open:false,focused:false,text:'',sent:false,rollback:false,reloads:0}
+  const state={relation:'followed',open:false,focused:false,text:'',sent:false,rollback:false,reloads:0,received:null as Row[]|null}
   const page={...base,url:async()=>'https://www.douyin.com/user/target',
     reload:async()=>{state.reloads++;if(state.rollback)state.relation='unfollowed'},
     press:(point:string)=>{
@@ -42,7 +42,7 @@ function dy(){
       if(fn.name==='readDouyin')return {self_user_id:'self'}
       if(fn.name==='readDyMutualProfile')return {ok:true,nickname:'target',relation:state.relation,hit:true,followPoint:'follow',messagePoint:'open'}
       if(fn.name==='readDouyinChat')return state.open?{ok:true,nickname:'target',hit:true,editorPoint:'editor',sendPoint:'send',
-        editor:{text:state.text,focused:state.focused},messages:state.sent?[{fromMe:true,text:state.text,id:'51'}]:[]}:{code:'chatUnavailable'}
+        editor:{text:state.text,focused:state.focused},messages:state.sent?(state.received??[{fromMe:true,text:state.text,id:'51'}]):[]}:{code:'chatUnavailable'}
       throw Error(fn.name)
     }}
   const space={page:()=>page,spaceId:'s',pages:async()=>[page]}
@@ -63,6 +63,31 @@ test('抖音已准备的会话不重复抽取入口等待，缺失抽屉不盲�
   assert.equal((await run('open_chat')).code,'followReverted')
   assert.equal(waits.length,4)
 })
+test('抖音同一目标回执排除同时收到的对方消息，无服务端编号的本条明确拒收不进入未决',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time+=500)
+  for(const failed of [false,true]){
+    const {state,run,pressed}=dy()
+    state.received=[{fromMe:false,text:'hello',id:'54'},
+      {fromMe:true,text:'hello',...(failed?{id:null,rejected:'对方仅接收互关用户的私信'}:{id:'51'})}]
+    await run('open_chat')
+    const r=await run('message')
+    assert.equal(r.sent,!failed)
+    if(failed)assert.equal(r.rejected,true)
+    assert.equal(pressed.filter(p=>p==='send').length,1)
+  }
+})
+test('小红书回读处理重绘和换号，保留两次原因，稳定等待只一次，明确上限不继续试探',async()=>{
+  const reads:Row[]=[{reason:'临时编号'},{confirmed:true,messageId:'a'},{reason:'会话未核实'},
+    {confirmed:true,messageId:'b'},{confirmed:true,messageId:'c'},{confirmed:true,messageId:'c'}]
+  const delays:number[]=[]
+  const res=await settleXhsReceipt(async()=>reads.shift(),async()=>null,Infinity,async(ms:number)=>delays.push(ms))
+  assert.equal(res.messageId,'c')
+  assert.match(res.receiptDetail,/临时编号.*正式编号.*编号变更/)
+  assert.equal(delays.filter(ms=>ms>=800).length,1)
+  const stop=await settleXhsReceipt(async()=>({platformAlert:'greetingLimit'}),async()=>null,Infinity,assert.fail)
+  assert.ok(stop.uncertain && stop.platformAlert==='greetingLimit')
+})
 test('抖音关注只点击一次，刷新后稳定回退不得确认',async t=>{
   let time=1000
   t.mock.method(Date,'now',()=>time+=500)
@@ -75,6 +100,32 @@ test('抖音关注只点击一次，刷新后稳定回退不得确认',async t=>
     assert.equal(state.reloads,1)
     assert.deepEqual(waits,['follow'])
     assert.deepEqual(pressed,['follow'])
+  }
+})
+test('双平台仅受管新目标页导航失败可按主页恢复，真实跨域仍停止',async()=>{
+  for(const url of ['about:blank','chrome-error://chromewebdata/','https://example.org/']){
+    const newPage=async()=>({...base,goto:async()=>{throw Error('network')},url:async()=>url,close:async()=>{}})
+    const p1={...base,label:'p1',title:async()=>'',url:async()=>'https://www.xiaohongshu.com/explore',
+      evaluate:async(fn:Function)=>fn.name==='xhsRestriction'?null:{readyState:'complete'}}
+    const space={spaceId:'s',page:()=>p1,newPage,pages:async()=>[p1]}
+    const code=url.startsWith('https')?'wrongSite':'profileLoadFailed'
+    const cfg={op:'open_home',step:'open_home',from:'direct',direct:true,keyword:'test',target:'target',waitFile:[]}
+    await assert.rejects(douyinMutual(space,cfg),new RegExp(code))
+    const ctx={mutual:true,task:space,expectedAccount:'me',selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false}
+    const r=await ACTIONS.mutual_user(p1,cfg,ctx)
+    assert.equal(r.code,code)
+  }
+})
+test('小红书目标页或聊天页消失与实际空间失效分开处理',async()=>{
+  const page={...base,label:'p1'}
+  for(const step of ['verify_follow','follow_home','open_chat','read_chat','close_chat','message']){
+    const chat=['read_chat','close_chat','message'].includes(step)
+    for(const lost of [true,false]){
+      const ctx={mutual:true,mutualWrite:true,task:{spaceId:'s',pages:async()=>lost?[]:chat?[page,base]:[page]},
+        expectedAccount:'me',selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false}
+      const r=await ACTIONS.mutual_user(page,{step,target:'target',keyword:'test',label:'p2',track:'hello',chatLabel:chat?'p3':undefined},ctx)
+      assert.equal(r.code,lost?'SPACE_UNAVAILABLE':'targetPageMissing',step)
+    }
   }
 })
 test('小红书互关打开、读取、发送的唯一动作等待，限制提示在发送前强停',async()=>{
@@ -123,9 +174,16 @@ test('小红书限制按明确主语归属，文章讨论不自动判罚',()=>{
   const href='https://www.xiaohongshu.com/user/profile/target'
   const risk=(toast:string)=>classifyRisk({href,toast})
   assert.equal(classifyRisk({href,bodyText:'账号封禁说明'}),null)
+  for(const bodyText of ['教程：如何开启安全验证','系统繁忙，稍后再试是怎么回事','如何拖动滑块'])assert.equal(classifyRisk({href,bodyText}),null)
   assert.equal(risk('账号封禁说明\n因违反社区公约，目前账号处于封禁状态，请使用小红书APP申诉'),'restrictedUnknown')
   assert.equal(risk('您的账号已被处罚，无法关注'),'restrictedSelf')
   assert.equal(risk('该用户已被封禁'),'restrictedTarget')
+  assert.equal(risk('因违反社区规定，该用户已被禁言'),'restrictedTarget')
+  assert.equal(risk('因违规，对方账号已被封禁'),'restrictedTarget')
+  assert.equal(risk('因违规，对方账号已被封禁\n您的账号已被禁言'),'restrictedUnknown')
+  assert.equal(classifyRisk({href,toast:'用户主页加载失败，请稍后再试'}),'network')
+  assert.equal(classifyRisk({href,toast:'笔记已删除，请稍后再试'}),'noteUnavailable')
+  assert.equal(classifyRisk({href,toast:'笔记已删除，操作频繁，请稍后再试'}),'rate')
   assert.equal(risk('如何了解平台的账号封禁机制'),null)
 })
 test('DSH 请求单次归属，时间分片不重复计入调度，旧插件缺事件不推算',()=>{

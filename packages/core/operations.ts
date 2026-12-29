@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
 import {chatReply,secondSentence} from './recruitment.ts'
 import { isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
-import { dyPerWorkDefault, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
+import { dyPerWorkDefault, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
 
 export const writes = {
@@ -53,6 +53,7 @@ export type Operation = {
   intent:Intent; keys:string[]; status:Outcome; evidence:Evidence[]
   metric?:string; primary:boolean; linked?:string; policy?:string
   rejectedDrafts?:number
+  targetHold?:'restrictedTarget'|'targetPageMissing'
 }
 export const digestKey = (value:string) => createHash('sha256').update(value).digest('hex')
 export function requireFact(ok:unknown, message:string):asserts ok {
@@ -62,6 +63,7 @@ export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
 }
 export function blocksOrder(op:Operation) {
+  if(op.targetHold && op.status==='unknown' && op.intent.action==='follow' && isMutual(op.kind)) return false
   if(isCommentTask(op.kind) && !isMutual(op.kind) && op.intent.commentId && op.intent.target &&
     op.status==='unknown' && op.intent.action!=='follow') return false
   return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
@@ -182,8 +184,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!mine.some(blocksOrder) && !o.stats.uncertain && !o.dyPending,'存在未决操作，先核实')
   const faults=o.attempts.at(-1)?.faults
   if(faults && Object.values(faults).some(ids=>ids.length>=3)) {
-    const affected=Object.entries(faults).some(([name,ids])=>ids.length>=3 &&
-      (name==='reply'?i.action==='comment':i.action==='message'||i.action==='follow'))
+    const affected=Object.entries(faults).some(([name,ids])=>ids.length>=3 && faultBlocks(o,name,i.action))
     requireFact(!affected,'连续异常，须先只读复核受影响的操作')
   }
   const keySet=protectionKeys(o,i)

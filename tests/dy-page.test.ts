@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
-const { readDouyin, douyinComments } = await import(new URL('../components/ego/dy-comments.js', import.meta.url).href)
+const { readDouyin, readDouyinChat, douyinComments } = await import(new URL('../components/ego/dy-comments.js', import.meta.url).href)
 const origin = 'https://www.douyin.com'
 const accountId = 'MS4wLj_test'
 const keyword = '集美 办公室'
@@ -37,6 +37,28 @@ function fixture() {
   return { location, info, img, anchor, card, tabs, document, evaluate, read }
 }
 
+test('抖音本方失败气泡无编号可判拒收，引用和普通对话不触发拒收，作品级提示不算账号风险',()=>{
+  const f=fixture()
+  const box={getBoundingClientRect:bounds,querySelector:()=>null,querySelectorAll:()=>[],closest:()=>null}
+  const alert={...box,innerText:'当前作品禁止评论'}
+  const node={...box,innerText:'对方设置了仅和他互关的人可发消息，由于你不在范围内，暂无法给对方发送消息'}
+  const body={...box,innerText:'原文'}
+  const retry={...box,closest:(s:string):unknown=>s.includes('isFromMe')?row:null}
+  const row={...box,className:'isFromMe',getAttribute:()=>null,nextElementSibling:node,
+    querySelectorAll:(s:string)=>s.includes('retry')?[retry]:s.includes('bubbleText')?[body]:[]}
+  const title={...box,innerText:'目标'}
+  const dialog={...box,contains:()=>true,querySelectorAll:(s:string)=>s.includes('retry')?[retry]:s.includes('ChatHeadertitle')?[title]:[]}
+  f.document.querySelectorAll=((s:string)=>s.includes('role="alert"')?[alert]:s==='[data-e2e="im-dialog"]'?[dialog]:[]) as any
+  const read=()=>f.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:'u',expectedNickname:'目标'}})
+  assert.equal(read().messages[0].rejected,'对方仅接收互关用户的私信')
+  alert.innerText='该用户已被禁言'
+  assert.equal(f.read('risk').ok,true)
+  retry.closest=()=>null
+  body.innerText=node.innerText
+  assert.equal(read().messages.length,0)
+  alert.innerText='安全验证'
+  assert.equal(read().code,'loginOrVerification')
+})
 for (const mode of [{mutual:true},{reviewIdentity:true}]) test('抖音登录识别三态及独立风险检测 '+Object.keys(mode)[0],()=>{
   const f=fixture()
   const cfg={...mode,checkedAvatar:'/test-id'}
@@ -50,6 +72,10 @@ for (const mode of [{mutual:true},{reviewIdentity:true}]) test('抖音登录识�
     [f.anchor,{...f.anchor,pathname:'/user/'+accountId}]:original(s)
   assert.equal(f.read('identity',cfg).code,'identityUncertain')
   assert.equal(f.read('risk',cfg).ok,true)
+  for(const title of ['教程：如何开启安全验证','禁止评论的设置方法']){
+    f.document.body.innerText=title
+    assert.equal(f.read('risk',cfg).ok,true)
+  }
   f.document.body.innerText='安全验证'
   assert.equal(f.read('risk',cfg).code,'loginOrVerification')
   assert.equal(f.read('identity',cfg).code,'loginOrVerification')

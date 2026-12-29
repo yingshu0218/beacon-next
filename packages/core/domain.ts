@@ -14,6 +14,7 @@ import { currentPermit } from './task-protocol.ts'
 import { bindPolicy, composePolicy } from './policy.ts'
 import {
   agentNames,
+  mutualReview,
   externalTender,
   isLegacyDm,
   isCommentOutreach,
@@ -877,6 +878,12 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       a.manual.phase='running'
       a.manual.started=now
       a.executorVersion=d.version
+      if(continuing && mutualReview(o)) {
+        const prior=o.attempts.at(-2)?.faults?.receipt??[]
+        const receipt=prior.filter(id=>s.operations?.some(r=>r.orderId===o.id && r.intent.action==='message' &&
+          r.status==='unknown' && r.intent.target===id))
+        if(receipt.length) a.faults={receipt}
+      }
       bindPolicy(s,o)
       a.receipts=[]
       o.carried??={...o.stats}

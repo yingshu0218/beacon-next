@@ -14,8 +14,11 @@ export function readDouyinSearchPage(keyword) {
       r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
   }
   const body = document.body?.innerText || ''
-  const hasCaptcha = [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(visible)
-  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(body) || hasCaptcha)
+  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
+  if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
+      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
     return { code: 'loginOrVerification' }
   const match = /^(?:\/user\/[^/]+)?\/(?:jingxuan\/)?search\/([^/]+)\/?$/.exec(location.pathname)
   let found = ''

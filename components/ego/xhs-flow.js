@@ -216,12 +216,17 @@ const prior=evidence && await evidence.beginEvidence(cfg,task);
 const restricted=prior || (restrictions && !checkOp && await restrictions(task));
 if(restricted) skip={code:restricted};
 const pageRisk=!restricted && !checkOp && await page.evaluate(() => {
-  const warnings = [...document.querySelectorAll('.reds-toast,[class*="toast"]')].map(n => n.innerText).join(' ');
+  const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+    !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
+  const warnings=[...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')]
+    .filter(visible).map(n=>n.innerText).join(' ');
   if (location.origin !== 'https://www.xiaohongshu.com') return 'wrongSite';
-  if (/扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || '') ||
-      document.querySelector('#captcha,.captcha,iframe[src*="captcha"]')) return 'captcha';
-  if (document.querySelector('.login-modal,.login-container')) return 'loginRequired';
-  if (/请求过于频繁|操作频繁|访问频繁|操作过快|稍后再试|系统繁忙/.test(warnings)) return 'rateLimit';
+  if (/扫码验证身份|安全验证|请完成验证/.test(warnings) ||
+      [...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"]')].some(visible)) return 'captcha';
+  if ([...document.querySelectorAll('.login-modal')].some(visible)) return 'loginRequired';
+  if (/请求过于频繁|操作频繁|访问频繁|操作过快|达到上限|请求频繁/.test(warnings)) return 'rateLimit';
+  if (/稍后再试|系统繁忙/.test(warnings) &&
+    !/网络异常|网络连接失败|主页加载失败|笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(warnings)) return 'rateLimit';
 });
 if(pageRisk) skip={code:cfg.reviewIdentity?pageRisk:'blocked'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release'].includes(cfg.view);

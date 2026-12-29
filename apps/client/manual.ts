@@ -370,6 +370,7 @@ export class ManualDesk {
           requireFact(!ack.control || !ongoing(item),'本轮已暂停')
           const proof=proofSchema.parse(args.proof)
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
+          requireFact(!['restrictedTarget','targetPageMissing'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
           result=await this.report(item,{type:'proof',proof,correction:args.correction})
         } else {
           if(!item.collection && !ongoing(item) && ['finish','interrupt','progress'].includes(action)) {
@@ -406,8 +407,9 @@ export class ManualDesk {
             }
             case 'record':
               if(args.event?.type==='incident') {
+                const kind=args.event.kind
+                requireFact(['identity','workspace','platform','login','captcha','takeover','user'].includes(kind),'未知停止类型。普通异常请用 progress，未触发风险停止')
                 live.tools?.preserve()
-                const kind=['identity','workspace','platform','login','captcha','takeover','user'].includes(args.event.kind)?args.event.kind:'platform'
                 await this.report(item,{type:'incident',kind,message:String(args.event.message||args.event.reason||'智能体主动停止，原因待补充').slice(0,600).replace(/data:image\//ig,'').trim()||'主动停止'})
                 break
               }

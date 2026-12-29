@@ -27,8 +27,11 @@ export function readDyMutualProfile({ target, point, on }) {
   const text = el => (el?.innerText || '').trim()
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
   const body = document.body?.innerText || ''
-  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(body) ||
-      all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
+  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
+  if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
+      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
     return { code: 'loginOrVerification' }
   let path = ''
   try { path = decodeURIComponent(location.pathname).replace(/\/$/, '') } catch { return { code: 'wrongSite' } }
@@ -176,7 +179,8 @@ async function pageFor(space, label, target) {
   if (!label) throw Error('homeLabelMissing')
   const pages = await space.pages()
   const page = pages.find(p => p.label === label && p.label !== 'p1')
-  if (!page) throw Error('homeUnavailable')
+  if (!page) throw Error(pages.some(p=>p.label==='p1' && p.spaceId===space.spaceId && p.openedBy!=='unknown')
+    ?'targetPageMissing':'spaceUnavailable')
   if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
   let url
   try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
@@ -356,7 +360,19 @@ export async function douyinMutual(space, cfg) {
       await pace('profile_open')
       page = await space.newPage()
       if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
-      await page.goto(BASE + '/user/' + encodeURIComponent(target), { waitUntil: 'load', timeout: 45000 }).catch(() => {})
+      try {
+        await page.goto(BASE + '/user/' + encodeURIComponent(target), { waitUntil: 'load', timeout: 45000 })
+      } catch(error) {
+        if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message)) throw Error('spaceUnavailable')
+        await guardPage(home)
+        if(page.spaceId!==space.spaceId || page.openedBy==='unknown') throw Error('spaceUnavailable')
+        const url=await page.url()
+        if(url==='about:blank' || url==='chrome-error://chromewebdata/') {
+          await page.close().catch(()=>{})
+          throw Error('profileLoadFailed')
+        }
+        if(new URL(url).origin!==BASE) throw Error('wrongSite')
+      }
     }
     let p = null
     for (let i = 0; i < 60 && !p; i++) {
@@ -581,7 +597,6 @@ export async function douyinMutual(space, cfg) {
     const target = String(cfg.target || '')
     const page = await pageFor(space, cfg.label, target)
     const after=await refreshRelation(page,target)
-    if(cfg.expectFollowed && after==='unfollowed') throw Error('followReverted')
     return { ok: true, target, after }
   }
   if (op === 'follow') {
@@ -614,7 +629,7 @@ export async function douyinMutual(space, cfg) {
       if (await stableRelation(page, target, true) !== 'followed') throw Error('followNotConfirmed')
       // 首屏按钮可能只反映本地乐观状态。重新加载同一目标并独立取得稳定证据。
       const after=await refreshRelation(page,target).catch(error=>{
-        if(/loginOrVerification|wrongSite|spaceUnavailable|stopped|expired/.test(error.message)) throw error
+        if(/login|verification|account|identity|captcha|risk|rate|restrict|wrongSite|spaceUnavailable|stopped|expired/i.test(error.message)) throw error
         throw Error('followUnverified')
       })
       if(after==='unfollowed') throw Error('followReverted')
@@ -821,12 +836,12 @@ export async function douyinMutual(space, cfg) {
       const cur = await feedback(()=>chat(),'receiptPoll')
       if (!cur.ok) continue
       if (norm(cur.nickname) !== norm(profile.nickname)) break
-      const added = cur.messages.filter(m => m.id && !known.has(m.id) && !m.system)
-      if (added.length > 1) break
-      const msg = added[0]
+      const added = cur.messages.filter(m => (m.id || m.rejected) && !known.has(m.id) && !m.system)
+      const matches=added.filter(m=>m.fromMe && norm(m.text)===norm(text))
+      if(matches.length>1) break
+      const msg = matches[0]
       if (!msg) continue
-      if (!msg.fromMe || norm(msg.text) !== norm(text)) break
-      if (msg.rejected) return skip(msg.rejected, { rejected: true })
+      if (msg.rejected) return skip(msg.rejected, { rejected:true,code:'recipientRejected' })
       // 本地占位 ID（如 -1）不是平台回执。
       if (/^[1-9]\d+$/.test(msg.id)) fresh = msg
     }

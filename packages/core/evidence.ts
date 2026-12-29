@@ -1,5 +1,5 @@
 import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
-import { isDyCommentTask, type Order, type State } from './model.ts'
+import { isDyCommentTask, mutualReview, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
 
@@ -24,6 +24,13 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
   if(!p.receiptId) {
     if(!['send','followUp'].includes(i.action) || p.observed!=='persisted') return 'unknown'
   } else {
+    if(r.kind==='xhs_mutual' && i.action==='message') {
+      const origin=s.orders.find(x=>x.id===r.orderId)
+      if(origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId))) {
+        const [a,b,key,...extra]=p.receiptId.split('.')
+        if(!key || extra.length || !((a===r.account && b===i.target)||(b===r.account && a===i.target))) return 'unknown'
+      }
+    }
     if(/^(-|0+$)/.test(p.receiptId) || p.receiptId===i.commentId ||
       (r.platform==='抖音' && i.action==='message' && !/^[1-9]\d*$/.test(p.receiptId))) return 'unknown'
     if(s.operations?.some(x=>x.id!==r.id && x.platform===r.platform && x.account===r.account &&
@@ -90,8 +97,12 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
     return r
   }
   requireFact(r.status!=='skipped' && r.status!=='notSubmitted','没有实际提交的操作不能补记成功')
-  requireFact(p.at>=r.at-60000 && p.at<=now+60000,'证据时间异常')
   const origin=s.orders.find(x=>x.id===r.orderId)
+  if(origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId)) && r.intent.action==='message' && r.status==='unknown') {
+    // 来源由原操作绑定，显式冲突仍交给 verdict 拒绝。
+    p={...p,noteId:p.noteId??r.intent.noteId,commentId:p.commentId??r.intent.commentId}
+  }
+  requireFact(p.at>=r.at-60000 && p.at<=now+60000,'证据时间异常')
   const archived=s.archivedResults?.find(x=>x.id===r.orderId)
   requireFact(origin || archived,'找不到原成果索引')
   const prior=r.status
@@ -104,6 +115,10 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
     requireFact(decision===prior,'原操作已验收。变更历史结果须提供纠正理由和证据')
   }
   if(p.result==='notSubmitted') requireFact(a.id===r.attemptId && a.deviceId===r.deviceId && !correction,'仅原执行端可证明未提交')
+  if(decision!=='unknown') delete r.targetHold
+  else if(prior==='pending' && p.result==='unknown' && r.intent.action==='follow' && source===origin &&
+    a.id===r.attemptId && a.deviceId===r.deviceId && mutualReview(source) &&
+    (p.code==='restrictedTarget'||p.code==='targetPageMissing')) r.targetHold=p.code
   r.status=decision
   r.evidence.push({...p,recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
     agent:a.manual.agent,accepted:decision,correction})

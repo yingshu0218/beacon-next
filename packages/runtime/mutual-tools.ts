@@ -50,8 +50,9 @@ export function messageProof(r:Result,target:string,text:string):Observation {
   if(r.skip && !r.sent && !r.uncertain && !r.mayHaveSubmitted && !r.needs_check)
     return {result:'notSubmitted',detail:'未发送 · '+clean(r.skip)}
   if(r.sent===true && !r.uncertain && !r.needs_check && r.message_text===text && (r.message_id||r.messageId))
-    return {result:'confirmed',outgoing:true,text,receiptId:String(r.message_id||r.messageId),detail:'已核实本方新增消息和正文'}
-  return {result:'unknown',detail:'未核实真实消息回执，禁止重发'}
+    return {result:'confirmed',outgoing:true,text,receiptId:String(r.message_id||r.messageId),
+      detail:'已核实本方新增消息和正文'+(r.receiptDetail?' · '+clean(r.receiptDetail):'')}
+  return {result:'unknown',detail:'未核实真实消息回执，禁止重发'+(r.receiptDetail?' · '+clean(r.receiptDetail):'')}
 }
 type Advanced=(ctx:ActionContext,op:string,args:Result)=>Promise<Result>
 const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
@@ -211,10 +212,48 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(h.relation==='unfollowed' && !/谢绝私信|拒绝私信|请勿私信|勿扰|不互关/.test(h.nickname+profile),'非可新增关注对象')
       h.reason=reason
       const result=await ctx.write({...primary(h),relation:'unfollowed',action:'follow'},xhs?'mutual_user':'follow',
-        xhs?{...h.args,step:'follow_home',tab:'user'}:h.args,async r=>({
-          ...await followProof(target,r,()=>verify(ctx,h)),profile,region}))
+        xhs?{...h.args,step:'follow_home',tab:'user'}:h.args,async r=>{
+          const proof=await followProof(target,r,()=>verify(ctx,h))
+          if(r.code) proof.detail=clean(r.code,80)+' · 同一主页只读复核 · '+proof.detail
+          return {...proof,profile,region}
+        })
       if(result.result==='confirmed') h.relation='followed'
+      if(result.result==='failed') { h.relation='failed';result.skipTarget=true }
       return result
+    }),
+    review_message:action('仅复核本单 pending 中未决首信，续领可用。只读原会话，按原操作自动补证，绝不发送',
+      {operationId:z.uuid()},async(ctx,{operationId})=>{
+      identity(ctx)
+      const pending=(await ctx.status()).pending.find(p=>p.operationId===operationId && p.action==='message' && p.status==='unknown')
+      requireFact(pending && 'text' in pending && pending.text,'本单没有可复核的未决首信')
+      const {target,text}=pending
+      const keyword=pending.keyword||'原首信只读复核'
+      // 不创建可写的 home 记录。续领无旧标签时，仅按中台绑定的对象恢复会话。
+      const h=ctx.memory.get(homeKey(target))
+      let args=h?.target===target && h.label ? {...h.args,chatLabel:h.chatLabel}:undefined
+      if(!args) {
+        const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
+        requireFact(p.target===target && p.label && p.relation==='followed','无法核实原目标与关注关系')
+        args={target,label:p.label,keyword}
+      }
+      if(!h?.prepared && !args.chatLabel) {
+        const view=await user(ctx,'open_chat',args)
+        requireFact(view.opened && view.target===target,'未能打开原会话')
+        args.chatLabel=view.chatLabel
+      }
+      const view=await user(ctx,'read_chat',args)
+      requireFact(view.target===target && (xhs?view.matched:view.identityVerified) && !view.draft,'原会话归属不符或仍有草稿')
+      const matches=(view.messages||[]).filter((m:Result)=>!m.system && !m.notice &&
+        (xhs?m.mine===true && m.bubble===true:m.fromMe===true) && m.text===text)
+      const msg=matches.length===1?matches[0]:undefined
+      const account=ctx.order.account.account
+      const [a,b,key,...rest]=String(msg?.id||'').split('.')
+      const valid=xhs?key && !rest.length && ((a===account && b===target)||(b===account && a===target)):/^[1-9]\d*$/.test(msg?.id)
+      if(!msg || msg.rejected || !valid) return {operationId,target,result:'unknown',detail:'原会话未取得唯一本方同文正式回执，保留未决，禁止重发'}
+      const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
+        result:'confirmed',receiptId:msg.id,outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
+        detail:'只读复核原会话、本方方向、原文及消息编号'}})
+      return {operationId,target,result:ack.accepted}
     }),
     open_chat:action('在已关注的主页准备会话，只检查历史、草稿及编辑器',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
@@ -265,7 +304,20 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(result.result==='notSubmitted' && result.receipt?.code==='identityUncertain') h.ownDraft=draft
       else delete h.ownDraft
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
-      if(result.result==='notSubmitted') result.reviewFirst=true
+      if(result.result==='notSubmitted') {
+        result.reviewFirst=true
+        if(!xhs && ['followReverted','followUnverified'].includes(result.receipt?.code)) {
+          const checked=await verify(ctx,h)
+          requireFact(checked.target===target,'复核对象不一致')
+          h.relation=checked.after
+          result.relation=checked.after
+          if(checked.after==='unfollowed') {
+            await ctx.report({type:'relation',target,state:'lost',at:Date.now()})
+            await ctx.report({type:'skip',followId:pending.operationId,reason:'首信提交前复核已未关注，保留原关注记录，不补点'})
+            result.skipTarget=true
+          }
+        }
+      }
       return result
     }),
   }

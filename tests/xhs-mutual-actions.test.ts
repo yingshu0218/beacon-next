@@ -10,7 +10,7 @@ const TARGET = 'a'.repeat(24);
 const TRACK = '师傅您好，看到您分享的卡车生活，希望能互相关注下，以后多交流';
 const SELF = 'b'.repeat(24);
 
-function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; notice?:boolean; plain?:boolean; sender?:boolean } = {}) {
+function chatWorld(opts: { id?:string; messages?: string[]; draft?: string; mine?: boolean; notice?:boolean; plain?:boolean; sender?:boolean } = {}) {
   const msgs = opts.messages ?? [];
   const editor: any = {
     innerText: opts.draft ?? '',
@@ -23,9 +23,10 @@ function chatWorld(opts: { messages?: string[]; draft?: string; mine?: boolean; 
     querySelectorAll(sel: string) {
       if (sel !== '.chat-item') return [];
       return msgs.map((text, i) => ({
+        getBoundingClientRect:list.getBoundingClientRect,
         innerText:text,
         matches: () => opts.notice,
-        getAttribute: (name: string) => name === 'data-message-id' ? 'message-' + i : name==='data-sender-id' && opts.sender?'peer':null,
+        getAttribute: (name: string) => name === 'data-message-id' ? opts.id||'message-' + i : name==='data-sender-id' && opts.sender?'peer':null,
         querySelectorAll: (s: string) => s === '.xhs-im-bubble__text' && !opts.plain ? [{ innerText: text }] : [],
         querySelector: (s: string) => s.includes('chat-item__bubble--me') || s.includes('chat-item__content--right')
           ? (opts.mine !== false ? {} : null) : null,
@@ -103,7 +104,7 @@ test('互关仅复用同一批经复核的系统提示，真实气泡和草稿�
 
 test('小红书无发送者的固定提示可复核，冒充提示的气泡、头像和新消息仍拦截',()=>{
   const args={target:TARGET,mutual:true}
-  for(const text of ['对方关注或回复你之前，只能发送1条消息','我们已相互关注，开始聊天吧']){
+  for(const text of ['对方关注或回复你之前，只能发送1条消息','对方关注或回复你之前，24小时内最多只能发1条文字消息','我们已相互关注，开始聊天吧']){
     const opts={mine:false,plain:true,messages:[text]}
     const {world}=chatWorld(opts)
     const view=runInPage(actions.readMutualChat,{...args,action:'inspect'},world) as any
@@ -126,6 +127,19 @@ test('互关只用可见导航登录证据判断三态',()=>{
   assert.equal(verify(TARGET).code,'accountMismatch')
 })
 
+test('互关拒绝时间戳占位和其他会话编号，区分本人气泡和平台人数上限',()=>{
+  const args={target:TARGET,account:SELF,track:TRACK,mutual:true}
+  for(const id of ['1798505321868-abcdefgh','other.'+TARGET+'.abc',SELF+'.'+TARGET+'.abc']){
+    const {world}=chatWorld({id,messages:[TRACK]})
+    const r=runInPage(actions.readMutualChat,{...args,action:'receipt'},world) as any
+    assert.equal(!!r.confirmed,id.startsWith(SELF))
+  }
+  for(const plain of [true,false]){
+    const {world}=chatWorld({messages:['一天最多可以和10个未关注自己的人打招呼哦～'],mine:false,plain})
+    const r=runInPage(actions.readMutualChat,{...args,action:'inspect'},world) as any
+    assert.equal(r.platformAlert,plain?'greetingLimit':undefined)
+  }
+})
 test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () => {
   const { world } = chatWorld();
   assert.equal((runInPage(actions.readMutualChat, { target: 'someone-else', action: 'editor' }, world) as any).skip, 'unverified');

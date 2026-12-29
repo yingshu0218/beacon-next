@@ -25,8 +25,12 @@ async function basic() {
   if(issue) return {ok:false,code:issue}
   const inspect=()=>page.evaluate(()=>{
     const text=document.body?.innerText||''
+    const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+      !el.closest('article,.note-item,.comment-item,.chat-item,[data-e2e="im-dialog"],[contenteditable=true]')
+    const notices=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],.login-modal,[class*="verify" i]')]
+      .filter(visible).map(el=>el.innerText).join(' ')
     return {origin:location.origin,path:location.pathname,title:document.title,width:innerWidth,height:innerHeight,
-      risk:/扫码验证身份|请进行身份验证|请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(text),
+      risk:/扫码验证身份|请进行身份验证|请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(notices) || [...document.querySelectorAll('[id*="captcha"],iframe[src*="captcha"],[data-e2e="login-mask"]')].some(visible),
       text:text.slice(0,12000)}
   })
   const state=await inspect()

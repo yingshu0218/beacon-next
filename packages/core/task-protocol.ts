@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
+import { externalTender, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations } from './operations.ts'
@@ -83,7 +83,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const reviewing=dm && !!a.identityReview && o.status==='running' && !control
   const allowed=reviewing || control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
-    if(progress.faults.some(x=>x==='reply'?action==='comment':action==='message' || action==='follow')) return false
+    if(progress.faults.some(x=>faultBlocks(o,x,action))) return false
     if(action==='follow') return progress.newTargets>0
     if(action==='message' && (isMutual(o.task.kind)||o.task.kind==='xhs_comment_dm'))
       return !!invitations.length && (isMutual(o.task.kind)||progress.available>0)
@@ -91,7 +91,9 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
     message:reviewing?progress.reason:o.message,...(dm&&{identityReview:reviewing}),
-    allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),pending:ops.filter(openOperation).map(summary),
+    allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
+    pending:ops.filter(openOperation).map(r=>({...summary(r),...(mutualReview(o) && r.intent.action==='message' &&
+      r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword})})),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a.manual!.nextAttempt,
     recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
@@ -239,10 +241,12 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       requireFact(isMutual(o.task.kind)||isCommentTask(o.task.kind),'非社交任务')
       const groups=a.faults??={}
       const ids=groups[event.kind]??=[]
+      if(event.verified && event.kind==='receipt' && mutualReview(o)) break // 仅由原操作补证恢复
       if(event.verified) groups[event.kind]=[]
       else if(!ids.includes(event.target)&&ids.length<3) {
         ids.push(event.target)
-        if(ids.length===3) log('连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
+        if(ids.length===3) log(mutualReview(o) && event.kind==='receipt'?'三人首信回执未明，仅暂停首信，按原操作只读复核':
+          '连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
       }
       break
     }
@@ -256,16 +260,25 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       const original=s.operations?.find(r=>r.id===event.proof.operationId)
       requireFact(original && (a.id===original.attemptId ||
         (live && !currentPermit(s,o,now) && original.kind===o.task.kind)),'补证需要同一授权范围内的执行会话')
+      const wasOpen=openOperation(original)
       const op=applyProof(s,o,event.proof,now,event.correction)
       const origin=s.orders.find(x=>x.id===op.orderId)
       if(origin) afterEvidence(origin,now)
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
-        if(op.intent.action==='message') {a.faults.receipt=[];a.faults.control=[]}
+        if(op.intent.action==='message' && (!mutualReview(o) || wasOpen)) {
+          if(mutualReview(o) && a.faults.receipt?.includes(op.intent.target))
+            a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
+          else a.faults.receipt=[]
+          a.faults.control=[]
+        }
         if(op.intent.action==='comment') a.faults.reply=[]
       }
       if(live) {
+        if(wasOpen && op.orderId===o.id && mutualReview(o) && op.intent.action==='message' &&
+          op.status==='failed' && a.faults?.receipt)
+          a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
-        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow')
+        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && (!op.targetHold || o.stats.uncertain))
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
       }

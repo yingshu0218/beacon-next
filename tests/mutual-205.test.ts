@@ -31,14 +31,14 @@ test('拟人等待不占技术时间，仍受授权和外层时限约束',()=>{
   assert.equal(mutualBudget(300000,'300000\n',20000,20000),0)
   assert.equal(mutualBudget(300000,'NaN\n-1\n1e8\n',300000,660000),0)
 })
-test('平台限制和关系回退立即冻结后续写入，保留现场与归属说明',async()=>{
-  for(const code of ['restrictedUnknown','restrictedSelf','restrictedTarget','followReverted','followUnverified']){
+test('账号、归属不明及明确额度限制立即停止，保留现场与归属说明',async()=>{
+  for(const code of ['restrictedUnknown','restrictedSelf','greetingLimit']){
     const {open,follow,tools,mock,events,calls}=setup(code.startsWith('restricted')?'xhs_mutual':'dy_mutual')
     await open()
     mock.fault=code
     await follow()
     assert.equal(events.at(-1)?.kind,'platform')
-    assert.match(events.at(-1)?.message,/冻结写入/)
+    assert.match(events.at(-1)?.message,/冻结写入|当日打招呼/)
     if(code==='restrictedUnknown')assert.match(events.at(-1)?.message,/归属不明确/)
     await assert.rejects(follow(),/暂停或结束/)
     await tools.close()
@@ -47,9 +47,9 @@ test('平台限制和关系回退立即冻结后续写入，保留现场与归�
 })
 function setup(kind:string) {
   const events:Result[]=[], calls:Result[]=[]
-  const mock={fault:'',draft:'',messages:[] as Result[]}
+  const mock={fault:'',draft:'',messages:[] as Result[],after:'followed',clicked:false}
   const allowed=['follow','message']
-  const state={allowed,status:'running',stats:{},pending:[],invitations:[{target,operationId:'f'}]}
+  const state={allowed,status:'running',stats:{},pending:[] as Result[],invitations:[{target,operationId:'f'}]}
   const port={
     signal:new AbortController().signal,
     order:{account:{account:'me',profile:'p'},write:true,policy:{allowed,limits:{targets:[target]}},
@@ -59,9 +59,12 @@ function setup(kind:string) {
     tool:async(op:string,args:Result={})=>{
       const step=args.step||op
       calls.push({step,args})
-      if(mock.fault) throw new ActionFailure(mock.fault,mock.fault,mock.fault!=='technicalTimeout')
+      if(mock.clicked && ['follow','follow_home','verify_follow'].includes(step))throw new ActionFailure(mock.fault,mock.fault,step==='verify_follow')
+      if(step==='verify_follow') return {ok:true,target,after:mock.after}
+      if(mock.fault) throw new ActionFailure(mock.fault,mock.fault,!['technicalTimeout','followReverted','followUnverified'].includes(mock.fault))
       if(step==='check') return {ok:true,self_user_id:'me'}
-      if(step==='open_home') return {ok:true,target,label:'p2',relation:'unfollowed',nickname:'测试'}
+      if(step==='open_home') return {ok:true,target,label:'p2',relation:state.pending.length?'followed':'unfollowed',nickname:'测试'}
+      if(step==='open_chat') return {ok:true,opened:true,target,chatLabel:'p3'}
       if(step==='read_chat') return {ok:true,matched:true,target,draft:mock.draft,messages:mock.messages}
       if(step==='message') return {ok:true,target,sent:true,message_id:'123',message_text:text}
       return {ok:true,target,after:'followed'}
@@ -71,8 +74,51 @@ function setup(kind:string) {
   const run=(name:string,args:Result={})=>tools.execute(name,args)
   const open=async()=>{await run('check');await run('open_home',{target,source:'指定名单'})}
   const follow=()=>run('follow',{target,reason:'行业相关'})
-  return {tools,run,open,follow,mock,events,calls}
+  return {tools,run,open,follow,mock,events,calls,state}
 }
+test('回退和刷新故障仅只读复核一次，明确对方受限不影响全单',async()=>{
+  for(const [fault,after,outcome] of [['followReverted','unfollowed','failed'],['followUnverified','followed','confirmed'],
+    ['followUnverified','unknown','unknown'],['restrictedTarget','unknown','notSubmitted']]){
+    const {open,follow,mock,events,calls}=setup('dy_mutual')
+    await open()
+    Object.assign(mock,{fault,after})
+    assert.equal((await follow()).result,outcome)
+    assert.equal(calls.filter(c=>c.step==='follow').length,1)
+    assert.equal(calls.filter(c=>c.step==='verify_follow').length,Number(fault!=='restrictedTarget'))
+    assert.ok(!events.some(e=>e.kind==='platform'))
+    if(fault==='restrictedTarget')await assert.rejects(follow(),/对方受限/)
+  }
+})
+for(const kind of ['dy_mutual','xhs_mutual']) test(kind+' 提交与复核持续对方限制或标签消失时保留未决，复核的提交前标志不释放原点击',async()=>{
+  for(const fault of ['restrictedTarget','targetPageMissing'])for(const clicked of [false,true]){
+    const {open,follow,mock,events,calls}=setup(kind)
+    await open()
+    Object.assign(mock,{fault,clicked})
+    const result=await follow()
+    assert.equal(result.result,clicked?'unknown':'notSubmitted')
+    assert.ok(result.skipTarget)
+    if(clicked)assert.equal(events.find(e=>e.proof)?.proof.code,fault)
+    assert.equal(calls.filter(c=>c.step==='verify_follow').length,Number(clicked))
+    assert.equal(events.some(e=>e.kind==='platform'||e.kind==='workspace'),false)
+  }
+})
+test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
+  const {state,run,mock,calls,events}=setup('xhs_mutual')
+  await run('check')
+  const operationId=crypto.randomUUID()
+  state.invitations=[]
+  state.allowed=[]
+  state.pending=[{operationId,target,action:'message',status:'unknown',text,noteId:'note'}]
+  await assert.rejects(run('review_message',{operationId:crypto.randomUUID()}))
+  for(const change of [{id:'1798505321868-abcdefgh'},{mine:false},{text:'别的正文'},{rejected:true},{id:'a.b.abc'},{}]) {
+    mock.messages=[{id:'me.'+target+'.abc',mine:true,bubble:true,text,...change}]
+    const res=await run('review_message',{operationId})
+    assert.equal(res.result,Object.keys(change).length?'unknown':'confirmed')
+  }
+  assert.ok(!calls.some(c=>['follow_home','message'].includes(c.step)))
+  assert.equal(events.filter(e=>e.proof).length,1)
+  assert.equal(events.at(-1)?.proof.noteId,'note')
+})
 for(const kind of ['dy_mutual','xhs_mutual']){
   test(kind+' 身份不足保留原轮，复核后只接续已明确未提交的动作',async()=>{
     const {open,run,follow,tools,mock,events,calls}=setup(kind)

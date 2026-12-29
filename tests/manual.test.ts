@@ -132,6 +132,78 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注�
   endRound(o,'finish','结束',8)
   assert.equal(o.status,'done')
 })
+for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 对方限制和单页消失只占本次额度，普通未决、最后名额仍保护整单',()=>{
+  for(const code of ['restrictedTarget','targetPageMissing','followUnverified']) {
+    const {s,o,b,intent}=prepare(kind)
+    o.task.limit=2
+    o.attempts[0].executorVersion='2.0.16-wintest'
+    const submit=(target:string,seq:number)=>{
+      const i={...intent,target,operationId:crypto.randomUUID()}
+      taskIntent(s,'pc',{...b,intent:i},2+seq)
+      reportTask(s,'pc',{...b,seq,event:{type:'proof',proof:{operationId:i.operationId,eventId:crypto.randomUUID(),
+        account:'self',target,at:3+seq,result:'unknown',detail:'未决',code}}},3+seq)
+    }
+    submit('u',1)
+    if(code!=='followUnverified') {
+      const r=taskStatus(s,'pc',b,5)
+      assert.equal(r.progress?.newTargets,1)
+      assert.equal(r.stats.pendingQuota,1)
+      assert.ok(r.allowed.includes('follow'))
+      assert.throws(()=>submit('u',2))
+      submit('v',2)
+    }
+    assert.equal(o.status,'review')
+    assert.equal(o.stats.followed,0)
+  }
+})
+test('双平台会话、收件人、入口及回执诊断只限制私信，不扩大授权',()=>{
+  for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const key of ['chat','recipient','control','receipt']){
+    const {s,o,b}=prepare(kind)
+    o.attempts[0].executorVersion='2.0.16-wintest'
+    o.attempts[0].faults={[key]:['u','v','w']}
+    assert.deepEqual(taskStatus(s,'pc',b,3).allowed,['follow'])
+    o.hold='风险'
+    assert.deepEqual(taskStatus(s,'pc',b,3).allowed,[])
+  }
+})
+test('互关三笔回执异常仅暂停首信，服务端核对原操作关联和正式编号后恢复，旧单保持原范围',()=>{
+  const {s,o,b,intent}=prepare('xhs_mutual')
+  const a=o.attempts[0]
+  a.executorVersion='2.0.16-wintest'
+  o.task.limit=5
+  let seq=0
+  const send=(event:unknown)=>reportTask(s,'pc',{...b,seq:++seq,event},20+seq)
+  const proof=(i:Intent,fields:object)=>send({type:'proof',proof:{eventId:crypto.randomUUID(),
+    operationId:i.operationId,target:i.target,account:'self',detail:'测试回执',at:20+seq,...fields}})
+  const reserve=(i:Intent)=>taskIntent(s,'pc',{...b,intent:i},20+seq)
+  const status=()=>taskStatus(s,'pc',b,20+seq)
+  const follow={...intent,noteId:'note',commentId:'c'}
+  reserve(follow)
+  proof(follow,{result:'confirmed',relation:'followed'})
+  const message:Intent={...follow,action:'message',relation:'followed',operationId:crypto.randomUUID(),text:'一起交流行业信息'}
+  reserve(message)
+  proof(message,{result:'unknown'})
+  for(const target of ['u','v','w'])send({type:'diagnostic',target,kind:'receipt',verified:false})
+  assert.deepEqual(status().allowed,['follow'])
+  a.executorVersion='2.0.15-wintest'
+  assert.deepEqual(status().allowed,[])
+  a.executorVersion='2.0.16-wintest'
+  const next={...intent,target:'new',operationId:crypto.randomUUID()}
+  reserve(next)
+  proof(next,{result:'confirmed',relation:'followed'})
+  assert.throws(()=>reserve({...message,target:'new',operationId:crypto.randomUUID()}),/连续异常/)
+  const ok={result:'confirmed',outgoing:true,text:message.text,receiptId:'self.u.abc'}
+  for(const bad of [{receiptId:'1798505321868-abcdefgh'},{receiptId:'self.v.abc'},{noteId:'other'},{text:'另一条'},{outgoing:false}]){
+    proof(message,{...ok,...bad})
+    assert.equal(o.stats.sent,0)
+    assert.deepEqual(status().allowed,['follow'])
+  }
+  proof(message,ok)
+  assert.equal(o.stats.sent,1)
+  assert.ok(status().allowed.includes('message'))
+  assert.equal(s.operations?.find(r=>r.id===message.operationId)?.evidence.at(-1)?.commentId,'c')
+  assert.throws(()=>reserve({...message,operationId:crypto.randomUUID()}))
+})
 test('DSH 最多自动续领三次，身份异常与第三次主页失败停止本轮',()=>{
   for(const n of [0,1,2,3]) {
     const {o}=prepare()

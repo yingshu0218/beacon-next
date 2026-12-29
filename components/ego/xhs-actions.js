@@ -112,17 +112,21 @@ export function replyTargetMatches(label, quoted, nickname, text) {
 /** 站点异常分类。顺序很重要：验证码优先于登录，频控不能靠刷新解决。 */
 export function classifyRisk(input = {}) {
   const href = String(input.href || '');
-  const text = norm(`${input.title || ''} ${input.bodyText || ''} ${input.toast || ''}`);
+  const body=norm(input.bodyText||'');
+  const text=norm(input.toast||'')||(/^(?:操作频繁，请稍后再试|安全验证|请完成验证|扫码验证身份)$/.test(body)?body:'');
   const onXhs = /xiaohongshu\.com/.test(href);
   const restriction=onXhs && !input.visibleProbe && xhsRestriction(input);
   if(restriction) return restriction;
 
-  if (onXhs && (input.hasCaptcha || /captcha|安全验证|滑动验证|拖动滑块|请完成验证/i.test(href + ' ' + text))) {
+  if (onXhs && (input.hasCaptcha || (/\/captcha(?:[/?#]|$)/i.test(href.split('?')[0]) || /安全验证|滑动验证|拖动滑块|请完成验证|扫码验证身份/i.test(text)))) {
     return 'captcha';
   }
   if (input.hasLoginContainer || /website-login|\/login(?:[/?#]|$)/.test(href)) return 'login';
-  if (/操作频繁|请求过于频繁|操作过快|稍后再试|系统繁忙|访问频繁/.test(text)) return 'rate';
+  if (/操作频繁|请求过于频繁|操作过快|访问频繁|达到上限|请求频繁/.test(text)) return 'rate';
   if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(text)) return 'noteUnavailable';
+  if (/网络异常|网络连接失败|用户主页加载失败|主页加载失败/.test(text)) return 'network';
+  if (/稍后再试|系统繁忙/.test(text)) return 'rate';
+  if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(body+' '+text)) return 'noteUnavailable';
   if (!onXhs) return 'network';
   if (input.readyState && input.readyState !== 'complete' && norm(input.bodyText || '').length < 20) return 'network';
   return null;
@@ -177,16 +181,17 @@ async function probe(page, riskOnly=false) {
   const title = await page.title();
   const dom = await page.evaluate(riskOnly => {
     const bodyText = (document.body?.innerText || '').slice(0,1600);
-    const toast = [...document.querySelectorAll('.reds-toast, [class*="toast"]')]
+    const visible=el=>el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+      el.getClientRects().length && !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
+    const toast = [...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')].filter(visible)
       .map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
     return {
       readyState: document.readyState,
       bodyText,
       toast,
       hasProfileLink: !riskOnly && Boolean(document.querySelector('a[href^="/user/profile/"]')),
-      hasLoginContainer: Boolean(document.querySelector('.login-container, .login-modal, #login-btn')),
-      hasCaptcha: Boolean(document.querySelector('#captcha, .captcha, iframe[src*="captcha"]')) ||
-        /扫码验证\s*为保护账号安全[\s\S]{0,100}扫码验证身份/.test(document.body?.innerText || ''),
+      hasLoginContainer: [...document.querySelectorAll('.login-container, .login-modal, #login-btn')].some(visible),
+      hasCaptcha: [...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"]')].some(visible),
     };
   },riskOnly);
   // 正文或隐藏 toast 不构成封禁证据，限制由独立的可见性探针核对。
@@ -1282,7 +1287,7 @@ export function readMutualHome(input) {
       && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity!=='0';
   });
   const name=el=>(el.innerText||el.getAttribute?.('aria-label')||el.getAttribute?.('title')||'').replace(/\s+/g,'');
-  const states = buttons.filter(el => /^(?:[+＋]?关注|已关注|互相关注|回关)$/.test(name(el)));
+  const states = buttons.filter(el => /^(?:[+＋]?关注|已关注|互相关注|相互关注|回关)$/.test(name(el)));
   const relation = states.length !== 1 ? 'unknown' :
     /^(?:[+＋]?关注|回关)$/.test(name(states[0])) ? 'unfollowed' : 'followed';
   const chats=buttons.filter(el=>el.matches?.('.xhs-user-im-btn') || /^(私信|发私信|发消息)$/.test(name(el)));
@@ -1318,7 +1323,32 @@ export function commentDmAfterFollowPolicy(profile) {
 // Current XHS opens a private chat in its own tab (/chat?openUid=<uid>).
 // Read only that tab, pin the URL to the target and require a clean composer.
 // Return no message text or identifiers.
-export function readMutualChat({target,action,point,track,reviewed,mutual}) {
+// 只复读原会话。一次稳定等待后若仍在换号或重绘，使用原反馈窗口的余量。
+export async function settleXhsReceipt(read,check,deadline,delay=sleep) {
+  let last='', stable=false, count=0, alert;
+  const trace=[];
+  do {
+    const blocked=await check();
+    if(blocked) return {blocked};
+    const phase=stable?'receiptStable':'receiptPoll';
+    const row=await feedback(read,phase);
+    count++;
+    alert ||= row.platformAlert;
+    const id=row.confirmed && row.messageId;
+    const reason=id ? (!last?'正式编号':last===id?'编号一致':'正式编号变更') : row.reason||'会话未核实';
+    if(trace.length<2 || trace.at(-1)!==reason) trace.push(reason);
+    const detail=()=>('回读'+count+'次 · '+(trace.length>5?[...trace.slice(0,2),'…',...trace.slice(-2)]:trace).join(' → '));
+    if(id && id===last) return {...row,platformAlert:alert,receiptDetail:detail()};
+    if(alert && !id || count>=60 || Date.now()>=deadline)
+      return {uncertain:true,platformAlert:alert,receiptDetail:detail()};
+    last=id||'';
+    const first=!!id&&!stable;
+    stable ||= first;
+    await delay(first?rint(800,1300):300,stable?'receiptStable':'receiptPoll');
+  } while(true);
+}
+
+export function readMutualChat({target,action,point,track,reviewed,mutual,account}) {
   const unknown={skip:'unverified'};
   if (location.origin!=='https://www.xiaohongshu.com') return unknown;
   let url;
@@ -1351,20 +1381,24 @@ export function readMutualChat({target,action,point,track,reviewed,mutual}) {
     const sender=!!el.getAttribute('data-sender-id') || !!el.querySelector('.chat-item__avatar,a[href*="/user/profile/"]');
     const content=text||(mutual?clean(el.innerText):'');
     const bubble=!!text || !!el.querySelector('.xhs-im-bubble,.chat-item__bubble,.chat-item__content--left,.chat-item__content--right,img,video,audio');
-    const tip=!sender && !bubble && /^(?:对方关注或回复你之前，只能发送1条消息|我们已相互关注，开始聊天吧)[。！]?$/.test(content);
+    const tip=!sender && !bubble && /^(?:对方关注或回复你之前[，,](?:只能发送1条消息|24小时内最多只能发(?:送)?1条文字消息)|我们已相互关注，开始聊天吧)[。！]?$/.test(content);
+    const quota=!sender && !bubble && /^一天最多可以和\d+个未关注自己的人打招呼(?:哦)?[～~。！!]*$/.test(content) && shown(el);
     const notice=!sender && (explicit || tip);
     return {id:el.getAttribute('data-message-id')||'', text:content,
-      ...(mutual && {notice,sender,bubble}),
+      ...(mutual && {notice,sender,bubble,...(quota && {quota:true}),
+        ...(el.querySelector('.chat-item--failed,.xhs-im-send-failed,[data-send-status="failed"]') && {rejected:true})}),
       mine:Boolean(el.querySelector('.chat-item__bubble--me, .chat-item__content--right'))};
   }).filter(m=>mutual || (m.id && m.text));
+  const platformAlert=messages.some(m=>m.quota && !m.mine)?'greetingLimit':undefined;
+  if(platformAlert && action!=='receipt' && action!=='inspect') return {skip:platformAlert,platformAlert};
   const history=reviewed ? messages.length!==reviewed.length || messages.some((m,i)=>{
     const old=reviewed[i];
     return !m.notice||m.sender||m.mine||!old||m.notice!==old.notice||m.id!==old.id||m.text!==old.text||m.bubble!==old.bubble;
-  }) : messages.length>0;
+  }) : messages.some(m=>!mutual || !m.notice || m.sender || m.bubble || m.mine || m.rejected);
   const editor=root.querySelector('.xhs-im-input-bar-editor');
-  if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return unknown;
+  if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') return {...unknown,platformAlert,reason:'编辑器未就绪'};
   const text=clean(editor.innerText);
-  if (action==='inspect') return {matched:true,peer,history,draft:text,messages,identitySource:'url+activeConversation',editorVisible:true};
+  if (action==='inspect') return {matched:true,peer,history,draft:text,messages,platformAlert,identitySource:'url+activeConversation',editorVisible:true};
   if (action==='editor') {
     if (history) return {skip:'history'};
     if (text) return {skip:'draft'};
@@ -1379,10 +1413,22 @@ export function readMutualChat({target,action,point,track,reviewed,mutual}) {
     return {text, exact:clean(track)!=='' && text===clean(track), focused:document.activeElement===editor};
   }
   if (action==='receipt') {
-    if (text) return unknown;
-    const hits=messages.filter(m=>m.id && m.mine && m.text===clean(track) && !reviewed?.some(old=>old.id===m.id));
-    if (hits.length!==1 || /^(-|0+$)/.test(hits[0].id)) return unknown;
-    return {confirmed:true,matched:true,outgoing:true,messageId:hits[0].id};
+    const miss=reason=>({...unknown,reason,platformAlert});
+    if (text) return miss('输入框未清空');
+    const own=messages.filter(m=>m.mine && !m.notice && !reviewed?.some(old=>old.id===m.id));
+    const hits=own.filter(m=>m.text===clean(track));
+    if(!hits.length) return miss(own.length?'本方正文不符':'无本方新增消息');
+    if(hits.length!==1) return miss('本方同文多条');
+    const {id,rejected}=hits[0];
+    if(rejected) return miss('消息有失败标记');
+    if(!id || /^(-|0+$)/.test(id)) return miss('无有效编号');
+    if(mutual) {
+      if(/^\d{13}-/.test(id)) return miss('临时编号');
+      const [a,b,key,...rest]=id.split('.');
+      if(!key || rest.length || !account || !((a===account && b===target)||(b===account && a===target)))
+        return miss('编号未绑定双方');
+    }
+    return {confirmed:true,matched:true,outgoing:true,messageId:id,platformAlert};
   }
   return unknown;
 }
@@ -1597,8 +1643,14 @@ export async function previewMutual(page, cfg, ctx) {
     };
     const ownedHome=async label=>{
       if (!label || label==='p1') return;
-      const home=(await ctx.task.pages()).find(p=>p.label===label);
+      const pages=await ctx.task.pages();
+      const home=pages.find(p=>p.label===label);
       if (home && home.spaceId===ctx.task.spaceId && home.openedBy!=='unknown') return home;
+      if(!home && pages.some(p=>p.label==='p1' && p.spaceId===ctx.task.spaceId && p.openedBy!=='unknown')) {
+        if(cfg.op==='leave_home') return;
+        throw Object.assign(Error('interrupted'),{code:'targetPageMissing'});
+      }
+      throw Object.assign(Error('interrupted'),{code:'SPACE_UNAVAILABLE'});
     };
     // 页面就绪立即返回，只有骨架屏才轮询。遇到限制保留原页。
     const loadHome=async(home,target)=>{
@@ -1645,7 +1697,20 @@ export async function previewMutual(page, cfg, ctx) {
       if((await profileLink())!==href) return stop('profileLinkMissing');
       const home=await ctx.task.newPage();
       if (!home || home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown' || !home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
-      await home.goto(href,{waitUntil:'domcontentloaded',timeout:30000}).catch(()=>{});
+      try {
+        await home.goto(href,{waitUntil:'domcontentloaded',timeout:30000});
+      } catch(error) {
+        if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message)) return stop('SPACE_UNAVAILABLE');
+        const issue=await verify(page);
+        if(issue) return stop(issue);
+        if(home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown') return stop('SPACE_UNAVAILABLE');
+        const url=await home.url();
+        if(url==='about:blank' || url==='chrome-error://chromewebdata/') {
+          await home.close().catch(()=>{});
+          return stop('profileLoadFailed');
+        }
+        if(new URL(url).origin!==ORIGIN) return stop('wrongSite');
+      }
       const blocked=await verify(home);
       if (blocked) return stop(blocked);
       const state=await loadHome(home,cfg.target);
@@ -1697,6 +1762,7 @@ export async function previewMutual(page, cfg, ctx) {
         const issue=await verify(chat);
         if(issue) return stop(issue);
         const view=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
+        if(view.platformAlert && cfg.op!=='read_chat') return stop(view.platformAlert);
         if (!view.matched) return skip('chatIdentityUnknown');
         if (cfg.op==='close_chat') {
           if(view.draft) return skip('draft');
@@ -1738,8 +1804,12 @@ export async function previewMutual(page, cfg, ctx) {
       if (blocked) return stop(blocked);
       const chatRisk=await verify(chat);
       if(chatRisk) return stop(chatRisk);
-      const chatArg=action=>({target,track,action,mutual:true,reviewed:cfg.reviewed});
-      const read=action=>chat.evaluate(readMutualChat,chatArg(action));
+      const chatArg=action=>({target,track,action,mutual:true,account:ctx.expectedAccount,reviewed:cfg.reviewed});
+      const read=async action=>{
+        const row=await chat.evaluate(readMutualChat,chatArg(action));
+        if(row.platformAlert && action!=='receipt') throw Object.assign(Error('interrupted'),{code:row.platformAlert});
+        return row;
+      };
       if (cfg.op==='open_chat') {
         const view=await read('inspect');
         if(!view.matched) return skip('chatIdentityUnknown');
@@ -1781,27 +1851,11 @@ export async function previewMutual(page, cfg, ctx) {
       maySubmit=true;
       await measured('send',()=>chat.keyboard.press('Enter'));
       stage='send_receipt';
-      // 立即轮询回执，保留原有最长反馈窗口。
-      blocked=await verify(chat);
-      if (blocked) return stop(blocked);
-      let receipt=null;
-      const receiptDeadline=Date.now()+7500+ctx.human.dwellMs.afterSend[1];
-      do {
-        blocked=await verify(chat);
-        if(blocked) return stop(blocked);
-        receipt=await feedback(()=>read('receipt'),'receiptPoll');
-        if (receipt.confirmed) break;
-        await sleep(300,'receiptPoll');
-      } while(Date.now()<receiptDeadline);
-      if (!receipt?.confirmed) return {ok:true,target,uncertain:true,chatLabel:chat.label};
-      // 互关任务不刷新回读：当前会话里唯一一条本方新增、正文一致的消息就是回执。
-      await sleep(rint(800,1300),'receiptStable');
-      blocked=await verify(chat);
-      if(blocked) return stop(blocked);
-      const finalReceipt=await feedback(()=>read('receipt'),'receiptStable');
-      if (!finalReceipt?.confirmed || finalReceipt.messageId!==receipt.messageId)
-        return {ok:true,target,uncertain:true,chatLabel:chat.label};
-      return {ok:true,target,sent:true,message_text:track,chatLabel:chat.label,...finalReceipt,timing};
+      const receipt=await settleXhsReceipt(()=>read('receipt'),()=>verify(chat),
+        Date.now()+7500+ctx.human.dwellMs.afterSend[1]);
+      if(receipt.blocked) return {...stop(receipt.blocked),chatLabel:chat.label};
+      return {ok:true,target,chatLabel:chat.label,...receipt,timing,
+        ...(receipt.confirmed && {sent:true,message_text:track})};
     }
     if (!['note','user'].includes(cfg.tab)) return stop('EXECUTOR_ERROR');
     const click = async (value, nth) => {

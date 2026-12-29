@@ -34,12 +34,14 @@ export function readDouyin({ cfg, view, control, point }) {
   }
   if (view==='temporary' && location.href==='about:blank') return {ok:true}
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
-  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(document.body.innerText) ||
-      all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
+  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
+  if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
+      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
     return { code: 'loginOrVerification' }
   // 作品页的 user-info 是作者。只用导航区识别登录者，/user/self 必须另行核对两个主页。
   if (cfg.reviewIdentity && (view==='close' || view==='temporary')) {
-    if (/扫码验证身份/.test(document.body.innerText)) return {code:'loginOrVerification'}
     const editors=all(document,'[data-e2e="comment-input"][contenteditable=true],.public-DraftEditor-content[contenteditable=true],[data-e2e="comment-input-container"] textarea,[data-e2e="im-dialog"] [contenteditable=true],[data-e2e="im-dialog"] textarea').filter(visible)
     if (editors.some(el=>(el.value || text(el)).replace(/[\u200b-\u200d\ufeff]/g,'').trim()))
       return {code:'existingDraft'}
@@ -249,8 +251,11 @@ export function readDouyinProfile({ cfg, point }) {
   const one = els => els.length === 1 ? els[0] : null
   const text = el => el?.innerText?.trim() || ''
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
-  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(document.body?.innerText || '') ||
-      all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
+  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
+  if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
+      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
     return { code: 'loginOrVerification' }
   let path = ''
   try { path = decodeURIComponent(location.pathname).replace(/\/$/, '') } catch { return { code: 'wrongSite' } }
@@ -293,8 +298,11 @@ export function readDouyinChat({ cfg, control, point }) {
   const text = el => el?.innerText?.trim() || ''
   const clean = v => String(v || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim()
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
-  if (/短信验证|输入验证码|安全验证|请完成验证|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|禁止评论|已被禁言/.test(document.body?.innerText || '') ||
-      all(document, '[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]').some(visible))
+  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
+  if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
+      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
     return { code: 'loginOrVerification' }
   const dialogs=all(document,'[data-e2e="im-dialog"]').filter(visible)
   const dialog=one(dialogs)
@@ -326,12 +334,28 @@ export function readDouyinChat({ cfg, control, point }) {
   const nickname=one(names) || (!names.length && linked && cfg.expectedNickname)
   if (!nickname || (cfg.expectedUserId && ids.length && !linked))
     return {code:'chatIdentityUnknown',titleCount:names.length,profileLinks:ids.length,linked:!!linked}
-  const messages = all(dialog, '[data-message-server-id]').filter(visible).map(el => {
+  const rows=all(dialog,'[data-message-server-id]').filter(visible)
+  // 拒收气泡可能没有服务端编号。仅接受本方消息内的可见失败控件，
+  // 不从会话全文、对方气泡或引用中推断失败。
+  const retrySelector='.ContentSideSendStatusretry,[class*="SendStatusretry"]'
+  if(cfg.mutual) for(const retry of all(dialog,retrySelector).filter(visible)) {
+    if(rows.some(row=>row.contains(retry))) continue
+    const row=retry.closest('[data-message-id],.im-ui-message-item,[class*="isFromMe"]')
+    if(row && dialog.contains(row) && visible(row) && !rows.includes(row)) rows.push(row)
+  }
+  const messages = rows.map(el => {
     const c = typeof el.className === 'string' ? el.className : ''
     // 消息容器还包含“刚刚/几分钟前”的时间标签；正文只在内部消息项里，回执比对必须先去掉时间。
     const content = el.querySelector('[data-e2e="msg-item-content"],.messageMessageBoxmessageBody')
     const body = one(all(el, '.MessageItemTextbubbleTextContent'))
-    const rejected = !!el.querySelector('.ContentSideSendStatusretry')
+    const rejected=all(el,retrySelector).some(r=>visible(r) &&
+      !r.closest('.MessageItemTextbubbleTextContent,[class*="quote" i]'))
+    const setting=/^对方(?:设置了仅和(?:他|她|其|TA)互关的人可发消息|仅接收互关(?:用户|好友)的私信)(?:[，,。].*)?$/i
+    const targetOnly=rejected && [el,el.nextElementSibling,el.parentElement?.nextElementSibling]
+      .some(node=>node && dialog.contains(node) && visible(node) &&
+        [node,...all(node,'.SystemNormalSystemcontainer,[class*="SystemMessage"],[class*="SendStatus"],[role="status"]')]
+          .some(n=>visible(n) && !n.closest('.MessageItemTextbubbleTextContent,[class*="quote" i]') &&
+            !n.querySelector('.MessageItemTextbubbleTextContent,[class*="quote" i]') && setting.test(clean(text(n)))))
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
@@ -339,10 +363,10 @@ export function readDouyinChat({ cfg, control, point }) {
         el.hasAttribute?.('data-sender-id')===true, bubble:!!body}),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
       text: clean((body || content || el).innerText),
-      ...(rejected && { rejected: /对方设置了仅和他互关的人可发消息|对方仅接收互关/.test(text(el))
+      ...(rejected && { rejected: targetOnly
         ? '对方仅接收互关用户的私信' : '平台提示发送失败' }),
     }
-  }).filter(m => m.id)
+  }).filter(m => m.id || (cfg.mutual && m.fromMe && m.rejected && m.bubble))
   const editor = one(all(dialog, '.messageEditorinputArea[contenteditable="true"]').filter(visible))
   const sendButtons = all(dialog, 'svg.e2e-send-msg-btn')
   const send = one(sendButtons.filter(visible))

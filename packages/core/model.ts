@@ -337,6 +337,16 @@ export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
   return { metric, target, completed, remaining: Math.max(0, target - completed) }
 }
 // 主指标的差额与当前可新增的人数不同。续领只读原单已累计的数据。
+export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
+  if(o.task.kind!=='dy_mutual' && o.task.kind!=='xhs_mutual') return false
+  const [major,minor,patch]=(attempt?.executorVersion||o.component||'').split('-')[0].split('.').map(Number)
+  return major>2 || major===2 && (minor>0 || minor===0 && patch>=16)
+}
+export function faultBlocks(o:Order,kind:string,action:string) {
+  if(kind==='reply') return action==='comment'
+  if(['receipt','chat','recipient','control'].includes(kind) && mutualReview(o)) return action==='message'
+  return action==='message' || action==='follow'
+}
 export function socialProgress(o:Order,control?:string) {
   const {remaining,target}=orderGoal(o)
   const held=o.stats.pendingQuota||0, available=Math.max(0,remaining-held)
@@ -349,7 +359,7 @@ export function socialProgress(o:Order,control?:string) {
     faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
   const canWrite=!reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain
-  const open=canWrite && !faults.length?available:0
+  const open=canWrite && (!faults.length || mutualReview(o) && !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
   const newTargets=Math.min(open,followRemaining??open)
   return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite}
 }

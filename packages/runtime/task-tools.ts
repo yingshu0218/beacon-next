@@ -81,6 +81,7 @@ const platformStops:Record<string,string>={
   platformVerification:'出现安全验证，请在官方客户端核实',
   platformLogin:'出现登录提示，请核实账号状态',
   rateLimit:'平台提示操作频繁，已暂停写入',
+  greetingLimit:'小红书明确提示当日打招呼人数已达上限，停止本轮，禁止重发',
   followReverted:'抖音关注关系回退，已冻结写入。复核关注及对应首信，禁止补点或重发',
   followUnverified:'抖音无法复核已关注关系，已冻结写入，请核对目标主页',
   restrictedSelf:'可见限制提示指向当前账号，已冻结写入，请在官方客户端核实',
@@ -110,6 +111,11 @@ export class TaskTools {
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
   constructor(private port:Port){}
+  private targetIssue(code:string) {
+    const kind=this.port.order.task.kind
+    return (kind==='dy_mutual' && ['followReverted','followUnverified'].includes(code)) ||
+      ((kind==='dy_mutual'||kind==='xhs_mutual') && ['restrictedTarget','targetPageMissing'].includes(code))
+  }
   private async guard() {
     const {check,local,signal,order}=this.port
     signal.throwIfAborted()
@@ -131,10 +137,12 @@ export class TaskTools {
         if(self!==this.port.order.account.account) throw new ActionFailure('accountMismatch')
       }
       // 已取得业务回执时保留验收证据，同时冻结后续动作。
-      if(Object.hasOwn(platformStops,result.platformAlert)) {
+      if(Object.hasOwn(platformStops,result.platformAlert) && !this.targetIssue(result.platformAlert)) {
         this.stopping='platform'
         this.stopDetail=platformStops[result.platformAlert]
       }
+      if(this.targetIssue(result.code) && !result.risk && !result.stop)
+        throw new ActionFailure(result.code,result.code,notSubmitted(result))
       this.stopping??=stopKind(result)
       if(Object.hasOwn(platformStops,result.code)) {
         this.stopDetail=platformStops[result.code]
@@ -143,6 +151,7 @@ export class TaskTools {
       return result
     } catch(e) {
       if(e instanceof ActionFailure) {
+        if(this.targetIssue(e.code)) throw e
         this.stopping??=stopKind({code:e.code})
         if(Object.hasOwn(platformStops,e.code)) this.stopDetail=platformStops[e.code]
         if(this.stopping==='identity') {
@@ -167,12 +176,13 @@ export class TaskTools {
     const status=await this.guard()
     requireFact(!this.identityIssue,'登录身份待核实，禁止写入')
     requireFact(status.allowed.includes(spec.action),'本轮没有当前写入权限')
+    requireFact(!this.memory.has('restricted:'+spec.target),'对方受限，本轮跳过该对象')
     const intent=intentSchema.parse({...spec,account:order.account.account,profile:order.account.profile,operationId:crypto.randomUUID()})
     const row=journal.begin(order,binding,intent)
     const permit=await reserve(intent)
     const base={operationId:intent.operationId,target:intent.target,account:intent.account,eventId:crypto.randomUUID()}
     let observation:Observation={result:'unknown',detail:'提交后未能取得足够证据'}
-    let invoked=false, raw:Result={}
+    let invoked=false, observing=false, raw:Result={}
     try {
       await this.guard()
       row.arm(permit)
@@ -181,20 +191,32 @@ export class TaskTools {
       try { raw=await this.invoke(op,args) }
       catch(e) {
         if(spec.action!=='follow' || this.stopping || (e instanceof ActionFailure && e.beforeSubmit)) throw e
-        raw={code:reason(e),target:intent.target}
+        raw={code:e instanceof ActionFailure?e.code:reason(e),target:intent.target}
+        if(raw.code==='restrictedTarget') this.memory.set('restricted:'+intent.target,true)
       }
+      observing=true
       observation=notSubmitted(raw)?{result:'notSubmitted',detail:reason(raw.diagnostic||raw.code||'提交前取消')}:
         await observe(raw)
     } catch(e) {
       if(e instanceof ActionFailure && e.code==='identityUncertain') raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
-      observation={result:!invoked || (e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
+      if(e instanceof ActionFailure && this.targetIssue(e.code)) raw={code:e.code,beforeSubmit:!observing && e.beforeSubmit}
+      // 只读复核的 beforeSubmit 不能证明此前的实际点击没有发生。
+      observation={result:!invoked || (!observing && e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
+    }
+    const issue=raw.platformAlert||raw.code
+    if(['restrictedTarget','targetPageMissing'].includes(issue) && this.targetIssue(issue) && !this.stopping) {
+      this.memory.set('restricted:'+intent.target,true)
+      if(issue==='targetPageMissing') this.memory.delete('home:'+intent.target)
+      if(observation.result==='unknown' && spec.action==='follow') observation.code=issue
+      observation.detail=(issue==='restrictedTarget'?'限制明确指向对方':'单个目标标签已消失')+'，跳过该对象，不重试 · '+observation.detail
     }
     const at=Date.now()
     const parsed=proofSchema.safeParse({...observation,...base,at})
     const proof:Proof=parsed.success?parsed.data:{...base,at,result:'unknown',detail:'现场证据格式异常，保留未决保护'}
     row.result(proof)
     const ack=await report({type:'proof',proof})
-    return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw}
+    return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
+      ...(this.memory.has('restricted:'+intent.target) && {skipTarget:true})}
   }
   async execute(name:string,input:unknown) {
     const {order,report}=this.port
@@ -218,6 +240,7 @@ export class TaskTools {
       if(!['open_chat','read_chat','message'].includes(name)) return
       if(/IdentityUnknown|Mismatch/i.test(issue)) await diagnostic('recipient',false)
       else if(/editor|button|click|control|obstructed|unverified/i.test(issue)) await diagnostic('control',false)
+      else if(/inboxOnly/i.test(issue) && order.task.kind==='dy_mutual') return
       else if(/chatUnavailable|inboxOnly|timeout|SITE_CHANGED/i.test(issue)) await diagnostic('chat',false)
     }
     try {
@@ -226,8 +249,9 @@ export class TaskTools {
         if(dm && this.identityIssue) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityIssue=''
       }
-      if(r.result==='unknown' && ['message','comment'].includes(name))
+      if(r.result==='unknown' && !r.skipTarget && ['message','comment'].includes(name))
         await diagnostic(name==='message'?'receipt':'reply',false)
+      else if(name==='dismiss_inbox' && r.dismissed) await diagnostic('chat',true)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
         await diagnostic('chat',true)
         await diagnostic('recipient',true)
@@ -241,6 +265,12 @@ export class TaskTools {
       }
       return r
     } catch(e) {
+      if(e instanceof ActionFailure && this.targetIssue(e.code) && target && !this.stopping) {
+        if(e.code==='restrictedTarget') this.memory.set('restricted:'+target,true)
+        if(e.code==='targetPageMissing') this.memory.delete('home:'+target)
+        await report({type:'progress',message:'对象单独处理 · '+e.code+' · 不补点、不重发'})
+        return {target,code:e.code,skipTarget:true,reviewOnly:true}
+      }
       if(e instanceof ActionFailure) await classify(e.code)
       throw e
     } finally {
