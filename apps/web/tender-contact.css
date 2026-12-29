@@ -1,3 +1,12 @@
+.contact-party {display:inline-block;vertical-align:middle;white-space:nowrap;font-size:max(.86rem,12px);font-weight:550;line-height:1.55;padding:.08rem .58rem;border-radius:2rem;background:#eef1f5;color:#49576a}
+.contact-party.buyer {color:#175399;background:#e6f1ff}
+.contact-party.agency {color:#6943a4;background:#f2ebff}
+.contact-party.winner {color:#076652;background:#dbf6eb}
+.contact-party.candidate {color:#8d5008;background:#fff0cf}
+.contact-party.bidder {color:#425491;background:#ebefff}
+.contact-party.unknown {color:#974539;background:#ffefea}
+.contact-party + .contact-party,.mining-row .contact-party + b {margin-left:.4rem}
+.mining-related .contact-party {margin-right:.4rem}
 .business-fields {display:flex;flex-wrap:wrap;column-gap:1.25rem;row-gap:.28rem;font-size:.94rem;line-height:1.55;overflow-wrap:anywhere}
 .business-fields>span {display:flex;gap:.42rem;min-width:0;max-width:100%}
 .business-label,.business-empty {color:var(--muted)}

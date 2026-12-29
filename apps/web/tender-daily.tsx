@@ -6,7 +6,8 @@ import {localDay,zoneCN,priorities,outcomes,feedbackKinds,type Advice,type Daily
 import {api,localKey} from './api'
 import {contactSummary,topicPreview} from './daily-preview'
 import type {DailyContact} from '../../packages/core/tender-daily'
-import {ContactFields} from './tender-contact'
+import {contactParty} from '../../packages/core/tender-mining'
+import {ContactFields,PartyBadge} from './tender-contact'
 import {Empty,External,Field,Sheet,day,time} from './ui'
 import './tender-daily.css'
 
@@ -33,9 +34,14 @@ function Connection({job,secret}:{job:DailyJob;secret:string}){
 function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feedback[];contacts?:DailyContact[];record:()=>void}){
   const {name,role,primary}=contactSummary(a.target,contacts)
   const shared=[...new Set(contacts.filter(c=>c.company===primary?.company).flatMap(c=>c.projectPhones||[]))]
-  const ordered=primary?[primary,...contacts.filter(c=>c!==primary)]:contacts
+  const ordered=primary?[primary,...contacts.filter(c=>c!==primary&&c.company===primary.company),
+    ...contacts.filter(c=>c.company!==primary.company)]:contacts
   const latest=entries[0]
   const disputed=a.stage==='award'&&/候选/.test(a.unknowns)&&/未核|未确认|待核/.test(a.unknowns)
+  const party=primary?.party??(disputed?'unknown':contactParty([primary?.role||role]))
+  const note=disputed?'成交待核实':role.split(' · ')
+    .filter(t=>!['采购方','采购人','招标人','采购联系人','中标方','招标代理机构'].includes(t))
+    .map(t=>party==='candidate'?t.replace(/^(第[一二三\d]+)(中标|成交)候选人$/,'$1名'):t).join(' · ')
   return <details className="daily-row">
     <summary className="daily-grid">
       <span className="daily-project">
@@ -47,7 +53,7 @@ function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feed
       </span>
       <span className="daily-cell"><span className="daily-key">找谁</span>
         <span><span className="daily-excerpt">{name}</span>
-          {(role||disputed)&&<small>{disputed?'成交待核实':role}</small>}
+          <span className="daily-party"><PartyBadge party={party}/>{note&&<small>{note}</small>}</span>
           <ContactFields contact={primary} compact shared={shared}/>
         </span>
       </span>
@@ -63,7 +69,8 @@ function AdviceRow({item:a,entries,contacts=[],record}:{item:Advice;entries:Feed
       </div>
       {!!contacts.length&&<div className="daily-contacts">
         {ordered.map((c,i)=><div key={i}>
-          <div className="tools"><b>{c.company}</b><small>{[c.department,c.role].filter(Boolean).join(' · ')}</small>
+          <div className="tools"><PartyBadge party={c.party}/><b>{c.company}</b>
+            <small>{[c.department,c.role].filter(Boolean).join(' · ')}</small>
             {c.links.map((l,k)=><External key={k} href={l}>来源{c.links.length>1?' '+(k+1):''}</External>)}
           </div>
           <ContactFields contact={c}/>

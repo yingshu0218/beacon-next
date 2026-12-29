@@ -103,7 +103,7 @@ test('采购岗位分离，原报对账，挖掘批次可追溯，按日推荐�
   const view=await call('daily/read',day)
   assert.deepEqual(view.feedback,[entry])
   assert.deepEqual(view.jobs[0],result)
-  assert.deepEqual(view.contacts[job.id][id],[{company:'工程公司',role:'中标单位',person:'测试员',position:'项目经理',
+  assert.deepEqual(view.contacts[job.id][id],[{company:'工程公司',role:'中标单位',party:'winner',person:'测试员',position:'项目经理',
     mobile:'13000000000',address:'示例路一号项目部',channel:'',department:'',links:[url]}])
   assert.equal((await call('daily/read',{...day,zone:'UTC'})).jobs.length,0)
   const fresh=await call('mining/start',{...mine,token:key('2')})

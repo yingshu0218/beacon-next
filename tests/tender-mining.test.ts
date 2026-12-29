@@ -8,7 +8,7 @@ import { checkReport, miningGraph, snapshot } from '../apps/server/mining-graph.
 import { dailyContacts } from '../apps/server/tender-daily.ts'
 import type { DailyJob } from '../packages/core/tender-daily.ts'
 import { emptyTender, type TenderLead } from '../packages/core/tenders.ts'
-import type { MiningJob } from '../packages/core/tender-mining.ts'
+import {contactParty, type MiningJob} from '../packages/core/tender-mining.ts'
 
 const lead: TenderLead = { ...emptyTender, projectId:'p', id:'a', version:1, updated:4, title:'护栏材料采购公告', code:'S-1',
   projectName:'安全工程', url:'https://example.org/notice', buyer:'养护公司', published:'2026-11-01', kind:'notice',
@@ -41,6 +41,26 @@ test('工程归组保留采购、标包和阶段，匿名渠道按单位合并�
   assert.deepEqual(graph.associations.filter(e=>e.company==='山海建设有限公司').map(e=>e.role),['候选人'])
   assert.deepEqual(graph.associations.filter(e=>e.company==='施工单位').map(e=>e.role),['中标方','合同乙方'])
   assert.equal(graph.associations.filter(e=>e.contact&&e.person).length,1)
+})
+test('按同一公告的参与单位区分客户、代理、候选与中标，职务和其他标包不决定身份',()=>{
+  const rows=seeds.map((t,i)=>i===1?{...t,candidates:'第一名：施工单位有限公司'}:
+    i===2?{...t,supplier:'施工单位有限公司'}:t)
+  const party=(ref:number,company:string,person:string)=>({...finding,ref,company,person,role:'项目经理',related:'',links:[rows[ref-1].url]})
+  const report=checkReport({summary:'测试',works:[work],findings:[
+    party(1,'养护公司','甲'),party(2,'代理中心','乙'),party(2,'施工单位有限公司','丙'),
+    party(3,'施工单位有限公司','丁'),party(4,'施工单位有限公司','戊'),
+    {...party(3,'施工单位有限公司','己'),level:'pending'},
+    {...party(1,'养护公司','庚'),companyOnly:true},
+  ]},rows)
+  const g=miningGraph([{job,seeds:rows,report}])
+  assert.deepEqual([...'甲乙丙丁戊己庚'].map(name=>g.associations.find(a=>a.person===name)?.party),
+    ['buyer','agency','candidate','winner','unknown','unknown','general'])
+  assert.equal(contactParty(['采购代理机构项目负责人']),'agency')
+  assert.equal(contactParty(['投标人','采购包1成交供应商']),'winner')
+  assert.equal(contactParty(['第一中标候选人','投标人']),'candidate')
+  assert.equal(contactParty(['采购方','招标代理机构']),'unknown')
+  assert.equal(contactParty(['中标方','成交候选人']),'unknown')
+  assert.equal(contactParty(['未中标单位','项目经理']),'unknown')
 })
 test('合并公示保留两个阶段，单位通用渠道及无关案例不进入本工程参与名单',()=>{
   const rows=[seeds[0],{...seeds[1],lot:'全标段',url:seeds[0].url},seeds[2],seeds[3]]

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { safeTenderLink, sourceKey, tenderKinds, type TenderLead } from '../../packages/core/tenders.ts'
-import { companyKey, type Association, type EngineeringWork, type Evidence, type MiningGraph, type MiningJob,
+import { companyKey, contactParty, type Association, type EngineeringWork, type Evidence, type MiningGraph, type MiningJob,
   type MiningSeed, type Procurement } from '../../packages/core/tender-mining.ts'
 
 const text = z.string().trim().min(1).max(400)
@@ -205,5 +205,19 @@ export function miningGraph(records: MiningRecord[]): MiningGraph {
     }
   }
   for (const p of purchases.values()) p.notices.sort((a, b) => a.published.localeCompare(b.published))
+  // 保持批次、工程、原公告（含标包）隔离。同一企业在另一标包可能只是候选人。
+  const roles = new Map<string, string[]>()
+  const identity = (a: Association) => key(a.evidence.job, a.work, a.evidence.lead, a.company)
+  for (const a of edges.values()) {
+    if (!a.work || !['verified','cross'].includes(a.evidence.level)) continue
+    const id = identity(a)
+    if (!roles.has(id)) roles.set(id, [])
+    roles.get(id)!.push(a.role)
+  }
+  for (const a of edges.values()) {
+    if (!a.contact) continue
+    a.party = !a.work ? 'general' : ['pending','conflict'].includes(a.evidence.level) ? 'unknown'
+      : contactParty(roles.get(identity(a)) || [])
+  }
   return { works: [...works.values()], associations: [...edges.values()], jobs: records.map(r => r.job) }
 }

@@ -3,12 +3,12 @@ import { CalendarCheck, ArrowLeft, Building2, ChevronRight, ContactRound, FileSt
 import type { IntakeView } from '../../packages/core/tender-intake'
 import type { Project } from '../../packages/core/model'
 import { tenderKinds, type TenderLead } from '../../packages/core/tenders'
-import { companyKey, miningAgent, miningLevels, miningStates, miningTabs,
+import { companyKey, contactParties, type ContactParty, miningAgent, miningLevels, miningStates, miningTabs,
   type Association, type EngineeringWork, type Evidence, type MiningGraph, type MiningJob, type MiningTicket } from '../../packages/core/tender-mining'
 import { api, localKey } from './api'
 import { day, Empty, External, Field, go, Sheet, time, useApp } from './ui'
 import { TenderEditor } from './tender-editor'
-import { ContactFields } from './tender-contact'
+import { ContactFields, PartyBadge } from './tender-contact'
 import './tender-mining.css'
 
 type Tab = keyof typeof miningTabs
@@ -146,7 +146,9 @@ function indexGraph(data: MiningGraph) {
     roles: byKey(data.associations, a => a.work) }
 }
 type Index = ReturnType<typeof indexGraph>
-type Row = { focus: Focus; name: string; tags: string[]; extra: string; search: string; count: number }
+type Row = { focus: Focus; name: string; tags: string[]; parties?: ContactParty[]; extra: string; search: string; count: number }
+const partiesFor = (group: Association[]) => [...new Set(group.map(a => a.party || 'unknown'))]
+const categories = (row: Row) => [...(row.parties || []).map(p => contactParties[p]), ...row.tags]
 function directory(index: Index, tab: Tab): Row[] {
   if (tab === 'tenders-mining') return [...index.jobs.values()].map(j => ({
     focus: { type: 'job', id: j.id }, name: j.name, tags: [miningStates[j.state], j.agent, j.region, j.count + ' 条原始线索'],
@@ -168,6 +170,7 @@ function directory(index: Index, tab: Tab): Row[] {
     const a = group[0], works = unique(group.map(r => r.work))
     const channels = unique(group.map(r => r.contact))
     return { focus: { type: isPerson ? 'contact' : 'company', id }, name: isPerson ? personLabel(a) : a.company,
+      parties: isPerson ? partiesFor(group) : undefined,
       tags: unique([...(isPerson && a.person ? [a.company] : []), ...group.map(roleLabel)]),
       extra: (works.length ? works.length + ' 项工程' : '单位通用') + ' · ' + (isPerson ? contactHint(a) : channels.length + ' 个联系入口'),
       search: [a.company, ...works.map(k => index.works.get(k)?.name), ...group.flatMap(e => [e.person, e.position, e.channel, e.mobile, e.address])].join(' '),
@@ -197,7 +200,7 @@ function WorkDetail({ w, index, visit, view }: { w: EngineeringWork; index: Inde
       <span>{edges[0].company}<small>{unique(edges.map(roleLabel)).join(' · ')}</small></span><ChevronRight /></button>)}
     {!!contacts.size && <><h3>联系人与渠道 · {contacts.size}</h3>
       {[...contacts].map(([id,[a]]) => <button className="mining-related" key={id} onClick={() => visit({type:'contact',id})}>
-        <span>{personLabel(a)}<small>{roleLabel(a)}　{contactHint(a)}</small></span><ChevronRight /></button>)}</>}
+        <span><PartyBadge party={a.party}/>{personLabel(a)}<small>{a.person && a.company+' · '}{roleLabel(a)}　{contactHint(a)}</small></span><ChevronRight /></button>)}</>}
     {w.purchases.map((p,i) => <section className="mining-purchase" key={i}>
       <h3>{[p.code || '采购事项 ' + (i+1), p.lot].filter(Boolean).join(' · ')}</h3>
       {p.buyer && <p>{p.buyer}</p>}
@@ -224,6 +227,7 @@ function ProfileDetail({ group, index, isPerson, visit }: {
   const proof = new Map(group.map(a => [a.evidence.lead + a.evidence.detail + a.evidence.links.join(), a.evidence]))
   return <>
     {isPerson && <div className="stack">
+      <div>{partiesFor(group).map(p=><PartyBadge key={p} party={p}/>)}</div>
       <button className="link" onClick={() => visit({ type:'company',id:companyKey(org.company) })}>{org.company}<ChevronRight /></button>
       <p>{[org.department, roleLabel(org), org.channel].filter(Boolean).join(' · ')}</p>
       <ContactFields contact={org}/>
@@ -231,10 +235,10 @@ function ProfileDetail({ group, index, isPerson, visit }: {
     </div>}
     {works.size ? <h3>关联工程 · {works.size}</h3> : <small>仅用于该单位的公开业务咨询，未指定具体工程。</small>}
     {[...works].map(([id, edges]) => <button key={id} className="mining-related" onClick={() => visit({type:'work', id})}>
-      <span>{index.works.get(id)?.name}<small>{unique(edges.map(roleLabel)).join(' · ')}</small></span><ChevronRight /></button>)}
+      <span>{isPerson&&partiesFor(edges).map(p=><PartyBadge key={p} party={p}/>)}{index.works.get(id)?.name}<small>{unique(edges.map(roleLabel)).join(' · ')}</small></span><ChevronRight /></button>)}
     {!isPerson && !!contacts.size && <><h3>联系人与渠道 · {contacts.size}</h3>
-      {[...contacts].map(([id,[a]]) => <button className="mining-related" key={id} onClick={() => visit({type:'contact', id})}>
-        <span>{personLabel(a)}<small>{roleLabel(a)}{!a.work && ' · 单位通用'}　{contactHint(a)}</small></span><ChevronRight /></button>)}</>}
+      {[...contacts].map(([id,edges]) => <button className="mining-related" key={id} onClick={() => visit({type:'contact', id})}>
+        <span>{partiesFor(edges).map(p=><PartyBadge key={p} party={p}/>)}{personLabel(edges[0])}<small>{roleLabel(edges[0])}　{contactHint(edges[0])}</small></span><ChevronRight /></button>)}</>}
     <h3>关联依据 · {proof.size}</h3>
     {[...proof.values()].sort((a,b) => b.origin.localeCompare(a.origin)).map((v,i) => <Source item={v} key={i} />)}
   </>
@@ -299,8 +303,8 @@ export function MiningWorkspace({ project, rows, tab }: { project: Project; rows
   }, [project.id, reload, tab, jobId])
   const index = useMemo(() => graph && indexGraph(graph), [graph])
   const list = useMemo(() => index ? directory(index, tab) : [], [index, tab])
-  const matches = list.filter(r => (!filter || r.tags.includes(filter)) &&
-    [r.name, r.search, r.extra, ...r.tags].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
+  const matches = list.filter(r => (!filter || categories(r).includes(filter)) &&
+    [r.name, r.search, r.extra, ...categories(r)].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
   const work = latest?.type === 'work' && index?.works.get(latest.id)
   const group = latest && (latest.type === 'contact' ? index?.people : latest.type === 'company' ? index?.orgs : null)?.get(latest.id)
   const job = latest?.type === 'job' && index?.jobs.get(latest.id)
@@ -330,12 +334,12 @@ export function MiningWorkspace({ project, rows, tab }: { project: Project; rows
           placeholder="搜索工程、单位、角色或联系人" onChange={e => search(e.target.value)} /></label>
         <select aria-label="分类筛选" value={filter} onChange={e => filterBy(e.target.value)}>
           <option value="">全部分类</option>
-          {unique(list.flatMap(r => r.tags)).map(v => <option key={v}>{v}</option>)}
+          {unique(list.flatMap(categories)).map(v => <option key={v}>{v}</option>)}
         </select>
       </div>
       {tab === 'tenders-people' && <small>{named} 条有姓名或称呼的工作联系记录 · {list.length - named} 条单位渠道。同名记录须按公告核对身份。</small>}
       <div>{matches.map(r => <button className="mining-row" key={r.focus.id} onClick={() => visit(r.focus)}>
-        <span className="grow"><b>{r.name}</b><span className="mining-tags">{r.tags.map(t => <span key={t}
+        <span className="grow">{r.parties?.map(p=><PartyBadge key={p} party={p}/>)}<b>{r.name}</b><span className="mining-tags">{r.tags.map(t => <span key={t}
           className={t === '待核实' ? 'mining-level pending' : t === '存在冲突' ? 'mining-level conflict' : undefined}>{t}</span>)}</span></span>
         <small>{r.extra}</small><ChevronRight />
       </button>)}</div>

@@ -18,7 +18,13 @@ export type Evidence = {
   job: string; at: number; lead: string; title: string; date?: string; detail: string
   links: string[]; level: MiningLevel; origin: 'seed' | 'web' | 'review'
 }
+export const contactParties = {
+  buyer: '客户方（采购人）', agency: '招标代理机构', winner: '中标方', candidate: '中标候选人',
+  bidder: '投标方', general: '单位通用', unknown: '身份待核实',
+}
+export type ContactParty = keyof typeof contactParties
 export type BusinessContact = {
+  party?: ContactParty
   company: string; role: string; person?: string; channel?: string; department?: string
   position?: string; mobile?: string; address?: string; projectPhones?: string[]
 }
@@ -40,11 +46,26 @@ export const miningTabs = { tenders: '线索库', 'tenders-raw':'采集池', 'te
 export const miningAgent = '采购线索深度挖掘'
 export const companyKey = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase()
 
+// 角色来自同一公告中同一单位的证据。职务、联系人称谓和公告阶段本身均不能证明身份。
+export function contactParty(roles: string[]): ContactParty {
+  const parties = new Set<ContactParty>()
+  for (const role of roles) {
+    if (/未核实|待核|未确认|疑似|可能|未中标|未成交|未确定|非中标|不确定|争议/.test(role)) continue
+    if (/招标代理|采购代理|代理机构|代理方|代理公司/.test(role)) parties.add('agency')
+    else if (/采购人|采购方|招标人|招标方|项目业主|建设单位|业主方|客户方/.test(role)) parties.add('buyer')
+    else if (/候选(?:人|单位|供应商|企业|方)|(?:中标|成交|中选)候选/.test(role)) parties.add('candidate')
+    else if (/(?:中标|成交|中选)(?:人|方|单位|企业|供应商|承包商)/.test(role)) parties.add('winner')
+    else if (/投标(?:人|方|单位)/.test(role)) parties.add('bidder')
+  }
+  if (parties.has('candidate') || parties.has('winner')) parties.delete('bidder')
+  return parties.size === 1 ? [...parties][0] : 'unknown'
+}
+
 export const miningGuide = [
   '职责为第三步定向深挖。只核查本任务 refs 指定的有价值公告，结合项目内历史，核查公开网页，沿参与单位扩展一层同地区同类工程。只收集线索相关资料，不评估我方资质、业绩、投标或入库资格。',
   '按工程归组，保留采购编号与各标包，说明关联依据和疑点。每个 ref 在 works 恰好出现一次。不同工程、无法确认同一工程时分开。不同编号即使同工程也不能互相套用进度。',
   '逐项区分公告、候选、中标、合同和终止。查变更、施工协作、供料范围、企业履历、公开工作联系人和供应商入口。对采购人和代理机构分开记录。不得猜测身份、分包许可、合作意愿。',
-  'findings 每条只写一个有来源的事实。ref 指向本次现有线索。company 用企业或单位完整名称，role 是该单位在该工程中的角色。related 仅用于该单位参与的另一项历史工程，不能填当前工程或泛泛行业结论。',
+  'findings 每条只写一个有来源的事实。ref 指向本次现有线索。company 用企业或单位完整名称。联系人也须在 role 写所属单位在该标包的角色，如采购人、招标代理机构、中标方、中标候选人或投标方，个人职务只写 position。无法核实写身份待核实。related 仅用于该单位参与的另一项历史工程，不能填当前工程或泛泛行业结论。',
   '逐个核查公告联系方式、结果附件及单位官网。一人一条，person 公开姓名或原称呼，position 明示职务（保留拟派），department 部门，mobile 本人公开业务手机（11 位），address 本单位办公或项目部联系地址，channel 办公座机或业务网址。缺项省略，不猜测或拼接，不把单位角色当职务。单位通用渠道设 companyOnly 为 true。',
   'mobile、projectPhones 或 address 仅在官方原文明示公开用于业务联系时填写，publicBusiness 设为 true，level 为 verified 或 cross，links 附原文。手机只放在相应字段。仅列单位项目手机或多人多号未明确对应时，用 projectPhones 单列同项目同单位一条，不填 person、mobile、related，不设 companyOnly。禁止私人号码、住宅、个人账号和简历。',
   '同采购人或同类工程不代表有关联，不得把行业案例连到当前工程。未核实的案例仅在 summary 说明。工程名称一致但采购编号不同的事项应放在同一组的不同标包下。',

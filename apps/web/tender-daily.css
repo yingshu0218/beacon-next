@@ -27,6 +27,8 @@
 .daily-rank.watch {color:#425890;background:#eaf0fc}
 .daily-excerpt,.daily-cell small {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .daily-cell small {color:var(--muted);margin-top:.22rem;-webkit-line-clamp:2}
+.daily-party {display:flex;align-items:center;flex-wrap:wrap;gap:.18rem .45rem;margin-top:.24rem}
+.daily-party small {margin:0}
 .daily-key {display:none}
 .daily-watch {margin-top:.95rem}
 .daily-watch>summary {font-weight:550;color:var(--muted);padding:.7rem 1rem;border-radius:var(--radius);background:var(--soft)}

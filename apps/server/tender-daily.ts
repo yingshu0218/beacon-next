@@ -88,13 +88,13 @@ export function dailyContacts(job:DailyJob,graph:MiningGraph,aliases=new Map<str
       if(!leads.size)continue
       const contacts=new Map<string,DailyContact>()
       for(const a of graph.associations){
-        const {work,contact,evidence,company,role,person,position,department,channel,mobile,address,projectPhones}=a
+        const {work,contact,evidence,company,role,party,person,position,department,channel,mobile,address,projectPhones}=a
         if(!contact||work!==w.id||!leads.has(evidence.lead)||!evidence.links.length||
           !['verified','cross'].includes(evidence.level)||evidence.at>(source?.at??job.created)||
           (batch&&evidence.job!==batch))continue
-        const key=JSON.stringify([company,role,person,position,department,channel,mobile,address,projectPhones])
+        const key=JSON.stringify([company,role,party,person,position,department,channel,mobile,address,projectPhones])
         const links=[...new Set([...(contacts.get(key)?.links||[]),...evidence.links])]
-        contacts.set(key,{company,role,person,position,department,channel,mobile,address,projectPhones,links})
+        contacts.set(key,{company,role,party,person,position,department,channel,mobile,address,projectPhones,links})
       }
       const all=[...contacts.values()]
       const list=all.filter(c=>c.person||c.address||c.projectPhones||!c.channel||

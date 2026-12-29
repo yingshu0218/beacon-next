@@ -1,5 +1,9 @@
-import type {BusinessContact} from '../../packages/core/tender-mining'
+import {contactParties,type BusinessContact,type ContactParty} from '../../packages/core/tender-mining'
 import './tender-contact.css'
+
+export function PartyBadge({party='unknown'}:{party?:ContactParty}){
+  return <span className={'contact-party '+party}>{contactParties[party]}</span>
+}
 
 export function ContactFields({contact:c,compact=false,shared=c?.projectPhones}:{contact?:BusinessContact;compact?:boolean;shared?:string[]}){
   const alias=c?.person&&/^(?:[\u4e00-\u9fff]{1,3}(?:先生|女士|老师|经理|主任|师傅|总|工)|.*[*某×].*)$/.test(c.person)?c.person:''
