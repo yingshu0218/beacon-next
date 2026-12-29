@@ -299,7 +299,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(reviewed) await ctx.report({type:'progress',message:'复核会话中 '+reviewed.length+' 条平台提示 · '+clean(reviewReason,160)})
       const data={...h.args,track:draft,reviewed,resumeDraft,prepared:h.prepared,chatLabel:h.chatLabel,...(xhs && {step:'message',tab:'user'})}
       const result=await ctx.write({...primary(h),reason:h.reason||'本单已验收关注的首信',action:'message',relation:'followed',text:draft},
-        xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId,commentId:h.commentId}))
+        xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId,commentId:h.commentId,
+          ...(xhs && r.target===target && r.peerFollows===true && {peerFollows:true as const})}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
       if(result.result==='notSubmitted' && result.receipt?.code==='identityUncertain') h.ownDraft=draft
       else delete h.ownDraft

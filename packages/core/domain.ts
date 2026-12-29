@@ -1,5 +1,5 @@
 import { clearOrders, expireOrders } from './history.ts'
-import { acceptMutual, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
+import { acceptMutual, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -629,6 +629,12 @@ export function tick(s: State, now = Date.now()) {
       o.message = '超出执行窗口'
     }
     if (o.status === 'scheduled' && o.start <= now) o.status = 'queued'
+    if(o.write && o.task.kind==='xhs_mutual' && o.start<=now &&
+      ['running','queued','waiting','recovering'].includes(o.status) && greetingBudget(s,o,now)?.reached) {
+      if(o.status==='running') o.control='stop'
+      else o.status='stopped'
+      o.message=greetingStop
+    }
   }
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。

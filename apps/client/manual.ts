@@ -369,6 +369,7 @@ export class ManualDesk {
         if(action==='evidence') {
           requireFact(!ack.control || !ongoing(item),'本轮已暂停')
           const proof=proofSchema.parse(args.proof)
+          requireFact(!proof.peerFollows,'仅执行组件能确认发送时的互关状态')
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
           requireFact(!['restrictedTarget','targetPageMissing'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
           result=await this.report(item,{type:'proof',proof,correction:args.correction})

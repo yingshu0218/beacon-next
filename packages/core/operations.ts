@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
 import {chatReply,secondSentence} from './recruitment.ts'
-import { isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
+import { greetingBudget, greetingStop, isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
 import { dyPerWorkDefault, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
 
@@ -33,6 +33,7 @@ export const proofSchema = z.strictObject({
   result:z.enum(['confirmed','failed','unknown','requested','submitted','notSubmitted']),
   detail:plain, at:z.int().positive(), code:ref.optional(),
   receiptId:ref.optional(), text:z.string().max(4000).optional(), outgoing:z.boolean().optional(),
+  peerFollows:z.literal(true).optional(),
   noteId:ref.optional(), commentId:ref.optional(), comment:commentInfo.optional(),
   relation:z.enum(['followed','unfollowed','requested']).optional(),
   job:plain.optional(), quotaAfter:z.int().nonnegative().optional(),
@@ -178,6 +179,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(a && m?.agent && o.status==='running' && a.status==='running' && !o.control && !o.hold &&
     now>=o.start && now<o.deadline,'当前轮次不可写入')
   validateIntent(o,i)
+  requireFact(greetingBudget(s,o,now)?.remaining!==0,greetingStop)
   const rows=s.operations??=[]
   requireFact(!rows.some(r=>r.id===i.operationId),'操作编号已登记，只能查询原操作')
   const mine=rows.filter(r=>r.orderId===o.id)

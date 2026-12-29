@@ -6,7 +6,9 @@ import { actionCatalog } from '../packages/runtime/task-tools.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {endRound,handleIncident} from '../packages/core/settlement.ts'
 import {taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
-import {protectionKeys,type Intent} from '../packages/core/operations.ts'
+import {protectionKeys,type Intent,digestKey,reserveOperation} from '../packages/core/operations.ts'
+import {greetingBudget,greetingDay} from '../packages/core/mutual.ts'
+import {reconcileXhs} from '../packages/core/xhs-reconcile.ts'
 
 function prepare(kind:Kind='dy_mutual',write=true) {
   const s=emptyState()
@@ -24,6 +26,91 @@ function prepare(kind:Kind='dy_mutual',write=true) {
     source:'用户搜索',reason:'符合行业',profile:'P',relation:'unfollowed'}
   return {s,o,b,intent}
 }
+function dailyFixture() {
+  const {s,o,b,intent}=prepare('xhs_mutual')
+  b.id=o.id=crypto.randomUUID()
+  b.attempt=o.attempts[0].id=crypto.randomUUID()
+  o.task.limit=50
+  let seq=0
+  const invite=(target:string,extra:object={})=>{
+    const send=(i:Intent,fields:object)=>reportTask(s,'pc',{...b,seq:++seq,event:{type:'proof',proof:{
+      eventId:crypto.randomUUID(),operationId:i.operationId,target,account:'self',result:'confirmed',detail:'核验',at:20,...fields}}},21)
+    const reserve=(i:Intent)=>taskIntent(s,'pc',{...b,intent:i},20)
+    const follow={...intent,target,operationId:crypto.randomUUID()}
+    reserve(follow)
+    send(follow,{relation:'followed'})
+    const message:Intent={...follow,action:'message',relation:'followed',operationId:crypto.randomUUID(),text:'一起交流行业信息'}
+    reserve(message)
+    const status=taskStatus(s,'pc',b,20)
+    assert.ok(!status.control)
+    if(status.greetings?.remaining===0) {
+      assert.deepEqual(status.allowed,[])
+      assert.throws(()=>reserveOperation(s,o,{...intent,target:'extra'},20),/打招呼/)
+    }
+    send(message,{text:message.text,outgoing:true,receiptId:'self.'+target+'.abc',...extra})
+    return s.operations!.find(x=>x.id===message.operationId)!
+  }
+  return {s,o,b,intent,invite}
+}
+test('小红书十人按账号跨单，互关豁免，最后一席在途锁定，达限同时停关注和私信',()=>{
+  const {s,o,b,intent,invite}=dailyFixture()
+  invite('mutual',{peerFollows:true})
+  for(let i=0;i<10;i++)invite('u'+i)
+  const status=taskStatus(s,'pc',b,22)
+  assert.equal(status.greetings?.confirmed,10)
+  assert.equal(status.status,'stopped')
+  assert.equal(o.stats.sent,11)
+  assert.deepEqual(status.allowed,[])
+  const next=prepare('xhs_mutual').o
+  assert.throws(()=>reserveOperation(s,next,intent,22),/打招呼/)
+  assert.throws(()=>reserveOperation(s,next,{...intent,action:'message',relation:'followed',text:'一起交流行业信息'},22),/打招呼/)
+  assert.equal(greetingBudget(s,next,16*3600000-1)?.remaining,0)
+  assert.equal(greetingBudget(s,next,16*3600000)?.remaining,10)
+  assert.equal(greetingBudget(s,{...next,account:{...o.account,account:'other'}},22)?.remaining,10)
+  assert.equal(greetingBudget(s,prepare().o,22),undefined)
+})
+test('未提交不计人数，第十人只有临时编号也停止后续写入，保留待核实',()=>{
+  const {s,o,invite}=dailyFixture()
+  invite('draft',{result:'notSubmitted',outgoing:undefined,receiptId:undefined})
+  assert.equal(greetingBudget(s,o,22)?.remaining,10)
+  for(let i=0;i<9;i++)invite('u'+i)
+  invite('unknown',{receiptId:'0000000000020-12345678'})
+  assert.equal(o.stats.sent,9)
+  assert.equal(o.stats.unknownMessages,1)
+  assert.equal(o.status,'stopped')
+  assert.equal(greetingBudget(s,o,22)?.remaining,0)
+})
+test('既有客户端的临时编号不计成功，未决占位，平台明确达限即停',()=>{
+  const {s,o,b,invite}=dailyFixture()
+  invite('u',{receiptId:'0000000000020-abcdefgh'})
+  assert.equal(o.stats.sent,0)
+  assert.equal(greetingBudget(s,o,22)?.held,1)
+  reportTask(s,'pc',{...b,seq:3,event:{type:'incident',kind:'platform',message:'打招呼已达上限',greetingLimit:true}},23)
+  assert.equal(greetingBudget(s,o,24)?.remaining,0)
+  assert.equal(greetingBudget(s,o,16*3600000)?.remaining,10)
+})
+test('历史私信纠正只改已结束单的指定操作，保留原证据、关注与去重，重复清单无副作用',()=>{
+  const {s,o,invite}=dailyFixture()
+  const old=invite('u'),missing=invite('v',{result:'unknown',receiptId:undefined})
+  const temp='0000000000020-abcdefgh'
+  old.evidence[0].receiptId=temp
+  s.mutualRecords!.find(m=>m.id===old.linked)!.messageId=temp
+  const manifest=[old,missing].map((r,index)=>({orderId:o.id,operationId:r.id,attemptId:r.attemptId,day:greetingDay(r.at),
+    fingerprint:digestKey(JSON.stringify([o.id,r.id,r.attemptId,r.account,r.intent.target,r.intent.text])),
+    type:index?'restore':'withdraw',receiptId:index?'self.v.abc':temp}))
+  assert.throws(()=>reconcileXhs(s,manifest))
+  endRound(o,'stop','核对',22)
+  assert.throws(()=>reconcileXhs(s,[{...manifest[1],receiptId:'self.other.abc'}]))
+  const before=structuredClone(old)
+  assert.deepEqual(reconcileXhs(s,manifest,23)[o.id],{withdraw:1,restore:1,before:1,after:1,unknown:1})
+  assert.equal(o.stats.followed,2)
+  assert.equal(o.status,'stopped')
+  assert.equal(old.status,'unknown')
+  assert.equal(missing.status,'confirmed')
+  assert.deepEqual(old.evidence[0],before.evidence[0])
+  assert.deepEqual(old.keys,before.keys)
+  assert.deepEqual(reconcileXhs(s,manifest,24),{})
+})
 test('所有接入端使用相同任务协议，拒绝旧推进指令和客户端数量',()=>{
   const names=taskTools.map((t:{name:string})=>t.name)
   assert.ok(names.includes('beacon_task_evidence'))

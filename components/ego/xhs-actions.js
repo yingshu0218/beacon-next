@@ -1845,6 +1845,9 @@ export async function previewMutual(page, cfg, ctx) {
       await ctx.pace?.('message_send');
       blocked=await beforeWrite(chat) || await verify(chat,true);
       if (blocked) return {...stop(blocked),chatLabel:chat.label};
+      const relation=await home.evaluate(readMutualHome,choice);
+      if(!relation.ok || relation.relation!=='followed') return skip('followUnverified');
+      const peerFollows=['互相关注','相互关注'].includes(relation.followLabel);
       const finalDraft=await read('draft');
       if (!finalDraft.exact || !finalDraft.focused) return await skip(finalDraft.skip||'draftMismatch');
       await current();
@@ -1854,7 +1857,7 @@ export async function previewMutual(page, cfg, ctx) {
       const receipt=await settleXhsReceipt(()=>read('receipt'),()=>verify(chat),
         Date.now()+7500+ctx.human.dwellMs.afterSend[1]);
       if(receipt.blocked) return {...stop(receipt.blocked),chatLabel:chat.label};
-      return {ok:true,target,chatLabel:chat.label,...receipt,timing,
+      return {ok:true,target,chatLabel:chat.label,...receipt,timing,peerFollows,
         ...(receipt.confirmed && {sent:true,message_text:track})};
     }
     if (!['note','user'].includes(cfg.tab)) return stop('EXECUTOR_ERROR');

@@ -395,6 +395,7 @@ export type State = {
   policies?: import('./policy.ts').Policy[]
   experiences?: import('./policy.ts').Experience[]
   operations?: import('./operations.ts').Operation[]
+  xhsGreetingStops?: Record<string,string>
   deliveryOnly?: boolean
   projects: Project[]
   xhsHistory?: Record<string, string[]>

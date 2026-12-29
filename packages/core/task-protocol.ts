@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { externalTender, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, socialProgress, type Order, type State } from './model.ts'
-import { isMutual } from './mutual.ts'
+import { greetingBudget, greetingDay, greetingStop, isMutual } from './mutual.ts'
 import { digestKey, intentSchema, openOperation, proofSchema, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
@@ -27,7 +27,7 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('summary'),message:detail}),
   z.strictObject({type:z.literal('progress'),message:detail,identityReview:z.boolean().optional()}),
   z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
-  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional()}),
+  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional(),greetingLimit:z.literal(true).optional()}),
   z.strictObject({type:z.literal('draftRejected'),followId:z.uuid(),reason:detail}),
   z.strictObject({type:z.literal('relation'),target:ref,state:z.enum(['yes','no','lost']),at:z.int().positive()}),
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
@@ -57,6 +57,7 @@ export function currentPermit(s:State,o:Order,now:number) {
   const d=s.devices.find(x=>x.id===o.deviceId)
   const project=s.projects.find(x=>x.id===o.project.id)
   if(o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
+  if(greetingBudget(s,o,now)?.reached) return 'stop'
   if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) || d.paused ||
     d.diagnostics?.[0]?.status==='running' || (o.group && d.group!==o.group)) return 'pause'
   if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
@@ -78,10 +79,16 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     noteId:r.intent.noteId,commentId:r.intent.commentId,rejectedDrafts:r.rejectedDrafts})
   const social=['抖音','小红书'].includes(o.account.platform)
   const progress=socialProgress(o,control)
+  const greetings=greetingBudget(s,o,now)
+  if(greetings?.remaining===0) {
+    progress.newTargets=0
+    progress.canWrite=false
+    progress.reason=greetings.platform?'小红书已提示今日打招呼达上限':greetingStop
+  }
   const invitations=unfinishedInvitations(ops)
   const dm=o.task.kind==='dy_comment_dm'||o.task.kind==='xhs_comment_dm'
   const reviewing=dm && !!a.identityReview && o.status==='running' && !control
-  const allowed=reviewing || control || !o.write || o.stats.uncertain?[]:(o.policy?.allowed??[]).filter(action=>{
+  const allowed=reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
     if(progress.faults.some(x=>faultBlocks(o,x,action))) return false
     if(action==='follow') return progress.newTargets>0
@@ -90,7 +97,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     return progress.available>0
   })
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
-    message:reviewing?progress.reason:o.message,...(dm&&{identityReview:reviewing}),
+    message:reviewing?progress.reason:o.message,...(dm&&{identityReview:reviewing}),...(greetings&&{greetings}),
     allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
     pending:ops.filter(openOperation).map(r=>({...summary(r),...(mutualReview(o) && r.intent.action==='message' &&
       r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword})})),
@@ -281,6 +288,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && (!op.targetHold || o.stats.uncertain))
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
+        else if(greetingBudget(s,o,now)?.reached) endRound(o,'stop',greetingStop,now)
       }
       break
     }
@@ -308,6 +316,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'incident':
+      if(event.greetingLimit && o.task.kind==='xhs_mutual' && event.kind==='platform') {
+        (s.xhsGreetingStops??={})[o.account.account]=greetingDay(now)
+      }
       if((event.kind==='home' || event.kind==='author') && event.key) {
         const digest=digestKey(a.id+'|'+event.kind+'|'+event.key)
         if(a.unavailable?.includes(digest)) break

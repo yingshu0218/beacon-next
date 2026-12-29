@@ -1,6 +1,6 @@
 import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
 import { isDyCommentTask, mutualReview, type Order, type State } from './model.ts'
-import { isMutual } from './mutual.ts'
+import { isMutual, xhsMessageId } from './mutual.ts'
 import { openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
 
 /** 对不完整的成功声明一律保留未决，不能让异常回执重新开放写入。 */
@@ -24,13 +24,7 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
   if(!p.receiptId) {
     if(!['send','followUp'].includes(i.action) || p.observed!=='persisted') return 'unknown'
   } else {
-    if(r.kind==='xhs_mutual' && i.action==='message') {
-      const origin=s.orders.find(x=>x.id===r.orderId)
-      if(origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId))) {
-        const [a,b,key,...extra]=p.receiptId.split('.')
-        if(!key || extra.length || !((a===r.account && b===i.target)||(b===r.account && a===i.target))) return 'unknown'
-      }
-    }
+    if(r.kind==='xhs_mutual' && i.action==='message' && !xhsMessageId(p.receiptId,r.account,i.target)) return 'unknown'
     if(/^(-|0+$)/.test(p.receiptId) || p.receiptId===i.commentId ||
       (r.platform==='抖音' && i.action==='message' && !/^[1-9]\d*$/.test(p.receiptId))) return 'unknown'
     if(s.operations?.some(x=>x.id!==r.id && x.platform===r.platform && x.account===r.account &&
@@ -98,7 +92,8 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   }
   requireFact(r.status!=='skipped' && r.status!=='notSubmitted','没有实际提交的操作不能补记成功')
   const origin=s.orders.find(x=>x.id===r.orderId)
-  if(origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId)) && r.intent.action==='message' && r.status==='unknown') {
+  if((r.kind==='xhs_mutual' || (origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId)))) &&
+    r.intent.action==='message' && r.status==='unknown') {
     // 来源由原操作绑定，显式冲突仍交给 verdict 拒绝。
     p={...p,noteId:p.noteId??r.intent.noteId,commentId:p.commentId??r.intent.commentId}
   }
@@ -106,6 +101,8 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   const archived=s.archivedResults?.find(x=>x.id===r.orderId)
   requireFact(origin || archived,'找不到原成果索引')
   const prior=r.status
+  if(p.peerFollows) requireFact(r.kind==='xhs_mutual' && r.intent.action==='message' && prior==='pending' &&
+    r.attemptId===a.id && r.deviceId===a.deviceId && r.orderId===source.id,'仅原操作首次回执可记录双方关系')
   const decision=verdict(s,r,p)
   if(correction) {
     requireFact(r.status!=='pending' && decision!=='notSubmitted' && decision!=='unknown','纠正需要明确证据')
