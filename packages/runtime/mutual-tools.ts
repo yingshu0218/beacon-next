@@ -184,7 +184,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
           profile=r
           break
         } catch(e) {
-          if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','opsLimit','writesLimit','budgetExceeded'].includes(e.code)) throw e
+          if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','targetHomeChanged','opsLimit','writesLimit','budgetExceeded'].includes(e.code)) throw e
           if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
           if(i===1) return skipUnavailable(ctx,'home',target,e.code)
         }
@@ -278,8 +278,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       }
       const view=await user(ctx,'read_chat',args)
       requireFact(view.target===target && (xhs?view.matched:view.identityVerified) && !view.draft,'原会话归属不符或仍有草稿')
-      const matches=(view.messages||[]).filter((m:Result)=>!m.system && !m.notice &&
-        (xhs?m.mine===true && m.bubble===true:m.fromMe===true) && m.text===text)
+      const matches=(view.messages||[]).filter((m:Result)=>
+        (xhs?m.mine===true && m.bubble===true:m.fromMe===true) && m.text===text &&
+        ((!m.system && !m.notice) || m.bubble===true && m.rejected===(xhs?'recipientRejected':'对方仅接收互关用户的私信')))
       const msg=matches.length===1?matches[0]:undefined
       const account=ctx.order.account.account
       if(msg && (xhs?msg.rejected==='recipientRejected':msg.rejected==='对方仅接收互关用户的私信')) {
@@ -301,7 +302,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact((await ctx.status()).invitations.some(r=>r.target===target),'本单无待发首信')
       const r=await user(ctx,'open_chat',{...h.args,chatLabel:h.chatLabel})
       if(r.target===target && r.chatLabel) h.chatLabel=r.chatLabel
-      if(r.opened && r.target===target) h.prepared=true
+      if(r.opened && r.target===target) {
+        h.prepared=true
+        h.readOnly=!!r.readOnly
+      }
       return r
     }),
     read_chat:action('回读会话及本方消息，不触发发送',{target:uid},async(ctx,{target})=>{
@@ -311,10 +315,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel,...(!xhs && {expectFollowed:h.relation==='followed'})})
       if(result.target===target && (result.matched||result.identityVerified)) {
         h.prepared=true
+        h.readOnly=!!result.readOnly
         if(!result.draft || result.draft===h.ownDraft) {
           h.inspection=result.messages
           h.checkedDraft=result.draft
         }
+      } else if(result.skip==='chatNotOpen') {
+        delete h.prepared
+        delete h.chatLabel
       }
       return result
     }),
@@ -324,6 +332,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=home(ctx,target)
       const pending=(await ctx.status()).invitations.find(r=>r.target===target)
       requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
+      if(h.readOnly) return {target,skip:'chatReadOnly',skipTarget:true,detail:'会话仅可读取，未核实可编辑输入框，禁止发送'}
       const lim=ctx.order.policy!.limits
       const draft=text?.trim()
       if(rejected || !draft || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
@@ -406,6 +415,7 @@ export const xhsMutualActions:Actions={
       delete h.inspection
       delete h.ownDraft
       delete h.prepared
+      delete h.readOnly
     }
     return r
   }),

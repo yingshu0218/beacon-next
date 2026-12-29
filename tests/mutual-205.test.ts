@@ -49,7 +49,7 @@ function setup(kind:string) {
   const events:Result[]=[], calls:Result[]=[]
   const mock={fault:'',draft:'',messages:[] as Result[],after:'followed',clicked:false}
   const allowed=['follow','message']
-  const state={allowed,status:'running',stats:{},pending:[] as Result[],invitations:[{target,operationId:'f'}]}
+  const state={allowed,status:'running',stats:{},pending:[] as Result[],diagnostics:[] as string[],invitations:[{target,operationId:'f'}]}
   const port={
     signal:new AbortController().signal,
     order:{account:{account:'me',profile:'p'},write:true,policy:{allowed,limits:{targets:[target]}},
@@ -157,7 +157,7 @@ for(const kind of ['dy_mutual','xhs_mutual']) {
     state.pending=[{operationId,target,action:'message',status:'unknown',text}]
     const rejected=kind==='dy_mutual'?'对方仅接收互关用户的私信':'recipientRejected'
     for(const delta of [{text:'其他消息'},{mine:false,fromMe:false},{rejected:true},{rejected:'平台提示发送失败'},{}]){
-      mock.messages=[{mine:true,fromMe:true,bubble:true,text,rejected,...delta}]
+      mock.messages=[{mine:true,fromMe:true,bubble:true,system:true,notice:true,text,rejected,...delta}]
       const out=await run('review_message',{operationId})
       assert.equal(out.result,Object.keys(delta).length?'unknown':'failed')
     }
@@ -190,6 +190,29 @@ for(const kind of ['dy_mutual','xhs_mutual']) {
       if(fault==='followUnverified') await run('open_chat',{target})
       else await run('message',{target,text})
       assert.deepEqual(events.filter(e=>e.type==='diagnostic').map(e=>e.kind),fault==='chatUnavailable'?['chat']:[])
+    }
+  })
+  test(kind+' 未开会话不累计开聊故障，目标主页变化清空引用，不能继续写入',async()=>{
+    const {open,run,mock,events,follow}=setup(kind)
+    await open()
+    mock.fault='chatUnavailable'
+    await assert.rejects(run('read_chat',{target}))
+    mock.fault='targetHomeChanged'
+    assert.ok((await run('open_chat',{target})).skipTarget)
+    mock.fault=''
+    await assert.rejects(follow())
+    assert.ok(!events.some(e=>e.type==='diagnostic'||e.type==='incident'))
+  })
+  test(kind+' 进入编辑或发送阶段清除上游故障，编辑框与发送控件分开计数',async()=>{
+    for(const [fault,expected] of [['editorChanged',['chat','recipient']],['editorUnavailable',['chat','recipient','!editor']],
+      ['sendButtonMissing',['chat','recipient','editor','!control']]] as const) {
+      const {open,run,mock,events,state}=setup(kind)
+      await open()
+      await run('verify_follow',{target})
+      state.diagnostics=['chat','recipient','editor','control']
+      mock.fault=fault
+      await run('message',{target,text})
+      assert.deepEqual(events.filter(e=>e.type==='diagnostic').map(e=>(e.verified?'':'!')+e.kind),expected)
     }
   })
 }

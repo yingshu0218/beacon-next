@@ -38,7 +38,7 @@ function dy(){
       if(point==='follow')state.relation='followed'
     },
     keyboard:{insertText:async(text:string)=>{state.text=text}},
-    evaluate:async(fn:Function)=>{
+    evaluate:async(fn:Function):Promise<Row>=>{
       if(fn.name==='readDouyin')return {self_user_id:'self'}
       if(fn.name==='readDyMutualProfile')return {ok:true,nickname:'target',relation:state.relation,hit:true,followPoint:'follow',messagePoint:'open'}
       if(fn.name==='readDouyinChat')return state.open?{ok:true,nickname:'target',hit:true,editorPoint:'editor',sendPoint:'send',
@@ -47,8 +47,34 @@ function dy(){
     }}
   const space={page:()=>page,spaceId:'s',pages:async()=>[page]}
   const run=(op:string)=>douyinMutual(space,{op,target:'target',label:'p2',track:'hello',prepared:true,accountId:'self',waitFile:waits})
-  return {waits,pressed,state,run}
+  return {waits,pressed,state,run,page}
 }
+test('抖音未开会话、同站目标主页变化、唯一编号匹配但昵称冲突分别处理，均不写入',async()=>{
+  const {run,pressed,page}=dy()
+  assert.equal((await run('read_chat')).skip,'chatNotOpen')
+  const original=page.evaluate
+  page.evaluate=async(fn:Function)=>fn.name==='readDouyinChat'?
+    {ok:true,linked:true,nickname:'different',messages:[]}:original(fn)
+  assert.equal((await run('read_chat')).skip,'chatNicknameConflict')
+  page.url=async()=>'https://www.douyin.com/user/changed'
+  assert.equal((await run('open_chat')).code,'targetHomeChanged')
+  page.url=async()=>'https://example.com/'
+  assert.equal((await run('open_chat')).code,'wrongSite')
+  assert.equal(pressed.length,0)
+})
+test('抖音已核实的只读历史会话无编辑器时只跳过本人，不累计控件异常',async t=>{
+  let now=1000
+  t.mock.method(Date,'now',()=>now+=500)
+  const {run,pressed,page}=dy()
+  const original=page.evaluate
+  page.evaluate=async(fn:Function)=>fn.name==='readDouyinChat'?
+    {ok:true,linked:true,nickname:'target',editor:null,messages:[{text:'旧消息',fromMe:false}]}:original(fn)
+  const opened=await run('open_chat')
+  assert.ok(opened.history && opened.readOnly && !opened.sendVisible)
+  assert.ok((await run('read_chat')).readOnly)
+  assert.equal((await run('message')).skip,'history')
+  assert.equal(pressed.length,0)
+})
 test('抖音已准备的会话不重复抽取入口等待，缺失抽屉不盲点，发送前关系回退拦截',async t=>{
   let time=1000
   t.mock.method(Date,'now',()=>time+=500)
@@ -69,7 +95,7 @@ test('抖音同一目标回执排除同时收到的对方消息，无服务端�
   for(const failed of [false,true]){
     const {state,run,pressed}=dy()
     state.received=[{fromMe:false,text:'hello',id:'54'},
-      {fromMe:true,text:'hello',...(failed?{id:null,rejected:'对方仅接收互关用户的私信'}:{id:'51'})}]
+      {fromMe:true,text:'hello',...(failed?{id:null,bubble:true,system:true,rejected:'对方仅接收互关用户的私信'}:{id:'51'})}]
     await run('open_chat')
     const r=await run('message')
     assert.equal(r.sent,!failed)

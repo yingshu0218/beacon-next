@@ -15,7 +15,7 @@ export const taskBinding=z.strictObject({id,attempt:id,owner:z.string().regex(/^
 export type TaskBinding=z.infer<typeof taskBinding>
 const detail=z.string().trim().min(1).max(600).refine(s=>!/data:image\//i.test(s))
 const ref=z.string().trim().min(1).max(250)
-const faultKind=z.enum(['recipient','chat','control','receipt','reply'])
+const faultKind=z.enum(['recipient','chat','editor','control','receipt','reply'])
 const tagList=z.array(z.string().trim().min(1).max(32)).max(12).optional()
 const surveyState=z.enum(['partial','done','empty','technical'])
 const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:ref.optional(),dateText:ref.optional(),parentText:z.string().max(1500).optional(),text:z.string().min(1).max(4000),
@@ -283,6 +283,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
             a.faults.receipt=[]
             a.faults.control=[]
             if(isMutual(o.task.kind)) {
+              if(a.faults.editor) a.faults.editor=[]
               a.faults.chat=[]
               a.faults.recipient=[]
             }

@@ -115,7 +115,7 @@ export class TaskTools {
   private targetIssue(code:string) {
     const kind=this.port.order.task.kind
     return (kind==='dy_mutual'||kind==='xhs_mutual') &&
-      ['followReverted','followUnverified','restrictedTarget','targetPageMissing'].includes(code)
+      ['followReverted','followUnverified','restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
   }
   private async guard() {
     const {check,local,signal,order}=this.port
@@ -213,11 +213,12 @@ export class TaskTools {
       observation={result:!invoked || (!observing && e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
     }
     const issue=raw.platformAlert||raw.code
-    if(['restrictedTarget','targetPageMissing'].includes(issue) && this.targetIssue(issue) && !this.stopping) {
+    if(['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(issue) && this.targetIssue(issue) && !this.stopping) {
       if(issue==='restrictedTarget') this.memory.set('restricted:'+intent.target,true)
-      if(issue==='targetPageMissing') this.memory.delete('home:'+intent.target)
-      if(observation.result==='unknown' && spec.action==='follow') observation.code=issue
-      observation.detail=(issue==='restrictedTarget'?'限制明确指向对方':'单个目标标签已消失')+'，跳过该对象，不重试 · '+observation.detail
+      else this.memory.delete('home:'+intent.target)
+      if(observation.result==='unknown' && spec.action==='follow') observation.code=issue==='targetHomeChanged'?'followUnverified':issue
+      observation.detail=(issue==='restrictedTarget'?'限制明确指向对方':issue==='targetHomeChanged'?'目标主页已变化':'单个目标标签已消失')+
+        '，跳过该对象，不重试 · '+observation.detail
     }
     if(spec.action==='follow' && observation.result==='unknown' && !observation.code &&
         (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual')) {
@@ -233,7 +234,7 @@ export class TaskTools {
     row.result(proof)
     const ack=await report({type:'proof',proof})
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
-      ...((this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || proof.observed==='rejected' ||
+      ...((this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || issue==='targetHomeChanged' || proof.observed==='rejected' ||
         proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
   }
   async execute(name:string,input:unknown) {
@@ -250,7 +251,7 @@ export class TaskTools {
     const review=name==='review_follow'||name==='review_message'
     const target=review?status.pending.find(p=>p.operationId===args.operationId)?.target:
       args.target||(dm && this.memory.get('session:'+args.commentId)?.user)||this.memory.get('current')?.comments?.get(args.commentId)?.user_id
-    const diagnostic=async(kind:'recipient'|'chat'|'control'|'receipt'|'reply',verified:boolean)=>{
+    const diagnostic=async(kind:'recipient'|'chat'|'editor'|'control'|'receipt'|'reply',verified:boolean)=>{
       if(!target || this.stopping || this.closed || (verified && !status.diagnostics?.includes(kind))) return
       await report({type:'diagnostic',target,kind,verified})
     }
@@ -259,10 +260,19 @@ export class TaskTools {
       if(name==='comment') return diagnostic('reply',false)
       if(!['open_chat','read_chat','message'].includes(name)) return
       if(order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') {
+        if(name==='read_chat' && issue==='chatUnavailable') return
         if(/^(chatIdentityUnknown|recipientMismatch|targetMismatch|chatMismatch|recipientUnknown)$/i.test(issue))
           return diagnostic('recipient',false)
-        if(/^(editor|button|control|sendButton|click)(Missing|Unavailable|Changed|Failed|Obstructed|Disabled|NotFound)$|^obstructed$/i.test(issue))
-          return diagnostic('control',false)
+        const editor=/^editor(?:Missing|Unavailable|Obstructed|Disabled|NotFound)$/i.test(issue)
+        const send=/^(?:button|control|sendButton)(?:Missing|Unavailable|Failed|Obstructed|Disabled|NotFound)$/i.test(issue)
+        if(editor || send || /^(editorChanged|editorFocusFailed|sendButtonOutsideViewport)$/i.test(issue)) {
+          await diagnostic('chat',true)
+          await diagnostic('recipient',true)
+          if(send || issue==='sendButtonOutsideViewport') await diagnostic('editor',true)
+          if(send) return diagnostic('control',false)
+          if(editor) return diagnostic('editor',false)
+          return
+        }
         if(/^(chatUnavailable|chatTimeout|technicalTimeout|timeout|SITE_CHANGED)$/i.test(issue) ||
           (issue==='inboxOnly' && order.task.kind!=='dy_mutual')) return diagnostic('chat',false)
         return
@@ -277,13 +287,25 @@ export class TaskTools {
         if(dm && this.identityIssue) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityIssue=''
       }
+      if(name==='message' && (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') && r.receipt?.target===target) {
+        const refusal=r.receipt.code==='recipientRejected' && r.receipt.rejected && r.result==='failed'
+        const stage=r.receipt.skip||r.receipt.code
+        if(refusal || ['history','draft','draftMismatch','chatReadOnly'].includes(stage)) {
+          await diagnostic('chat',true)
+          await diagnostic('recipient',true)
+          if(refusal || stage==='draft' || stage==='draftMismatch') await diagnostic('editor',true)
+          if(refusal) await diagnostic('control',true)
+        }
+      }
       if(r.result==='unknown' && !r.skipTarget && ['message','comment'].includes(name))
         await diagnostic(name==='message'?'receipt':'reply',false)
       else if(name==='dismiss_inbox' && r.dismissed) await diagnostic('chat',true)
       else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
         await diagnostic('chat',true)
         await diagnostic('recipient',true)
-        if(r.sendVisible||r.matched) await diagnostic('control',true)
+        if(!r.readOnly && (r.editorVisible || r.sendVisible || r.opened && order.task.kind==='dy_mutual'))
+          await diagnostic('editor',true)
+        if(!r.readOnly && (r.sendVisible||r.matched)) await diagnostic('control',true)
       } else if(name==='read_comments' && r.comments?.some((x:Result)=>x.user_id && x.replyable===true)) {
         const c=r.comments.find((x:Result)=>x.user_id && x.replyable===true)
         if(status.diagnostics?.includes('reply')) await report({type:'diagnostic',target:c.user_id,kind:'reply',verified:true})
@@ -295,7 +317,7 @@ export class TaskTools {
     } catch(e) {
       if(e instanceof ActionFailure && this.targetIssue(e.code) && target && !this.stopping) {
         if(e.code==='restrictedTarget') this.memory.set('restricted:'+target,true)
-        if(e.code==='targetPageMissing') this.memory.delete('home:'+target)
+        if(e.code==='targetPageMissing'||e.code==='targetHomeChanged') this.memory.delete('home:'+target)
         await report({type:'progress',message:'对象单独处理 · '+e.code+' · 不补点、不重发'})
         return {target,code:e.code,skipTarget:true,reviewOnly:true,scope:'target',continueNext:true,
           ...(review && {operationId:args.operationId,result:'unknown'})}

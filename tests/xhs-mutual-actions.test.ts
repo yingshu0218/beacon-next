@@ -149,7 +149,7 @@ test('互关拒绝时间戳占位和其他会话编号，区分本人气泡和�
 test('明确指向收件人的提示不触发账号限频，混合风险仍拦截',()=>{
   const classify=(toast:string)=>actions.classifyRisk({toast,visibleProbe:true,href:'https://www.xiaohongshu.com/chat'})
   for(const text of ['对该用户发送消息次数已达到上限','对方接收私信数量已达到上限','对方设置了隐私权限，请稍后再试',
-    '你与对方的消息数量已达到上限','该用户暂不可联系，请稍后再试','对方操作频繁，暂时无法接收消息']) {
+    '你与对方的消息数量已达到上限，请稍后再试','对方接收私信数量已达到上限，请稍后再试','该用户暂不可联系，请稍后再试','对方操作频繁，暂时无法接收消息']) {
     assert.equal(classify(text),'restrictedTarget')
     assert.equal(classify(text+' 操作频繁'),'rate')
     assert.equal(classify(text+' 安全验证'),'captcha')
@@ -163,6 +163,17 @@ test('仅将同文本方消息上的明确会话拒收记为失败，单独红�
     assert.equal(view.code==='recipientRejected',failure.startsWith('对方'))
     assert.ok(!view.confirmed)
   }
+})
+test('小红书只读会话仍能核实归属和带状态条的本人拒收气泡，不生成可写控件',()=>{
+  const {world,editor}=chatWorld({failure:'对方接收消息数量已达到上限，请稍后再试',messages:[TRACK],notice:true})
+  editor.getAttribute=()=> 'false'
+  const read=(action:string,track=TRACK)=>runInPage(actions.readMutualChat,
+    {target:TARGET,account:SELF,action,mutual:true,track},world) as any
+  const view=read('inspect')
+  assert.ok(view.matched && view.readOnly && !view.editorVisible)
+  assert.equal(read('editor').loc,undefined)
+  assert.equal(read('receipt').code,'recipientRejected')
+  assert.equal(read('receipt','其他消息').rejected,undefined)
 })
 test('readMutualChat 必须绑定 openUid，且仅从当前聊天窗读取', () => {
   const { world } = chatWorld();

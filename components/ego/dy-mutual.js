@@ -184,7 +184,8 @@ async function pageFor(space, label, target) {
   if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
   let url
   try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
-  if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
+  if (url.origin !== BASE) throw Error('wrongSite')
+  if (url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetHomeChanged')
   return page
 }
 
@@ -650,18 +651,19 @@ export async function douyinMutual(space, cfg) {
     const page = await pageFor(space, cfg.label, target)
     await guardPage(page)
     const profile = await readProfile(page, target)
-    if (profile.code) return { ok: false, code: profile.code,beforeSubmit:true }
+    if (profile.code) return { ok: false, code: profile.code==='targetMismatch'?'targetHomeChanged':profile.code,beforeSubmit:true }
     if (profile.relation==='unfollowed' && (op!=='read_chat'||cfg.expectFollowed)) throw Error('followReverted')
     const confirmRelation=async (arg={})=>{
       const now=await readProfile(page,target,arg)
       if(now.relation==='unfollowed') throw Error('followReverted')
       if(!now.ok || now.relation!=='followed' || norm(now.nickname)!==norm(profile.nickname))
-        throw Error(now.code||'followUnverified')
+        throw Error(now.code==='targetMismatch'?'targetHomeChanged':now.code||'followUnverified')
       return now
     }
     if (profile.relation !== 'followed' && op!=='read_chat') return { ok: false, code: 'messageNotAllowed',beforeSubmit:true }
 
     const skip = (reason, extra = {}) => ({ ok: true, target, sent: false, skip: reason, ...extra })
+    const conflict=cur=>cur.linked?'chatNicknameConflict':'targetMismatch'
     const history=messages=>hasDyHistory(messages,cfg.reviewed)
     const chat = async (point, control) => {
       const cur = await page.evaluate(readDouyinChat, { cfg: { mutual: true,expectedUserId:target,expectedNickname:profile.nickname }, control, point })
@@ -700,12 +702,12 @@ export async function douyinMutual(space, cfg) {
         if (stopped()) throw Error('stopped')
         const cur = await feedback(()=>chat(),'chatReady')
         // 抽屉先挂载编辑器，异步替换上一个会话的标题。只等待，不操作未匹配的会话。
-        if (cur.ok && cur.editor && norm(cur.nickname) === norm(profile.nickname)) {
+        if (cur.ok && (cur.editor || cur.linked && history(cur.messages||[])) && norm(cur.nickname) === norm(profile.nickname)) {
           if (!matchedSince) matchedSince = Date.now()
           if (Date.now() - matchedSince >= 1000) return cur
         } else {
           matchedSince = 0
-          if (cur.ok) reason = cur.editor ? 'targetMismatch' : 'editorUnavailable'
+          if (cur.ok) reason = norm(cur.nickname)!==norm(profile.nickname)?conflict(cur):'editorUnavailable'
           else if (['chatIdentityUnknown','inboxOnly'].includes(cur.code)) reason = cur.code
         }
         if (Date.now() >= end) return null
@@ -715,10 +717,12 @@ export async function douyinMutual(space, cfg) {
     let state = null
     if(op==='read_chat') {
       const cur=await chat()
-      if(!cur.ok || norm(cur.nickname)!==norm(profile.nickname)) return skip(cur.code||'targetMismatch',
+      if(cur.code==='chatUnavailable') return skip('chatNotOpen')
+      if(!cur.ok || norm(cur.nickname)!==norm(profile.nickname)) return skip(cur.code||conflict(cur),
         {titleCount:cur.titleCount,profileLinks:cur.profileLinks,linked:cur.linked,
           controls:cur.controls,canDismiss:!!cur.dismiss,obstructed:cur.obstructed})
-      return {ok:true,target,identityVerified:true,linked:cur.linked,messages:cur.messages,draft:cur.editor?.text,sendVisible:!!cur.sendPoint}
+      return {ok:true,target,identityVerified:true,linked:cur.linked,messages:cur.messages,draft:cur.editor?.text,
+        readOnly:!cur.editor,sendVisible:!!cur.editor && !!cur.sendPoint}
     }
     for (let attempt = 0; attempt < 2 && !state; attempt++) {
       // 在抽取入口等待前先判断会话是否已经存在。等待后再核对，避免覆盖延迟到达的抽屉。
@@ -756,17 +760,21 @@ export async function douyinMutual(space, cfg) {
       }
       reason = 'chatUnavailable'
       state = await waitChat(attempt === 0 ? 16000 : 10000)
-      if (reason === 'targetMismatch'||reason==='inboxOnly') break
+      if (reason === 'targetMismatch'||reason==='chatNicknameConflict'||reason==='inboxOnly') break
     }
     await confirmRelation()
     if (!state) {
       const panel=await chat()
+      if(panel.ok && panel.linked && norm(panel.nickname)===norm(profile.nickname) && !panel.editor)
+        return {ok:true,target,readOnly:true,identityVerified:true,history:history(panel.messages||[]),
+          ...(op==='open_chat'?{opened:true}:{skip:'chatReadOnly',sent:false})}
       return skip(reason,{panel:panel.ok?'conversation':panel.code,canDismiss:!!panel.dismiss,controls:panel.controls,obstructed:panel.obstructed})
     }
-    if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+    if (norm(state.nickname) !== norm(profile.nickname)) return skip(conflict(state))
     if(op==='open_chat') return {ok:true,target,opened:true,history:history(state.messages),
-      draft:state.editor?.text,sendVisible:!!state.sendPoint}
+      draft:state.editor?.text,readOnly:!state.editor,sendVisible:!!state.editor && !!state.sendPoint}
     if (history(state.messages)) return skip('history')
+    if (!state.editor) return skip('chatReadOnly')
     if (!state.sendPoint && state.sendOffscreen) return skip('sendButtonOutsideViewport')
     const resume=cfg.resumeDraft && state.editor?.text===text
     if(!resume) {
@@ -800,7 +808,7 @@ export async function douyinMutual(space, cfg) {
       await sleep(450)
       state = await chat()
       if (!state.ok) throw Error(state.code || 'chatUnavailable')
-      if (norm(state.nickname) !== norm(profile.nickname)) return skip('targetMismatch')
+      if (norm(state.nickname) !== norm(profile.nickname)) return skip(conflict(state))
       if (!state.editor?.focused) return skip('focusLost')
       if (state.editor.text !== text) return skip('draftMismatch')
       if (history(state.messages)) return skip('history')
@@ -836,7 +844,8 @@ export async function douyinMutual(space, cfg) {
       const cur = await feedback(()=>chat(),'receiptPoll')
       if (!cur.ok) continue
       if (norm(cur.nickname) !== norm(profile.nickname)) break
-      const added = cur.messages.filter(m => (m.id || m.rejected) && !known.has(m.id) && !m.system)
+      const added = cur.messages.filter(m => (m.id || m.rejected) && !known.has(m.id) &&
+        (!m.system || m.bubble && m.fromMe && m.rejected==='对方仅接收互关用户的私信'))
       const matches=added.filter(m=>m.fromMe && norm(m.text)===norm(text))
       if(matches.length>1) break
       const msg = matches[0]

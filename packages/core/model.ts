@@ -248,7 +248,7 @@ export type Attempt = {
   manual?: ManualRound
   readKeys?: string[]
   identityReview?: boolean
-  faults?: Partial<Record<'recipient'|'chat'|'control'|'receipt'|'reply',string[]>>
+  faults?: Partial<Record<'recipient'|'chat'|'editor'|'control'|'receipt'|'reply',string[]>>
   summary?: string
   unavailable?: string[]
   /** 领取时固定下来的操作手册版本与 sha256；后续发布新版不影响本轮。 */
@@ -344,7 +344,7 @@ export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
 }
 export function faultBlocks(o:Order,kind:string,action:string) {
   if(kind==='reply') return action==='comment'
-  if(['receipt','chat','recipient','control'].includes(kind) &&
+  if(['receipt','chat','recipient','editor','control'].includes(kind) &&
     (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual')) return action==='message'
   return action==='message' || action==='follow'
 }
