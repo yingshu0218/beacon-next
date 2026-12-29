@@ -2,7 +2,8 @@ import type { TimingBatch } from '../../packages/core/step-times.ts'
 import type { Incident, EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import {upgrade} from '../../packages/core/migration.ts'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { reconcileXhs } from '../../packages/core/xhs-reconcile.ts'
 import { join } from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { emptyState, type State } from '../../packages/core/model.ts'
@@ -144,6 +145,23 @@ export function openStore(folder: string, deliveryOnly = false) {
       }
     }
     live = next
+  }
+  // 只从中台私有数据目录导入运维清单。沿用工作区原子提交，不开放在线纠正接口。
+  const manifest=join(folder,'xhs-reconcile.json')
+  if(row && existsSync(manifest)) {
+    const batch=join(folder,'xhs-reconcile-'+crypto.randomUUID())
+    try {
+      const next=structuredClone(live)
+      const changes=reconcileXhs(next.state,JSON.parse(readFileSync(manifest,'utf8')))
+      if(Object.keys(changes).length) {
+        writeFileSync(batch+'.before',row.data as string,{mode:0o600,flag:'wx',flush:true})
+        persist(next,[])
+      }
+      renameSync(manifest,batch+'.applied')
+      console.info('小红书互关历史核对完成，变更执行单数',Object.keys(changes).length)
+    } catch {
+      console.error('小红书互关历史核对清单处理异常，请检查备份与导入结果')
+    }
   }
   const intake=openIntake(db,(state,reports,extra)=>persist({...live,state},reports,extra))
   const mining=openMining(db,intake.eligible)

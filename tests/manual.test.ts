@@ -9,6 +9,10 @@ import {taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../package
 import {protectionKeys,type Intent,digestKey,reserveOperation} from '../packages/core/operations.ts'
 import {greetingBudget,greetingDay} from '../packages/core/mutual.ts'
 import {reconcileXhs} from '../packages/core/xhs-reconcile.ts'
+import {openStore} from '../apps/server/store.ts'
+import {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 
 function prepare(kind:Kind='dy_mutual',write=true) {
   const s=emptyState()
@@ -101,6 +105,26 @@ test('历史私信纠正只改已结束单的指定操作，保留原证据、�
   assert.throws(()=>reconcileXhs(s,manifest))
   endRound(o,'stop','核对',22)
   assert.throws(()=>reconcileXhs(s,[{...manifest[1],receiptId:'self.other.abc'}]))
+  const dir=mkdtempSync(join(tmpdir(),'beacon-xhs-'))
+  try {
+    const db=openStore(dir)
+    db.tx(t=>{t.state=structuredClone(s)})
+    db.close()
+    for(let n=0;n<2;n++) {
+      writeFileSync(join(dir,'xhs-reconcile.json'),JSON.stringify(manifest))
+      const copy=openStore(dir)
+      try {
+        const state=copy.data.state
+        assert.equal(state.orders[0].stats.unknownMessages,1)
+        assert.equal(state.operations!.find(r=>r.id===missing.id)!.evidence.length,2)
+        assert.equal(state.operations!.find(r=>r.id===old.id)!.status,'unknown')
+      } finally { copy.close() }
+    }
+    const backups=readdirSync(dir).filter(x=>x.endsWith('.before'))
+    assert.equal(backups.length,1)
+    assert.equal(readdirSync(dir).filter(x=>x.endsWith('.applied')).length,2)
+    assert.deepEqual(JSON.parse(readFileSync(join(dir,backups[0]),'utf8')).state.operations,JSON.parse(JSON.stringify(s.operations)))
+  } finally {rmSync(dir,{recursive:true,force:true})}
   const before=structuredClone(old)
   assert.deepEqual(reconcileXhs(s,manifest,23)[o.id],{withdraw:1,restore:1,before:1,after:1,unknown:1})
   assert.equal(o.stats.followed,2)
