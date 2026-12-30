@@ -9,6 +9,7 @@ import type {Result} from './ego.ts'
 import {isCommentOutreach,isXhsCommentTask} from '../core/model.ts'
 import {xhsReadKey,xhsSource} from '../core/xhs-work.ts'
 import {xhsMessageId} from '../core/mutual.ts'
+import { firstDraft, outreachReview, outreachError, type OutreachReview } from '../core/xhs-outreach.ts'
 import {reviewComment,reviewMessages} from './xhs-review.ts'
 import {followProof,reviewedNotices} from './mutual-tools.ts'
 
@@ -347,7 +348,7 @@ const conversation:Actions={
   read_chat:action('复核原会话及本方消息，不发送',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'review')),
   close_chat:action('无未决、无草稿时关闭已核实的会话与主页',{commentId:ref},(ctx,r)=>session(ctx,r.commentId,'release')),
 }
-async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number,labels?:string[],reviewed?:Result[]) {
+async function contact(ctx:ActionContext,commentId:string,reason:string,text:string,dm:boolean,template?:number,labels?:string[],reviewed?:Result[],review?:OutreachReview) {
   const {intent,params,comment}=target(ctx,commentId)
   const dy=isDyCommentTask(ctx.order.task.kind)
   const action=dm?'message':'comment'
@@ -360,7 +361,7 @@ async function contact(ctx:ActionContext,commentId:string,reason:string,text:str
     params.homeLabel=ready.label
   }
   const context={...comment,tags:labels}
-  const outcome=await ctx.write({...intent,context,action,text,reason,template,relation},dm?'dm_comment_user':'reply_comment',
+  const outcome=await ctx.write({...intent,context,action,text,reason,template,relation,...(review && {review})},dm?'dm_comment_user':'reply_comment',
     {...params,text,template,...(dm && !dy && {mode:'send',reviewed})},(r):Observation=>{
       if(r.rejected) {
         if(!(dm && r.code==='recipientRejected' && r.note_id===noteId &&
@@ -408,8 +409,9 @@ const archivedReply:Actions={
 }
 const message=action('核实评论上下文后发送 AI 生成私信，保护历史会话和草稿',generated,
   (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags))
+const messageFields={...generated,systemIds:z.array(ref).min(1).max(30).optional(),reviewReason:reason.optional()}
 const xhsMessage=action('仅向本单已确认新增关注的对象发首信。纯系统提示可在 read_chat 后传全部 systemIds 和 reviewReason，真实消息、媒体或草稿绝不发送。',
-  {...generated,systemIds:z.array(ref).min(1).max(30).optional(),reviewReason:reason.optional()},async(ctx,r)=>{
+  messageFields,async(ctx,r:Result)=>{
     let reviewed:Result[]|undefined
     if(r.systemIds || r.reviewReason) {
       requireFact(r.systemIds && r.reviewReason,'请同时提供系统提示编号与复核理由')
@@ -419,7 +421,7 @@ const xhsMessage=action('仅向本单已确认新增关注的对象发首信。�
       reviewed=reviewedNotices(view.messages,r.systemIds)
       await ctx.report({type:'progress',message:'复核平台提示 '+reviewed.length+' 条 · '+r.reviewReason.slice(0,160)})
     }
-    return contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags,reviewed)
+    return contact(ctx,r.commentId,r.reason,r.text,true,undefined,r.tags,reviewed,r.review)
   })
 const checkLogin=action('首次完整核实登录。身份存疑时只读复核，可指定本轮页面 label，最终核实传 final:true',
   {label:z.string().regex(/^p\d+$/).optional(),final:z.boolean().optional()},async(ctx,{label,final})=>{
@@ -486,13 +488,27 @@ export const dyCommentMessages:Actions={...dyWork,...conversation,message,review
 export const xhsCommentMessages:Actions={...common,check:checkLogin,...xhsWorks,...conversation,...reviewMessages,sort,search:commentSearch,message:xhsMessage,
   inspect_comment_user:action('只读核实对象与关注状态，不复筛意向。可直接用 follow，工具会核实关系',{commentId:ref},(ctx,{commentId})=>
     session(ctx,commentId,'inspect')),
-  follow:action('核实原评论用户与关系，仅关注未关注者。确认后立即处理首信，本动作不发信',{commentId:ref,reason},async(ctx,{commentId,reason})=>{
+  follow:action('核实原评论用户与关系，仅关注未关注者。确认后立即处理首信，本动作不发信',{commentId:ref,reason},async(ctx,{commentId,reason,draft,review}:Result)=>{
     const {intent,params,comment}=target(ctx,commentId)
+    const issue=outreachError(ctx.order,{action:'follow',context:comment,draft,review})
+    if(issue) throw Error('未关注，首信预审未通过。'+issue)
     const verify=()=>session(ctx,commentId,'inspect')
     const r=await verify()
     if(r.policy!=='follow' || r.target!==intent.target || r.after!=='unfollowed')
       return {skipped:true,reason:r.policy||r.skip||'用户状态不符'}
-    return ctx.write({...intent,context:comment,action:'follow',reason,relation:'unfollowed'},'dm_comment_user',
+    return ctx.write({...intent,context:comment,action:'follow',reason,relation:'unfollowed',...(review && {draft,review})},'dm_comment_user',
       {...params,mode:'follow'},r=>followProof(intent.target,r,verify))
   }),
+}
+
+// 未启用项目审核的历史快照继续使用原工具签名。审核不在浏览器中预填或试发。
+export const projectComments:Actions={...xhsComments,
+  comment:action('定向回复原评，说明己方业务和一个站内下一步。review 核对原评、项目事实、邀请语。',{...generated,review:outreachReview},
+    (ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false,undefined,r.tags,undefined,r.review)),
+}
+export const projectMessages:Actions={...xhsCommentMessages,
+  follow:action('先预审 draft 首信及 review，通过后才可关注原评用户。核实新增关注后另行处理首信，本动作不发信。',
+    {commentId:ref,reason,draft:firstDraft,review:outreachReview},xhsCommentMessages.follow.run),
+  message:action('结合需求说明己方业务，直接邀请对话，不再索要私信。核对最终正文及 review。'+xhsMessage.description,
+    {...messageFields,review:outreachReview},xhsMessage.run),
 }

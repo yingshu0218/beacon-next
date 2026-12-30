@@ -62,11 +62,11 @@ function domainFixture() {
   const now = Date.now()
   s.deliveryOnly = true
   s.components.push({ taskProtocol:2,
-    version: '1.0.33-wintest', windowsTest: true, active: false, published: now,
+    version: '2.0.28-wintest', windowsTest: true, active: false, published: now,
     files: ['runner.cjs', 'xhs-comments.js', 'xhs-actions.js'], taskWorkspace: true, dshAgent: true, dshAuto: true,
   })
   s.devices.push({ taskProtocol:2,
-    id: 'pc', name: '模拟电脑', os: 'Windows', version: '1.0.33-wintest', component: '1.0.33-wintest',
+    id: 'pc', name: '模拟电脑', os: 'Windows', version: '2.0.28-wintest', component: '2.0.28-wintest',
     autoUpdate: true, windowsTest: true, lastSeen: now, canDeliver: true, canWorkspace: true, paused: false,
     group: '', profiles: ['A'], env: {}, bots: [], dshAgent: true, dshModels: ['test/model'],
   })
@@ -186,4 +186,24 @@ test('新快照校验来源摘要、提示冲突和限词，保留原版本',()=
   assert.throws(policy,/replyTemplateUsage.*冲突/)
   assert.equal(book.content.comments.replyTemplateUsage,'只能原样使用话术')
   assert.match(frozen.guide,/现场生成/)
+})
+
+test('旧手册仅升级完全相同的默认答疑文案，保留来源与定制要求',()=>{
+  const {s}=domainFixture()
+  const old=defaultUnifiedRunbookContent()
+  old.comments.replyTemplateUsage=DEFAULT_RUNBOOK_CONTENT.comments.replyTemplateUsage
+  const book=addRunbook(s,old,4,'published')
+  command(s,{op:'task',task:{kind:'xhs_leads',name:'原绑定',projectId:s.projects[0].id,runbookId:book.id}})
+  const fresh=()=>composePolicy(s,s.tasks[0],true)
+  const frozen=fresh()
+  assert.equal(frozen.sources[0].hash,runbookSha(old))
+  assert.match(book.content.comments.replyTemplateUsage,/只回答对方的问题/)
+  assert.doesNotMatch(frozen.guide,/只回答对方的问题|不要用“私信我/)
+  book.content.comments.replyTemplateUsage='仅限已经核准的线上课程，不能邀约线下见面。'
+  book.sha256=runbookSha(book.content)
+  assert.match(fresh().guide,/不能邀约线下见面/)
+  book.content.comments.replyTemplateUsage='不得介绍本项目。'
+  book.sha256=runbookSha(book.content)
+  assert.throws(fresh,/冲突/)
+  assert.doesNotMatch(frozen.guide,/不能邀约线下见面/)
 })

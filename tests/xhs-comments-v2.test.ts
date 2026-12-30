@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { emptyState, nextManualAttempt, monitoredKind, orderConflicts, type Order, type State } from '../packages/core/model.ts'
 import { command } from '../packages/core/domain.ts'
-import { composePolicy } from '../packages/core/policy.ts'
+import { composePolicy, policyHash } from '../packages/core/policy.ts'
+import { taskProject } from '../apps/client/delivery.ts'
 import { greetingBudget } from '../packages/core/mutual.ts'
 import { taskIntent, taskStatus, reportTask, type TaskEventBody, type WorkQuery } from '../packages/core/task-protocol.ts'
 import { xhsReadKey, xhsSource } from '../packages/core/xhs-work.ts'
@@ -17,17 +18,18 @@ import { ActionFailure } from '../packages/runtime/ego.ts'
 
 const note='a'.repeat(24), self='b'.repeat(24), user='c'.repeat(24), author='d'.repeat(24)
 const dm='xhs_comment_dm', reply='xhs_leads', channels=[dm,reply] as const
-const text='您想了解哪种用途的车？', keyword='新挂车'
+const text='我们做货运挂车，想了解适合车队的车型吗？', keyword='新挂车'
+const review={need:'想换一批',offer:'货运挂车',next:'想了解适合车队的车型吗？'}
 const messageId=self+'.'+user+'.123'
 const context={nickname:'模拟车队',noteTitle:'选车',commentText:'想换一批，有现货吗'}
-function make(kind:typeof channels[number], limit=4, s:State=emptyState(), accountId=self, write=true, version='2.0.23-wintest') {
+function make(kind:typeof channels[number], limit=4, s:State=emptyState(), accountId=self, write=true, version='2.0.28-wintest') {
   const now=Date.now(), profile=accountId===self?'P':'Q'
   const account={account:accountId,profile,platform:'小红书',deviceId:'pc'} as const
   const b={id:randomUUID(),attempt:randomUUID(),owner:'b'.repeat(64)}
   const a={id:b.attempt,start:now-1,status:'running',deviceId:'pc',receipts:[],logs:[],executorVersion:version,
     manual:{agent:'DSH',phase:'running',owner:b.owner,number:1,claimed:now,updated:now}}
   const o={protocol:2,id:b.id,task:{kind,id:randomUUID(),name:'模拟',projectId:'p',params:{perNoteLimit:3},version:1,limit},
-    project:s.projects[0]??{accounts:[account],id:'p',name:'测试',keywords:[keyword]},attempts:[a],account,write,status:'running',start:now-2,
+    project:s.projects[0]??{accounts:[account],id:'p',name:'测试',description:'我们供应货运挂车',keywords:[keyword]},attempts:[a],account,write,status:'running',start:now-2,
     deadline:now+3600000,stats:{},deviceId:'pc',group:'',component:version} as unknown as Order
   if(!s.projects.length) {
     s.projects.push(o.project)
@@ -41,7 +43,7 @@ function make(kind:typeof channels[number], limit=4, s:State=emptyState(), accou
   const reserve=(intent:Intent)=>taskIntent(s,'pc',{...b,intent})
   const intent=(action:Intent['action'],more:Partial<Intent>={}):Intent=>({action,account:accountId,profile,operationId:randomUUID(),
     target:user,recipient:context.nickname,reason:'车队换购',noteId:note,keyword,commentId:'abc',context,
-    ...(action==='follow'?{relation:'unfollowed' as const}:{text}),...(action==='message'?{relation:'followed' as const}:{}),...more})
+    review,...(action==='follow'?{relation:'unfollowed' as const,draft:text}:{text}),...(action==='message'?{relation:'followed' as const}:{}),...more})
   const read=(i=intent('comment'))=>event({type:'read',key:i.noteId!,summary:'已读',
     xhs:[{key:xhsReadKey(o.id,i.noteId!,i.commentId!),source:xhsSource(o.id,i)}]})
   const prove=(i:Intent,extra:Partial<Proof>={},correction?:string)=>event({type:'proof',correction,proof:{
@@ -86,7 +88,7 @@ for(const k of channels) {
     f.event({...survey,state:'partial',comments:1})
     assert.equal(f.o.stats.unreported,0)
     assert.equal(f.o.stats.surveyedComments,1)
-    assert.throws(()=>f.reserve({...i,text:'规格是20厘米',action:k===dm?'message':'comment'}),/参数/)
+    assert.throws(()=>f.reserve({...i,draft:undefined,text:'规格是20厘米',action:k===dm?'message':'comment'}),/参数/)
     const preview=make(k,4,undefined,self,false)
     preview.read()
     assert.deepEqual(preview.status().allowed,[])
@@ -223,7 +225,7 @@ test('同账号跨小红书首信任务共享当日打招呼保护，最后一�
   for(let n=0;n<10;n++){
     const more={target:'client'+n,commentId:'c'+n,noteId:String(Math.floor(n/3)).repeat(24)}
     f.follow(more)
-    const msg=f.intent('message',more)
+    const msg=f.intent('message',{...more,text:'第'+n+'批，'+text})
     f.reserve(msg)
     f.prove(msg)
   }
@@ -244,6 +246,84 @@ async function enter(tools:TaskTools) {
   assert.equal(page.coverage.order,5)
 }
 const comment={comment_id:'abc',user_id:user,text:context.commentText,nickname:context.nickname,replyable:true}
+test('同单不同对象不能照搬已确认的正文，改标点不能绕过，前置关注也要先核对',()=>{
+  for(const kind of channels){
+    const f=make(kind)
+    if(kind===dm) f.follow()
+    const i=f.intent(kind===reply?'comment':'message')
+    f.read(i)
+    f.reserve(i)
+    f.prove(i)
+    const another=f.intent(kind===reply?'comment':'follow',{target:'second',commentId:'next',
+      ...(kind===reply?{text:text+'！'}:{draft:text+'！'})})
+    f.read(another)
+    assert.throws(()=>f.reserve(another),/重新拟稿/)
+    assert.equal(f.status().goal.completed,1)
+    assert.equal(f.status().pending.length,0)
+  }
+})
+
+for(const k of channels){
+  test(k+' 新单以项目为提供方，按原评审稿，项目参考不证明事实，历史单保留原授权',()=>{
+    const f=make(k),o=f.o,policy=o.policy!
+    o.project.xhsReplies=['我们有货运挂车，欢迎来聊']
+    o.project.dyReplies=['其他平台']
+    assert.equal(policy.xhsOutreach,'project-v1')
+    assert.match(policy.guide,/本方.*业务/)
+    assert.doesNotMatch(policy.guide,/只可概括业务方向|只回答对方的问题|不要用“私信我/)
+    assert.deepEqual(taskProject(o).xhsReplies,o.project.xhsReplies)
+    assert.equal(taskProject(o).dyReplies,undefined)
+    const name=k===reply?'comment':'follow'
+    assert.ok(actionCatalog(o)[name].input.required?.includes('review'))
+    if(k===dm) assert.ok(actionCatalog(o).follow.input.required?.includes('draft'))
+    const base=f.intent(name)
+    f.read(base)
+    const verify=(body:string,override:Partial<typeof review>={})=>f.reserve({...base,
+      ...(k===reply?{text:body}:{draft:body}),review:{...review,...override}})
+    assert.throws(()=>f.reserve({...base,review:undefined}),/原评论/)
+    assert.throws(()=>verify(text,{need:'凭空想象的要求'}),/原评论/)
+    assert.throws(()=>verify(text.replace('货运挂车','客车'),{offer:'客车'}),/资料/)
+    assert.throws(()=>verify(o.project.xhsReplies![0]),/照抄/)
+    assert.throws(()=>verify('可以问下博主有没有货运挂车'),/原作者/)
+    assert.throws(()=>verify('货运挂车可以在当地比较一下。'),/提供者/)
+    assert.throws(()=>verify('我们提供货运挂车。'),/邀请/)
+    assert.throws(()=>verify(text+'加微信'),/站外/)
+    if(k===dm) assert.throws(()=>verify(text+'私信我'),/当前会话/)
+    assert.equal(f.s.operations?.length??0,0)
+    assert.equal(f.status().goal.remaining,4)
+    assert.deepEqual(f.status().pending,[])
+    const ok=k===reply?'我们做货运挂车，如果想了解车队换车方案，欢迎私信。':text
+    verify(ok,k===reply?{next:'欢迎私信'}:{})
+    assert.equal(f.s.operations!.length,1)
+    const old=make(k,1,undefined,self,true,'2.0.23-wintest')
+    const snapshot=old.o.policy!
+    delete snapshot.xhsOutreach
+    snapshot.hash=policyHash(snapshot)
+    assert.ok(!actionCatalog(old.o)[name].input.required?.includes('review'))
+    const legacy=old.intent(name,{draft:undefined,review:undefined})
+    old.read(legacy)
+    assert.ok(old.reserve(legacy).operationId)
+  })
+
+  test(k+' 不合格草稿在点击、关注、登记和消耗额度前拒绝，允许改写',async t=>{
+    const f=make(k)
+    const tools=f.tools(t,async op=>page(op))
+    await enter(tools)
+    const bad='博主说可以，找博主确认吧'
+    await assert.rejects(tools.execute(k===dm?'follow':'comment',{commentId:'abc',reason:'模拟需求',review,
+      ...(k===dm?{draft:bad}:{text:bad})}),/原作者/)
+    assert.equal(f.s.operations?.length??0,0)
+    assert.equal(f.status().goal.remaining,4)
+    assert.equal(f.status().invitations.length,0)
+    if(k===dm){
+      f.follow()
+      const changed=f.intent('message',{text:'我们做货运挂车，请私信我',review:{...review,next:'请私信我'}})
+      assert.throws(()=>f.reserve(changed),/当前会话/)
+      assert.equal(f.status().invitations.length,1)
+      assert.ok(f.reserve(f.intent('message')).operationId)
+    }else assert.ok(f.reserve(f.intent('comment')).operationId)
+  })
+}
 function page(op:string) {
   if(op==='check')return {ok:true,self_user_id:self}
   if(op==='search')return {ok:true,notes:[{note_id:note}]}
@@ -286,14 +366,14 @@ test('留言用真实本机日志和中台许可，单条跳过可恢复，原�
     return page(op)
   })
   await enter(tools)
-  await assert.rejects(tools.execute('comment',{commentId:author,text,reason:'作者'}),/对象/)
+  await assert.rejects(tools.execute('comment',{commentId:author,text,review,reason:'作者'}),/对象/)
   for(const commentId of ['a1','a2','a3']){
-    const r=await tools.execute('comment',{commentId,text,reason:'模拟'})
+    const r=await tools.execute('comment',{commentId,text,review,reason:'模拟'})
     assert.equal(r.result,'notSubmitted')
   }
   assert.ok(f.status().allowed.includes('comment'))
   assert.deepEqual(f.status().progress?.faults,[])
-  const send=await tools.execute('comment',{commentId:'abc',text,reason:'明确需求'})
+  const send=await tools.execute('comment',{commentId:'abc',text,review,reason:'明确需求'})
   assert.equal(send.result,'unknown')
   assert.ok(f.status().diagnostics?.includes('receipt'))
   await assert.rejects(tools.execute('close_note',{}),/未决/)
@@ -329,13 +409,13 @@ test('评论私信端到端经过关注未决、原对象复核、待办、临�
     return page(op)
   })
   await enter(tools)
-  const follow=await tools.execute('follow',{commentId:'abc',reason:'明确询价'})
+  const follow=await tools.execute('follow',{commentId:'abc',draft:text,review,reason:'明确询价'})
   assert.equal(follow.result,'unknown')
   assert.equal(f.o.stats.pendingFollows,1)
   const confirmation=await tools.execute('review_follow',{operationId:follow.operationId})
   assert.equal(confirmation.result,'confirmed')
   assert.equal(f.o.stats.invitations,1)
-  const m=await tools.execute('message',{commentId:'abc',text,reason:'首信'})
+  const m=await tools.execute('message',{commentId:'abc',text,review,reason:'首信'})
   assert.equal(m.result,'unknown')
   assert.equal(f.o.stats.sent,0)
   assert.equal(f.s.contacts.length,0)
@@ -367,8 +447,8 @@ test('评论私信只允许原会话全量核实的系统提示，真实消息�
     return page(op)
   })
   await enter(tools)
-  const args={commentId:'abc',reason:'询价'}
-  await tools.execute('follow',args)
+  const args={commentId:'abc',reason:'询价',review}
+  await tools.execute('follow',{...args,draft:text})
   await tools.execute('open_chat',{commentId:'abc'})
   const send=()=>tools.execute('message',{...args,text,systemIds:['system'],reviewReason:'只有平台提示'})
   await assert.rejects(send(),/历史沟通/)

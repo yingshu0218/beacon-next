@@ -20,7 +20,7 @@ const content = {
   audience: fields.audience.removeDefault().optional(),
   keywords: fields.keywords.removeDefault().optional(),
   xhsKeywords: fields.xhsKeywords.unwrap().removeDefault().optional(),
-  xhsReplies: fields.xhsReplies.describe('仅供历史资料备查，新任务按现场上下文生成回复'),
+  xhsReplies: fields.xhsReplies.describe('小红书留言和首信共享的语义参考，须结合原评改写。业务事实请填 description'),
   dyReplies: fields.dyReplies.describe('仅供旧单备查。新留言由 Agent 根据项目资料与评论上下文生成'),
 }
 const count = z.int().min(1).max(500)

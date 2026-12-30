@@ -699,7 +699,11 @@ test('发布后不可修改，不改变在途快照，归档后停止固定引�
 
 for (const finish of ['skip','message']) test('小红书评论私信待办阻止提前完成，接续 '+finish+' 后可完成',()=>{
   const {s,o,b,intent}=prepare('xhs_comment_dm')
-  const noteId='a'.repeat(24),follow={...intent,noteId,commentId:'abc'}
+  o.project.description='企业办公空间租赁'
+  const context={noteTitle:'作品',nickname:'作者',commentText:'想了解'}
+  const first='我们有办公空间出租，想了解吗？'
+  const review={need:'想了解',offer:'办公空间',next:'想了解吗？'}
+  const noteId='a'.repeat(24),follow={...intent,noteId,commentId:'abc',context,review,draft:first}
   const send=(seq:number,event:object)=>reportTask(s,'pc',{...b,seq,event},seq+4)
   send(1,{type:'read',key:noteId,summary:'已阅读'})
   taskIntent(s,'pc',{...b,intent:follow},5)
@@ -712,7 +716,7 @@ for (const finish of ['skip','message']) test('小红书评论私信待办阻止
   assert.ok(taskStatus(s,'pc',b,8).allowed.includes('message'))
   if(finish==='skip') send(4,{type:'skip',followId:follow.operationId,reason:'用户明确拒绝'})
   else {
-    const message={...follow,action:'message',relation:'followed',text:'你好，想了解一下',operationId:crypto.randomUUID()}
+    const message={...follow,draft:undefined,action:'message',relation:'followed',text:first,operationId:crypto.randomUUID()}
     taskIntent(s,'pc',{...b,intent:message},8)
     send(4,{type:'proof',proof:{operationId:message.operationId,eventId:crypto.randomUUID(),target:'u',account:'self',at:8,detail:'已发送',result:'confirmed',outgoing:true,receiptId:'self.u.receipt-1',text:message.text,noteId,commentId:follow.commentId,
       comment:{noteTitle:'作品',nickname:'作者',commentText:'想了解'}}})

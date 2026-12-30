@@ -172,7 +172,7 @@ export function Projects() {
                 <h3>关键词</h3>
                 <p>{p.keywords.join('、') || '未填写'}</p>
                 {p.purpose === 'acquisition' && !!p.xhsKeywords?.length && <><h3>小红书拓展词</h3><p>{p.xhsKeywords.join('、')}</p></>}
-                {p.purpose === 'acquisition' && !!p.xhsReplies?.length && <><h3>小红书历史话术（仅备查）</h3>
+                {p.purpose === 'acquisition' && !!p.xhsReplies?.length && <><h3>小红书获客参考话术</h3>
                   {p.xhsReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
                 {p.purpose === 'acquisition' && !!p.dyReplies?.length && <><h3>抖音历史回复（仅备查）</h3>
                   {p.dyReplies.map((line, i) => <p key={i}>{i + 1}. {line}</p>)}</>}
@@ -375,7 +375,7 @@ export function ProjectForm({ editor: e, close }: FormProps) {
               <input autoFocus={!base || !e.profile} required maxLength={120} name="name" defaultValue={base?.name} placeholder="如 音乐示例项目" />
             </Field>
             <Field label="业务简介">
-              <textarea name="description" defaultValue={base?.description} placeholder={acquisition ? '业务方向和地区。具体筛选要求在任务中配置，话术请填入对应话术库' : '简述产品、服务和业务目标'} />
+              <textarea name="description" defaultValue={base?.description} placeholder={acquisition ? '写清我们实际提供的业务、可公开的区域和卖点。参考话术里的说法不能单独证明事实。' : '简述产品、服务和业务目标'} />
             </Field>
             <Field label="目标用户">
               <input name="audience" defaultValue={base?.audience} placeholder={acquisition ? "没有明确限制可填「不限」" : undefined} />
@@ -388,8 +388,8 @@ export function ProjectForm({ editor: e, close }: FormProps) {
                 <Field label="小红书拓展词" hint="实发任务可将 AI 拓展的搜索词保存到这里，多个词用逗号分隔。">
                   <input name="xhsKeywords" defaultValue={base?.xhsKeywords?.join('、')} />
                 </Field>
-                <Field label="小红书历史话术" hint="保留供查阅。小红书留言按独立任务要求现场生成，不套用历史编号。">
-                  <textarea name="xhsReplies" rows={4} defaultValue={base?.xhsReplies?.join('\n')} placeholder="历史话术备查" />
+                <Field label="小红书获客参考话术" hint="留言和私信共用，每行一条。仅参考卖点和语气，按原评论改写。实际供给以业务资料为准。">
+                  <textarea name="xhsReplies" rows={4} defaultValue={base?.xhsReplies?.join('\n')} placeholder="按需求写下希望介绍的本方业务和站内沟通方式" />
                 </Field>
               </div>
               <div hidden={!!e.prepare && site === '小红书'}>
@@ -1070,7 +1070,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
               </Field>
               <div className="banner info">按项目要求和评论上下文判断需求，企业买方也可入选。排除纯推广和明确拒绝。
                 <p>{dm?'先确认本单新增关注，再发首信。新增关注上限与目标人数相同，同一项目跨笔记、跨账号每人只私信一次。与互关共用账号每日 10 人打招呼保护，已核实互关除外。':'仅定向回复已有评论。同一项目跨账号、跨执行单保护同一原评和同篇同一用户。'}每篇最多 3 条，按确认发送数计量。</p>
-                <p>Agent 现场生成首联内容，只概括业务方向。具体报价、参数及深入沟通交给人工。</p>
+                <p>按原评需求说明本方已核实的业务和一个相关卖点。{dm?'关注前预审首信，邀请对方直接回复。':'可邀请对方在评论区继续问或私信。'}不替原作者答疑，无法匹配就跳过。</p>
               </div>
             </>}
             {!s.deliveryOnly && mode === 'folder' && (
@@ -1119,7 +1119,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   name={k} rows={3} maxLength={k==='criteria'?3000:1000}
                   defaultValue={hints[k]??String(initial?.params[k]||'')}
                   onChange={event=>setHints({...hints,[k]:event.currentTarget.value})}
-                  placeholder={k==='criteria'?'留空时由 Agent 结合项目资料判断。可说明服务范围、意向和排除条件。':'可说明希望如何打招呼，由 Agent 结合评论现场生成。'}
+                  placeholder={k==='criteria'?'留空时由 Agent 结合项目资料判断。可说明服务范围、意向和排除条件。':dy?'可说明希望如何打招呼，由 Agent 结合评论现场生成。':'可填想突出的卖点和下一步。请把可核实的事实写入项目业务资料。'}
                 /> : <input
                   name={k}
                   required={k === 'criteria' || (k === 'message' && mutual)}

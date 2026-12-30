@@ -5,7 +5,8 @@ import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
 import { chat } from './chat-tools.ts'
-import { leads,dyComments, legacyDyComments, xhsComments,dyCommentMessages,xhsCommentMessages } from './comment-tools.ts'
+import { leads,dyComments, legacyDyComments, xhsComments,dyCommentMessages,xhsCommentMessages,projectComments,projectMessages } from './comment-tools.ts'
+import {outreachError} from '../core/xhs-outreach.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isXhsCommentTask,isCommentOutreach,dyPerWorkDefault, handlesOnWork, isDyCommentTask, type Order } from '../core/model.ts'
 import { intentSchema, proofSchema, requireFact, type Intent, type Proof } from '../core/operations.ts'
@@ -59,8 +60,9 @@ const generic:Actions={
 }
 function adapters(order?:Order):Partial<Record<Order['task']['kind'],Actions>> {
   const cleanup=unfollowActions()
-  return {dy_unfollow:cleanup,xhs_unfollow:cleanup,dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:xhsComments,
-    dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages,post,screen,chat}
+  const project=!order || order.policy?.xhsOutreach
+  return {dy_unfollow:cleanup,xhs_unfollow:cleanup,dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:project?projectComments:xhsComments,
+    dy_comment_dm:dyCommentMessages,xhs_comment_dm:project?projectMessages:xhsCommentMessages,post,screen,chat}
 }
 export function toolInventory() {
   return Object.fromEntries(Object.entries(adapters()).map(([kind,tools])=>[kind,Object.fromEntries(
@@ -201,6 +203,8 @@ export class TaskTools {
     requireFact(status.allowed.includes(spec.action),'本轮没有当前写入权限')
     requireFact(!this.memory.has('restricted:'+spec.target),'对方受限，本轮跳过该对象')
     const intent=intentSchema.parse({...spec,account:order.account.account,profile:order.account.profile,operationId:crypto.randomUUID()})
+    const rejection=outreachError(order,intent)
+    if(rejection) throw Error('未提交，获客文案审核未通过。'+rejection)
     const skip=(detail:string)=>({result:'notSubmitted',skipped:true,skipTarget:true,continueNext:true,detail})
     const conflict=(work:Status['work'])=>{
       if(!work) return

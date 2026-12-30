@@ -5,6 +5,7 @@ import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
 import { createHash } from 'node:crypto'
 import { contactReceipt } from './contacts.ts'
+import { outreachError, outreachReview, firstDraft, repeatedOutreach } from './xhs-outreach.ts'
 import {chatReply,secondSentence} from './recruitment.ts'
 import { greetingBudget, greetingStop, isMutual, mutualHistory, mutualReceipt } from './mutual.ts'
 import { dyPerWorkDefault, handlesOnWork, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
@@ -25,6 +26,7 @@ const source = mutualReceipt.shape.source
 const commentInfo = contactReceipt.pick({noteTitle:true,nickname:true,commentText:true,noteText:true,
   noteTextTruncated:true,parentCommentId:true,parentText:true,dateText:true,path:true,tags:true})
 export const intentSchema = z.strictObject({
+  review:outreachReview.optional(), draft:firstDraft.optional(),
   operationId:z.uuid(), action:z.enum(['unfollow','follow','message','comment','greet','followUp','send','publish','company']),
   target:ref, account:z.string().min(1).max(200), profile:z.string().min(1).max(200),
   context:commentInfo.optional(),reason:plain, keyword:z.string().max(120).optional(), source:source.optional(),
@@ -179,6 +181,9 @@ function validateIntent(o:Order,i:Intent) {
   const k=o.task.kind,p=o.task.params
   const policy=o.policy
   requireFact(policy && policy.allowed.includes(i.action),'规范未授权当前动作')
+  if(i.draft!==undefined || i.review!==undefined)
+    requireFact(policy.xhsOutreach && isXhsCommentTask(k) && (i.draft===undefined || i.action==='follow'),
+      '首信草稿仅用于新规范下的前置关注，正文仅按本渠道授权审核')
   if(handlesOnWork(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
   const limits=policy.limits
   requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
@@ -213,6 +218,8 @@ function validateIntent(o:Order,i:Intent) {
         const key=xhsReadKey(o.id,i.noteId,i.commentId)
         requireFact(a.xhsReads?.[i.noteId]?.[key]===xhsSource(o.id,i),'原评论、作者、检索词或上文与本轮阅读不一致')
       }
+      const issue=outreachError(o,i)
+      if(issue) throw Error('未提交，获客文案审核未通过。'+issue)
     }
     if (i.action==='follow') requireFact(i.relation==='unfollowed','未核实目标原先未关注')
     if (i.action==='message' || i.action==='comment') {
@@ -258,6 +265,12 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
     '操作已经占用、提交或尚待核实')
   checkLegacy(o,s,i)
+  if(o.policy?.xhsOutreach && isXhsCommentTask(o.task.kind)) {
+    const copy=i.action==='follow'?i.draft:i.text
+    requireFact(copy && !mine.some(r=>r.intent.target!==i.target && r.intent.text &&
+      (r.status==='confirmed'||openOperation(r)) && repeatedOutreach(r.intent.text,copy)),
+      '未提交，正文与本单其他对象的已发或未决内容相同，请结合原评重新拟稿')
+  }
   if (i.action==='unfollow') {
     const batch=a.unfollowBatch
     const current=batch?.checked.at(-1)

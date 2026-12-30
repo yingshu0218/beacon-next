@@ -57,6 +57,9 @@ export function writeHandbook(dir:string, order:Order, version:string) {
         '　目标 '+goal.metric+'　已验收 '+goal.completed+'　剩余 '+goal.remaining,
       ...(task.kind==='xhs_leads'||task.kind==='xhs_comment_dm'?[
         '## 小红书评论区获客 v2.0',
+        ...(policy.xhsOutreach ? ['从 task.json 或 beacon_task_context 核对本方业务资料与 xhsReplies。参考话术不作事实凭证。'+
+          (!order.write?'仅预演，不实发。':(task.kind==='xhs_leads'?'comment 传 text 和 review。':'follow 先传 draft 和 review，message 再传最终 text 和 review。')+
+          'review 包含 need（原评片段）、offer（项目业务资料和正文共有的业务短语）、next（正文中的站内邀请）。不适合就跳过。')] : []),
         '以冻结规范与明确筛选要求为准。区分具有采购、使用需求的企业买家与同行招揽。搜索词未限定时自主选择，按上下文判断意向和调查深度，不暂存候选。页面变化可重读或调整方向。详情未关时返回 searchDetailOpen，安全时 close_note 后重读卡片。',
         !order.write?'只读预演。按实际阅读笔记计量，不输入、不提交、不登记实发处理状态。':
           (task.kind==='xhs_leads'?'仅在原评论下现场生成回复。保护同项目原评及同篇同一用户。review_comment 按原操作只读核实。':

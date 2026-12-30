@@ -41,7 +41,8 @@ export type Delivery = {
 export function taskProject(o:Order) {
   if(!['抖音','小红书'].includes(o.account.platform)) return o.project
   const {dyReplies,xhsReplies,accounts,...project}=o.project
-  return {...project,...(o.task.kind==='dy_comment' && o.write && o.policy?.content==='pool' && {dyReplies})}
+  return {...project,...(o.task.kind==='dy_comment' && o.write && o.policy?.content==='pool' && {dyReplies}),
+    ...((o.task.kind==='xhs_leads'||o.task.kind==='xhs_comment_dm') && (!o.policy||o.policy.xhsOutreach) && {xhsReplies})}
 }
 export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string, version = o.component): Delivery {
   const { task, project, account, start, deadline, write } = o

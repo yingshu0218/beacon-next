@@ -1,5 +1,6 @@
 /** 保留历史手册的数据结构和内置内容。新任务的规则统一由 policy.ts 合成。 */
 
+import {outreachUsage} from './xhs-outreach.ts'
 export const runbookKinds = ['xhs_leads'] as const
 export type RunbookKind = (typeof runbookKinds)[number]
 export const runbookSorts = ['综合', '最多评论', '最新', '最多点赞', '最多收藏'] as const
@@ -98,6 +99,7 @@ export function defaultRunbookContent(): RunbookContentV1 {
 /** 新建统一执行规范草稿时使用；旧 v1 内容和已发布快照保持原样。 */
 export function defaultUnifiedRunbookContent(): RunbookContentV2 {
   const content = defaultRunbookContent()
+  content.comments.replyTemplateUsage=outreachUsage
   return {
     ...content,
     schemaVersion: 2,

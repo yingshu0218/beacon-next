@@ -921,6 +921,9 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   need(o.protocol===2,'旧单已停止领取，请先迁移或核实')
   let a = need(o.attempts.at(-1), '尚未收单')
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
+  // 新单须有能在关注前审稿的执行端。已冻结旧单沿用原工具和回执。
+  if(o.write && isXhsCommentTask(o.task.kind) && (!o.policy || o.policy.xhsOutreach) && d.windowsTest)
+    need(d.version.localeCompare('2.0.28-wintest','en',{numeric:true})>=0,'请先升级 Windows 客户端至 2.0.28 或更新版本后领取小红书获客单')
   need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
     (a.id === attempt || continuing), '非本机最新收单批次')
   need(!o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')

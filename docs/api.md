@@ -138,6 +138,18 @@
 - read.key 为数字作品编号。阅读只记录已读作品，不附 survey，不修改作品处理状态。processed 明确提交 state、noteId、reason 和 comments，done 与 empty 才计入已处理历史。状态查询 work 和作品 progress 分开返回 processed 与 locked。抖音新单的 processed 表示本渠道有完成历史，locked 表示作品受保护。Agent 可回看已调查作品，核实原评论后，在剩余额度内联系本渠道尚未联系且未受保护的对象。旧单按冻结授权执行。重复回传使用原序号。read、processed 和对应 proof 的响应附 workQuota，含 noteId、confirmed 和 pending。
 - 仍沿用协议 2 和原渠道执行 ID。无须改写历史单或重建数据库，保留原阅读回执格式。只在新客户端使用新增工具字段。只读采集仍用 dy_leads。
 
+## 小红书留言和评论私信的首联审核
+
+仅在领取时 `policy.xhsOutreach` 为 `project-v1` 时使用。按本渠道工具目录传入 `commentId`、`reason` 和 `review`。留言 `comment` 和首信 `message` 审核最终 `text`，私信前置 `follow` 另传 `draft` 预审首信，不输入、不发信。三个 review 字段都是逐字引用。
+
+| 字段 | 引用内容 |
+| --- | --- |
+| `need` | 当前原评论中体现需求的片段，简短时可用全文 |
+| `offer` | 拟发正文和项目 description 或本项目资料正文共有的业务短语。仅出现在参考话术里的内容不作依据 |
+| `next` | 正文中引导站内交流的邀请或问题。私信直接邀请回答 |
+
+审核失败不会取得写入许可。已确认关注但不能发信时，用原 followId 报告 skip。未决操作只允许复核。未启用此标记的旧单仍使用原参数，不追加权限。
+
 ## 获客项目管理 MCP
 
 项目的 `purpose` 可选 `acquisition`（获客）、`research`（信息检索）、`talent`（人才沟通）、`other`（其他）。省略时新项目未分类，旧项目保留原类型。通过「编辑项目」明确用途，不能用获客工具给其他类别的项目改类。
@@ -147,7 +159,7 @@
 | 工具 | 参数与行为 |
 | --- | --- |
 | `beacon_project_get` | 空参数列出获客项目名称和 ID。传 `projectId` 返回项目资料、抖音和小红书绑定及评论区获客任务、`revision` 及配置页路径。 |
-| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（仅历史备查）、`dyReplies`（仅历史备查）。重名时返回错误。 |
+| `beacon_project_create` | 必填 `purpose: "acquisition"` 和 `name`，按需填写 `description`、`audience`、`keywords`、`xhsKeywords`、`xhsReplies`（小红书留言与首信的语义参考）、`dyReplies`（仅历史备查）。重名时返回错误。 |
 | `beacon_project_update` | 必填 `projectId`、最新 `revision` 和至少一个修改字段。数组整体替换，省略项不变。账号绑定由表单维护。版本冲突后重新读取。 |
 | `beacon_project_check` | 必填 `projectId`，可传 `kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）、`taskId`、`account`、`deviceId`。只核对已存资料、绑定和设备上报状态，不能证明平台已登录。 |
 | `beacon_task_create` | 必填 `projectId`、最新 `revision`、`kind`（`xhs_leads`、`xhs_comment_dm`、`dy_comment` 或 `dy_comment_dm`）和 `name`。已有该平台绑定时明确传 `accountIds` 数组。可传 `mode`、`bot`、`limit`、`keyword`、`perNoteLimit`、`strictKeywords` 和已发布的规范版本 ID 数组 `policyIds`。keyword 默认只指定起始词。strictKeywords 为 true 或 expandKeywords 为 false 时只查指定词，未填词则使用项目关键词。`expandKeywords` 仅小红书可用。小红书支持 `criteria`（最多 3000 字），留言用 `replyHint`，私信用 `message`（各最多 1000 字）。两者都是现场生成时的语义参考。未限定词时可结合项目资料自主检索。只新建配置，不接受授权或执行参数。 |
