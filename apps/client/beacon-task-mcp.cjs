@@ -5,7 +5,8 @@ const { join } = require('node:path')
 const { createInterface } = require('node:readline')
 const [folder, agent = 'Agent', session = randomUUID(), scope, projectId, taskId] = process.argv.slice(2)
 const tenderTask = scope === '--tender-task' ? { projectId, taskId } : undefined
-if (scope && (!tenderTask || !projectId || !taskId)) throw Error('请重新复制任务接入配置')
+const nativeHermes = scope === '--hermes-plugin' && agent === 'Hermes'
+if (scope && !nativeHermes && (!tenderTask || !projectId || !taskId)) throw Error('请重新复制任务接入配置')
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 async function receive(line) {
   let id = null
@@ -24,7 +25,7 @@ async function receive(line) {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(680000),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: method === 'tools/call'
-        ? { name: params.name, arguments: params.arguments || {}, context: { agent, session, cwd: process.cwd(), tenderTask } }
+        ? { name: params.name, arguments: params.arguments || {}, context: { agent, session, cwd: process.cwd(), tenderTask, ...(nativeHermes && {mutualOnly:true,clock:request.clock}) } }
         : params }),
     })
     if (response.status === 413 && params.arguments?.tenders) {

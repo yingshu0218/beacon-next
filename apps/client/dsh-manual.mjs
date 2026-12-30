@@ -45,7 +45,7 @@ const rounds=[
   ['record','记录 event。事件对象仅填以下字段之一。抖音和小红书的评论区留言、私信均不暂存候选。抖音自主安排处理顺序，小红书发现意向就在原作品按授权处理。其他支持暂存的任务可用 {type:"candidate",target,reason,source?,keyword?,noteId?,commentId?}。首信跳过 {type:"skip",followId,reason}。强制停止 {type:"incident",kind,message}，kind 可用 identity、workspace、platform、login、captcha、takeover、user。双平台互关的 platform 仅限 EGO 根据可见风险自动上报。连续关注回退、未决只跳过对应目标，不补点、不发信，按 allowed 继续。经验 {type:"experience",data}。操作由工具自动记账，禁止手工重复报告。',{event:object},['event']],
   ['progress','汇报过程，不手填成果。外部公告可分批回传。',{message:text,tenders},['message']],
   ['finish','小红书评论区两类任务和抖音评论区新单达标后收尾，未达标默认保留余量待续领。主动提前结束本渠道时传 roundOnly=false 并说明原因。继续执行时用 progress 汇报。其他常规任务只填 orderId、attemptId、message。外部公告必须附 coverage 调查依据及最后一批 tenders，无新增传 []。',{message:text,tenders,coverage:text,roundOnly:{type:'boolean',description:'小红书评论区两类任务和抖音评论区新单未达标时 true 保留续领，false 明确结束渠道'}},['message']],
-  ['interrupt','中断本轮并说明原因。互关禁止根据关注回退或未决推断限频并中断整单。仅可恢复的临时技术异常用 temporary，原 DSH 会话可能返回接续编号。',{message:text,cause:{type:'string',enum:['temporary','pause','review','failure','stop']}},['message','cause']],
+  ['interrupt','中断本轮并说明原因。互关禁止根据关注回退或未决推断限频并中断整单。仅可恢复的临时技术异常用 temporary，DSH 及双平台互关的 Hermes 可在原会话自动续领，以返回的同单新 attemptId 为准。',{message:text,cause:{type:'string',enum:['temporary','pause','review','failure','stop']}},['message','cause']],
 ]
 export const taskTools=rounds.map(([suffix,description,fields={},required=[]])=>({
   name:'beacon_task_'+suffix,description,

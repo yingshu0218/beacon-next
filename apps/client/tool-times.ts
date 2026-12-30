@@ -5,20 +5,20 @@ const stamp=z.int().nonnegative()
 export const pluginClock=z.object({entered:stamp,model:z.object({start:stamp,end:stamp}).optional()})
   .optional().catch(undefined)
 
-// 一个 DSH 请求可以被本机拦截，也可以产生多个 EGO 调用。调度耗时扣除所有子调用和显式等待。
+// 一个模型请求可以被本机拦截，也可以产生多个 EGO 调用。调度耗时扣除所有子调用和显式等待。
 export class ToolTimes {
   readonly call=crypto.randomUUID()
   private steps:StepTime[]=[]
   private cursor:number
   private first:number
-  constructor(readonly op:string, received:number, clock?:z.infer<typeof pluginClock>){
+  constructor(readonly op:string, received:number, clock?:z.infer<typeof pluginClock>,agent='DSH'){
     const entered=clock && clock.entered<=received && received-clock.entered<60000 ? clock.entered : received
     this.first=this.cursor=entered
     const model=clock?.model
-    if(model && model.end<=entered && model.start<=model.end && entered-model.start<3600000) {
+    if(entered===clock?.entered && model && model.end<=entered && model.start<=model.end && entered-model.start<3600000) {
       this.first=this.cursor=model.start
-      this.span('dsh.stream','model',model.end)
-      this.span('dsh.schedule','dispatch',entered)
+      this.span(agent==='Hermes'?'hermes.request':'dsh.stream','model',model.end)
+      this.span(agent==='Hermes'?'hermes.schedule':'dsh.schedule','dispatch',entered)
     }
     if(entered!==received) this.span('plugin.transport','dispatch',received)
   }

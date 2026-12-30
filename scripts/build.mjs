@@ -94,6 +94,7 @@ function icon(size) {
 }
 writeFileSync('dist/component/mark.png', icon(128))
 const files = {}
+files['hermes-plugin.json']=Buffer.from(JSON.stringify({source:readFileSync('apps/client/hermes-plugin.py','utf8')})).toString('base64')
 for (const folder of ['components/ego', 'docs/operations', 'dist/component', 'apps/client']) {
   for (const name of folder === 'dist/component' ? ['client.cjs','runner.cjs','mark.png'] : readdirSync(folder)) {
     if (!/\.(?:cjs|js|json|mjs|html|css|md|png)$/.test(name) || ['README.md', 'package.json'].includes(name))

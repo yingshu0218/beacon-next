@@ -2,6 +2,7 @@ import { screenshotKey } from './evidence.ts'
 import { realpathSync } from 'node:fs'
 import { ensureRoot, selectRoot } from './workspace.ts'
 import { deliveryDirectory, handbookView, manualPrompt, tenderConnector } from './delivery.ts'
+import { configureHermes } from './hermes-profile.ts'
 import { configureManual, refreshWorker } from './dsh-setup.ts'
 import { join } from 'node:path'
 import { appVersion } from './version.ts'
@@ -94,6 +95,8 @@ export function start(folder: string, version: string, ready: () => void, macTes
         catch { agent.log('DSH 独立执行插件未更新，请核对 beacon-worker 接入') }
         try { manualLinked = configureManual(__dirname, folder, undefined, true) }
         catch { agent.log('DSH 手动接入未更新，已保留现有配置') }
+        try { configureHermes(__dirname,folder) }
+        catch { agent.log('Hermes 专用接入未更新，原配置保留') }
       }
       ipcMain.handle('beacon', async (e: any, action: string, body: any) => {
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
@@ -141,15 +144,20 @@ export function start(folder: string, version: string, ready: () => void, macTes
         }
         if (action === 'manual-setup') manualLinked = configureManual(__dirname, folder)
         if (action === 'manual-end') agent.manual.endRound(String(body))
-        if (['delivery-dir', 'manual-prompt', 'agent-prompt', 'manual-guide', 'tender-connector'].includes(action)) {
+        if (['delivery-dir', 'manual-prompt', 'hermes-prompt', 'agent-prompt', 'manual-guide', 'tender-connector'].includes(action)) {
           const item = agent.state.inbox?.find(row => row.workspace.attemptId === body)
           if (!item) throw Error('未找到本次收单记录')
           if (action === 'tender-connector') clipboard.writeText(tenderConnector(item, join(__dirname, 'beacon-task-mcp.cjs'), folder))
-          else if (action === 'manual-prompt' || action === 'agent-prompt') {
+          else if (action === 'manual-prompt' || action === 'agent-prompt' || action==='hermes-prompt') {
             if (!agent.manual.available(item) || Date.now() >= item.deadline || Date.now() < item.start)
               throw Error('本轮暂不可领取，请刷新收件箱')
+            const hermes=action==='hermes-prompt'
+            if(hermes){
+              if(process.platform!=='win32'||(!item.mutual&&item.goal?.metric!=='followed'))throw Error('仅限 Windows 双平台互关执行单')
+              configureHermes(__dirname,folder,undefined,true)
+            }
             clipboard.writeText(manualPrompt(item, action === 'agent-prompt'
-              ? { path: join(__dirname, 'beacon-task-mcp.cjs'), folder } : undefined))
+              ? { path: join(__dirname, 'beacon-task-mcp.cjs'), folder } : undefined,hermes))
           }
           else if (action === 'manual-guide') {
             return handbookView(item)

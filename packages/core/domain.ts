@@ -3,7 +3,7 @@ import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
 import { unfollowCandidates, unfollowParams } from './unfollow.ts'
 import { isUnfollow } from './model.ts'
-import { acceptMutual, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
+import { acceptMutual, canRecoverSession, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -946,8 +946,8 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       predecessorReady(s,o), '账号、设备、前置任务或执行资源不可用')
     if (continuing) {
       if (o.status === 'recovering') {
-        need(agent === 'DSH' && owner === a.manual?.owner && (o.recoveries ?? 0) < recoveryLimit(o) && (o.recoverUntil || 0) > now,
-          '自动续领仅限原 DSH 对话')
+        need(canRecoverSession(o,agent) && agent===a.manual?.agent && owner === a.manual?.owner &&
+          (o.recoveries ?? 0) < recoveryLimit(o) && (o.recoverUntil || 0) > now,'自动续领仅限原执行器的原对话')
         o.recoveries = (o.recoveries || 0) + 1
         delete o.recoverUntil
       }

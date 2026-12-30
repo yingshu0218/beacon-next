@@ -31,9 +31,10 @@ function prepare(kind:Kind='dy_mutual',write=true) {
     source:'用户搜索',reason:'符合行业',profile:'P',relation:'unfollowed'}
   return {s,o,b,intent}
 }
-test('互关连续八次回退仍可继续，DSH 不能通过推断或结束事件强停整单',()=>{
-  for(const kind of ['dy_mutual','xhs_mutual'] as const){
+test('互关连续八次回退仍可继续，DSH 和 Hermes 不能通过推断或结束事件强停整单',()=>{
+  for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['Hermes','DSH'] as const){
     const {s,o,b}=prepare(kind)
+    o.attempts[0].manual!.agent=agent
     o.task.limit=60
     o.stats={failedFollows:8,followed:9,sent:9}
     const message='连续8个目标 followReverted，复核仍未关注，疑似执行账号受限'
@@ -52,8 +53,9 @@ test('互关兼容旧组件真实告警、人工停止和验证事件',()=>{
   const local=prepare()
   reportTask(local.s,'pc',{...local.b,seq:1,event:{type:'end',cause:'stop',message:'任务已停止'}},10)
   assert.equal(local.o.status,'stopped')
-  for(const [kind,message] of [['platform','EGO 已强制停止 · 平台提示操作频繁，已暂停写入'],['user','用户要求停止'],['captcha','安全验证']]){
+  for(const agent of ['Hermes','DSH'] as const)for(const [kind,message] of [['platform','EGO 已强制停止 · 平台提示操作频繁，已暂停写入'],['user','用户要求停止'],['captcha','安全验证']]){
     const {s,o,b}=prepare()
+    o.attempts[0].manual!.agent=agent
     reportTask(s,'pc',{...b,seq:1,event:{type:'incident',kind,message}},10)
     assert.equal(o.status,'stopped')
   }
@@ -389,8 +391,9 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注�
 })
 for(const kind of ['dy_mutual','xhs_mutual'] as const) {
   test(kind+' 单目标复核不明只占一格，禁止重复关注及私信，允许续领',()=>{
-    for(const code of ['restrictedTarget','targetPageMissing','followUnverified','followReverted',undefined]) {
+    for(const agent of ['DSH','Hermes'] as const)for(const code of ['restrictedTarget','targetPageMissing','followUnverified','followReverted',undefined]) {
       const {s,o,b,intent}=prepare(kind)
+      o.attempts[0].manual!.agent=agent
       o.task.limit=50
       const rules=o.policy!.rules.map(r=>r.body).join('')
       assert.match(rules,/review_follow/)
@@ -535,8 +538,9 @@ test('抖音未决占满额度后只读补证，不能继续新增或自动交�
   assert.equal(o.status,'running')
 })
 test('双平台会话、收件人、入口及回执诊断只限制私信，不扩大授权',()=>{
-  for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const key of ['chat','recipient','control','receipt']){
+  for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)for(const key of ['chat','recipient','control','receipt']){
     const {s,o,b}=prepare(kind)
+    o.attempts[0].manual!.agent=agent
     o.attempts[0].executorVersion='2.0.16-wintest'
     o.attempts[0].faults={[key]:['u','v','w']}
     assert.deepEqual(taskStatus(s,'pc',b,3).allowed,['follow'])
@@ -581,6 +585,19 @@ test('互关三笔回执异常仅暂停首信，服务端核对原操作关联�
   assert.ok(status().allowed.includes('message'))
   assert.equal(s.operations?.find(r=>r.id===message.operationId)?.evidence.at(-1)?.commentId,'c')
   assert.throws(()=>reserve({...message,operationId:crypto.randomUUID()}))
+})
+test('Hermes 仅互关临时故障可自动接续，临近过期、保护及其他模板不能接续',()=>{
+  for(const kind of ['dy_mutual','xhs_mutual','dy_comment','xhs_comment_dm'] as const){
+    for(const flag of ['deadline','quotaUnknown','hold','cap','normal']){
+      const {o}=prepare(kind)
+      o.attempts[0].manual!.agent='Hermes'
+      if(flag==='quotaUnknown')o.stats.quotaUnknown=1
+      if(flag==='hold')o.hold='用户暂停'
+      if(flag==='cap')o.policy!.limits.maxRecoveries=0
+      endRound(o,'temporary','网络故障',flag==='deadline'?o.deadline-1000:5)
+      assert.equal(o.status==='recovering',kind.endsWith('mutual') && flag==='normal')
+    }
+  }
 })
 test('DSH 最多自动续领三次，身份异常停止，互关主页或作者失败持续跳过',()=>{
   for(const n of [0,1,2,3]) {

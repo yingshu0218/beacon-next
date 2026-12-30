@@ -40,8 +40,9 @@ function inboxState(item, now = Date.now()) {
   if (review) text = (active ? text + ' · ' : '') + '待核实' + (m?.stats?.uncertain ? ' · 提交待核对，请勿重复提交' : '')
   else if (expired && !terminal && !active && !legacy) text = '已过期'
   if (claimable && m) {
-    if(item.dyComment && !review) text=item.dyStage?.index===0 && item.dyStage.mode.includes('_') && item.goal?.remaining===0
-      ? '已达标 · 待续领核对交接' : m.orderStatus==='recovering'?'原 DSH 对话恢复中':'待续领'
+    if(m.orderStatus==='recovering')text='原 '+(m.agent||'执行')+' 对话恢复中'
+    else if(item.dyComment && !review) text=item.dyStage?.index===0 && item.dyStage.mode.includes('_') && item.goal?.remaining===0
+      ? '已达标 · 待续领核对交接' : '待续领'
     else text += ' · 待续领'
   }
   const archive = !review && !active && !claimable && (legacy || expired || terminal)
@@ -287,8 +288,21 @@ function render(d) {
             setTimeout(() => { if (copiedAttempt === 'agent-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
           }
         }
-        if (!item.collection) buttons.append(manual)
-        buttons.append(generic)
+        const recovering = m?.orderStatus === 'recovering'
+        if (!item.collection && (!recovering || m.agent === 'DSH')) buttons.append(manual)
+        if ((item.mutual || item.goal?.metric === 'followed') && (!recovering || m.agent === 'Hermes') && navigator.userAgent.includes('Windows')) {
+          const hermes = el('button', copiedAttempt === 'hermes-' + id ? '已复制' : '复制 Hermes ' + (m ? '续领' : '领取') + '指令')
+          hermes.title = recovering ? '仅在原 Hermes 项目会话中接续' : '准备独立配置，在本项目目录用 hermes -p beacon-worker 启动新会话。复制不会领取任务。'
+          hermes.onclick = async () => {
+            if (await act('hermes-prompt', id)) {
+              copiedAttempt = 'hermes-' + id
+              render(current)
+              setTimeout(() => { if (copiedAttempt === 'hermes-' + id) { copiedAttempt = undefined; render(current) } }, 1800)
+            }
+          }
+          buttons.append(hermes)
+        }
+        if (!recovering) buttons.append(generic)
       } else if (active) {
         const end = el('button', '结束本轮')
         end.onclick = () => {

@@ -6,7 +6,7 @@ import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
-import { greetingBudget, greetingDay, greetingStop, isMutual, inferredMutualStop, mutualRiskRule } from './mutual.ts'
+import { greetingBudget, greetingDay, greetingStop, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
@@ -494,7 +494,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'incident':
-      if(isMutual(o.task.kind) && a.manual!.agent==='DSH' && event.kind==='platform') {
+      if(isMutual(o.task.kind) && mutualAgent(a.manual!.agent) && event.kind==='platform') {
         // 旧版组件的工具自动告警有固定前缀。手工 record 不允许指定自动来源。
         const legacy=event.message.startsWith('EGO 已强制停止 · ') && !/followReverted|followUnverified|关注关系回退|无法复核已关注/.test(event.message)
         requireFact(event.origin==='ego' || legacy || (o.task.kind==='xhs_mutual' && event.greetingLimit===true),mutualRiskRule)
@@ -569,7 +569,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         requireFact(a.unfollowBatch && (!o.write || a.unfollowBatch.after!==undefined),'请先 check，正式执行结束时用 reconcile 核对关注总数')
       }
       // 本机急停也走 end/stop，不能用智能体收尾限制挡住操作员急停。
-      if(isMutual(o.task.kind) && a.manual!.agent==='DSH' && !o.control && now<o.deadline &&
+      if(isMutual(o.task.kind) && mutualAgent(a.manual!.agent) && !o.control && now<o.deadline &&
           taskStatus(s,deviceId,b,now).allowed.length && event.cause!=='limit') {
         requireFact(!inferredMutualStop(event.message) && (event.cause!=='stop'||event.message==='任务已停止'),
           mutualRiskRule+' 用户明确要求停止请用 incident/user。')

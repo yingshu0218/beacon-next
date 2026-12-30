@@ -4,6 +4,8 @@ import type { TimingBatch, TimePage } from '../../packages/core/step-times'
 import { api } from './api'
 
 const labels:Record<string,string>={
+  'task.claim':'领取','task.status':'查询进度','task.context':'读取资料','task.history':'核对历史','task.record':'登记事件',
+  'task.evidence':'回传证据','task.progress':'汇报进度','task.finish':'结束本轮','task.interrupt':'中断与续领',
   open_note:'打开作品',read_comments:'读取评论',expand_replies:'展开回复',reply_comment:'回复评论',scroll_comments:'滚动评论',close_note:'关闭作品',sort_notes:'排序',
   open_form:'打开岗位表单',listing:'岗位列表',fill:'填写字段',verify_form:'核对岗位',publish:'发布岗位',company:'新增企业',
   quota:'查询额度',open:'打开详情',greetById:'开聊',followUp:'补充沟通',close:'关闭详情',list:'会话列表',more:'加载会话',read:'读取会话',send:'发送回复',
@@ -37,7 +39,7 @@ const labels:Record<string,string>={
   actionInterval:'动作间隔',model:'模型请求',dispatch:'工具调度',pageLoad:'页面加载',resultPoll:'结果轮询',
   motion:'指针与按键节奏',relationStable:'关注稳定性复核',chatReady:'会话就绪',receiptPoll:'回执轮询',receiptStable:'回执稳定性复核',
   technicalWait:'显式技术等待',operation:'页面操作',sleep:'技术停顿',hover:'悬停',scroll_view:'视口滚动',dismiss_inbox:'收起列表',
-  'dsh.stream':'模型响应流','dsh.schedule':'等待工具执行','plugin.transport':'本机传输','client.prepare':'调用前处理',
+  'dsh.stream':'DSH 模型响应流','hermes.request':'Hermes 模型请求','hermes.schedule':'等待工具执行','dsh.schedule':'等待工具执行','plugin.transport':'本机传输','client.prepare':'调用前处理',
   'client.finish':'回执与收尾','client.execute':'本机处理','client.wait':'指定等待','page.reload':'刷新主页','page.Page.captureScreenshot':'视口截图',
   'page.waitForURL':'等待跳转','page.waitForSelector':'等待元素','page.Input.dispatchMouseEvent':'鼠标事件',
   ok:'完成',error:'异常',interrupted:'中断',skipped:'跳过',
@@ -62,21 +64,26 @@ function breakdown(rows:TimingBatch[]){
   }
   return [...groups].sort((a,b)=>b[1].ms-a[1].ms)
 }
+function modelTime(b:TimingBatch){
+  const hit=b.steps.find(t=>t.reason==='model' && t.status==='ok')
+  return hit?'模型 '+ms(hit.end-hit.start):'模型缺测或同响应已计'
+}
 function exportTimes(order:Order,list:TimingBatch[]){
-  const rows=[['执行单','平台','轮次','调用编号','操作','调用开始北京时间','调用结束北京时间','调用耗时ms','调用状态','错误码','步骤','动作','方法','开始北京时间','结束北京时间','耗时ms','抽取等待ms','状态','距上次调用结束ms','距上一步结束ms（负值表示重叠）','层级','工具调用编号','业务操作编号','计时原因']]
+  const rows=[['执行单','平台','轮次','调用编号','操作','调用开始北京时间','调用结束北京时间','调用耗时ms','调用状态','错误码','步骤','动作','方法','开始北京时间','结束北京时间','耗时ms','抽取等待ms','状态','距上次调用结束ms','距上一步结束ms（负值表示重叠）','层级','工具调用编号','业务操作编号','计时原因','执行器','模型计时']]
   const last=new Map<string,number>()
   for(const b of [...list].reverse()){
     const base=[order.id,order.account.platform,b.attempt,b.call,b.op,at(b.start),at(b.end),String(b.end-b.start),b.status,b.code||'']
     const layer=b.layer==='tool'?'工具':'浏览器'
     const link=b.parent||b.call
     const extra=[layer,link,b.operationId||'']
+    const info=[order.attempts.find(a=>a.id===b.attempt)?.manual?.agent||'',b.layer==='tool'?modelTime(b):'']
     const prior=last.get(b.attempt+layer)
     const gap=prior?String(b.start-prior):''
-    if(!b.steps.length)rows.push([...base,'','','','','','','','',gap,'',...extra,''])
-    for(const [i,t] of b.steps.entries())rows.push([...base,String(t.seq),t.phase,t.method,at(t.start),at(t.end),String(t.end-t.start),String(t.planned??''),t.status,t.seq===1?gap:'',i?String(t.start-b.steps[i-1].end):'',...extra,t.reason||''])
+    if(!b.steps.length)rows.push([...base,'','','','','','','','',gap,'',...extra,'',...info])
+    for(const [i,t] of b.steps.entries())rows.push([...base,String(t.seq),t.phase,t.method,at(t.start),at(t.end),String(t.end-t.start),String(t.planned??''),t.status,t.seq===1?gap:'',i?String(t.start-b.steps[i-1].end):'',...extra,t.reason||'',info[0],i?'':info[1]])
     last.set(b.attempt+layer,b.end)
   }
-  const file=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
+  const file=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(s=>s.includes(',')?'"'+s+'"':s).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
   const a=document.createElement('a')
   a.download='平台计时-'+order.id+'.csv'
   a.href=file
@@ -141,12 +148,12 @@ export function PlatformTimes({order}:{order:Order}){
       <small>工具请求 {rows.filter(b=>b.layer==='tool').length} 次 · 浏览器调用 {rows.filter(b=>b.layer!=='tool').length} 次 · {rows.reduce((n,b)=>n+b.steps.length,0)} 步 · 异常或中断 {rows.filter(b=>['error','interrupted'].includes(b.status)).length} 次
         {!!totals.length && <> · {toolOnly?'工具':'浏览器'}耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
       {!!groups.length && <div className="bar">{groups.map(([key,v])=><span key={key}>{label(key)} {ms(v.ms)} · {v.count} 步</span>)}</div>}
-      <small>北京时间。模型请求含网络，按 DSH 响应流计时，缺少事件时不估算。工具调度已扣除浏览器调用和显式等待。两层耗时及并行步骤会重叠，请勿相加。旧记录无分类。</small>
+      <small>北京时间。模型请求含网络，取自 DSH 响应流或 Hermes 请求事件。同一响应仅计一次，缺少事件时不估算。工具调度已扣除浏览器调用和显式等待。两层耗时及并行步骤会重叠，请勿相加。旧记录无分类。</small>
       {rows.slice(page*15,page*15+15).map(b=>{
         const prev=all.slice(all.indexOf(b)+1).find(p=>p.attempt===b.attempt && (p.layer==='tool')===(b.layer==='tool'))
-        const wait=b.steps.filter(t=>t.method==='wait').reduce((n,t)=>n+t.end-t.start,0)
+        const wait=b.steps.filter(t=>t.reason==='actionInterval'||(!t.reason && t.method==='wait')).reduce((n,t)=>n+t.end-t.start,0)
         return <details key={b.call}>
-          <summary>{b.layer==='tool'?'工具':'浏览器'} · {b.attempt===order.id?'中台检索':'第 '+number(b.attempt)+' 轮'} · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}</summary>
+          <summary>{b.layer==='tool'?'工具':'浏览器'} · {b.attempt===order.id?'中台检索':'第 '+number(b.attempt)+' 轮'} · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}{b.layer==='tool' && <> · {order.attempts.find(a=>a.id===b.attempt)?.manual?.agent || '执行器未知'} · {modelTime(b)}</>}</summary>
           <small>结束 {at(b.end)} · {b.op} · 调用 {b.call.slice(0,8)} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>
           <div className="table-wrap"><table><thead><tr>{['序号','动作','计时原因','方法','开始','结束','间隔 ms','抽取等待','耗时','状态'].map(t=><th key={t}>{t}</th>)}</tr></thead>
             <tbody>{b.steps.map((t,i)=><tr key={t.seq}><td>{t.seq}</td><td>{label(t.phase||b.op)}</td><td>{label(t.reason||'–')}</td><td title={t.method}>{label(t.method)}</td>

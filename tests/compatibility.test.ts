@@ -5,6 +5,13 @@ import {claim,command,report,manualClaim} from '../packages/core/domain.ts'
 import {emptyState,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
 import {upgrade} from '../packages/core/migration.ts'
+import {ManualDesk} from '../apps/client/manual.ts'
+import {saveDelivery,manualPrompt} from '../apps/client/delivery.ts'
+import {prepareRun} from '../apps/client/workspace.ts'
+import {mkdtempSync,mkdirSync,realpathSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {timingBatch,type TimingBatch} from '../packages/core/step-times.ts'
 
 function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) {
   const s=emptyState()
@@ -123,6 +130,82 @@ test('抖音同账号双渠道在暂停、续领和临时中断后保留额度�
   assert.equal(s.contacts.length,4)
 })
 const direct={criteria:'行业相关',message:'相互关注',target:'someone',strictKeywords:true}
+for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)
+  test(kind+' '+agent+' 客户端续领丢失首次响应仅重取同轮，记录模型和调度时间',async t=>{
+    const {s,run}=setup(kind,direct)
+    run(true)
+    const d=claim(s,'pc')!,attempt=d.attempts.at(-1)!.id
+    report(s,'pc',{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-session-')))
+    t.after(()=>rmSync(folder,{recursive:true,force:true}))
+    const cwd=join(folder,d.workDir!)
+    mkdirSync(cwd,{recursive:true})
+    const w=prepareRun({cwd,orderId:d.id,taskId:d.task.id},attempt)
+    const item=saveDelivery(d,w,cwd,'2.0.27-wintest')
+    assert.match(manualPrompt(item,undefined,true),/Hermes/)
+    let dropped=false
+    const times:TimingBatch[]=[]
+    const desk=new ManualDesk({folder,version:'2.0.27-wintest',config:{},state:{inbox:[item],outbox:[]},
+      save(){},log(){},request:async(path:string,input:any)=>{
+        if(path==='device/task/claim'){
+          const response=manualClaim(s,'pc',input)
+          if(input.attempt!==attempt&&!dropped){dropped=true;throw Error('响应丢失')}
+          return structuredClone(response)
+        }
+        if(path==='device/task/report')return reportTask(s,'pc',input).result
+        if(path==='device/task/status')return taskStatus(s,'pc',input)
+        if(path==='device/task/times'){times.push(timingBatch.parse(input));return {}}
+        throw Error('未安排的调用 '+path)
+      }} as any)
+    desk.recover()
+    const ref={orderId:d.id,attemptId:attempt}
+    const context={agent,session:'one',cwd}
+    const entered=Date.now()
+    await desk.call('beacon_task_claim',ref,{...context,clock:{entered,model:{start:entered-400,end:entered-50}}})
+    await assert.rejects(desk.call('beacon_task_record',{...ref,event:{type:'incident',kind:'platform',origin:'ego',message:'连续回退'}},context),/不能推断/)
+    const ack=await desk.call('beacon_task_interrupt',{...ref,cause:'temporary',message:'连接超时'},context) as any
+    assert.ok(dropped && ack.continued && !ack.stopped)
+    assert.notEqual(ack.attemptId,attempt)
+    assert.equal(ack.orderId,d.id)
+    assert.equal(ack.recoveries,1)
+    assert.equal(s.orders[0].attempts.length,2)
+    assert.equal(ack.goal.remaining,10)
+    await desk.timings.flush()
+    const steps=times.flatMap(t=>t.steps).filter(t=>t.reason==='model')
+    assert.equal(steps.length,1)
+    assert.equal(steps[0].method,agent==='Hermes'?'hermes.request':'dsh.stream')
+    assert.equal(steps[0].end-steps[0].start,350)
+    assert.ok(times.every(t=>t.attempt===attempt))
+  })
+for(const kind of ['xhs_mutual','dy_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)
+  test(kind+' '+agent+' 原会话临时中断自动续领，幂等且不能换执行器或重置额度',()=>{
+    const {s,device,run}=setup(kind,direct)
+    run(true)
+    const d=claim(s,device.id)!
+    const owner='c'.repeat(64),b={id:d.id,attempt:d.attempts.at(-1)!.id,owner}
+    report(s,device.id,{id:b.id,attempt:b.attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    const o=manualClaim(s,device.id,{...b,agent})
+    const deadline=o.deadline
+    for(let n=0;n<=3;n++){
+      const event={...b,seq:1,event:{type:'end',cause:'temporary',message:'技术异常'}}
+      const result=reportTask(s,device.id,event).result
+      assert.equal(result.status,n<3?'recovering':'waiting')
+      assert.equal(result.nextAttempt,reportTask(s,device.id,event).result.nextAttempt)
+      if(n===3)break
+      b.attempt=result.nextAttempt!
+      assert.throws(()=>manualClaim(s,device.id,{...b,agent:agent==='DSH'?'Hermes':'DSH'}))
+      assert.throws(()=>manualClaim(s,device.id,{...b,owner:'d'.repeat(64),agent}))
+      assert.throws(()=>manualClaim(s,device.id,{...b,agent},deadline+1))
+      for(let retry=0;retry<2;retry++){
+        const next=manualClaim(s,device.id,{...b,agent})
+        assert.equal(next.attempts.length,n+2)
+        assert.equal(next.recoveries,n+1)
+        assert.equal(next.deadline,deadline)
+        assert.equal(next.attempts.at(-1)!.manual!.agent,agent)
+        assert.equal(taskStatus(s,device.id,b).goal.remaining,10)
+      }
+    }
+  })
 for(const kind of ['xhs_mutual','dy_mutual'] as const) test(kind+' 指定名单无需关键词，独立账号可并行，同账号和同 Profile 仍互斥',()=>{
   const {s,task,run}=setup(kind,direct)
   assert.equal(task.limit,10)

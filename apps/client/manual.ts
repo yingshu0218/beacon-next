@@ -1,5 +1,5 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
-import { isMutual, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
+import { isMutual, mutualAgent, canRecoverSession, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
 import { isUnfollow } from '../../packages/core/model.ts'
 import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
@@ -35,7 +35,7 @@ export function ongoing(item: Delivery): item is Bound {
   return !!item.manual && ['claimed', 'running', 'blocked', 'ready'].includes(item.manual.phase)
 }
 const target = z.object({ orderId: z.string().min(1), attemptId: z.string().min(1).optional() })
-const context = z.object({ clock:pluginClock,session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH'),
+const context = z.object({ clock:pluginClock,mutualOnly:z.literal(true).optional(),session: z.string().min(1).max(200), cwd: z.string().min(1), agent: z.enum(agentNames).default('DSH'),
   tenderTask: z.strictObject({ projectId: z.string().min(1), taskId: z.string().min(1) }).optional() })
 
 const binding = (item: Bound) => ({ id:item.workspace.orderId,attempt:item.workspace.attemptId,owner:item.manual.owner })
@@ -85,7 +85,7 @@ export class ManualDesk {
       if (item.manual && !ongoing(item)) {
         const offer=offers.get(item.workspace.attemptId)
         item.nextAttempt=offer?.next
-        if((item.dyComment||item.xhsComment) && offer && offer.recovering!==undefined)
+        if(offer && offer.recovering!==undefined)
           item.manual.orderStatus=offer.recovering?'recovering':'waiting'
       }
     }
@@ -265,7 +265,8 @@ export class ManualDesk {
     const request=()=>this.agent.request('device/task/claim',{id:w.orderId,attempt,owner,agent,protocol:2})
     const order:Order=await request().catch(error=>{
       // 仅重取同一张单、同一轮的领取响应，绝不重试 EGO 动作或创建新轮次。
-      if(!(row.dyComment||row.xhsComment) || !continuation || agent!=='DSH' || this.agent.manualUnavailable ||
+      if(!((agent==='DSH' && (row.dyComment||row.xhsComment)) || (mutualAgent(agent) && (row.mutual||row.goal?.metric==='followed'))) ||
+          !continuation || this.agent.manualUnavailable ||
           Date.now()>=row.deadline || error?.rejected || this.ending.has(attempt)) throw error
       return request()
     })
@@ -352,10 +353,11 @@ export class ManualDesk {
   }
   async call(name:string,data:unknown,source:unknown) {
     const received=Date.now()
-    const {session,cwd,agent,tenderTask,clock}=context.parse(source)
+    const {session,cwd,agent,tenderTask,clock,mutualOnly}=context.parse(source)
     requireFact(name.startsWith('beacon_task_'),'请使用 2.0 任务工具')
     const action=name.slice('beacon_task_'.length)
-    const allowed=(row:Delivery)=>row.protocol===2 && (!tenderTask || (row.collection?.taskId===tenderTask.taskId &&
+    const allowed=(row:Delivery)=>row.protocol===2 && (!mutualOnly || row.mutual || row.goal?.metric==='followed') &&
+      (!tenderTask || (row.collection?.taskId===tenderTask.taskId &&
       row.collection.projectId===tenderTask.projectId))
     if(action==='list') {
       await this.agent.cycle()
@@ -384,10 +386,10 @@ export class ManualDesk {
       requireFact(item.manual?.owner===owner && item.manual.agent===agent,'请在原对话操作')
       const current=this.sessions.get(attemptId)
       if(current && monitoredKind(current.order.task.kind) &&
-        (action==='ego'||(item.collection && ['claim','status','progress','finish','interrupt'].includes(action)))){
+        (action==='ego'||(isMutual(current.order.task.kind)&&mutualAgent(agent))||(item.collection && ['claim','status','progress','finish','interrupt'].includes(action)))){
         timed=current
-        const op=item.collection?'tender.'+action:typeof args.op==='string' && Object.hasOwn(actionCatalog(current.order),args.op)?args.op:'invalid'
-        timed.clock=new ToolTimes(op,received,agent==='DSH'?clock:undefined)
+        const op=item.collection?'tender.'+action:action!=='ego'?'task.'+action:typeof args.op==='string' && Object.hasOwn(actionCatalog(current.order),args.op)?args.op:'invalid'
+        timed.clock=new ToolTimes(op,received,mutualAgent(agent)?clock:undefined,agent)
       }
       const priorIncomplete=item.manual.stats.incomplete
       let result:unknown
@@ -441,7 +443,7 @@ export class ManualDesk {
             case 'record':
               if(args.event?.type==='incident') {
                 const kind=args.event.kind
-                requireFact(!(agent==='DSH' && isMutual(live.order.task.kind) && kind==='platform'),mutualRiskRule)
+                requireFact(!(mutualAgent(agent) && isMutual(live.order.task.kind) && kind==='platform'),mutualRiskRule)
                 requireFact(['identity','workspace','platform','login','captcha','takeover','user'].includes(kind),'未知停止类型。普通异常请用 progress，未触发风险停止')
                 live.tools?.preserve()
                 await this.report(item,{type:'incident',kind,message:String(args.event.message||args.event.reason||'智能体主动停止，原因待补充').slice(0,600).replace(/data:image\//ig,'').trim()||'主动停止'})
@@ -463,7 +465,7 @@ export class ManualDesk {
                   break
                 }
               }
-              if(agent==='DSH' && isMutual(live.order.task.kind) && action!=='progress' && ack.allowed.length &&
+              if(mutualAgent(agent) && isMutual(live.order.task.kind) && action!=='progress' && ack.allowed.length &&
                   (args.cause==='stop'||inferredMutualStop(args.message||''))) throw Error(mutualRiskRule+' 用户明确要求停止请用 incident/user。')
               if(action==='interrupt'&&args.cause==='stop') live.tools?.preserve()
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
@@ -479,7 +481,7 @@ export class ManualDesk {
                 const ended=await this.report(item,{type:'end',cause,message,coverage:args.coverage,
                   ...(action==='finish' && typeof args.roundOnly==='boolean' && handlesOnWork(live.order.task.kind) && {roundOnly:args.roundOnly})})
                 const next=ended.nextAttempt
-                if(cause==='temporary' && agent==='DSH' && ended.status==='recovering' && next) {
+                if(cause==='temporary' && canRecoverSession(live.order,agent) && ended.status==='recovering' && next) {
                   requireFact(!this.pending.has(next),'正在恢复')
                   this.pending.add(next)
                   try {item=await this.claim(item,owner,agent,next)} finally {this.pending.delete(next)}
@@ -501,6 +503,7 @@ export class ManualDesk {
         ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
+        ...(id!==attemptId && {continued:true}),
         ...((item.dyComment||item.xhsComment) && {paused:state.control==='pause'||state.status==='paused',
           continued:id!==attemptId}),
         stopped:item.dyComment||item.xhsComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):
@@ -512,7 +515,7 @@ export class ManualDesk {
           const batch=timed.clock.finish(orderId,attemptId,Date.now(),code?'error':skipped?'skipped':'ok',operationId)
           this.timings.add({...batch,code})
           void this.timings.flush()
-          if(code && !timed.clock.hasBrowser) this.noPageIncident(batch,code)
+          if(code && action==='ego' && !timed.clock.hasBrowser) this.noPageIncident(batch,code)
         } catch { this.agent.log('工具计时未入队') }
         delete timed.clock
       }

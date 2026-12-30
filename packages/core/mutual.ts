@@ -2,6 +2,10 @@ import { z } from 'zod'
 import type { Order, State } from './model.ts'
 
 export const isMutual = (kind: string) => kind === 'xhs_mutual' || kind === 'dy_mutual'
+// 仅协议二的双平台互关开放 Hermes 自动接续。存量 DSH 任务保留原范围。
+export const mutualAgent = (agent?:string) => agent==='DSH'||agent==='Hermes'
+export const canRecoverSession = (o:Order,agent?:string) =>
+  agent==='DSH'||(agent==='Hermes' && o.protocol===2 && isMutual(o.task.kind))
 export const mutualRiskRule='关注回退、复核未关注或结果不明，无论连续多少人，都不能推断账号受限。仅跳过该对象，不补点、不发信，按 allowed 继续。平台限制由 EGO 根据可见提示上报，禁止自行上报 platform 或据此中断、结束整单。'
 // 工具与中台共用。人工停止、接管、登录与身份等独立保护不受关注结果影响。
 export function inferredMutualStop(message:string) {
