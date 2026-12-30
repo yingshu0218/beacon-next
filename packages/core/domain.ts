@@ -1,6 +1,8 @@
 import { douyinWorkSnapshot } from './douyin-work.ts'
 import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
+import { unfollowCandidates, unfollowParams } from './unfollow.ts'
+import { isUnfollow } from './model.ts'
 import { acceptMutual, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
@@ -228,7 +230,11 @@ function snapshot(
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
     d.profiles.includes(account.profile) && hasExecutor(d, task)
-  const testDevice = !device && isMutual(task.kind)
+  const testDevice = !device && isUnfollow(task.kind)
+    ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
+        d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
+        componentFor(s,d)?.files.includes('unfollow-flow.js'))
+    : !device && isMutual(task.kind)
     ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id))
     : !device && isDyCommentTask(task.kind)
     ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
@@ -270,6 +276,13 @@ function snapshot(
     if(legacyPool) need(project.dyReplies?.length,'旧计划缺少原授权话术，请重新保存计划')
     if(unified && p.write && !planId) need(selected.files.includes('dy-reply.js'),'请升级至支持统一抖音评论区获客的客户端')
     need(selected.files.includes('dy-comments.js'), '请更新支持抖音评论区获客的客户端或选择已更新的设备')
+  }
+  if (isUnfollow(task.kind)) {
+    need(task.mode !== 'script' && !p.offline, '取消关注需要在线 Agent 和实时授权')
+    need(selected.files.includes('unfollow-flow.js') && selected.taskProtocol===2, '请使用支持取消关注的客户端')
+    need(!device || device.profiles.includes(account.profile), '请核对执行设备和 Profile')
+    const parseId=task.kind==='dy_unfollow'?dyProfileId:xhsProfileId
+    need(parseId(account.account)===account.account, '请核对个人主页用户 ID')
   }
   if (isMutual(task.kind)) {
     paramsForMutual(task.params)
@@ -436,6 +449,10 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
         t.dshModel = undefined
         t.accountIds = undefined
+      }
+      if (isUnfollow(t.kind)) {
+        need(t.mode !== 'script', '取消关注需要 Agent 执行')
+        t.params=unfollowParams.parse(t.params)
       }
       if (isMutual(t.kind)) {
         t.params=mutualParams(t.params,t.limit)
@@ -691,6 +708,7 @@ export function tick(s: State, now = Date.now()) {
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
+  if (isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return
   if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return
   if(o.write && (o.dyGenerated || o.task.kind==='dy_comment' && !legacyDyReply(o)) && !componentFor(s,d)?.files.includes('dy-reply.js')) return
   if (!o.component.endsWith('-wintest')) {
@@ -726,7 +744,7 @@ function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false)
   } else if (tender) {
     if (!o.tenderNotices?.length || !d.tenderAccess?.projects.includes(o.project.id) ||
       componentFor(s, d)?.version !== d.version || !d.dshAgent) return false
-  } else if ((d.profiles.length || isCommentTask(o.task.kind) || isMutual(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
+  } else if ((d.profiles.length || isCommentTask(o.task.kind) || isMutual(o.task.kind) || isUnfollow(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
@@ -950,6 +968,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
         if(receipt.length) a.faults={receipt}
       }
       bindPolicy(s,o)
+      if(isUnfollow(o.task.kind)) o.unfollowTargets??=unfollowCandidates(s,o,now)
       a.receipts=[]
       o.carried??={...o.stats}
       o.failures={home:0,author:0}

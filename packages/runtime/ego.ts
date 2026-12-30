@@ -150,7 +150,9 @@ export function invokeEgo(
 }
 const xhsCommentOps = ['check', 'search', 'sort_notes', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
   'expand_replies', 'scroll_comments', 'close_note', 'end']
+const unfollowOps=['check','inspect_home','unfollow','reconcile','end']
 const ops: Record<string, string[]> = {
+  xhs_unfollow:unfollowOps, dy_unfollow:unfollowOps,
   xhs_leads: [...xhsCommentOps, 'reply_comment','review_comment'],
   xhs_comment_dm: [...xhsCommentOps, 'inspect_comment_user','dm_comment_user'],
   xhs_mutual: [...xhsCommentOps, 'mutual_user'],
@@ -165,7 +167,7 @@ const ops: Record<string, string[]> = {
   screen: ['quota', 'scan','open','read','close', 'greetById','followUp', 'end'],
   chat: ['list', 'open', 'send', 'end'],
 }
-export const writeOps = new Set(['reply_comment', 'dm_comment_user', 'message', 'follow', 'greetById', 'send','publish','company','followUp'])
+export const writeOps = new Set(['unfollow','reply_comment', 'dm_comment_user', 'message', 'follow', 'greetById', 'send','publish','company','followUp'])
 export async function createTool(
   o: Order,
   base: string,
@@ -184,7 +186,8 @@ export async function createTool(
   const content = join(state, 'content')
   const kind = o.task.kind,
     p = o.task.params
-  const file = kind.startsWith('xhs') ? 'xhs' : kind.startsWith('dy') ? 'dy' : kind === 'post' ? 'publish' : kind
+  const cleanup = kind==='dy_unfollow'||kind==='xhs_unfollow'
+  const file = cleanup?'unfollow':kind.startsWith('xhs') ? 'xhs' : kind.startsWith('dy') ? 'dy' : kind === 'post' ? 'publish' : kind
   const source = await readFile(join(scripts, file + '-flow.js'), 'utf8')
   await Promise.all(
     [work, content, join(state, 'ledger'), join(state, 'scans'), join(work, 'data', 'screening')].map((dir) =>
@@ -202,6 +205,7 @@ export async function createTool(
   const session: Result = {}
   return async (op, params = {}) => {
     const basic=['observe','hover','scroll_view'].includes(op)
+    if(cleanup && (basic || op==='unfollow' && !o.policy?.allowed.includes('unfollow'))) throw Error('取消关注动作未授权')
     if ((!basic && !ops[kind].includes(op)) || (!o.write && (writeOps.has(op) || (op === 'mutual_user' && ['follow_home','message'].includes(String(params.step)))))) throw Error('动作未在执行单中授权')
     const closing = op === 'end'
     if (!closing) signal.throwIfAborted()
@@ -222,6 +226,11 @@ export async function createTool(
       deadline:o.deadline,
       dryRun: !o.write,
       armed: false,
+    }
+    if(cleanup) {
+      cfg.isDy=kind==='dy_unfollow'
+      cfg.pacingStateFile=join(work,'unfollow-pacing.json')
+      cfg.armed=op==='unfollow' && o.write && o.policy?.allowed.includes('unfollow')
     }
     if (isCommentTask(kind) || kind==='xhs_mutual' || kind==='dy_leads') {
       cfg.comments = true
@@ -358,6 +367,10 @@ export async function createTool(
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity
+    if(cleanup && op==='check' && result.ok) {
+      session.profileProof=result.profileProof
+      delete result.profileProof
+    }
     if (isDyCommentTask(kind) || kind === 'dy_mutual' || kind === 'dy_leads') {
       if((kind==='dy_mutual'||(isDyCommentTask(kind)&&!result.reusedPage)) && op==='check' && result.ok && !params.reviewLabel) delete session.profileProof
       if (op === 'check' && result.ok && result.profileProof) {

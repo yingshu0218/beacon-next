@@ -1,3 +1,5 @@
+import { unfollowCandidates, summarizeUnfollows } from './unfollow.ts'
+import { isUnfollow } from './model.ts'
 import { z } from 'zod'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
@@ -9,6 +11,7 @@ import { dyPerWorkDefault, handlesOnWork, faultBlocks, goalMetric, isCommentTask
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
 
 export const writes = {
+  dy_unfollow: ['unfollow'], xhs_unfollow: ['unfollow'],
   dy_mutual: ['follow','message'], xhs_mutual: ['follow','message'],
   dy_comment: ['comment'], xhs_leads: ['comment'],
   dy_comment_dm: ['message'], xhs_comment_dm: ['follow','message'],
@@ -22,11 +25,12 @@ const source = mutualReceipt.shape.source
 const commentInfo = contactReceipt.pick({noteTitle:true,nickname:true,commentText:true,noteText:true,
   noteTextTruncated:true,parentCommentId:true,parentText:true,dateText:true,path:true,tags:true})
 export const intentSchema = z.strictObject({
-  operationId:z.uuid(), action:z.enum(['follow','message','comment','greet','followUp','send','publish','company']),
+  operationId:z.uuid(), action:z.enum(['unfollow','follow','message','comment','greet','followUp','send','publish','company']),
   target:ref, account:z.string().min(1).max(200), profile:z.string().min(1).max(200),
   context:commentInfo.optional(),reason:plain, keyword:z.string().max(120).optional(), source:source.optional(),
   noteId:ref.optional(), commentId:ref.optional(), template:z.int().positive().optional(),
   text:z.string().trim().min(1).max(4000).optional(), job:plain.optional(), quota:z.int().nonnegative().optional(),
+  followId:ref.optional(), followLabel:z.literal('已关注').optional(),
   recipient:plain.optional(), relation:z.enum(['followed','unfollowed']).optional(),
 })
 export type Intent = z.infer<typeof intentSchema>
@@ -36,6 +40,7 @@ export const proofSchema = z.strictObject({
   detail:plain, at:z.int().positive(), code:ref.optional(),
   receiptId:ref.optional(), text:z.string().max(4000).optional(), outgoing:z.boolean().optional(),
   peerFollows:z.literal(true).optional(),
+  followLabel:z.enum(['关注','+关注','回关']).optional(),
   noteId:ref.optional(), commentId:ref.optional(), comment:commentInfo.optional(),
   relation:z.enum(['followed','unfollowed','requested']).optional(),
   job:plain.optional(), quotaAfter:z.int().nonnegative().optional(),
@@ -66,12 +71,14 @@ export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
 }
 export function blocksOrder(op:Operation) {
+  if(op.intent.action==='unfollow') return op.status==='pending'
   if(op.targetHold && op.status==='unknown' && op.intent.action==='follow' && (isMutual(op.kind)||op.kind==='xhs_comment_dm')) return false
   if(isCommentTask(op.kind) && !isMutual(op.kind) && op.intent.commentId && op.intent.target &&
     op.status==='unknown' && op.intent.action!=='follow') return false
   return openOperation(op) && (op.status==='pending' || op.primary || op.intent.action==='follow' || op.intent.action==='company')
 }
 export function outcomeMetric(action:Action) {
+  if (action==='unfollow') return 'unfollowReadback'
   if (action==='follow') return 'followed'
   if (action==='publish') return 'posted'
   if (action==='company') return 'companies'
@@ -181,6 +188,10 @@ function validateIntent(o:Order,i:Intent) {
     '内容超长或存在禁止信息')
   requireFact(o.write && (writes[k] as readonly Action[]).includes(i.action),'本单没有此业务写入权限')
   requireFact(o.account.account===i.account && o.account.profile===i.profile && i.target!==i.account,'账号、Profile 或目标不符')
+  if (i.action==='unfollow') {
+    requireFact(i.followId && i.followLabel==='已关注' && i.relation==='followed' &&
+      /^[\w-]{1,200}$/.test(i.target),'缺少单向关注依据')
+  }
   if (isMutual(k) || isCommentTask(k)) {
     requireFact(/^[\w-]{1,200}$/.test(i.target),'目标用户编号无效')
     const targets=Array.isArray(p.targets)&&p.targets.length?p.targets:p.target?[p.target]:[]
@@ -247,8 +258,18 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
   requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
     '操作已经占用、提交或尚待核实')
   checkLegacy(o,s,i)
+  if (i.action==='unfollow') {
+    const batch=a.unfollowBatch
+    const current=batch?.checked.at(-1)
+    requireFact(batch && batch.after===undefined && current?.target===i.target && current.label==='已关注',
+      '先核实本轮关注总数与目标主页')
+    // 核验时允许本轮刚检查的目标，排除跨轮或跨单已占用对象。
+    const eligible=unfollowCandidates(s,o,now).some(r=>r.target===i.target && r.followId===i.followId)
+    requireFact(eligible && o.unfollowTargets?.some(r=>r.target===i.target && r.followId===i.followId),'对象已受保护或超出本单范围')
+    requireFact((o.stats.unfollowAttempts??0)<o.task.limit && !mine.some(r=>r.intent.target===i.target),'已达取消上限或目标已处理')
+  }
   const metric=outcomeMetric(i.action)
-  const primary=metric===goalMetric(o)
+  const primary=i.action==='unfollow'||metric===goalMetric(o)
   if(kFollowLimit(o,i.action)) {
     requireFact(followSlots(o,mine)>0,'前置关注人数已达本单上限')
     const greetings=greetingBudget(s,o,now)
@@ -319,6 +340,7 @@ export function skipInvitation(s:State,o:Order,id:string,reason:string,now:numbe
   recalculate(s,o)
 }
 export function recalculate(s:State,o:Order) {
+  if (isUnfollow(o.task.kind)) return summarizeUnfollows(s,o)
   const rows=(s.operations||[]).filter(r=>r.orderId===o.id)
   const carried=o.carried??={}
   for(const k of ['sent','followed','posted','companies','followUps']) {

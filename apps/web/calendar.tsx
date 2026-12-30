@@ -284,7 +284,8 @@ export function Metrics({ o }: { o: Order }) {
   ] : [
     [metric.label, quantity(o), metric.unit],
     lead ? ['已读取评论', o.stats.comments, '条'] : o.attempts.at(-1)?.manual ? ['领取轮次', o.attempts.filter(a => a.manual).length, '轮'] : ['执行记录', o.attempts.length, '次'],
-    lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : o.attempts.at(-1)?.manual ? ['剩余目标', Math.max(0, o.task.limit - progress(o)), metric.unit] : ['计划时长', o.minutes, '分钟'],
+    o.task.kind.endsWith('_unfollow') && o.write ? ['回读确认',o.stats.unfollowReadback??0,'人'] :
+      lead ? ['有效线索', o.stats.leads ?? (o.status === 'done' ? 0 : undefined), '条'] : o.attempts.at(-1)?.manual ? ['剩余目标', Math.max(0, o.task.limit - progress(o)), metric.unit] : ['计划时长', o.minutes, '分钟'],
   ]
   return (
     <div className="metrics">
@@ -699,7 +700,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const [device, pickDevice] = useState(existing?.deviceId || e.deviceId || '')
   const deviceId = routed ? '' : bound || device
   const deviceIds = new Set(accounts.map((a) => a.deviceId || deviceId))
-  const canOffline = !tender && accounts.length > 0 && !deviceIds.has('')
+  const cleanup=task?.kind.endsWith('_unfollow')
+  const canOffline = !cleanup && !tender && accounts.length > 0 && !deviceIds.has('')
   const [group, pickGroup] = useState(existing?.group || '')
   const [date, setDate] = useState(
     existing ? day(existing.start) : e.date && e.date !== day(s.now) ? e.date : day(s.now + 10 * minute),
@@ -858,7 +860,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       <select value={channels} onChange={event=>selectChannels(event.target.value as DyChannels)}>
                         {dyChoices(task).map(k=><option key={k} value={k}>{dyChannelNames[k]}</option>)}
                       </select>
-                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号目标 {task.limit} {metricDisplay({task,write}).unit}</b>}
+                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号{cleanup?'上限':'目标'} {task.limit} {metricDisplay({task,write}).unit}</b>}
+                    {cleanup && <div>关注超过 {Number(task.params.days??14)} 天，现场核实仍为单向关注。{write?'每人点击一次并回读，结束时核对关注总数。':'只读预演，核实候选主页。'} 需在线使用支持取消关注的客户端。</div>}
                     <div>每个账号生成 {orderCount} 张执行单。{orderCount===2 && '同一账号按顺序执行，共用本次时间窗口。'}{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
                     {!write && (task.kind.endsWith('_mutual') || isCommentTask(task.kind)) && <div>只读预演按核实的{task.kind.endsWith('_mutual') ? '主页' : '作品'}计量，不对外提交。</div>}
@@ -907,6 +910,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               ? '离线'
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
+                                : cleanup && !s.components.some(c=>c.version===d.version && c.files.includes('unfollow-flow.js'))?'需升级客户端'
                                 : s.deliveryOnly ? d.canDeliver && d.canWorkspace ? '可收单' : '请升级客户端'
                                 : !hasExecutor(d, task)
                                   ? task.mode === 'dsh' ? (task.dshModel ? '所选 DSH 模型不可用' : '请更新客户端并打开 DSH') : task.mode === 'folder'
@@ -1019,7 +1023,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             ))}
                         </select>
                       </Field>
-                      {!tender && <><label className="check">
+                      {!tender && !cleanup && <><label className="check">
                         <input
                           type="checkbox"
                           disabled={!canOffline}

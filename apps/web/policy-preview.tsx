@@ -6,7 +6,7 @@ import {useApp} from './ui'
 
 export const natureNames={enforced:'系统强制',required:'业务要求',recommendation:'推荐策略',reference:'参考经验'}
 export const limitNames={maxLength:'单条字数',maxPerWork:'单篇上限',keywords:'限定关键词',targets:'限定目标',denyTargets:'排除目标',prohibited:'禁用内容',maxRecoveries:'恢复上限',readOnly:'只读'}
-export const actions={follow:'关注',message:'私信',comment:'定向回复',publish:'发布岗位',company:'新增企业',greet:'开聊',followUp:'第二句',send:'聊天回复'}
+export const actions={unfollow:'取消关注',follow:'关注',message:'私信',comment:'定向回复',publish:'发布岗位',company:'新增企业',greet:'开聊',followUp:'第二句',send:'聊天回复'}
 const modes={pool:'获批话术池',fixed:'固定原文',generated:'现场生成',context:'上下文生成',none:'无'}
 type Preview={snapshot:PolicySnapshot;available:PolicySnapshot['allowed']}
 export function PolicyDetails({snapshot:v,available}:Partial<Preview>) {

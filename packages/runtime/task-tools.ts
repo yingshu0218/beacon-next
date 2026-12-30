@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { unfollowActions } from './unfollow-tools.ts'
+import { isUnfollow } from '../core/model.ts'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
@@ -56,21 +58,24 @@ const generic:Actions={
   }),
 }
 function adapters(order?:Order):Partial<Record<Order['task']['kind'],Actions>> {
-  return {dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:xhsComments,
+  const cleanup=unfollowActions()
+  return {dy_unfollow:cleanup,xhs_unfollow:cleanup,dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:xhsComments,
     dy_comment_dm:dyCommentMessages,xhs_comment_dm:xhsCommentMessages,post,screen,chat}
 }
 export function toolInventory() {
   return Object.fromEntries(Object.entries(adapters()).map(([kind,tools])=>[kind,Object.fromEntries(
-    Object.entries({...generic,...tools}).map(([name,t])=>[name,{description:t.description,input:z.toJSONSchema(t.schema,{io:'input'})}])
+    Object.entries(kind.endsWith('_unfollow')?tools:{...generic,...tools}).map(([name,t])=>[name,{description:t.description,input:z.toJSONSchema(t.schema,{io:'input'})}])
   )]))
 }
 export function actionCatalog(order:Order) {
   const actions=adapters(order)[order.task.kind]
   if(!actions) return {}
-  return Object.fromEntries(Object.entries({...generic,...actions}).filter(([name])=>permitted(order,name)).map(([key,value])=>
+  return Object.fromEntries(Object.entries(isUnfollow(order.task.kind)?actions:{...generic,...actions}).filter(([name])=>permitted(order,name)).map(([key,value])=>
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
 }
 function permitted(order:Order,name:string) {
+  if(isUnfollow(order.task.kind)) return name==='check'||name==='inspect_home'||
+    (order.write && order.policy?.allowed.includes('unfollow') && ['unfollow','reconcile'].includes(name))
   if(name==='processed') return order.write
   const guarded:Record<string,Intent['action']>={follow:'follow',message:'message',open_chat:'message',dismiss_inbox:'message',
     comment:'comment',greet:'greet',followUp:'followUp',company:'company',publish:'publish',send:'send'}
@@ -97,7 +102,7 @@ function stopKind(result:Result) {
   if(Object.hasOwn(platformStops,code) || result.risk || result.stop || /risk_?control|rate_?limit|platformBlocked|^blocked$|^stopped$|takeover/i.test(code)) return 'platform'
 }
 const reason=(e:unknown)=>String(e instanceof Error?e.message:e).slice(0,300)||'技术异常'
-const blockedRead=new Set(['end','publish','company','send','greetById','followUp','follow','message','reply_comment','dm_comment_user'])
+const blockedRead=new Set(['unfollow','end','publish','company','send','greetById','followUp','follow','message','reply_comment','dm_comment_user'])
 
 // 所有参数都从已编译的单项动作生成。协议不提供任意脚本、任意点击、文件名或空间选择。
 export class TaskTools {
@@ -118,6 +123,7 @@ export class TaskTools {
   constructor(private port:Port){}
   private targetIssue(code:string) {
     const kind=this.port.order.task.kind
+    if(isUnfollow(kind)) return ['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
     if(handlesOnWork(kind)) return ['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
     return (kind==='dy_mutual'||kind==='xhs_mutual') &&
       ['followReverted','followUnverified','restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
@@ -134,7 +140,7 @@ export class TaskTools {
   }
   private async invoke(op:string,args:Result={}) {
     const checking=(op==='check'||args.step==='check') &&
-      (handlesOnWork(this.port.order.task.kind) || ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))
+      (isUnfollow(this.port.order.task.kind) || handlesOnWork(this.port.order.task.kind) || ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))
     try {
       const result=await this.port.tool(op,args)
       if((this.port.order.task.kind==='xhs_mutual'||isXhsCommentTask(this.port.order.task.kind)) && ['opsLimit','writesLimit','budgetExceeded'].includes(result.code) &&
@@ -252,6 +258,7 @@ export class TaskTools {
       observation={result:!invoked || (!observing && e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}
     }
     const issue=raw.platformAlert||raw.code
+    if(spec.action==='unfollow' && observation.result==='unknown') this.preserve()
     if(handlesOnWork(order.task.kind) && (raw.entered || raw.draft || raw.preserveDraft || raw.canceled===false))
       this.preserve()
     if(['restrictedTarget','targetPageMissing','targetHomeChanged'].includes(issue) && this.targetIssue(issue) && !this.stopping) {
@@ -276,6 +283,7 @@ export class TaskTools {
     const ack=await report({type:'proof',proof})
     if(ack.channel) this.memory.set('channelAvailable',ack.channel.available)
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
+      ...(spec.action==='unfollow' && ack.accepted!=='confirmed' && {skipTarget:true,continueNext:!this.stopping&&!this.identityIssue}),
       ...((raw.skipTarget && proof.result==='notSubmitted' || this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || issue==='targetHomeChanged' || proof.observed==='rejected' ||
         proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
   }

@@ -26,6 +26,7 @@ const labels:Record<string,string>={
   search_focus:'聚焦搜索框',search_input:'输入关键词',search_submit:'提交搜索',search_tab:'切换标签',
   scan:'读取结果',list_notes:'读取作品',scroll_results:'滚动结果',results_scroll:'滚动结果',sort_switch:'切换排序',
   profile_open:'打开主页',open_home:'打开主页',profile_expand:'展开简介',profile_close:'关闭主页',leave_home:'离开主页',
+  unfollow:'取消关注',inspect_home:'核实主页',reconcile:'核对关注总数',
   follow:'关注',follow_home:'主页关注',verify_follow:'复核关注',message_open:'打开私信',open_chat:'打开会话',
   message_focus:'聚焦编辑框',message_input:'输入首信',message_send:'发送首信',message_close:'关闭私信',
   read_chat:'核对会话',message:'私信',note_open:'打开作品',note_close:'关闭作品',comments_reveal:'展开评论',

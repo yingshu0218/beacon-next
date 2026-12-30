@@ -20,6 +20,7 @@ const labels:Record<string,string>={
   profileLoadFailed:'新目标主页未加载',
   unverifiedText:'仅有文字线索，未确认限制',followReverted:'关注关系回退',followUnverified:'关注关系未核实',
   submitUnconfirmed:'提交结果待核实',captureUnavailable:'无法采集现场',interrupted:'执行中断',
+  unfollow:'取消关注',inspect_home:'核实主页',reconcile:'核对关注总数',
   check:'身份核验',follow:'关注',follow_home:'关注',message:'首信',open_chat:'打开会话',read_chat:'回读会话',
   open_home:'打开主页',observe:'观察',verify_follow:'关注复核',profile:'主页',search:'搜索',chat:'会话',detail:'作品',other:'其他页面',
   dialog:'弹窗',toast:'浮层提示',none:'无',restriction:'账号限制',verification:'验证',login:'登录',rate:'频率限制',

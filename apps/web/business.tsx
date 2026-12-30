@@ -16,6 +16,7 @@ import {
   isCommentOutreach,
   isCommentTask,
   isDyCommentTask,
+  isUnfollow,
   dyPerWorkDefault, dyDmPerWorkDefault, dyChannels, dyChannelNames, dySummary, type DyChannels,
   projectPurposes,
   templates,
@@ -617,7 +618,7 @@ export function Tasks() {
                         <b>{templates[k].name}</b>
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
-                      <td>{k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
+                      <td>{isUnfollow(k) ? '逐人回读，整批核对关注总数' : k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
                       <td>{k === 'tender_research' ? '外部 Agent 只读采集' : isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
@@ -656,7 +657,8 @@ export function Tasks() {
                     </td>
                     <td>{s.deliveryOnly && t.kind !== 'tender_research' ? '仅下发到客户端' : executorLabel(t)}</td>
                     <td>
-                      {isDyCommentTask(t.kind)?dySummary(t):t.mode === 'external' ? (t.params.maxReports ? '最多 '+t.params.maxReports+' 条' : '不定额') : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
+                      {isUnfollow(t.kind)?'超过 '+Number(t.params.days??14)+' 天 · 每账号最多 '+t.limit+' 人':
+                        isDyCommentTask(t.kind)?dySummary(t):t.mode === 'external' ? (t.params.maxReports ? '最多 '+t.params.maxReports+' 条' : '不定额') : <>{t.kind === 'tender_research' ? '每轮最多 ' : '每账号 '}{t.limit} {unit(t.kind)}</>}
                     </td>
                     <td>
                       <button className="link" onClick={() => setHistory(t)}>
@@ -715,6 +717,7 @@ const paramNames: Record<string, string> = {
   criteria: '筛选要求',
 }
 const paramsFor = (k: Kind) =>
+  isUnfollow(k) ? [] :
   isMutual(k) ? ['keyword', 'criteria', 'target', 'message'] :
     isDyCommentTask(k) ? ['keyword','criteria','replyHint','message'] :
     isCommentTask(k) ? ['keyword','criteria',k==='xhs_leads'?'replyHint':'message'] : isLeads(k)
@@ -779,6 +782,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const [hints,setHints]=useState<Record<string,string>>({})
   const canUseReplies = target?.purpose === 'acquisition'
   const mutual = isMutual(kind)
+  const cleanup = isUnfollow(kind)
   const comment = isCommentTask(kind)
   const dy = isDyCommentTask(kind)
   const dyReply = kind === 'dy_comment'
@@ -826,6 +830,13 @@ export function TaskForm({ editor: e, close }: FormProps) {
       return setError('高级参数需要填写有效的 JSON 对象。')
     }
     setError('')
+    if(cleanup) {
+      params.days=Number(val('days'))
+      const protectedUsers=[...new Set(splitList(val('protectedUsers')))]
+      if(protectedUsers.some(id=>!/^[\w-]{1,200}$/.test(id)))
+        return setError('保护名单请填写主页用户 ID，每行一个。')
+      params.protectedUsers=protectedUsers
+    }
     if(kind==='chat') {
       params.contentMode=content
       if(content==='pool') params.replies=val('replies').split(/\r?\n/).map(t=>t.trim()).filter(Boolean)
@@ -997,11 +1008,12 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 <select value={channels} onChange={event=>setChannels(event.target.value as DyChannels)}>
                   {Object.entries(dyChannelNames).map(([key,title])=><option key={key} value={key}>{title}</option>)}
                 </select>
-              </Field> : <Field label={mutual ? '每账号互关目标人数' : comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
+              </Field> : <Field label={cleanup ? '每账号取消上限（人）' : mutual ? '每账号互关目标人数' : comment ? (dm ? '每账号目标私信量（条）' : '每账号目标留言量（条）') : '每账号目标量（' + unit(kind) + '）'}>
                 <input
                   key={kind}
                   name="limit"
                   type="number"
+                  onWheel={cleanup?event=>event.currentTarget.blur():undefined}
                   required
                   min={1}
                   max={500}
@@ -1026,6 +1038,16 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 )}
               </Field>
             )}
+            {cleanup && <>
+              <Field label="关注超过多少天" hint="从首次确认关注起算，刚满期限时保留。">
+                <input type="number" name="days" min={1} max={3650} required defaultValue={Number(initial?.params.days??14)}
+                  onWheel={event=>event.currentTarget.blur()} />
+              </Field>
+              <Field label="保护名单（可选）" hint="每行一个主页用户 ID。">
+                <textarea name="protectedUsers" rows={3} defaultValue={Array.isArray(initial?.params.protectedUsers)?initial.params.protectedUsers.join('\n'):''} />
+              </Field>
+              <div className="banner info">仅处理本项目同账号的私信互关记录。保留已互关和曾核实互关的用户。取消前核对主页，点击一次后回读按钮，整批结束核对关注总数。需使用支持取消关注的客户端。</div>
+            </>}
             {mutual && <div className="banner info">每确认新增关注一人，进度增加一人。用户、作品作者和评论者共用一个目标。私信由 AI 结合主页资料生成，失败或未确认不重发，不影响关注进度。</div>}
             {dy && <>
               <div hidden={channels==='dm'}>
@@ -1128,7 +1150,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>
             )}
-            <details className="advanced" hidden={comment}>
+            <details className="advanced" hidden={comment||cleanup}>
               <summary>高级参数（JSON）</summary>
               <small>仅填写表单未包含的附加参数。请勿写入密码或密钥。</small>
               <textarea aria-label="高级参数" name="params" defaultValue={JSON.stringify(extra, null, 2)} />

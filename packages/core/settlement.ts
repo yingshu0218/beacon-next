@@ -1,4 +1,4 @@
-import { isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryLimit, type Order, type Status } from './model.ts'
+import { isUnfollow, isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryLimit, type Order, type Status } from './model.ts'
 
 export const stopReasons=['identity','workspace','platform','login','captcha','takeover','user'] as const
 export type RoundEnd = 'finish'|'temporary'|'failure'|'pause'|'stop'|'limit'|'review'
@@ -51,6 +51,10 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number,ro
   else if(dy && cause==='failure' && (!met || pending || pendingDyHandoff(o))) o.status='failed'
   else if(pending && (met || cause==='finish' && !roundOnly)) o.status='review'
   else if(met && !pendingDyHandoff(o)) o.status='done'
+  else if(isUnfollow(o.task.kind) && cause==='finish') {
+    o.status=o.stats.unfollowAttempts || o.stats.read ? 'partial' : 'done'
+    message='已按实际结果结算 · '+message
+  }
   else if(closedChannel) o.status='partial'
   else if(xhsFollowExhausted(o)) {
     o.status=o.stats.unresolved?'review':'partial'

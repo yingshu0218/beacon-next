@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { isUnfollow } from './model.ts'
+import { availableUnfollows, summarizeUnfollows } from './unfollow.ts'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
 import { taskAccounts } from './accounts.ts'
@@ -31,6 +33,8 @@ const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:re
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
 
 export const eventBody=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('unfollowCount'),stage:z.enum(['before','after']),count:tally}),
+  z.strictObject({type:z.literal('unfollowRead'),target:ref,label:z.enum(['已关注','互相关注','相互关注','朋友','关注','+关注','回关','已请求','未知'])}),
   z.strictObject({type:z.literal('diagnostic'),kind:faultKind,target:ref,verified:z.boolean()}),
   z.strictObject({type:z.literal('candidate'),target:ref,reason:detail,noteId:ref.optional(),commentId:ref.optional(),source:ref.optional(),keyword:ref.optional()}),
   z.strictObject({type:z.literal('summary'),message:detail}),
@@ -76,6 +80,7 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(o.task.kind==='tender_research') return d.dshAgent && !o.write && !o.offline &&
     d.tenderAccess?.projects.includes(o.project.id) && o.attempts.at(-1)?.model===d.tenderAccess.model?undefined:'stop'
   if(!d.profiles.includes(o.account.profile)) return 'stop'
+  if(isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return 'stop'
   const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
   if(!account || account.profile!==o.account.profile || (account.deviceId && account.deviceId!==d.id)) return 'stop'
   if(o.account.platform==='诚猎通' && o.account.account.startsWith('lp_') &&
@@ -145,10 +150,18 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
       return !!invitations.length && (isMutual(o.task.kind)||progress.available>0)
     return progress.available>0
   })
+  const cleanup=isUnfollow(o.task.kind)
+  const targets=cleanup && live && !control && a.unfollowBatch?.after===undefined && !o.stats.uncertain &&
+    (o.write?progress.available>0:orderGoal(o).remaining>0) ? availableUnfollows(s,o,now) : []
+  if(cleanup && (!a.unfollowBatch || a.unfollowBatch.after!==undefined || !o.write)) {
+    progress.canWrite=false
+    progress.newTargets=0
+  }
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    ...(cleanup && {unfollowTargets:targets,unfollowBatch:a.unfollowBatch}),
     ...(work && live && !control && isCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
     message:reviewing?progress.reason:o.message,...(reviewable&&{identityReview:reviewing}),...(greetings&&{greetings}),
-    allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
+    allowed:cleanup && !progress.canWrite?[]:allowed,...(social&&{progress,diagnostics:Object.keys(a.faults??{}).filter(k=>a.faults?.[k as keyof typeof a.faults]?.length)}),
     pending:ops.filter(openOperation).map(r=>({...summary(r),...(((mutualReview(o)||o.task.kind==='dy_comment_dm') && r.intent.action==='message' || xhsCommentReview(o)) &&
       r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword,...(isXhsCommentTask(o.task.kind) &&
         {source:r.intent.context && {nickname:r.intent.context.nickname,commentText:r.intent.context.commentText,
@@ -326,6 +339,44 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   switch(event.type) {
+    case 'unfollowCount': {
+      requireFact(isUnfollow(o.task.kind) && !currentPermit(s,o,now),'取消关注授权已失效')
+      if(event.stage==='before') {
+        requireFact(!a.unfollowBatch,'本轮已记录初始总数')
+        a.unfollowBatch={before:event.count,checked:[]}
+        log('开始核对 · 关注总数 '+event.count)
+      } else {
+        const batch=a.unfollowBatch
+        requireFact(o.write && batch && batch.after===undefined && !o.stats.uncertain,'本轮无法核对总数')
+        batch.after=event.count
+        summarizeUnfollows(s,o)
+        const decrease=batch.before-batch.after
+        log('关注总数 '+batch.before+' → '+batch.after+' · 净减少 '+decrease+' · 本轮计入 '+a.accepted+' 人')
+      }
+      break
+    }
+    case 'unfollowRead': {
+      const batch=a.unfollowBatch
+      requireFact(isUnfollow(o.task.kind) && !currentPermit(s,o,now) && batch && batch.after===undefined &&
+        !o.stats.uncertain && (o.write ? (o.stats.unfollowAttempts??0)<o.task.limit : (o.stats.read??0)<o.task.limit),
+        '本轮核对已结束或达到上限')
+      const candidate=availableUnfollows(s,o,now).find(r=>r.target===event.target)
+      requireFact(candidate,'目标不在本单名单或已经核实')
+      batch.checked.push({target:event.target,label:event.label})
+      if(o.write && event.label!=='未知') {
+        const follow=s.operations?.find(r=>r.id===candidate.followId)
+        const row=s.mutualRecords?.find(r=>r.id===(follow?.legacyRecord??follow?.id))
+        if(row) {
+          row.reciprocal=event.label==='已关注'?'no':['互相关注','相互关注','朋友'].includes(event.label)?'yes':
+            event.label==='已请求'?'unknown':'lost'
+          if(row.reciprocal==='yes') row.firstReciprocalAt??=now
+          row.checkedAt=now
+        }
+      }
+      summarizeUnfollows(s,o)
+      log('核实主页 · '+event.target+' · '+event.label)
+      break
+    }
     case 'xhsSearch':
       requireFact(isXhsCommentTask(o.task.kind) && event.fresh<=event.results &&
         (!o.policy?.limits.keywords || o.policy.limits.keywords.includes(event.keyword)),'无效的小红书检索记录')
@@ -374,6 +425,8 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     case 'experience': proposeExperience(s,o,event.data,now); break
     case 'proof': {
       const original=s.operations?.find(r=>r.id===event.proof.operationId)
+      if(original?.intent.action==='unfollow') requireFact(original.attemptId===a.id && !event.correction &&
+        (original.status==='pending'||original.evidence.some(p=>p.eventId===event.proof.eventId)),'仅接受本轮组件原始取关回执')
       requireFact(original && (a.id===original.attemptId ||
         (live && !currentPermit(s,o,now) && original.kind===o.task.kind)),'补证需要同一授权范围内的执行会话')
       const wasOpen=openOperation(original)
@@ -497,6 +550,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       log(event.reason)
       break
     case 'read':
+      requireFact(!isUnfollow(o.task.kind),'取消关注仅接受组件主页核实')
       recordRead(s,o,event,now)
       log(event.summary)
       break
@@ -511,6 +565,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       log('本批公告回报 '+event.rows.length+' 条')
       break
     case 'end':
+      if(isUnfollow(o.task.kind) && event.cause==='finish' && !o.control && now<o.deadline) {
+        requireFact(a.unfollowBatch && (!o.write || a.unfollowBatch.after!==undefined),'请先 check，正式执行结束时用 reconcile 核对关注总数')
+      }
       // 本机急停也走 end/stop，不能用智能体收尾限制挡住操作员急停。
       if(isMutual(o.task.kind) && a.manual!.agent==='DSH' && !o.control && now<o.deadline &&
           taskStatus(s,deviceId,b,now).allowed.length && event.cause!=='limit') {

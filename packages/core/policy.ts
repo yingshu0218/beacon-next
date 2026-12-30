@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import {DEFAULT_RUNBOOK_CONTENT} from './runbook-text.ts'
 import {isXhsCommentTask} from './model.ts'
+import { isUnfollow } from './model.ts'
+import { unfollowParams } from './unfollow.ts'
 import { isMutual, mutualRiskRule } from './mutual.ts'
 import { dyStages, type DyChannels, handlesOnWork, isDyCommentTask, legacyDyReply, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
 import { canonicalJson, pickRunbookForClaim, runbookSha } from './runbook.ts'
@@ -56,6 +58,8 @@ export type PolicySnapshot={
   guide:string
 }
 const defaults:Record<Kind,string>={
+  dy_unfollow:'核实抖音主页单向关注，按批核对关注总数。',
+  xhs_unfollow:'核实小红书主页单向关注，按批核对关注总数。',
   dy_mutual:'关注成功为唯一目标。仅本次新增关注确认后发互关邀请。待批准不计数、不发信。',
   xhs_mutual:'以新增关注为目标，首信前核实本次关注、聊天页归属和历史会话。',
   dy_leads:'只读采集。核实作品、作者、来源与有效原评论后，自主判断调查深度，用 survey 或 retain 提交依据。完成调查或确认无有效目标计入作品数。留存明确意向和潜在意向两级线索并去重。禁止联系。',
@@ -101,6 +105,7 @@ export function policyHash({hash,...body}:PolicySnapshot) {
   return digestKey(canonicalJson(body))
 }
 function contentMode(t:Task):PolicySnapshot['content'] {
+  if(isUnfollow(t.kind)) return 'none'
   if(t.kind==='chat') return t.params.contentMode==='context'?'context':t.params.contentMode==='pool'?'pool':'fixed'
   if(t.kind==='screen') return 'fixed'
   return ['post','dy_leads','tender_research'].includes(t.kind)?'none':'generated'
@@ -115,7 +120,14 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     {nature:'required',title:'业务目标',body:pool?'旧单只允许按原授权编号定向回复，不改写。':defaults[k]},
     {nature:'required',title:'验收与保护',body:acceptance},
   ]
-  if(site==='抖音'||site==='小红书') {
+  if(isUnfollow(k)) {
+    const {days,protectedUsers}=unfollowParams.parse(p)
+    rules.push({nature:'required',title:'取消关注',body:
+      '仅检查本项目同账号已确认的互关任务关注记录，距确认超过 '+days+' 天。保护名单 '+protectedUsers.length+' 人。每账号上限 '+t.limit+' 人。'+
+      '先用 check 核实登录和关注总数，从 status 的 unfollowTargets 选择对象。用 inspect_home 传 target 读取主页。'+
+      (write?'仅对明确显示“已关注”的对象调用 unfollow，传同一 target。工具在点击前重新核对身份和关系，仅点一次。回读“关注”或“回关”后继续，结果不明跳过，保留该对象的保护和额度。整批结束用 reconcile 核对本人关注总数，再 finish。':'只读预演，核实主页后按实结束。')+
+      '已互关、关系不明、身份变化或受保护的对象跳过。总数差额只用于整批结算，禁止据此追加操作。'})
+  } else if(site==='抖音'||site==='小红书') {
     if(!isDyCommentTask(k)) rules.push({nature:'required',title:'业务判断与线索',body:'结合通用规范、项目业务资料与本单独立要求判断，遵守明确限制。意向强弱、需求早晚、历史互动、成交概率只作标签，不单独排除有意向线索。保留原始需求和判断依据，不为达标降低筛选标准。允许如实未达标。'})
     if(write && (!isDyCommentTask(k)||pool)) rules.push({nature:'required',title:'首次联系边界',body:'自动获客仅建立联系。只可概括业务方向，不提具体品牌、产品、参数、用途、服务细节或商业承诺，后续专业沟通由真人接手。此限制优先于项目资料和语义参考。遵守本单的内容授权。'})
     if(!isDyCommentTask(k)) rules.push({nature:'required',title:'安全和复核',body:'发现风险立即停止并保留现场，可事后补充证据。未提交可核实后自主处理，结果不明不得重发或关闭现场。先查本单待处理首信与保护状态。'+(k==='xhs_mutual'||k==='dy_mutual'?'连续三个不同对象同类私信异常仅暂停相应私信，按中台权限继续其他关注。':'连续三个不同对象同类异常暂停相应动作，只读复核，无法恢复则停止本轮。')})
@@ -200,6 +212,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
     if(v.limits) combine(constraints,v.limits)
   }
   // 本字段只在互关模板表示用户名单。历史招聘任务的 target 是数量。
+  if(isUnfollow(k)) combine(constraints,{denyTargets:unfollowParams.parse(p).protectedUsers})
   if(isMutual(k)) {
     const targets=Array.isArray(p.targets)&&p.targets.length?p.targets:p.target?[p.target]:[]
     if(targets.length) combine(constraints,{targets:z.array(z.string().trim().min(1).max(200)).parse(targets)})

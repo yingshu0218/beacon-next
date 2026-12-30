@@ -16,6 +16,7 @@ get('manualSetup').onclick = async () => {
 const orderStates = {review:'待核实',paused:'已暂停',stopped:'已停止',partial:'部分完成',expired:'已过期',
   skipped:'已跳过',recovering:'自动恢复中',failed:'异常中断',waiting:'待人工处理'}
 const statNames = {
+  unfollowed:'整批计入',unfollowAttempts:'已占用取消名额',unfollowReadback:'回读确认',
   sent:'已发送', followed:'新增关注', invitations:'待处置首信', pendingQuota:'未决占用', unresolved:'待核实操作',
   uncertain:'提交待核对', read:'已读', comments:'读取评论', posted:'已上架', leads:'新增线索', duplicates:'重复',
   incomplete:'回报待核实', selected:'已筛选', quota:'剩余额度', quotaUnknown:'额度待核对', scanned:'已检索公告',

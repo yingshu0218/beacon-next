@@ -71,6 +71,14 @@
 
 只检查小红书登录可通过与猎聘核验相同的短时签名协议提交 `beacon.xhs.session.v1`。要求设备声明 `canCheckXhs`，Profile 编号、名称和版本必须匹配。核验只打开小红书首页并关闭独立空间，回执仅含请求编号和登录成功标志或错误码。不会绑定账号。
 
+## 抖音和小红书取消关注
+
+任务类型 `dy_unfollow`、`xhs_unfollow`。在线协议 2，默认 `params.days=14`、`params.protectedUsers=[]`、`limit=10`。正式执行仅授权 `unfollow`，只读预演按已核实主页计量。
+
+通过 `beacon_task_ego` 调用 `check` 获取本人关注总数与到期名单。status 返回 `unfollowTargets`，含 target、followId 和 followedAt。用 `inspect_home` 传 target 核实主页，只有单向关注且获准写入时才调用 `unfollow` 传同一 target。工具在本机与中台登记原关注操作引用并执行一次点击。回读不明继续下一人，未决保留。
+
+`reconcile` 结束本轮写入并核对总数，正常 finish 自动补做。组件回传 `unfollowCount` 的 before、after 和 `unfollowRead` 的目标、按钮原文。批次见 `unfollowBatch`，统计字段 `unfollowAttempts` 表示占用名额，`unfollowReadback` 表示按钮回读确认，`unfollowed` 表示整批计入人数。
+
 ## 招投标线索
 
 任何客户项目都可以通过 `POST /api/command` 保存 `op: "task"`、`task.kind: "tender_research"` 的收集任务。`task.projectId` 指向已有客户。`task.params` 中的 `industry`、`keywords`、`requirements` 至少填一项，另可填 `sector, stage, province, period`，见 [collectionBrief](../packages/core/tender-task.ts)。项目的 `description` 和 `audience` 提供背景，项目关键词只用于预填。外部任务无需传目标数、检索页数或执行节点。外部任务的 limit 为 0，按调查范围验收。params.maxReports 可设为 1 至 500 的整数，限定每单跨批次累计回传行数，含重复发现。留空不限。

@@ -1,5 +1,6 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
 import { isMutual, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
+import { isUnfollow } from '../../packages/core/model.ts'
 import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { sealEvidence } from './evidence.ts'
@@ -233,7 +234,11 @@ export class ManualDesk {
     requireFact(!item.collection && !item.manual.stats.invitations,'需要先提交调查范围或处置本轮首信')
     this.pending.add(attempt)
     const dy=item.dyComment || item.xhsComment || handlesOnWork(this.sessions.get(attempt)?.order.task.kind)
-    void this.drain(item).then(()=>this.report(item,{type:'end',cause:'finish',...(dy && {roundOnly:true as const}),message:'操作员结束本轮，保留已核实的进度'}))
+    void this.drain(item).then(async()=>{
+      const live=this.sessions.get(attempt)
+      if(live && isUnfollow(live.order.task.kind)) await this.finishUnfollow(item,live)
+      return this.report(item,{type:'end',cause:'finish',...(dy && {roundOnly:true as const}),message:'操作员结束本轮，保留已核实的进度'})
+    })
       .catch(e=>this.agent.log('本轮未确认结束 · '+e.message)).finally(()=>this.pending.delete(attempt))
   }
   private local(item:Bound,order:Order) {
@@ -317,6 +322,15 @@ export class ManualDesk {
       }
     }
   }
+  private async finishUnfollow(item:Bound,session:Session) {
+    const tools=await this.tools(item,session)
+    let ack=await this.check(item)
+    if(!ack.unfollowBatch) {
+      await tools.execute('check',{})
+      ack=await this.check(item)
+    }
+    if(session.order.write && ack.unfollowBatch?.after===undefined) await tools.execute('reconcile',{})
+  }
   private async tools(item:Bound,session:Session) {
     if(session.tools) return session.tools
     const {order,ctrl}=session
@@ -384,6 +398,7 @@ export class ManualDesk {
         if(action==='evidence') {
           requireFact(!ack.control || !ongoing(item),'本轮已暂停')
           const proof=proofSchema.parse(args.proof)
+          requireFact(!proof.followLabel && !isUnfollow(live?.order.task.kind),'取消关注由本机组件直接回传')
           requireFact(!proof.peerFollows,'仅执行组件能确认发送时的互关状态')
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
           requireFact(!['restrictedTarget','targetPageMissing'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
@@ -460,6 +475,7 @@ export class ManualDesk {
               else {
                 const cause=action==='finish'?(identity?'pause':'finish'):z.enum(['temporary','failure','pause','review','stop']).parse(args.cause)
                 const message=identity?('登录身份仍待核实，已保留现场 · '+args.message).slice(0,600):args.message
+                if(cause==='finish' && isUnfollow(live.order.task.kind)) await this.finishUnfollow(item,live)
                 const ended=await this.report(item,{type:'end',cause,message,coverage:args.coverage,
                   ...(action==='finish' && typeof args.roundOnly==='boolean' && handlesOnWork(live.order.task.kind) && {roundOnly:args.roundOnly})})
                 const next=ended.nextAttempt

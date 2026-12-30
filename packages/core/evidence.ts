@@ -10,6 +10,9 @@ function verdict(s:State,r:Operation,p:Proof):Outcome {
   if(p.result==='notSubmitted') return r.status==='pending' && !p.receiptId && !p.outgoing ? 'notSubmitted':'unknown'
   if(p.observed==='rejected') return 'failed'
   if(p.result==='failed') return (p.relation==='unfollowed' && i.action==='follow')?'failed':'unknown'
+  if(i.action==='unfollow') {
+    return p.result==='confirmed' && p.relation==='unfollowed' && p.followLabel ? 'confirmed' : 'unknown'
+  }
   if(i.action==='follow') {
     if(p.result==='requested' && p.relation==='requested' && r.platform==='抖音') return 'requested'
     return p.result==='confirmed' && p.relation==='followed'?'confirmed':'unknown'
@@ -122,7 +125,14 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   r.status=decision
   r.evidence.push({...p,recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
     agent:a.manual.agent,accepted:decision,correction})
-  if(isMutual(r.kind)) updateMutual(s,r,p)
+  if (r.intent.action==='unfollow') {
+    const original=s.operations?.find(op=>op.id===r.intent.followId)
+    const row=s.mutualRecords?.find(x=>x.id===(original?.legacyRecord??original?.id))
+    if(row && decision==='confirmed' && (row.checkedAt??0)<=p.at) {
+      row.reciprocal='lost'
+      row.checkedAt=p.at
+    }
+  } else if(isMutual(r.kind)) updateMutual(s,r,p)
   else projectContact(s,r,p,now)
   if(origin) {
     if(r.intent.action==='greet' && prior!=='confirmed' && decision==='confirmed') {

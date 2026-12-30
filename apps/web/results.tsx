@@ -335,6 +335,7 @@ function OrderDetail({ o }: { o: Order }) {
     posted: '已上架',
     read: external ? '回传公告' : goal.metric==='read' ? metric.label : '已读',
     followed: '已关注',
+    unfollowAttempts:'已占用取消名额',unfollowReadback:'回读确认',unfollowed:'整批计入',
     selected: '已筛选',
     quota: '剩余额度',
     quotaUnknown: '额度待核对',
@@ -563,6 +564,29 @@ function OrderDetail({ o }: { o: Order }) {
               <p>尚未开始执行</p>
             )}
           </section>
+          {o.task.kind.endsWith('_unfollow') && <section className="box pad stack">
+            <h3>取消关注</h3>
+            <small>关注超过 {Number(o.task.params.days??14)} 天 · 每账号上限 {o.task.limit} 人 · 到期名单 {o.unfollowTargets?.length??0} 人</small>
+            {rounds.map(a=>{
+              const batch=a.unfollowBatch
+              if(!batch) return null
+              const rows=(s.businessRecords??[]).filter(r=>r.attemptId===a.id && r.action==='unfollow')
+              const confirmed=rows.filter(r=>r.status==='confirmed').length
+              return <div key={a.id} className="stack">
+                <b>第 {a.manual?.number} 轮 · 已核实 {batch.checked.length} 人</b>
+                {o.write && <p>关注总数 {batch.before} → {batch.after??'待核对'} · 回读确认 {confirmed} 人
+                  {batch.after!==undefined && <> · 净减少 {batch.before-batch.after} · 计入 {a.accepted??0} 人
+                    {confirmed!==batch.before-batch.after && ' · 数量有差异'}</>}</p>}
+                <details><summary>查看逐人核实结果</summary>
+                  {batch.checked.map(r=>{
+                    const op=rows.find(x=>x.target===r.target)
+                    return <p key={r.target}>{r.target} · {r.label} · {op?.evidence.at(-1)?.detail??(op?'待回执':r.label==='已关注'?'单向关注':'跳过')}</p>
+                  })}
+                </details>
+              </div>
+            })}
+            <a href={'#data/'+o.id+'/evidence'}>查看取消关注操作与证据</a>
+          </section>}
           {isCommentTask(o.task.kind) && <CommentWorkResults key={o.id} order={o} />}
           {isMutual(o.task.kind) ? <a href={'#data/'+o.id+'/mutual'}>查看互关记录 · 关注 {o.stats.followed || 0} 人，私信 {o.stats.sent || 0} 条</a> :
             isCommentTask(o.task.kind) && <OrderContacts order={o} />}
@@ -625,8 +649,8 @@ function OrderDetail({ o }: { o: Order }) {
           <div className="box pad stack">
             <h3>业务结果</h3>
             {quota && <>
-              <div className="bar">主目标完成<b>{goal.completed} / {goal.target}</b></div>
-              <div className="bar">可新增对象<b>{quota.newTargets}</b></div>
+              <div className="bar">{o.task.kind.endsWith('_unfollow')?'整批计入 / 上限':'主目标完成'}<b>{goal.completed} / {goal.target}</b></div>
+              <div className="bar">{o.task.kind.endsWith('_unfollow')?'剩余取消名额':'可新增对象'}<b>{quota.newTargets}</b></div>
               {quota.reason && <small>{quota.reason}</small>}
               {!!o.stats.invitations && <small>原单内仍有待处理首信，处置无需再次关注。</small>}
             </>}

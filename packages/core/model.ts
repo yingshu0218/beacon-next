@@ -15,6 +15,11 @@ export const templates = {
     name: '小红书评论区私信获客 v2.0',
     steps: ['核对账号', '搜索目标笔记', '读取评论', '判断意向并核实新增关注', '生成首信并核验回执'],
   },
+  xhs_unfollow: {
+    platform: '小红书',
+    name: '小红书取消关注 v2.0',
+    steps: ['核对账号和关注总数', '核实到期用户', '取消单向关注', '逐人回读', '核对关注总数'],
+  },
   xhs_mutual: {
     platform: '小红书',
     name: '小红书私信互关 v2.0',
@@ -34,6 +39,11 @@ export const templates = {
     platform: '抖音',
     name: '抖音评论区私信获客 v2.0',
     steps: ['核对账号与授权', '搜索作品', '读取评论', '判断意向并生成私信', '核验私信'],
+  },
+  dy_unfollow: {
+    platform: '抖音',
+    name: '抖音取消关注 v2.0',
+    steps: ['核对账号和关注总数', '核实到期用户', '取消单向关注', '逐人回读', '核对关注总数'],
   },
   dy_mutual: {
     platform: '抖音',
@@ -67,6 +77,7 @@ export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (node
 export type Kind = keyof typeof templates
 // 小红书两个评论渠道共用异常取证和分步计时。
 export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!=='dy_comment_dm'
+export const isUnfollow = (kind?: Kind) => kind === 'dy_unfollow' || kind === 'xhs_unfollow'
 export const isXhsCommentTask = (kind?: Kind) =>
   kind === 'xhs_leads' || kind === 'xhs_comment_dm'
 export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 10
@@ -270,6 +281,7 @@ export type ActionIssue = {
 }
 export type Log = { at: number; step: number; message: string; phase?: ManualPhase; issue?: ActionIssue }
 export type Attempt = {
+  unfollowBatch?: import('./unfollow.ts').UnfollowBatch
   policyHash?: string
   model?: string
   skillVersion?: string
@@ -291,6 +303,7 @@ export type Attempt = {
   runbook?: RunbookRef
 }
 export type Order = {
+  unfollowTargets?: import('./unfollow.ts').UnfollowCandidate[]
   dyStage?:{mode:DyChannels;index:number;completed?:boolean}
   dyContacted?:string[]
   dyReads?:Record<string,{keyword:string;title:string;at:number;comments:number;hint?:string;unloaded?:boolean}>
@@ -377,6 +390,7 @@ export type Lead = {
 export const recoveryLimit = (o: Pick<Order,'policy'>) => o.policy?.limits.maxRecoveries ?? 3
 export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
   if (!o.write || o.task.kind === 'dy_leads') return 'read'
+  if (isUnfollow(o.task.kind)) return 'unfollowed'
   if (o.task.kind === 'xhs_mutual' || o.task.kind === 'dy_mutual') return 'followed'
   return o.task.kind === 'post' ? 'posted' : 'sent'
 }
@@ -409,21 +423,24 @@ export function faultBlocks(o:Order,kind:string,action:string) {
 }
 export function socialProgress(o:Order,control?:string) {
   const {remaining,target}=orderGoal(o)
-  const held=o.stats.pendingQuota||0, available=Math.max(0,remaining-held)
+  const held=o.stats.pendingQuota||0
+  const cleanup=isUnfollow(o.task.kind)
+  const available=cleanup ? Math.max(0,target-(o.stats.unfollowAttempts??0)) : Math.max(0,remaining-held)
   const pre=o.task.kind==='xhs_comment_dm'
   const followRemaining=pre?o.stats.followSlots??Math.max(0,target-(o.stats.followed||0)):undefined
   const repeated=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
   const dy=isDyCommentTask(o.task.kind)
   const faults=dy?[]:repeated
   const reviewing=handlesOnWork(o.task.kind) && !!o.attempts.at(-1)?.identityReview
-  const reason=o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
+  const reason=cleanup && o.write && o.status==='running' && !control && !o.control && !o.hold && !o.stats.uncertain ?
+    o.attempts.at(-1)?.unfollowBatch?.after!==undefined?'本轮已核对总数':!available?'已达取消上限，请核对总数':'':o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
     (o.stats.unresolved?'前置关注额度已满，仅可复核原操作':'前置关注已用完，首信已处置，按实际人数收尾'):control||o.control||o.status!=='running'?'当前执行单不可写':
     reviewing?'登录身份待复核，暂停写入':!o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
     faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available && held?
       dy?'待核实的联系已占满本单额度，只读复核':(o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
     !available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
     pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
-  const canWrite=(!dy || available>0) && !xhsFollowExhausted(o) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
+  const canWrite=(!cleanup || available>0 && o.attempts.at(-1)?.unfollowBatch?.after===undefined) && (!dy || available>0) && !xhsFollowExhausted(o) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
     !(held && !available && !o.stats.invitations)
   const open=canWrite && (!faults.length || (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') &&
     !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
@@ -438,6 +455,8 @@ export function pendingDyHandoff(o:Order) {
     !o.dyStage.completed && !orderGoal(o).remaining
 }
 export function hasRoundWork(o:Order) {
+  const batch=o.attempts.at(-1)?.unfollowBatch
+  if (isUnfollow(o.task.kind) && o.write && batch && batch.after===undefined) return true
   return !xhsFollowExhausted(o) && !!(orderGoal(o).remaining || o.stats.invitations || pendingDyHandoff(o))
 }
 export function nextManualAttempt(o: Order, now: number) {
