@@ -1021,7 +1021,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>}
             </div>
-            {kind==='dy_inbox'?<div className="banner info">在线领取后，核对账号并将可见会话的昵称、时间、未读标记和最新预览保存到执行单。不会点开会话或发送消息。</div>:
+            {kind==='dy_inbox'?<div className="banner info">可手动下单或按计划下发。Agent 在线领取后核对账号，将当前可见会话的昵称、时间、未读标记和最新预览保存到执行单。</div>:
               s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
             {!s.deliveryOnly && mode === 'dsh' && (
               <Field label="DSH 模型" hint={dshModel === 'manual'

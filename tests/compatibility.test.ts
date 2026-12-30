@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
-import {claim,command,report,manualClaim} from '../packages/core/domain.ts'
+import {claim,command,report,manualClaim,tick} from '../packages/core/domain.ts'
 import {emptyState,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
 import {upgrade} from '../packages/core/migration.ts'
@@ -30,6 +30,24 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
   const task=s.tasks[0]
   return {s,task,device,run:(write=false,accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
 }
+test('抖音私信巡检按计划每账号只下发一次，旧版客户端等待升级',()=>{
+  const {s,task,device}=setup('dy_inbox')
+  const files=s.components[0].files
+  files.push('dy-inbox.js')
+  const start=s.now+1000
+  const plan={taskId:task.id,start,repeat:'daily',accountIds:['userA','userB'],conflict:'skip'}
+  assert.throws(()=>command(s,{op:'plan',plan:{...plan,write:true}},s.now),/只读/)
+  command(s,{op:'plan',plan},s.now)
+  tick(s,start)
+  tick(s,start)
+  assert.equal(s.orders.length,2)
+  assert.ok(s.orders.every(o=>!o.write && !o.offline && o.planId===s.plans[0].id))
+  files.pop()
+  assert.equal(claim(s,device.id,start),undefined)
+  assert.ok(s.orders.every(o=>o.status==='queued'))
+  files.push('dy-inbox.js')
+  assert.ok(claim(s,device.id,start)?.attempts[0].deliveryOnly)
+})
 test('抖音私信巡检只允许绑定账号在线读取，空列表也需明确证据，重复回执不重复计数',async t=>{
   const {s,run,device,task}=setup('dy_inbox')
   const folder=mkdtempSync(join(tmpdir(),'beacon-inbox-'))
