@@ -25,6 +25,7 @@ test('Hermes 仅显式创建独立配置，更新保留模型和默认配置',t=
   assert.equal(configureHermes(root,root,root),false)
   assert.ok(!existsSync(home))
   assert.ok(configureHermes(root,root,root,true))
+  assert.match(readFileSync(join(home,'config.yaml'),'utf8'),/tool_search:\s+enabled: "off"/)
   const settings=JSON.parse(readFileSync(join(plugin,'beacon.json'),'utf8'))
   assert.equal(settings.tools.length,11)
   assert.equal(readFileSync(join(plugin,'__init__.py'),'utf8'),source)

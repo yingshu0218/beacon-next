@@ -17,7 +17,7 @@ export function configureHermes(component:string,folder:string,root=join(process
     mkdirSync(join(root,'profiles'),{recursive:true})
     mkdirSync(profile)
     mkdirSync(dir,{recursive:true})
-    writeFileSync(join(profile,'config.yaml'),'plugins:\n  enabled: [beacon-execution]\nplatform_toolsets:\n  cli: [beacon]\n',{flag:'wx'})
+    writeFileSync(join(profile,'config.yaml'),'plugins:\n  enabled: [beacon-execution]\nplatform_toolsets:\n  cli: [beacon]\ntools:\n  tool_search:\n    enabled: "off"\n',{flag:'wx'})
     writeFileSync(marker,'1',{flag:'wx'})
   }
   const source=JSON.parse(readFileSync(join(component,'hermes-plugin.json'),'utf8')).source
