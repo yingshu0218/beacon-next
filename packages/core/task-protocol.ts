@@ -4,7 +4,7 @@ import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
-import { greetingBudget, greetingDay, greetingStop, isMutual } from './mutual.ts'
+import { greetingBudget, greetingDay, greetingStop, isMutual, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
@@ -36,7 +36,7 @@ export const eventBody=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('summary'),message:detail}),
   z.strictObject({type:z.literal('progress'),message:detail,identityReview:z.boolean().optional()}),
   z.strictObject({type:z.literal('experience'),data:z.record(z.string(),detail)}),
-  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional(),greetingLimit:z.literal(true).optional()}),
+  z.strictObject({type:z.literal('incident'),kind:z.enum([...stopReasons,'home','author']),message:detail,key:ref.optional(),greetingLimit:z.literal(true).optional(),origin:z.literal('ego').optional()}),
   z.strictObject({type:z.literal('draftRejected'),followId:z.uuid(),reason:detail}),
   z.strictObject({type:z.literal('relation'),target:ref,state:z.enum(['yes','no','lost']),at:z.int().positive()}),
   z.strictObject({type:z.literal('verified'),kind:z.enum(['home','author'])}),
@@ -441,6 +441,11 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'incident':
+      if(isMutual(o.task.kind) && a.manual!.agent==='DSH' && event.kind==='platform') {
+        // 旧版组件的工具自动告警有固定前缀。手工 record 不允许指定自动来源。
+        const legacy=event.message.startsWith('EGO 已强制停止 · ') && !/followReverted|followUnverified|关注关系回退|无法复核已关注/.test(event.message)
+        requireFact(event.origin==='ego' || legacy || (o.task.kind==='xhs_mutual' && event.greetingLimit===true),mutualRiskRule)
+      }
       if(event.greetingLimit && (o.task.kind==='xhs_mutual'||o.task.kind==='xhs_comment_dm') && event.kind==='platform') {
         (s.xhsGreetingStops??={})[o.account.account]=greetingDay(now)
       }
@@ -506,6 +511,12 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       log('本批公告回报 '+event.rows.length+' 条')
       break
     case 'end':
+      // 本机急停也走 end/stop，不能用智能体收尾限制挡住操作员急停。
+      if(isMutual(o.task.kind) && a.manual!.agent==='DSH' && !o.control && now<o.deadline &&
+          taskStatus(s,deviceId,b,now).allowed.length && event.cause!=='limit') {
+        requireFact(!inferredMutualStop(event.message) && (event.cause!=='stop'||event.message==='任务已停止'),
+          mutualRiskRule+' 用户明确要求停止请用 incident/user。')
+      }
       if(externalTender(o.task) && event.cause==='finish') {
         requireFact(event.coverage && o.tenderProcessed,'请提交公告明细（无新增传空数组）及调查覆盖依据')
         o.coverage=event.coverage

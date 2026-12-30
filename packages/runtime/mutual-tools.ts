@@ -50,10 +50,12 @@ function relationLabel(home:Result) {
 }
 export async function followProof(target:string,r:Result,verify:()=>Promise<Result>):Promise<Observation> {
   if(r.target!==target || !['followed','requested','unfollowed'].includes(r.after)) r=await verify()
-  if(r.target===target && r.after==='followed') return {result:'confirmed',relation:'followed',detail:'核实本次新增关注'}
+  const trace=r.target===target && r.source && r.independent?
+    ' · 原页 '+clean(r.source,16)+' / 独立页 '+clean(r.independent,16):''
+  if(r.target===target && r.after==='followed') return {result:'confirmed',relation:'followed',detail:'核实本次新增关注'+trace}
   if(r.target===target && r.after==='requested') return {result:'requested',relation:'requested',detail:'已申请，等待批准'}
-  if(r.target===target && r.after==='unfollowed') return {result:'failed',relation:'unfollowed',detail:'复核仍未关注'}
-  return {result:'unknown',detail:'复核后仍无法确认关注结果'}
+  if(r.target===target && r.after==='unfollowed') return {result:'failed',relation:'unfollowed',detail:'复核仍未关注'+trace}
+  return {result:'unknown',detail:'复核后仍无法确认关注结果'+trace}
 }
 export function messageProof(r:Result,target:string,text:string):Observation {
   if(r.target!==target) return {result:'unknown',detail:'回执对象不一致'}
@@ -232,6 +234,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(result.result==='confirmed') h.relation='followed'
       if(result.result==='unknown') h.relation='unknown'
       if(result.result==='failed') { h.relation='failed';result.skipTarget=true }
+      if(result.skipTarget && (result.result==='failed'||result.result==='unknown')) {
+        result.advice='只跳过本目标，不补点、不发信。连续回退或未决不能推断账号受限，按 allowed 继续。'
+      }
       return result
     }),
     review_follow:action('只读核对本单 pending 的未决关注，按原 operationId 补证，绝不补点或发私信',

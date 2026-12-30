@@ -31,6 +31,33 @@ function prepare(kind:Kind='dy_mutual',write=true) {
     source:'用户搜索',reason:'符合行业',profile:'P',relation:'unfollowed'}
   return {s,o,b,intent}
 }
+test('互关连续八次回退仍可继续，DSH 不能通过推断或结束事件强停整单',()=>{
+  for(const kind of ['dy_mutual','xhs_mutual'] as const){
+    const {s,o,b}=prepare(kind)
+    o.task.limit=60
+    o.stats={failedFollows:8,followed:9,sent:9}
+    const message='连续8个目标 followReverted，复核仍未关注，疑似执行账号受限'
+    for(const event of [{type:'incident',kind:'platform',message},{type:'incident',kind:'platform',message:'账号受限'},
+      ...['stop','pause','finish','review','failure','temporary'].map(cause=>({type:'end',cause,message}))]){
+      assert.throws(()=>reportTask(s,'pc',{...b,seq:1,event},10),/不能推断账号受限/)
+      assert.equal(o.status,'running')
+      assert.ok(taskStatus(s,'pc',b,11).allowed.includes('follow'))
+      assert.equal(o.hold,undefined)
+    }
+    reportTask(s,'pc',{...b,seq:1,event:{type:'incident',kind:'platform',origin:'ego',message:'可见提示指向本人'}},12)
+    assert.equal(o.status,'stopped')
+  }
+})
+test('互关兼容旧组件真实告警、人工停止和验证事件',()=>{
+  const local=prepare()
+  reportTask(local.s,'pc',{...local.b,seq:1,event:{type:'end',cause:'stop',message:'任务已停止'}},10)
+  assert.equal(local.o.status,'stopped')
+  for(const [kind,message] of [['platform','EGO 已强制停止 · 平台提示操作频繁，已暂停写入'],['user','用户要求停止'],['captcha','安全验证']]){
+    const {s,o,b}=prepare()
+    reportTask(s,'pc',{...b,seq:1,event:{type:'incident',kind,message}},10)
+    assert.equal(o.status,'stopped')
+  }
+})
 function parallelComments() {
   const {s,o,b}=prepare('dy_comment')
   const other=structuredClone(o)

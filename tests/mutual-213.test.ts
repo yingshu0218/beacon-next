@@ -30,7 +30,8 @@ function dy(){
   const waits:string[]=[],pressed:string[]=[]
   const state={relation:'followed',open:false,focused:false,text:'',sent:false,rollback:false,reloads:0,received:null as Row[]|null}
   const page={...base,url:async()=>'https://www.douyin.com/user/target',
-    reload:async()=>{state.reloads++;if(state.rollback)state.relation='unfollowed'},
+    reload:async()=>{throw Error('不得刷新提交页')},
+    loadProbe:async()=>{state.reloads++;if(state.rollback)state.relation='unfollowed'},
     press:(point:string)=>{
       pressed.push(point)
       if(point==='open')state.open=true
@@ -46,9 +47,16 @@ function dy(){
         editor:{text:state.text,focused:state.focused},messages:state.sent?(state.received??[{fromMe:true,text:state.text,id:'51'}]):[]}:{code:'chatUnavailable'}
       throw Error(fn.name)
     }}
-  const space={page:()=>page,spaceId:'s',pages:async()=>[page]}
+  const probes:Row[]=[]
+  const space={page:()=>page,spaceId:'s',pages:async()=>[page,...probes],newPage:async()=>{
+    const probe:Row={...base,label:'p3',url:page.url,evaluate:page.evaluate,
+      goto:async(url:string)=>{assert.equal(url,'https://www.douyin.com/user/target');await page.loadProbe()},
+      close:async()=>{probes.splice(probes.indexOf(probe),1)}}
+    probes.push(probe)
+    return probe
+  }}
   const run=(op:string)=>douyinMutual(space,{op,target:'target',label:'p2',track:'hello',prepared:true,accountId:'self',waitFile:waits})
-  return {waits,pressed,state,run,page}
+  return {waits,pressed,state,run,page,space,probes}
 }
 test('抖音未开会话、同站目标主页变化、唯一编号匹配但昵称冲突分别处理，均不写入',async()=>{
   const {run,pressed,page}=dy()
@@ -115,7 +123,7 @@ test('小红书回读处理重绘和换号，保留两次原因，稳定等待�
   const stop=await settleXhsReceipt(async()=>({platformAlert:'greetingLimit'}),async()=>null,Infinity,assert.fail)
   assert.ok(stop.uncertain && stop.platformAlert==='greetingLimit')
 })
-test('抖音首次刷新和只读复核前各等 2.5 秒，刷新后关系延迟 3.5 秒仍能确认',async t=>{
+test('抖音独立加载和只读复核前各等 2.5 秒，关系延迟 3.5 秒仍能确认',async t=>{
   let time=1000
   t.mock.method(Date,'now',()=>time)
   const delays:string[]=[]
@@ -129,7 +137,7 @@ test('抖音首次刷新和只读复核前各等 2.5 秒，刷新后关系延迟
     state.relation='unfollowed'
     const start=time
     let loaded=0
-    page.reload=async()=>{state.reloads++;loaded=time}
+    page.loadProbe=async()=>{state.reloads++;loaded=time}
     const original=page.evaluate
     page.evaluate=async fn=>{
       if(loaded)state.relation=time-loaded>=lag?'followed':'unfollowed'
@@ -151,14 +159,55 @@ test('抖音首次刷新和只读复核前各等 2.5 秒，刷新后关系延迟
     assert.deepEqual(waits,['follow'])
   }
 })
-test('抖音刷新等待中目标页变化，禁止刷新其它主页',async t=>{
+test('原页乐观状态不构成成功，独立页首次读旧值，复核一致才确认，原页绝不重载',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time)
+  t.mock.method(clock,'sleep',async(ms:number)=>{time+=ms})
+  const {page,run,state,pressed,space,probes}=dy()
+  state.relation='unfollowed'
+  const create=space.newPage
+  let fresh='unfollowed'
+  space.newPage=async()=>{
+    const p=await create()
+    p.evaluate=async(fn:Function)=>fn.name==='readDyMutualProfile'?{ok:true,relation:fresh}:page.evaluate(fn)
+    return p
+  }
+  await assert.rejects(run('follow'),/followUnverified/)
+  assert.equal(probes.length,0)
+  const conflict=await run('verify_follow')
+  assert.deepEqual([conflict.source,conflict.independent,conflict.after],['followed','unfollowed','unknown'])
+  fresh='followed'
+  assert.equal((await run('verify_follow')).after,'followed')
+  assert.equal(probes.length,0)
+  assert.deepEqual(pressed,['follow'])
+})
+test('独立页不能代替原页授权，跨账号、跨空间与目标改变均禁止确认',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time)
+  t.mock.method(clock,'sleep',async(ms:number)=>{time+=ms})
+  for(const code of ['accountMismatch','spaceUnavailable','targetHomeChanged','loginOrVerification']){
+    const {run,page,space,pressed}=dy()
+    const create=space.newPage
+    space.newPage=async()=>{
+      const p=await create()
+      if(code==='spaceUnavailable')p.spaceId='elsewhere'
+      if(code==='targetHomeChanged')p.url=async()=>'https://www.douyin.com/user/other'
+      if(code==='accountMismatch')p.evaluate=async(fn:Function)=>fn.name==='readDouyin'?{self_user_id:'other'}:page.evaluate(fn)
+      if(code==='loginOrVerification')p.evaluate=async()=>({code})
+      return p
+    }
+    await assert.rejects(run('verify_follow'),new RegExp(code))
+    assert.deepEqual(pressed,[])
+  }
+})
+test('抖音等待中目标页变化，禁止导航其它主页',async t=>{
   const {page,run,state,pressed}=dy()
   t.mock.method(clock,'sleep',async()=>{page.url=async()=>'https://www.douyin.com/user/another'})
   await assert.rejects(run('verify_follow'),/targetHomeChanged/)
   assert.equal(state.reloads,0)
   assert.deepEqual(pressed,[])
 })
-test('抖音关注只点击一次，刷新后稳定回退不得确认',async t=>{
+test('抖音关注只点击一次，两页稳定回退不得确认',async t=>{
   let time=1000
   t.mock.method(Date,'now',()=>time+=500)
   for(const rollback of [false,true]){

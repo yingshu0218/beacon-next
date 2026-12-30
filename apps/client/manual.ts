@@ -1,4 +1,5 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
+import { isMutual, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
 import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { sealEvidence } from './evidence.ts'
@@ -425,6 +426,7 @@ export class ManualDesk {
             case 'record':
               if(args.event?.type==='incident') {
                 const kind=args.event.kind
+                requireFact(!(agent==='DSH' && isMutual(live.order.task.kind) && kind==='platform'),mutualRiskRule)
                 requireFact(['identity','workspace','platform','login','captcha','takeover','user'].includes(kind),'未知停止类型。普通异常请用 progress，未触发风险停止')
                 live.tools?.preserve()
                 await this.report(item,{type:'incident',kind,message:String(args.event.message||args.event.reason||'智能体主动停止，原因待补充').slice(0,600).replace(/data:image\//ig,'').trim()||'主动停止'})
@@ -446,6 +448,8 @@ export class ManualDesk {
                   break
                 }
               }
+              if(agent==='DSH' && isMutual(live.order.task.kind) && action!=='progress' && ack.allowed.length &&
+                  (args.cause==='stop'||inferredMutualStop(args.message||''))) throw Error(mutualRiskRule+' 用户明确要求停止请用 incident/user。')
               if(action==='interrupt'&&args.cause==='stop') live.tools?.preserve()
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
               if(args.tenders && (item.collection || !Array.isArray(args.tenders) || args.tenders.length)) {

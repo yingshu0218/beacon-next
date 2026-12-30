@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {DEFAULT_RUNBOOK_CONTENT} from './runbook-text.ts'
 import {isXhsCommentTask} from './model.ts'
-import { isMutual } from './mutual.ts'
+import { isMutual, mutualRiskRule } from './mutual.ts'
 import { dyStages, type DyChannels, handlesOnWork, isDyCommentTask, legacyDyReply, templates, type Kind, type Task, type State, type Order, type Platform } from './model.ts'
 import { canonicalJson, pickRunbookForClaim, runbookSha } from './runbook.ts'
 import { digestKey, requireFact, writes, type Action } from './operations.ts'
@@ -149,7 +149,7 @@ export function composePolicy(s:State,t:Task,write:boolean,orderId?:string) {
   }
   if(write && isXhsCommentTask(k)) rules.push({nature:'required',title:'作品完成时机',
     body:'自主决定调查深度。调查结束且已发现的意向用户均有明确处置结果才登记 done，确无有效目标才用 empty。仍有人待处理、待发首信或结果未决用 partial，技术中断用 technical。仅看过主页、额度用完或关闭作品不代表完成。'})
-  if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutual})
+  if(k==='xhs_mutual'||k==='dy_mutual') rules.push({nature:'required',title:'双平台互关',body:mutualRiskRule+mutual})
   const sources:PolicySnapshot['sources']=[]
   const constraints:Limits={maxRecoveries:3}
   if(site==='抖音'||site==='小红书') constraints.maxLength=pool?500:300

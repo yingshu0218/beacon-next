@@ -392,6 +392,7 @@ export class TaskTools {
       throw e
     } finally {
       if(this.stopping && !this.closed) await report({type:'incident',kind:this.stopping,
+        ...(this.stopping==='platform' && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) && {origin:'ego' as const}),
         ...(this.stopDetail===platformStops.greetingLimit && {greetingLimit:true as const}),message:'EGO 已强制停止 · '+
         (this.stopDetail || (this.stopping==='identity'?(this.identityIssue?'最终无法核实登录身份 · '+this.identityIssue:
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})

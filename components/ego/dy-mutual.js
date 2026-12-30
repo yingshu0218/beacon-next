@@ -222,19 +222,19 @@ export async function douyinMutual(space, cfg) {
     return p
   }
   // 常规观察只读风险，不反复扫描登录身份。最终按下前才提取本轮身份凭据。
-  const guardPage = async (page,write=false) => {
+  const guardPage = async (page,write=false,identity=write) => {
     checkLive()
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     await alert(page,write)
-    const result=await page.evaluate(readDouyin,{view:write?'identity':'risk',
+    const result=await page.evaluate(readDouyin,{view:identity?'identity':'risk',
       cfg:{mutual:true,accountId:cfg.accountId,checkedAvatar:cfg.profileProof?.avatar}})
-    if(write && ['identityNotReady','identityUncertain'].includes(result.code)) {
+    if(identity && ['identityNotReady','identityUncertain'].includes(result.code)) {
       const evidence=result.evidence
       throw Object.assign(Error('identityUncertain'),{identityDetail:cfg.op+
         (evidence?' · 导航账号数 '+evidence.ids+' · 头像数 '+evidence.avatars:' · 身份信息未加载')})
     }
     if(result.code) throw Error(result.code)
-    if(write && result.self_user_id!==cfg.accountId) throw Error(result.self_user_id?'accountMismatch':'identityUncertain')
+    if(identity && result.self_user_id!==cfg.accountId) throw Error(result.self_user_id?'accountMismatch':'identityUncertain')
   }
   const reloadDelay = 2500
   const stableRelation = async (page, target, confirming, refreshed = false) => {
@@ -265,17 +265,60 @@ export async function douyinMutual(space, cfg) {
     await guardPage(page)
     return 'unknown'
   }
-  const refreshRelation = async (page,target) => {
+  // 点击页保留原文档，不能用 reload 中断可能仍在提交的关注。
+  // 每次只在同一空间新建一个只读页，按目标 ID 独立加载，不复用搜索结果或乐观按钮。
+  const independentRelation = async (page,target) => {
     await guardPage(page)
-    // 首次刷新和只读复核各等一次，复用关注复核计时，不再抽取点击间隔。
     await sleep(reloadDelay,'relationStable')
     checkLive()
     await pageFor(space,cfg.label,target)
     await guardPage(page)
-    await page.reload({ waitUntil:'load',timeout:30000 })
-    await pageFor(space,cfg.label,target)
-    await guardPage(page)
-    return stableRelation(page,target,false,true)
+    const prior=new Set((await space.pages()).map(p=>p.label))
+    checkLive()
+    const probe=await space.newPage()
+    if (!probe.label || prior.has(probe.label) || probe.label==='p1' ||
+        probe.spaceId!==space.spaceId || probe.openedBy==='unknown') throw Error('spaceUnavailable')
+    let close=false
+    try {
+      checkLive()
+      try {
+        await probe.goto(BASE+'/user/'+encodeURIComponent(target),{waitUntil:'load',timeout:30000})
+      } catch (e) {
+        if (/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(e.message)) throw Error('spaceUnavailable')
+        const url=await probe.url()
+        if (url==='about:blank'||url==='chrome-error://chromewebdata/') {
+          close=true
+          throw Error('followUnverified')
+        }
+        await pageFor(space,probe.label,target)
+        await guardPage(probe)
+        close=true
+        throw Error('followUnverified')
+      }
+      await pageFor(space,probe.label,target)
+      await guardPage(probe)
+      const fresh=await stableRelation(probe,target,false,true)
+      await pageFor(space,probe.label,target)
+      await guardPage(probe,false,true)
+      await pageFor(space,cfg.label,target)
+      await guardPage(page,false,true)
+      const original=await feedback(()=>readProfile(page,target),'relationStable')
+      const current=await feedback(()=>readProfile(probe,target),'relationStable')
+      const source=original.ok?original.relation:'unknown'
+      const independent=current.ok&&current.relation===fresh?fresh:'unknown'
+      close=true
+      return {after:source===independent?source:'unknown',source,independent}
+    } finally {
+      if(close && !stopped()){
+        const owned=(await space.pages()).find(p=>p.label===probe.label)
+        if(owned) {
+          if(owned.spaceId!==space.spaceId || owned.openedBy==='unknown') throw Error('spaceUnavailable')
+          const url=await owned.url()
+          if(url!=='about:blank' && url!=='chrome-error://chromewebdata/') await pageFor(space,probe.label,target)
+          await owned.close()
+        }
+      }
+    }
   }
   const op = String(cfg.op || '')
 
@@ -606,8 +649,7 @@ export async function douyinMutual(space, cfg) {
   if (op === 'verify_follow') {
     const target = String(cfg.target || '')
     const page = await pageFor(space, cfg.label, target)
-    const after=await refreshRelation(page,target)
-    return { ok: true, target, after }
+    return { ok:true,target,...await independentRelation(page,target) }
   }
   if (op === 'follow') {
     checkLive()
@@ -638,13 +680,10 @@ export async function douyinMutual(space, cfg) {
       if (!tap.ok && !mayHaveClicked) throw Error('followNotSubmitted')
       if (await stableRelation(page, target, true) !== 'followed') throw Error('followNotConfirmed')
       // 首屏按钮可能只反映本地乐观状态。重新加载同一目标并独立取得稳定证据。
-      const after=await refreshRelation(page,target).catch(error=>{
-        if(/login|verification|account|identity|captcha|risk|rate|restrict|wrongSite|spaceUnavailable|stopped|expired/i.test(error.message)) throw error
-        throw Error('followUnverified')
-      })
-      if(after==='unfollowed') throw Error('followReverted')
-      if(after==='unknown') throw Error('followUnverified')
-      return { ok:true,target,after,relation:after }
+      const check=await independentRelation(page,target)
+      if(check.after==='unfollowed') throw Error('followReverted')
+      if(check.after==='unknown') throw Error('followUnverified')
+      return {ok:true,target,...check,relation:check.after}
     } catch (error) {
       if (mayHaveClicked) throw error
       return { ok: false, code: /^[\w]+$/.test(error.message) ? error.message : 'followNotSubmitted', identityDetail:error.identityDetail, beforeSubmit: true }
