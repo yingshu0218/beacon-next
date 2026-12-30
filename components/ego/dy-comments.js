@@ -93,14 +93,14 @@ export function readDouyin({ cfg, view, control, point }) {
       const rows=items.slice(0,100).map(el=>{
         const field=selector=>text(one(all(el,selector).filter(visible)))
         const lines=text(el).split('\n').map(line=>line.trim()).filter(Boolean)
-        const marker=one(all(el,'[data-e2e="unread-count"],[data-e2e="unread-badge"],[aria-label*="未读"]').filter(visible))
+        const marker=one(all(el,'[data-e2e="unread-count"],[data-e2e="unread-badge"],[aria-label*="未读"],.ConversationItemUnReadCountim-saas-unreadCountBadge').filter(visible))
         const count=el.getAttribute('data-unread-count')||text(marker)
         const unread=count==='0'||el.getAttribute('data-unread')==='false'?false:
           marker || el.getAttribute('data-unread')==='true' || /^[1-9]\d*\+?$/.test(count)?true:null
-        const time=field('time,[data-e2e="conversation-time"]')||lines.find(line=>/^(?:今天|昨天|前天|星期[一二三四五六日]|\d{1,2}:\d{2}|\d{1,2}月\d{1,2}日)$/.test(line))||''
+        const time=field('time,[data-e2e="conversation-time"],.ConversationItemTagNextToTitletimeStr')||lines.find(line=>/^(?:今天|昨天|前天|星期[一二三四五六日]|\d{1,2}:\d{2}|\d{1,2}月\d{1,2}日)$/.test(line))||''
         const content=lines.filter(line=>line!==time && !(marker && line===count))
-        const name=field('[data-e2e="nickname"],[data-e2e="conversation-name"]')||content[0]||''
-        const preview=field('[data-e2e="conversation-preview"],[data-e2e="last-message"]')||content.slice(1).join(' ')
+        const name=field('[data-e2e="nickname"],[data-e2e="conversation-name"],.conversationConversationItemtitle')||content[0]||''
+        const preview=field('[data-e2e="conversation-preview"],[data-e2e="last-message"],.ConversationItemHinttextBox')||content.slice(1).join(' ')
         return {name:name.slice(0,100),time:time.slice(0,40),preview:preview.slice(0,180),unread,
           ...(unread && /^[1-9]\d{0,4}\+?$/.test(count) && {badge:count})}
       })

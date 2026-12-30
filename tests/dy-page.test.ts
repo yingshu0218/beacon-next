@@ -42,7 +42,14 @@ test('抖音列表巡检只读取可见会话，区分未读、未知、加载�
   const box={getBoundingClientRect:bounds,querySelectorAll:()=>[],parentElement:{closest:()=>null},
     matches:()=>false,contains:()=>true,getAttribute:()=>null}
   const unread={...box,innerText:'3'}
+  const liveRow={...box,innerText:'客户\n10:30\n要3\n3',querySelectorAll:(s:string)=>{
+    if(s.includes('.ConversationItemUnReadCountim-saas-unreadCountBadge')) return [unread]
+    if(s.includes('.ConversationItemHinttextBox')) return [{...box,innerText:'要3'}]
+    if(s.includes('.conversationConversationItemtitle')) return [{...box,innerText:'客户'}]
+    return []
+  }}
   const items=[
+    liveRow,
     {...box,innerText:'同名\n10:30\n3\n你好',querySelectorAll:(s:string)=>s.includes('unread-count')?[unread]:[]},
     {...box,innerText:'同名\n昨天\n收到'},
     {...box,innerText:'屏幕外',getBoundingClientRect:()=>({...bounds,top:1000,bottom:1030})},
@@ -52,6 +59,7 @@ test('抖音列表巡检只读取可见会话，区分未读、未知、加载�
   Object.assign(f.document,{elementFromPoint:()=>null,querySelectorAll:(s:string)=>s==='[data-e2e="im-dialog"]'?[dialog]:select(s)})
   const read=()=>f.read('inbox',{checkedAvatar:'/test-id'})
   assert.deepEqual(JSON.parse(JSON.stringify(read().rows)),[
+    {name:'客户',time:'10:30',preview:'要3',unread:true,badge:'3'},
     {name:'同名',time:'10:30',preview:'你好',unread:true,badge:'3'},
     {name:'同名',time:'昨天',preview:'收到',unread:null},
   ])
