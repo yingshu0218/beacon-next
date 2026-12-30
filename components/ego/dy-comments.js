@@ -511,7 +511,8 @@ export async function douyinComments(space, cfg) {
   }
   async function open(page, path) {
     limits()
-    await page.goto(base + path, { timeout: 45000, waitUntil: 'load' })
+    // 巡检只依赖导航和账号资料。首页视频资源可能一直未触发 load。
+    await page.goto(base + path, { timeout: 45000, waitUntil: cfg.inbox?'domcontentloaded':'load' })
     await page.waitForFunction(() => !!document.querySelector('header a[href*="/user/"]:not([href*="/user/self"]),header a[href*="/user/self"] img,nav a[href*="/user/"]:not([href*="/user/self"]),a[data-e2e="user-avatar"],[data-e2e="login-mask"]'),
       undefined, { timeout: 10000 }).catch(() => {})
   }
@@ -623,7 +624,10 @@ export async function douyinComments(space, cfg) {
         commentMessage:false,profileProof:undefined}),true)
     }
     await open(home, '/')
-    await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
+    if(cfg.inbox) await home.waitForFunction(() => !!document.querySelector('header a[href*="/user/self"] img')?.naturalWidth ||
+      !!document.querySelector('header a[href*="/user/"]:not([href*="/user/self"]),nav a[href*="/user/"]:not([href*="/user/self"]),[data-e2e="login-mask"]'),
+      undefined,{timeout:15000}).catch(()=>{})
+    if(!cfg.inbox)await home.waitForFunction(() => !document.querySelector('header a[href*="/user/self"]') ||
       document.querySelector('header a[href*="/user/self"] img')?.naturalWidth, undefined, { timeout: 5000 }).catch(() => {})
     // 空导航栏没有提供可核实的身份，等待渲染。已出现的身份仍走原有严格比对。
     if (cfg.op === 'check') {

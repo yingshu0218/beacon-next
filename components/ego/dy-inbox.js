@@ -16,7 +16,11 @@ export async function inspectInbox(space,cfg) {
     if(state.code) throw Error(state.code)
     return state
   }
-  const entry=await read()
+  let entry=await read()
+  for(let attempt=0;!entry.opened&&!entry.point&&attempt<30;attempt++) {
+    await sleep(300)
+    entry=await read()
+  }
   if(!entry.opened) {
     if(!entry.point) throw Error('inboxEntryUnavailable')
     const result=await humanClick(page,entry.point,{beforePress:async point=>!!(await read(point)).point})

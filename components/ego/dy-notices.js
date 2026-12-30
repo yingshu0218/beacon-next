@@ -17,7 +17,11 @@ export async function inspectReplies(space,cfg) {
     if(state.code) throw Error(state.code)
     return state
   }
-  const entry=await read()
+  let entry=await read()
+  for(let attempt=0;entry.stage==='entry'&&!entry.point&&attempt<30;attempt++) {
+    await sleep(300)
+    entry=await read()
+  }
   if(entry.stage==='entry') {
     if(!entry.point || !(await humanMove(page,entry.point)).ok) throw Error('noticeEntryUnavailable')
     await sleep(1000)
@@ -28,7 +32,11 @@ export async function inspectReplies(space,cfg) {
       const fresh=await read(point)
       return fresh.stage===stage&&!!fresh.point
     }})
-    if(!result.ok)throw Error('noticeFilterChanged')
+    if(!result.ok) {
+      // 部分页面在悬停筛选器时已经展开菜单，跳过多余的点击。
+      if(stage==='filter' && result.code==='targetChanged' && (await read()).stage==='choice')return
+      throw Error('noticeFilterChanged')
+    }
     await sleep(700)
   }
   const filter=await read()
