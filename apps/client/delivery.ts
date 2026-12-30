@@ -12,6 +12,7 @@ import type { ManualRecord } from './manual.ts'
 
 export type Delivery = {
   mutual?:true
+  dyInbox?:true
   dyComment?:true
   xhsComment?:true
   dyStage?:Order['dyStage']
@@ -91,6 +92,7 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   return {
     workspace, projectDir, guides, protocol:o.protocol,policyHash:o.policy?.hash,
     ...(isMutual(task.kind) && {mutual:true as const}),
+    ...(task.kind==='dy_inbox' && {dyInbox:true as const}),
     ...((task.kind==='xhs_leads'||task.kind==='xhs_comment_dm') && {xhsComment:true as const}),
     ...((task.kind==='dy_comment'||task.kind==='dy_comment_dm') && {dyComment:true as const,dyStage:o.dyStage}),
     ...(o.runbook && { runbook: o.runbook }), collection,

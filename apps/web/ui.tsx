@@ -73,7 +73,7 @@ export const dateLabel = (date: string) => Number(date.slice(5, 7)) + ' 月 ' + 
 export const weekday = (date: string) => '周' + '日一二三四五六'[new Date(date).getUTCDay()]
 export const dateTime = (n: number) => (n ? day(n).slice(5) + ' ' + time(n) : '尚未回报')
 export const unit = (k: Kind) =>
-  ({ xhs_leads: '条', xhs_comment_dm: '条', dy_comment: '条', dy_comment_dm: '条', dy_leads: '条', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人', xhs_unfollow:'人',dy_unfollow:'人',tender_research: '份' })[k]
+  ({ xhs_leads: '条', xhs_comment_dm: '条', dy_comment: '条', dy_comment_dm: '条', dy_leads: '条',dy_inbox:'次', post: '个', chat: '人', screen: '人', xhs_mutual: '人', dy_mutual: '人', xhs_unfollow:'人',dy_unfollow:'人',tender_research: '份' })[k]
 export const modeNames: Record<Mode, string> = {
   script: '固定脚本',
   hybrid: '脚本与 Hermes 协作',
@@ -100,6 +100,7 @@ export const occupying = (o: Order, now: number) => o.status === 'running' && o.
 export const ended = (o: Order) => ['done', 'skipped', 'failed', 'stopped', 'partial', 'expired', 'review'].includes(o.status)
 export function metricDisplay(o: Pick<Order,'task'|'write'>) {
   const kind=o.task.kind, metric=goalMetric(o)
+  if(kind==='dy_inbox') return {label:'已巡检',unit:'次'}
   if(kind.endsWith('_unfollow')) return {label:o.write?'已取消关注':'已核实主页',unit:'人'}
   if (metric==='read') {
     if (kind.endsWith('_mutual')) return {label:'已读主页',unit:'个'}

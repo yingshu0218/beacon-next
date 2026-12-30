@@ -24,7 +24,7 @@ const labels:Record<string,string>={
   'open.form':'打开表单','customer.pick':'选择企业','title.fill':'输入标题','category.pick':'选择类别','city.pick':'选择城市',
   'salary.pick':'选择薪资','years.pick':'选择年限','edu.pick':'选择学历','desc.fill':'输入描述','agreement.check':'勾选协议',
   'page.fill':'填写文本','page.waitForLoadState':'等待页面加载','keyboard.insertText':'插入文本',
-  check:'身份核验',account_check:'核对账号',search:'搜索',search_batch:'搜索用户',search_open:'打开搜索',
+  inspect_inbox:'私信巡检',check:'身份核验',account_check:'核对账号',search:'搜索',search_batch:'搜索用户',search_open:'打开搜索',
   search_focus:'聚焦搜索框',search_input:'输入关键词',search_submit:'提交搜索',search_tab:'切换标签',
   scan:'读取结果',list_notes:'读取作品',scroll_results:'滚动结果',results_scroll:'滚动结果',sort_switch:'切换排序',
   profile_open:'打开主页',open_home:'打开主页',profile_expand:'展开简介',profile_close:'关闭主页',leave_home:'离开主页',

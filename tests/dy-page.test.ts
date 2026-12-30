@@ -37,6 +37,35 @@ function fixture() {
   return { location, info, img, anchor, card, tabs, document, evaluate, read }
 }
 
+test('抖音列表巡检只读取可见会话，区分未读、未知、加载中和明确空列表',()=>{
+  const f=fixture()
+  const box={getBoundingClientRect:bounds,querySelectorAll:()=>[],parentElement:{closest:()=>null},
+    matches:()=>false,contains:()=>true,getAttribute:()=>null}
+  const unread={...box,innerText:'3'}
+  const items=[
+    {...box,innerText:'同名\n10:30\n3\n你好',querySelectorAll:(s:string)=>s.includes('unread-count')?[unread]:[]},
+    {...box,innerText:'同名\n昨天\n收到'},
+    {...box,innerText:'屏幕外',getBoundingClientRect:()=>({...bounds,top:1000,bottom:1030})},
+  ]
+  const dialog={...box,innerText:'私信',querySelectorAll:(s:string)=>s.includes('conversation-item')?items:[]}
+  const select=f.document.querySelectorAll
+  Object.assign(f.document,{elementFromPoint:()=>null,querySelectorAll:(s:string)=>s==='[data-e2e="im-dialog"]'?[dialog]:select(s)})
+  const read=()=>f.read('inbox',{checkedAvatar:'/test-id'})
+  assert.deepEqual(JSON.parse(JSON.stringify(read().rows)),[
+    {name:'同名',time:'10:30',preview:'你好',unread:true,badge:'3'},
+    {name:'同名',time:'昨天',preview:'收到',unread:null},
+  ])
+  f.img.src='https://img.example/changed'
+  assert.equal(read().code,'accountMismatch')
+  f.img.src='https://img.example/test-id'
+  items.length=0
+  assert.equal(read().rows,undefined)
+  dialog.innerText='私信\n暂无消息'
+  assert.equal(read().empty,true)
+  dialog.querySelectorAll=(s:string)=>s.includes('chat-header')?[unread]:[]
+  assert.equal(read().code,'conversationOpened')
+})
+
 test('抖音本方失败气泡无编号可判拒收，引用和普通对话不触发拒收，作品级提示不算账号风险',()=>{
   const f=fixture()
   const box={getBoundingClientRect:bounds,querySelector:()=>null,querySelectorAll:()=>[],closest:()=>null}

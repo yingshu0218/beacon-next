@@ -11,7 +11,7 @@ async function action() {
   const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
   if (cfg.op === 'end' && !spaces.length) return { ok: true }
   const existing = spaces[0]
-  if (cfg.op === 'check' && !cfg.spaceId) need(!existing, 'spaceBusy')
+  if ((cfg.op === 'check' || cfg.op==='inspect_inbox') && !cfg.spaceId) need(!existing, 'spaceBusy')
   else
     need(
       spaces.length === 1 &&
@@ -31,6 +31,14 @@ async function action() {
   if(evidence) {
     const issue=await evidence.beginEvidence(cfg,space)
     if(issue) return {ok:false,code:issue,beforeSubmit:true,...(cfg.reviewIdentity && {spaceId:space.spaceId})}
+  }
+  if(cfg.inbox && cfg.op==='inspect_inbox') {
+    const {inspectInbox}=await import(SCRIPTS+'/dy-inbox.js')
+    try {
+      return {...await inspectInbox(space,cfg),spaceId:space.spaceId}
+    } catch(error) {
+      return {ok:false,code:/^\w+$/.test(error.message)?error.message:'siteChanged',spaceId:space.spaceId}
+    }
   }
   if (cfg.comments) {
     const { douyinComments } = await import(SCRIPTS + '/dy-comments.js')

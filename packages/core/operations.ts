@@ -16,7 +16,7 @@ export const writes = {
   dy_mutual: ['follow','message'], xhs_mutual: ['follow','message'],
   dy_comment: ['comment'], xhs_leads: ['comment'],
   dy_comment_dm: ['message'], xhs_comment_dm: ['follow','message'],
-  dy_leads: [], tender_research: [],
+  dy_leads: [], dy_inbox: [], tender_research: [],
   screen: ['greet','followUp'], chat: ['send'], post: ['publish','company'],
 } as const satisfies Record<Kind,readonly string[]>
 export type Action = (typeof writes)[Kind][number]

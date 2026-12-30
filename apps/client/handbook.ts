@@ -54,7 +54,7 @@ export function writeHandbook(dir:string, order:Order, version:string) {
       order.project.name+'　'+templates[task.kind].name+'　'+order.id+' / '+a.id,
       externalTender(task)?'仅调查公开资料，按指定范围回传公告明细及覆盖依据。':
         account.platform+'　'+account.account+'　Profile '+account.profile+
-        '　目标 '+goal.metric+'　已验收 '+goal.completed+'　剩余 '+goal.remaining,
+        '　目标 '+(task.kind==='dy_inbox'?'巡检一次':goal.metric)+'　已验收 '+goal.completed+'　剩余 '+goal.remaining,
       ...(task.kind==='xhs_leads'||task.kind==='xhs_comment_dm'?[
         '## 小红书评论区获客 v2.0',
         ...(policy.xhsOutreach ? ['从 task.json 或 beacon_task_context 核对本方业务资料与 xhsReplies。参考话术不作事实凭证。'+

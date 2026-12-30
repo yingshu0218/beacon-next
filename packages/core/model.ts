@@ -45,6 +45,11 @@ export const templates = {
     name: '抖音取消关注 v2.0',
     steps: ['核对账号和关注总数', '核实到期用户', '取消单向关注', '逐人回读', '核对关注总数'],
   },
+  dy_inbox: {
+    platform: '抖音',
+    name: '抖音私信巡检',
+    steps: ['核对登录账号', '读取可见会话列表', '回传未读标记和消息预览'],
+  },
   dy_mutual: {
     platform: '抖音',
     name: '抖音私信互关 v2.0',
@@ -80,7 +85,7 @@ export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!==
 export const isUnfollow = (kind?: Kind) => kind === 'dy_unfollow' || kind === 'xhs_unfollow'
 export const isXhsCommentTask = (kind?: Kind) =>
   kind === 'xhs_leads' || kind === 'xhs_comment_dm'
-export const defaultTaskLimit = (kind: Kind) => isXhsCommentTask(kind) ? 100 : 10
+export const defaultTaskLimit = (kind: Kind) => kind==='dy_inbox' ? 1 : isXhsCommentTask(kind) ? 100 : 10
 export const usesXhsFlow = (kind?: Kind) => isXhsCommentTask(kind) || kind === 'xhs_mutual'
 export const isDyCommentTask = (kind?: Kind) => kind === 'dy_comment' || kind === 'dy_comment_dm'
 export const isCommentOutreach = (kind?: Kind) => kind === 'xhs_comment_dm' || kind === 'dy_comment_dm'
@@ -320,6 +325,7 @@ export type Order = {
   candidates?: {target:string;noteId?:string;commentId?:string;reason:string;source?:string;keyword?:string}[]
   surveys?: Record<string,{state:string;reason:string;comments:number;at:number}>
   coverage?: string
+  inbox?: {at:number; rows:{name:string; preview:string; time:string; unread:boolean|null; badge?:string}[]}
   workDir?: string
   id: string
   planId?: string

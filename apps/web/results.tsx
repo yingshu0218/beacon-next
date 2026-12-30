@@ -334,6 +334,7 @@ function OrderDetail({ o }: { o: Order }) {
     sent: isMutual(o.task.kind) || isCommentOutreach(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : goal.metric==='read' ? metric.label : '已读',
+    conversations:'可见会话',unread:'未读会话',unknownUnread:'未读状态未知',
     followed: '已关注',
     unfollowAttempts:'已占用取消名额',unfollowReadback:'回读确认',unfollowed:'整批计入',
     selected: '已筛选',
@@ -435,6 +436,20 @@ function OrderDetail({ o }: { o: Order }) {
               </p>
             )}
           </div>
+          {o.inbox && <section className="box pad stack">
+            <div className="bar"><h2>私信巡检 · {o.account.account}</h2><small>{dateTime(o.inbox.at)}</small></div>
+            {o.inbox.rows.length ? <div className="table-wrap">
+              <table>
+                <thead><tr><th>会话</th><th>未读状态</th><th>最新预览</th><th>列表时间</th></tr></thead>
+                <tbody>{o.inbox.rows.map((row,index)=><tr key={index}>
+                  <td>{row.name||'未识别'}</td>
+                  <td>{row.unread===null?'未知':row.unread?'未读'+(row.badge?' · '+row.badge:''):'已读'}</td>
+                  <td style={{whiteSpace:'normal',overflowWrap:'anywhere'}}>{row.preview||'无预览'}</td>
+                  <td>{row.time||'—'}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>:<p>列表显示暂无会话。</p>}
+          </section>}
           {issues.length > 0 && <section className="box pad stack order-issues" aria-label="异常记录">
             <div className="bar"><h2>异常记录 · {issues.length}</h2><small>全部轮次 · 北京时间</small></div>
             {failures.length > 0 && failures.length < issues.length &&

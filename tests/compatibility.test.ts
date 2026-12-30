@@ -12,6 +12,8 @@ import {mkdtempSync,mkdirSync,realpathSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {timingBatch,type TimingBatch} from '../packages/core/step-times.ts'
+import {actionCatalog,TaskTools} from '../packages/runtime/task-tools.ts'
+import {OperationJournal} from '../packages/runtime/operation-journal.ts'
 
 function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) {
   const s=emptyState()
@@ -28,6 +30,45 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
   const task=s.tasks[0]
   return {s,task,device,run:(write=false,accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
 }
+test('抖音私信巡检只允许绑定账号在线读取，空列表也需明确证据，重复回执不重复计数',async t=>{
+  const {s,run,device,task}=setup('dy_inbox')
+  const folder=mkdtempSync(join(tmpdir(),'beacon-inbox-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  assert.equal(task.limit,1)
+  assert.throws(()=>run(),/支持抖音私信巡检/)
+  s.components[0].files.push('dy-inbox.js')
+  assert.throws(()=>run(true),/只读/)
+  assert.throws(()=>command(s,{op:'run',taskId:task.id,offline:true,accountIds:['userA']}),/在线/)
+  run(false,['userA','userB'])
+  for(const empty of [false,true]) {
+    const d=claim(s,device.id)!
+    const attempt=d.attempts[0].id
+    const binding={id:d.id,attempt,owner:crypto.randomUUID().replaceAll('-','').repeat(2)}
+    report(s,device.id,{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    const order=manualClaim(s,device.id,{...binding,agent:'DSH'})
+    assert.deepEqual(Object.keys(actionCatalog(order)),['inspect_inbox'])
+    const send=(event:unknown,seq=1)=>reportTask(s,device.id,{...binding,event,seq}).result
+    const end={type:'end',cause:'finish',message:'完成'}
+    assert.throws(()=>send(end),/inspect_inbox/)
+    const event={type:'inbox',account:order.account.account,empty,rows:empty?[]:[
+      {name:'同名',time:'12:03',preview:'来信',unread:true,badge:'2'},
+      {name:'同名',time:'昨天',preview:'预览',unread:null},
+    ]}
+    assert.throws(()=>send({...event,account:'other'}),/账号/)
+    assert.throws(()=>send({...event,empty:!empty}),/证据/)
+    const tools=new TaskTools({order,binding,signal:new AbortController().signal,local:()=>{},
+      journal:new OperationJournal(folder),reserve:async()=>{throw Error('巡检不能申请写入')},
+      check:async()=>taskStatus(s,device.id,binding,Date.now()),report:async body=>send(body),
+      tool:async op=>{assert.equal(op,'inspect_inbox');return {ok:true,identity:event.account,empty,rows:event.rows}},
+    })
+    await assert.rejects(tools.execute('hover',{x:1,y:1}),/没有此工具/)
+    assert.deepEqual(await tools.execute('inspect_inbox',{}),{ok:true,conversations:event.rows.length,unread:empty?0:1,unknownUnread:empty?0:1})
+    assert.equal(send(event).stats.read,1)
+    assert.throws(()=>send(event,2),/回执/)
+    assert.equal(send(end,2).status,'done')
+    assert.deepEqual(s.orders.find(o=>o.id===d.id)?.inbox?.rows,event.rows)
+  }
+})
 for(const kind of ['dy_comment','dy_comment_dm'] as const) test(kind+' 同项目独立账号可并行，无需配置话术',()=>{
   const {s,task,run}=setup(kind,{},['关键词'])
   delete s.projects[0].dyReplies

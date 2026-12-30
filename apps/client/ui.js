@@ -58,6 +58,9 @@ function progressText(item) {
 }
 function goalText(item) {
   const { goal, manual: m } = item
+  if (item.dyInbox) return m?.stats?.read
+    ? '已巡检 · 可见会话 '+m.stats.conversations+' 个 · 未读 '+m.stats.unread+' 个 · 状态未知 '+m.stats.unknownUnread+' 个'
+    : '只读巡检 · 当前可见会话'
   const round = item.round ? '第 ' + item.round + ' 轮' : ''
   if (item.collection) return (round ? round + ' · ' : '') + (m?.agent ? m.agent + ' · ' : '') + '回传 ' + (m?.stats?.read || 0) +
     ' 份来源 · 新增 ' + (m?.stats?.leads || 0) + ' 条 · 重复发现 ' + (m?.stats?.duplicates || 0) +

@@ -76,6 +76,41 @@ export function readDouyin({ cfg, view, control, point }) {
   if (!self) return cfg.mutual || cfg.reviewIdentity ? {code:incomplete,evidence} : {code:incomplete}
   if (self !== cfg.accountId) return cfg.mutual || cfg.reviewIdentity ? {code:'accountMismatch',evidence} : {code:'accountMismatch'}
   if (view === 'account' || view === 'identity') return { self_user_id: self }
+  if (view === 'inbox') {
+    const dialogs=all(document,'[data-e2e="im-dialog"]').filter(visible)
+    if(dialogs.length>1) return {code:'inboxAmbiguous'}
+    if(dialogs.length) {
+      const dialog=dialogs[0]
+      if(all(dialog,'[data-e2e="chat-header"],[data-e2e="im-chat-header"],[class*="ChatHeader" i],[contenteditable="true"],textarea,[data-message-server-id]').some(visible))
+        return {code:'conversationOpened'}
+      const candidates=all(dialog,'[data-e2e="conversation-item"]')
+      const items=candidates.filter(el=>visible(el) &&
+        !el.parentElement.closest('[data-e2e="conversation-item"]') && locate(el))
+      if(!items.length) {
+        const empty=!candidates.length && /^(暂无私信|暂无消息|暂无会话|还没有消息)$/.test(text(dialog).split('\n').at(-1)?.trim())
+        return {opened:true,...(empty && {empty:true,rows:[]})}
+      }
+      const rows=items.slice(0,100).map(el=>{
+        const field=selector=>text(one(all(el,selector).filter(visible)))
+        const lines=text(el).split('\n').map(line=>line.trim()).filter(Boolean)
+        const marker=one(all(el,'[data-e2e="unread-count"],[data-e2e="unread-badge"],[aria-label*="未读"]').filter(visible))
+        const count=el.getAttribute('data-unread-count')||text(marker)
+        const unread=count==='0'||el.getAttribute('data-unread')==='false'?false:
+          marker || el.getAttribute('data-unread')==='true' || /^[1-9]\d*\+?$/.test(count)?true:null
+        const time=field('time,[data-e2e="conversation-time"]')||lines.find(line=>/^(?:今天|昨天|前天|星期[一二三四五六日]|\d{1,2}:\d{2}|\d{1,2}月\d{1,2}日)$/.test(line))||''
+        const content=lines.filter(line=>line!==time && !(marker && line===count))
+        const name=field('[data-e2e="nickname"],[data-e2e="conversation-name"]')||content[0]||''
+        const preview=field('[data-e2e="conversation-preview"],[data-e2e="last-message"]')||content.slice(1).join(' ')
+        return {name:name.slice(0,100),time:time.slice(0,40),preview:preview.slice(0,180),unread,
+          ...(unread && /^[1-9]\d{0,4}\+?$/.test(count) && {badge:count})}
+      })
+      return {opened:true,empty:false,rows}
+    }
+    const entries=all(document,'header button,header [role="button"],nav button,nav [role="button"],[data-e2e="im-icon"],[data-e2e="im-entry"]')
+      .filter(el=>visible(el) && /^(私信|消息)(?:\s*\d+\+?)?$/.test(el.getAttribute('aria-label')||el.title||text(el)))
+    const entry=one(entries.filter(el=>!entries.some(other=>other!==el && other.contains(el))))
+    return {point:locate(entry)}
+  }
   if (view === 'searchForm') {
     const input = one(all(document, 'header input[data-e2e="searchbar-input"]').filter(visible))
     const submit = one(all(document, 'header button[data-e2e="searchbar-button"]').filter(visible))

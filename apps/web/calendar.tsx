@@ -277,7 +277,9 @@ function Timeline({
 export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
   const metric = metricDisplay(o)
-  const metrics: [string, number | undefined, string][] = externalTender(o.task) ? [
+  const metrics: [string, number | undefined, string][] = o.task.kind==='dy_inbox' ? [
+    ['可见会话',o.stats.conversations,'个'],['未读会话',o.stats.unread,'个'],['状态未知',o.stats.unknownUnread,'个'],
+  ] : externalTender(o.task) ? [
     ['回传公告', o.stats.read || 0, '份'], ['重复线索', o.stats.duplicates || 0, '条'], ['新增线索', o.stats.leads || 0, '条'],
   ] : o.task.kind === 'tender_research' ? [
     ['研判进度', o.stats.read, '份'], ['已检索', o.stats.scanned, '条'], ['新增线索', o.stats.leads, '条'],
@@ -297,7 +299,7 @@ export function Metrics({ o }: { o: Order }) {
           ) : (
             <div>
               <strong>{n}</strong>
-              {!i && !externalTender(o.task) && <> / {o.tenderNotices?.length ?? o.task.limit}</>} <span>{u}</span>
+              {!i && !externalTender(o.task) && o.task.kind!=='dy_inbox' && <> / {o.tenderNotices?.length ?? o.task.limit}</>} <span>{u}</span>
             </div>
           )}
         </div>
@@ -701,7 +703,8 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const deviceId = routed ? '' : bound || device
   const deviceIds = new Set(accounts.map((a) => a.deviceId || deviceId))
   const cleanup=task?.kind.endsWith('_unfollow')
-  const canOffline = !cleanup && !tender && accounts.length > 0 && !deviceIds.has('')
+  const inbox=task?.kind==='dy_inbox'
+  const canOffline = !inbox && !cleanup && !tender && accounts.length > 0 && !deviceIds.has('')
   const [group, pickGroup] = useState(existing?.group || '')
   const [date, setDate] = useState(
     existing ? day(existing.start) : e.date && e.date !== day(s.now) ? e.date : day(s.now + 10 * minute),
@@ -743,7 +746,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
       (o) => !ended(o) && o.start < start + minutes * minute && end(o) > start &&
         accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, commentProject)),
     )
-  const readonly = !task || isLeads(task.kind) || tender
+  const readonly = !task || inbox || isLeads(task.kind) || tender
   const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length ||
     (enabled && (blocked || (tender && !authorized.some(d => d.id === deviceId))))
   const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
@@ -860,7 +863,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       <select value={channels} onChange={event=>selectChannels(event.target.value as DyChannels)}>
                         {dyChoices(task).map(k=><option key={k} value={k}>{dyChannelNames[k]}</option>)}
                       </select>
-                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号{cleanup?'上限':'目标'} {task.limit} {metricDisplay({task,write}).unit}</b>}
+                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号{inbox?'巡检':cleanup?'上限':'目标'} {task.limit} {metricDisplay({task,write}).unit}</b>}
                     {cleanup && <div>关注超过 {Number(task.params.days??14)} 天，现场核实仍为单向关注。{write?'每人点击一次并回读，结束时核对关注总数。':'只读预演，核实候选主页。'} 需在线使用支持取消关注的客户端。</div>}
                     <div>每个账号生成 {orderCount} 张执行单。{orderCount===2 && '同一账号按顺序执行，共用本次时间窗口。'}{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
@@ -910,6 +913,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               ? '离线'
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
+                                : inbox && !s.components.some(c=>c.version===d.version && c.files.includes('dy-inbox.js'))?'需升级客户端'
                                 : cleanup && !s.components.some(c=>c.version===d.version && c.files.includes('unfollow-flow.js'))?'需升级客户端'
                                 : s.deliveryOnly ? d.canDeliver && d.canWorkspace ? '可收单' : '请升级客户端'
                                 : !hasExecutor(d, task)
@@ -1003,7 +1007,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     </div>
                   )}
                   <details className="advanced">
-                    <summary>{tender ? '资源冲突与前置执行单' : '资源冲突、前置执行单与离线授权'}</summary>
+                    <summary>{tender || inbox ? '资源冲突与前置执行单' : '资源冲突、前置执行单与离线授权'}</summary>
                     <div className="stack">
                       <Field label="资源冲突">
                         <select name="conflict" defaultValue={existing?.conflict}>
@@ -1023,7 +1027,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                             ))}
                         </select>
                       </Field>
-                      {!tender && !cleanup && <><label className="check">
+                      {!inbox && !tender && !cleanup && <><label className="check">
                         <input
                           type="checkbox"
                           disabled={!canOffline}
@@ -1056,7 +1060,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   ) : needSetup ? (
                     <div className="banner info">选择执行账号后可确认权限。</div>
                   ) : readonly ? (
-                    <div className="banner info">{s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
+                    <div className="banner info">{inbox?'只读巡检可见会话列表，保存最新预览和未读标记。需在线领取。':s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
                   ) : (
                     <div className="banner warn">
                       <label className="check">

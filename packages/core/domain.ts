@@ -234,6 +234,10 @@ function snapshot(
     ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
         d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
         componentFor(s,d)?.files.includes('unfollow-flow.js'))
+    : !device && task.kind==='dy_inbox'
+    ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
+        d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
+        componentFor(s,d)?.files.includes('dy-inbox.js'))
     : !device && isMutual(task.kind)
     ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id))
     : !device && isDyCommentTask(task.kind)
@@ -267,6 +271,11 @@ function snapshot(
   const deadline = p.start + p.minutes * 60_000
   need(deadline > now, '执行窗口已经结束')
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
+  if(task.kind==='dy_inbox') {
+    need(s.deliveryOnly && !p.write && !p.offline,'抖音私信巡检仅支持在线只读领取')
+    need(dyProfileId(account.account)===account.account && (!device || device.profiles.includes(account.profile)),'请核对抖音个人主页用户 ID 和 Profile')
+    need(selected.taskProtocol===2 && selected.files.includes('dy-inbox.js'),'请使用支持抖音私信巡检的客户端')
+  }
   if (isDyCommentTask(task.kind)) {
     const dyDm = task.kind === 'dy_comment_dm'
     need(task.mode !== 'script', dyDm ? '评论区私信任务需要 Agent 判断意向并生成私信' : '抖音留言任务需要 Agent 根据项目资料和原评论生成回复')
@@ -449,6 +458,10 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
         t.dshModel = undefined
         t.accountIds = undefined
+      }
+      if(t.kind==='dy_inbox') {
+        need(t.mode!=='script' && t.limit===1,'私信巡检由 Agent 领取，每账号巡检一次')
+        t.params=z.strictObject({}).parse(t.params)
       }
       if (isUnfollow(t.kind)) {
         need(t.mode !== 'script', '取消关注需要 Agent 执行')
@@ -708,6 +721,7 @@ export function tick(s: State, now = Date.now()) {
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
+  if(o.task.kind==='dy_inbox' && !componentFor(s,d)?.files.includes('dy-inbox.js')) return
   if (isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return
   if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return
   if(o.write && (o.dyGenerated || o.task.kind==='dy_comment' && !legacyDyReply(o)) && !componentFor(s,d)?.files.includes('dy-reply.js')) return
@@ -797,7 +811,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     if (!eligible(o, device, s, now)) {
       // 只有可执行设备上的资源互斥才是排期冲突。离线、等待升级或暂不可用不消耗整单。
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now)) &&
-          (!isDyCommentTask(o.task.kind) || s.devices.some(d=>eligible(o,d,s,now,true)))) {
+          (!(isDyCommentTask(o.task.kind)||o.task.kind==='dy_inbox') || s.devices.some(d=>eligible(o,d,s,now,true)))) {
         o.status = 'skipped'
         o.message = '执行资源冲突'
       }
