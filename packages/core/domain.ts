@@ -237,7 +237,7 @@ function snapshot(
     : !device && task.kind==='dy_inbox'
     ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
         d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
-        componentFor(s,d)?.files.includes('dy-inbox.js'))
+        componentFor(s,d)?.files.includes('dy-notices.js'))
     : !device && isMutual(task.kind)
     ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id))
     : !device && isDyCommentTask(task.kind)
@@ -275,6 +275,8 @@ function snapshot(
     need(s.deliveryOnly && !p.write && !p.offline,'抖音私信巡检仅支持在线只读领取')
     need(dyProfileId(account.account)===account.account && (!device || device.profiles.includes(account.profile)),'请核对抖音个人主页用户 ID 和 Profile')
     need(selected.taskProtocol===2 && selected.files.includes('dy-inbox.js'),'请使用支持抖音私信巡检的客户端')
+    need(selected.files.includes('dy-notices.js'),'请升级至支持抖音评论回复巡检的客户端')
+    task={...task,params:{includeReplies:true}}
   }
   if (isDyCommentTask(task.kind)) {
     const dyDm = task.kind === 'dy_comment_dm'
@@ -721,6 +723,7 @@ export function tick(s: State, now = Date.now()) {
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
+  if(o.task.kind==='dy_inbox' && o.task.params.includeReplies && !componentFor(s,d)?.files.includes('dy-notices.js')) return
   if(o.task.kind==='dy_inbox' && !componentFor(s,d)?.files.includes('dy-inbox.js')) return
   if (isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return
   if (isDyCommentTask(o.task.kind) && !componentFor(s, d)?.files.includes('dy-comments.js')) return

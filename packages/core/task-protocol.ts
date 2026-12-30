@@ -33,6 +33,9 @@ const readLead=z.strictObject({commentId:ref,nickname:ref,tags:tagList,userId:re
   url:z.url({protocol:/^https$/}).max(2048),keyword:ref,reason:detail,context:z.string().max(500).optional()})
 
 export const eventBody=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('replyNotices'),account:ref,empty:z.boolean(),rows:z.array(z.strictObject({
+    name:z.string().trim().min(1).max(100),preview:z.string().trim().min(1).max(500),meta:z.string().trim().min(1).max(100),
+  })).max(100)}),
   z.strictObject({type:z.literal('inbox'),account:ref,empty:z.boolean(),rows:z.array(z.strictObject({
     name:z.string().trim().max(100),preview:z.string().trim().max(180),time:z.string().trim().max(40),
     unread:z.boolean().nullable(),badge:z.string().regex(/^[1-9]\d{0,4}\+?$/).optional(),
@@ -86,6 +89,7 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(!d.profiles.includes(o.account.profile)) return 'stop'
   if(isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return 'stop'
   if(o.task.kind==='dy_inbox' && (o.write || !componentFor(s,d)?.files.includes('dy-inbox.js'))) return 'stop'
+  if(o.task.kind==='dy_inbox' && o.task.params.includeReplies && !componentFor(s,d)?.files.includes('dy-notices.js')) return 'stop'
   const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
   if(!account || account.profile!==o.account.profile || (account.deviceId && account.deviceId!==d.id)) return 'stop'
   if(o.account.platform==='诚猎通' && o.account.account.startsWith('lp_') &&
@@ -343,14 +347,24 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   }
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
-  else if(o.task.kind==='dy_inbox') requireFact(['progress','inbox','incident','end'].includes(event.type),'巡检仅允许回传会话列表和执行状态')
+  else if(o.task.kind==='dy_inbox') requireFact(['progress','inbox','replyNotices','incident','end'].includes(event.type),'巡检仅允许回传列表和执行状态')
   switch(event.type) {
+    case 'replyNotices': {
+      requireFact(o.task.kind==='dy_inbox' && o.task.params.includeReplies && !currentPermit(s,o,now) &&
+        event.account===o.account.account && !o.replyNotices,'评论回复巡检账号、授权或回执状态不符')
+      requireFact(event.empty===!event.rows.length,'评论回复列表证据不完整')
+      o.replyNotices={at:now,rows:event.rows}
+      o.stats.replyNotices=event.rows.length
+      if(o.inbox)o.stats.read=1
+      log('已巡检 '+event.rows.length+' 条可见评论回复')
+      break
+    }
     case 'inbox': {
       requireFact(o.task.kind==='dy_inbox' && !currentPermit(s,o,now) && event.account===o.account.account && !o.inbox,'巡检账号、授权或回执状态不符')
       requireFact(event.empty===!event.rows.length && event.rows.every(row=>
         (row.name || row.preview || row.time) && (!row.badge || row.unread===true)),'会话列表证据不完整')
       o.inbox={at:now,rows:event.rows}
-      o.stats.read=1
+      if(!o.task.params.includeReplies || o.replyNotices)o.stats.read=1
       o.stats.conversations=event.rows.length
       o.stats.unread=event.rows.filter(row=>row.unread===true).length
       o.stats.unknownUnread=event.rows.filter(row=>row.unread===null).length
@@ -584,7 +598,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     case 'end':
       if(o.task.kind==='dy_inbox' && event.cause==='finish' && !o.control && now<o.deadline)
-        requireFact(o.inbox,'请先调用 inspect_inbox 取得巡检回执')
+        requireFact(o.inbox && (!o.task.params.includeReplies || o.replyNotices),'请先调用 inspect_inbox 和本单授权的 inspect_replies 取得巡检回执')
       if(isUnfollow(o.task.kind) && event.cause==='finish' && !o.control && now<o.deadline) {
         requireFact(a.unfollowBatch && (!o.write || a.unfollowBatch.after!==undefined),'请先 check，正式执行结束时用 reconcile 核对关注总数')
       }

@@ -33,7 +33,7 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
 test('抖音私信巡检按计划每账号只下发一次，旧版客户端等待升级',()=>{
   const {s,task,device}=setup('dy_inbox')
   const files=s.components[0].files
-  files.push('dy-inbox.js')
+  files.push('dy-inbox.js','dy-notices.js')
   const start=s.now+1000
   const plan={taskId:task.id,start,repeat:'daily',accountIds:['userA','userB'],conflict:'skip'}
   assert.throws(()=>command(s,{op:'plan',plan:{...plan,write:true}},s.now),/只读/)
@@ -45,7 +45,7 @@ test('抖音私信巡检按计划每账号只下发一次，旧版客户端等�
   files.pop()
   assert.equal(claim(s,device.id,start),undefined)
   assert.ok(s.orders.every(o=>o.status==='queued'))
-  files.push('dy-inbox.js')
+  files.push('dy-notices.js')
   assert.ok(claim(s,device.id,start)?.attempts[0].deliveryOnly)
 })
 test('抖音私信巡检只允许绑定账号在线读取，空列表也需明确证据，重复回执不重复计数',async t=>{
@@ -55,6 +55,8 @@ test('抖音私信巡检只允许绑定账号在线读取，空列表也需明�
   assert.equal(task.limit,1)
   assert.throws(()=>run(),/支持抖音私信巡检/)
   s.components[0].files.push('dy-inbox.js')
+  assert.throws(()=>run(),/支持抖音评论回复巡检/)
+  s.components[0].files.push('dy-notices.js')
   assert.throws(()=>run(true),/只读/)
   assert.throws(()=>command(s,{op:'run',taskId:task.id,offline:true,accountIds:['userA']}),/在线/)
   run(false,['userA','userB'])
@@ -64,7 +66,7 @@ test('抖音私信巡检只允许绑定账号在线读取，空列表也需明�
     const binding={id:d.id,attempt,owner:crypto.randomUUID().replaceAll('-','').repeat(2)}
     report(s,device.id,{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
     const order=manualClaim(s,device.id,{...binding,agent:'DSH'})
-    assert.deepEqual(Object.keys(actionCatalog(order)),['inspect_inbox'])
+    assert.deepEqual(Object.keys(actionCatalog(order)),['inspect_inbox','inspect_replies'])
     const send=(event:unknown,seq=1)=>reportTask(s,device.id,{...binding,event,seq}).result
     const end={type:'end',cause:'finish',message:'完成'}
     assert.throws(()=>send(end),/inspect_inbox/)
@@ -76,14 +78,18 @@ test('抖音私信巡检只允许绑定账号在线读取，空列表也需明�
     assert.throws(()=>send({...event,empty:!empty}),/证据/)
     const tools=new TaskTools({order,binding,signal:new AbortController().signal,local:()=>{},
       journal:new OperationJournal(folder),reserve:async()=>{throw Error('巡检不能申请写入')},
-      check:async()=>taskStatus(s,device.id,binding,Date.now()),report:async body=>send(body),
-      tool:async op=>{assert.equal(op,'inspect_inbox');return {ok:true,identity:event.account,empty,rows:event.rows}},
+      check:async()=>taskStatus(s,device.id,binding,Date.now()),report:async body=>send(body,body.type==='replyNotices'?2:1),
+      tool:async op=>({ok:true,identity:event.account,empty,rows:op==='inspect_inbox'?event.rows:empty?[]:[
+        {name:'同名',preview:'请问地址',meta:'回复了你的评论 · 12-30'},
+      ]}),
     })
     await assert.rejects(tools.execute('hover',{x:1,y:1}),/没有此工具/)
     assert.deepEqual(await tools.execute('inspect_inbox',{}),{ok:true,conversations:event.rows.length,unread:empty?0:1,unknownUnread:empty?0:1})
-    assert.equal(send(event).stats.read,1)
+    assert.equal(send(event).stats.read,undefined)
     assert.throws(()=>send(event,2),/回执/)
-    assert.equal(send(end,2).status,'done')
+    assert.throws(()=>send(end,2),/inspect_replies/)
+    assert.deepEqual(await tools.execute('inspect_replies',{}),{ok:true,replyNotices:empty?0:1})
+    assert.equal(send(end,3).status,'done')
     assert.deepEqual(s.orders.find(o=>o.id===d.id)?.inbox?.rows,event.rows)
   }
 })

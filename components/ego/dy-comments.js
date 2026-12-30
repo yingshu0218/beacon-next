@@ -50,7 +50,7 @@ export function readDouyin({ cfg, view, control, point }) {
   }
   if (view==='risk') return {ok:true}
   const mine = cfg.reuseIdentity ? [] : all(document, 'header a[href*="/user/"],nav a[href*="/user/"],a[data-e2e="user-avatar"][href*="/user/"]')
-    .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"]'))
+    .filter(a => visible(a) && !a.closest('[data-e2e="comment-item"],.search-result-card,[data-e2e="video-detail"],[data-e2e="listDlgTest-container"]'))
   const direct = mine.filter(a => uid(a) && uid(a) !== 'self')
   const pictures = mine.filter(a => uid(a) === 'self' && a.closest('header'))
     .flatMap(a => all(a, 'img')).filter(img => visible(img) && img.complete && img.naturalWidth && img.src && new URL(img.src).protocol === 'https:')
@@ -76,6 +76,35 @@ export function readDouyin({ cfg, view, control, point }) {
   if (!self) return cfg.mutual || cfg.reviewIdentity ? {code:incomplete,evidence} : {code:incomplete}
   if (self !== cfg.accountId) return cfg.mutual || cfg.reviewIdentity ? {code:'accountMismatch',evidence} : {code:'accountMismatch'}
   if (view === 'account' || view === 'identity') return { self_user_id: self }
+  if (view === 'notices') {
+    const panels=all(document,'header [data-e2e="listDlgTest-container"]').filter(visible)
+    if (panels.length>1) return {code:'noticeAmbiguous'}
+    const panel=panels[0]
+    if(!panel) {
+      const entry=one(all(document,'header [data-e2e="something-button"]').filter(el=>visible(el)&&/^通知(?:\s*\d+\+?)?$/.test(text(el))))
+      return {stage:'entry',point:locate(entry)}
+    }
+    if(!text(panel.firstElementChild).includes('互动消息')) return {code:'noticeChanged'}
+    const filter=one(all(panel,'[data-e2e="cur-filter"]').filter(visible))
+    const choice=one(all(panel,'.zO7imT_G').filter(el=>visible(el)&&text(el)==='评论'))
+    if(choice) return {stage:'choice',point:locate(choice)}
+    if(text(filter)!=='评论') return {stage:'filter',point:locate(filter)}
+    const list=panel.lastElementChild
+    const items=all(list,':scope > .v4ybwR9T')
+    if(!items.length) {
+      const empty=/^(暂无评论|暂无消息|暂无互动消息|还没有评论|暂无评论消息|暂无评论和回复)$/.test(text(list))
+      return {stage:'list',...(empty && {empty:true,rows:[]})}
+    }
+    const rows=items.slice(0,100).flatMap((el,index)=>{
+      if(!visible(el)||!locate(el))return []
+      const name=text(one(all(el,'[data-e2e="user-name-card"]').filter(visible)))
+      const preview=text(one(all(el,'.EowGh8HD pre').filter(visible)))
+      const meta=all(el,'.Q9Ls5TTX span').filter(visible).map(text)
+      return [{index,name:name.slice(0,100),preview:preview.slice(0,500),meta:meta.join(' · ').slice(0,100)}]
+    })
+    if(!rows.length||rows.some(row=>!row.name||!row.preview||!row.meta||!/评论|回复/.test(row.meta)))return {stage:'list'}
+    return {stage:'list',empty:false,rows,total:Math.min(items.length,100),point:locate(items[rows[0].index]),height:list.clientHeight}
+  }
   if (view === 'inbox') {
     const dialogs=all(document,'[data-e2e="im-dialog"]').filter(visible)
     if(dialogs.length>1) return {code:'inboxAmbiguous'}

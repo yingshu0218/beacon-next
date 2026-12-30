@@ -334,7 +334,7 @@ function OrderDetail({ o }: { o: Order }) {
     sent: isMutual(o.task.kind) || isCommentOutreach(o.task.kind) ? '成功私信' : isCommentTask(o.task.kind) ? '成功留言' : '已发送',
     posted: '已上架',
     read: external ? '回传公告' : goal.metric==='read' ? metric.label : '已读',
-    conversations:'可见会话',unread:'未读会话',unknownUnread:'未读状态未知',
+    conversations:'可见会话',unread:'未读会话',unknownUnread:'未读状态未知',replyNotices:'评论回复',
     followed: '已关注',
     unfollowAttempts:'已占用取消名额',unfollowReadback:'回读确认',unfollowed:'整批计入',
     selected: '已筛选',
@@ -449,6 +449,15 @@ function OrderDetail({ o }: { o: Order }) {
                 </tr>)}</tbody>
               </table>
             </div>:<p>列表显示暂无会话。</p>}
+          </section>}
+          {o.task.params.includeReplies===true && o.task.kind==='dy_inbox' && <section className="box pad stack">
+            <div className="bar"><h2>评论回复</h2><small>{o.replyNotices?dateTime(o.replyNotices.at):'尚未回传'}</small></div>
+            {o.replyNotices && (o.replyNotices.rows.length?<div className="table-wrap"><table>
+              <thead><tr><th>用户</th><th>评论或回复</th><th>互动与时间</th></tr></thead>
+              <tbody>{o.replyNotices.rows.map((row,index)=><tr key={index}>
+                <td>{row.name}</td><td style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{row.preview}</td><td>{row.meta}</td>
+              </tr>)}</tbody>
+            </table></div>:<p>评论列表为空。</p>)}
           </section>}
           {issues.length > 0 && <section className="box pad stack order-issues" aria-label="异常记录">
             <div className="bar"><h2>异常记录 · {issues.length}</h2><small>全部轮次 · 北京时间</small></div>

@@ -63,11 +63,17 @@ function adapters(order?:Order):Partial<Record<Order['task']['kind'],Actions>> {
   const project=!order || order.policy?.xhsOutreach
   return {dy_unfollow:cleanup,xhs_unfollow:cleanup,dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:project?projectComments:xhsComments,
     dy_inbox:{inspect_inbox:action('核对登录账号，读取可见私信列表并回传巡检结果',{},async({order,read,report})=>{
-      requireFact(!order.write && !order.stats.read,'本单只读且每个账号只巡检一次')
+      requireFact(!order.write && order.stats.conversations===undefined,'本单只读且每个账号只巡检一次')
       const result=await read('inspect_inbox')
       requireFact(result.ok && result.identity===order.account.account,'巡检账号未核实')
       const ack=await report({type:'inbox',account:result.identity,empty:result.empty,rows:result.rows})
       return {ok:true,conversations:ack.stats.conversations,unread:ack.stats.unread,unknownUnread:ack.stats.unknownUnread}
+    }),inspect_replies:action('核对账号，读取通知中互动消息的评论列表并回传可见回复',{},async({order,read,report})=>{
+      requireFact(!order.write && order.task.params.includeReplies && order.stats.replyNotices===undefined,'评论回复巡检未授权或已完成')
+      const result=await read('inspect_replies')
+      requireFact(result.ok && result.identity===order.account.account,'巡检账号未核实')
+      const ack=await report({type:'replyNotices',account:result.identity,empty:result.empty,rows:result.rows})
+      return {ok:true,replyNotices:ack.stats.replyNotices}
     })},
     dy_comment_dm:dyCommentMessages,xhs_comment_dm:project?projectMessages:xhsCommentMessages,post,screen,chat}
 }
@@ -83,7 +89,7 @@ export function actionCatalog(order:Order) {
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
 }
 function permitted(order:Order,name:string) {
-  if(order.task.kind==='dy_inbox') return name==='inspect_inbox' && !order.write
+  if(order.task.kind==='dy_inbox') return !order.write && (name==='inspect_inbox' || name==='inspect_replies' && order.task.params.includeReplies===true)
   if(isUnfollow(order.task.kind)) return name==='check'||name==='inspect_home'||
     (order.write && order.policy?.allowed.includes('unfollow') && ['unfollow','reconcile'].includes(name))
   if(name==='processed') return order.write

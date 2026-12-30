@@ -618,7 +618,7 @@ export function Tasks() {
                         <b>{templates[k].name}</b>
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
-                      <td>{k==='dy_inbox'?'每账号回传一次可见会话列表':isUnfollow(k) ? '逐人回读，整批核对关注总数' : k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
+                      <td>{k==='dy_inbox'?'每账号回传私信列表和评论回复':isUnfollow(k) ? '逐人回读，整批核对关注总数' : k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
                       <td>{k === 'tender_research' ? '外部 Agent 只读采集' : k==='dy_inbox'?'只读巡检':isLeads(k) ? '只读采集' : '提交需授权'}</td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
@@ -1004,7 +1004,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                   ))}
                 </select>}
               </Field>
-              {kind==='dy_inbox'?<Field label="巡检范围"><input readOnly value="每账号一次 · 当前可见会话" /></Field>:dy ? <Field label="执行渠道与默认顺序">
+              {kind==='dy_inbox'?<Field label="巡检范围"><input readOnly value="私信列表和评论回复" /></Field>:dy ? <Field label="执行渠道与默认顺序">
                 <select value={channels} onChange={event=>setChannels(event.target.value as DyChannels)}>
                   {Object.entries(dyChannelNames).map(([key,title])=><option key={key} value={key}>{title}</option>)}
                 </select>
@@ -1021,7 +1021,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>}
             </div>
-            {kind==='dy_inbox'?<div className="banner info">可手动下单或按计划下发。Agent 在线领取后核对账号，将当前可见会话的昵称、时间、未读标记和最新预览保存到执行单。</div>:
+            {kind==='dy_inbox'?<div className="banner info">可手动下单或按计划下发。Agent 在线领取后，保存可见私信预览及未读标记，并检查「通知 → 互动消息 → 评论」中已加载的评论和回复。</div>:
               s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
             {!s.deliveryOnly && mode === 'dsh' && (
               <Field label="DSH 模型" hint={dshModel === 'manual'

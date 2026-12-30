@@ -47,8 +47,8 @@ export const templates = {
   },
   dy_inbox: {
     platform: '抖音',
-    name: '抖音私信巡检',
-    steps: ['核对登录账号', '读取可见会话列表', '回传未读标记和消息预览'],
+    name: '抖音私信与评论回复巡检',
+    steps: ['核对登录账号', '读取私信列表', '读取互动消息中的评论回复'],
   },
   dy_mutual: {
     platform: '抖音',
@@ -326,6 +326,7 @@ export type Order = {
   surveys?: Record<string,{state:string;reason:string;comments:number;at:number}>
   coverage?: string
   inbox?: {at:number; rows:{name:string; preview:string; time:string; unread:boolean|null; badge?:string}[]}
+  replyNotices?: {at:number; rows:{name:string; preview:string; meta:string}[]}
   workDir?: string
   id: string
   planId?: string

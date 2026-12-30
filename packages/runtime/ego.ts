@@ -161,7 +161,7 @@ const ops: Record<string, string[]> = {
   dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'inspect_comment_user','dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check','search','list_notes','scroll_results','open_note','read_comments','scroll_comments','expand_replies','close_note','end'],
-  dy_inbox: ['inspect_inbox','end'],
+  dy_inbox: ['inspect_inbox','inspect_replies','end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
     'close_note', 'leave_home', 'follow', 'verify_follow','open_chat','read_chat','dismiss_inbox', 'message', 'end'],
   post: ['open_form','fill','verify_form','company','publish','listing','end'],
@@ -207,6 +207,7 @@ export async function createTool(
   return async (op, params = {}) => {
     const basic=['observe','hover','scroll_view'].includes(op)
     if(kind==='dy_inbox' && (basic || o.write)) throw Error('私信巡检仅允许读取列表')
+    if(op==='inspect_replies' && !p.includeReplies)throw Error('本单未授权评论回复巡检')
     if(cleanup && (basic || op==='unfollow' && !o.policy?.allowed.includes('unfollow'))) throw Error('取消关注动作未授权')
     if ((!basic && !ops[kind].includes(op)) || (!o.write && (writeOps.has(op) || (op === 'mutual_user' && ['follow_home','message'].includes(String(params.step)))))) throw Error('动作未在执行单中授权')
     const closing = op === 'end'

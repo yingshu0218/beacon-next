@@ -37,6 +37,32 @@ function fixture() {
   return { location, info, img, anchor, card, tabs, document, evaluate, read }
 }
 
+test('评论通知只在评论筛选生效后读取，保留相同通知，排除通知中的其他用户主页',()=>{
+  const f=fixture()
+  const box={getBoundingClientRect:bounds,querySelectorAll:()=>[],matches:()=>false,contains:()=>true}
+  const filter={...box,innerText:'全部消息'}
+  const label=(innerText:string)=>({...box,innerText})
+  const row={...box,querySelectorAll:(s:string)=>s.includes('name-card')?[label('访客')]:s.includes('pre')?[label('想看房')]:[label('回复了你的评论'),label('今天')]}
+  const items=[row,row]
+  const list={...box,clientHeight:300,innerText:'',querySelectorAll:()=>items}
+  const panel={...box,firstElementChild:label('互动消息'),lastElementChild:list,querySelectorAll:(s:string)=>s.includes('cur-filter')?[filter]:[]}
+  const select=f.document.querySelectorAll
+  const other={...f.anchor,pathname:'/user/other',closest:(s:string)=>s.includes('listDlgTest-container')}
+  Object.assign(f.document,{elementFromPoint:()=>null,querySelectorAll:(s:string)=>s.includes('listDlgTest-container')?[panel]:s.startsWith('header a')?[f.anchor,other]:select(s)})
+  const read=()=>f.read('notices',{checkedAvatar:'/test-id'})
+  assert.equal(read().stage,'filter')
+  filter.innerText='评论'
+  assert.equal(read().rows.length,2)
+  assert.equal(read().rows[0].preview,'想看房')
+  assert.equal(read().rows[0].meta,'回复了你的评论 · 今天')
+  items.length=0
+  assert.equal(read().rows,undefined)
+  list.innerText='暂无评论'
+  assert.equal(read().empty,true)
+  f.img.src='https://img.example/changed'
+  assert.equal(read().code,'accountMismatch')
+})
+
 test('抖音列表巡检只读取可见会话，区分未读、未知、加载中和明确空列表',()=>{
   const f=fixture()
   const box={getBoundingClientRect:bounds,querySelectorAll:()=>[],parentElement:{closest:()=>null},

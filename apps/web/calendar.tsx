@@ -278,7 +278,8 @@ export function Metrics({ o }: { o: Order }) {
   const lead = isLeads(o.task.kind)
   const metric = metricDisplay(o)
   const metrics: [string, number | undefined, string][] = o.task.kind==='dy_inbox' ? [
-    ['可见会话',o.stats.conversations,'个'],['未读会话',o.stats.unread,'个'],['状态未知',o.stats.unknownUnread,'个'],
+    ['可见会话',o.stats.conversations,'个'],['未读会话',o.stats.unread,'个'],o.task.params.includeReplies?
+      ['评论回复',o.stats.replyNotices,'条']:['状态未知',o.stats.unknownUnread,'个'],
   ] : externalTender(o.task) ? [
     ['回传公告', o.stats.read || 0, '份'], ['重复线索', o.stats.duplicates || 0, '条'], ['新增线索', o.stats.leads || 0, '条'],
   ] : o.task.kind === 'tender_research' ? [
@@ -913,7 +914,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                               ? '离线'
                               : d.profiles.length && accounts.some((a) => !d.profiles.includes(a.profile))
                                 ? '缺少浏览器环境'
-                                : inbox && !s.components.some(c=>c.version===d.version && c.files.includes('dy-inbox.js'))?'需升级客户端'
+                                : inbox && !s.components.some(c=>c.version===d.version && c.files.includes('dy-notices.js'))?'需升级客户端'
                                 : cleanup && !s.components.some(c=>c.version===d.version && c.files.includes('unfollow-flow.js'))?'需升级客户端'
                                 : s.deliveryOnly ? d.canDeliver && d.canWorkspace ? '可收单' : '请升级客户端'
                                 : !hasExecutor(d, task)
@@ -1060,7 +1061,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   ) : needSetup ? (
                     <div className="banner info">选择执行账号后可确认权限。</div>
                   ) : readonly ? (
-                    <div className="banner info">{inbox?'只读巡检可见会话列表，保存最新预览和未读标记。需在线领取。':s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
+                    <div className="banner info">{inbox?'只读巡检私信列表和评论回复，需在线领取。':s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
                   ) : (
                     <div className="banner warn">
                       <label className="check">

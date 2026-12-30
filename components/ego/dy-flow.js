@@ -11,7 +11,7 @@ async function action() {
   const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
   if (cfg.op === 'end' && !spaces.length) return { ok: true }
   const existing = spaces[0]
-  if ((cfg.op === 'check' || cfg.op==='inspect_inbox') && !cfg.spaceId) need(!existing, 'spaceBusy')
+  if (['check','inspect_inbox','inspect_replies'].includes(cfg.op) && !cfg.spaceId) need(!existing, 'spaceBusy')
   else
     need(
       spaces.length === 1 &&
@@ -32,10 +32,11 @@ async function action() {
     const issue=await evidence.beginEvidence(cfg,space)
     if(issue) return {ok:false,code:issue,beforeSubmit:true,...(cfg.reviewIdentity && {spaceId:space.spaceId})}
   }
-  if(cfg.inbox && cfg.op==='inspect_inbox') {
-    const {inspectInbox}=await import(SCRIPTS+'/dy-inbox.js')
+  if(cfg.inbox && ['inspect_inbox','inspect_replies'].includes(cfg.op)) {
+    const inspect=cfg.op==='inspect_inbox'?(await import(SCRIPTS+'/dy-inbox.js')).inspectInbox:
+      (await import(SCRIPTS+'/dy-notices.js')).inspectReplies
     try {
-      return {...await inspectInbox(space,cfg),spaceId:space.spaceId}
+      return {...await inspect(space,cfg),spaceId:space.spaceId}
     } catch(error) {
       return {ok:false,code:/^\w+$/.test(error.message)?error.message:'siteChanged',spaceId:space.spaceId}
     }
