@@ -469,6 +469,9 @@ export const xhsComments:Actions={...common,sort,check:checkLogin,...xhsWorks,se
   comment:action('按笔记及真实需求现场生成定向回复',generated,(ctx,r)=>contact(ctx,r.commentId,r.reason,r.text,false,undefined,r.tags)),
 }
 const dyWork:Actions={...common,...managedWorks,check:checkLogin,search:commentSearch,
+  scroll_comments:action('在当前作品评论区滚动一屏，默认向下，up 回看上一屏。按需用 read_comments 重新核实原评论。',
+    {direction:z.enum(['up','down']).default('down')},
+    (ctx,{direction})=>ctx.read('scroll_comments',{...detail(current(ctx)),direction})),
   processed:{...managedWorks.processed,description:'按需记录本次调查结论。done 已完成，empty 无有效目标，partial 未完成或有未决，technical 技术中断。阅读或关页不自动登记。'},
 }
 export const legacyDyComments:Actions={...dyWork,...archivedReply}

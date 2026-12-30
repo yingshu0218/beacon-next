@@ -55,6 +55,15 @@ test('小红书仍在详情时换词失败，允许关详情后按原词重读�
   await run('open_note',{noteId:'2345'})
   assert.equal(events.some(e=>e.type==='incident'),false)
 })
+for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 原作品内下翻和回看都保留页面归属',async()=>{
+  const {run,calls}=fixture(kind)
+  await run('check')
+  await run('search',{keyword:'测试'})
+  await run('open_note',{noteId})
+  await run('scroll_comments')
+  await run('scroll_comments',{direction:'up'})
+  assert.deepEqual(calls.filter(c=>c.op==='scroll_comments').map(c=>[c.detailLabel,c.direction]),[['p2','down'],['p2','up']])
+})
 for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 只读余额为零，单篇剩余额度不能放大整单权限',async()=>{
   for(const [write,available] of [[false,0],[true,1],[true,0]] as const){
     const {run}=fixture(kind,write,available)

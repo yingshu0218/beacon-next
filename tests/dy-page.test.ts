@@ -127,6 +127,13 @@ test('抖音站内搜索只认原词和唯一作品 ID，账号或验证状态�
   f.location.pathname = '/jingxuan/search/' + keyword
   const search = () => f.read('search', { checkedAvatar: '/test-id' })
   assert.equal(search().notes[0].note_id, '7100000000000000001')
+  for (const title of ['生成回答','相关搜索\n\n新挂车多少钱']) {
+    f.card.innerText = title
+    assert.equal(search().notes.length, 0)
+    assert.equal(search().empty, false)
+  }
+  f.card.querySelectorAll = () => [new URL(origin + '/video/7100000000000000001')]
+  assert.equal(search().notes[0].path,'/video/7100000000000000001')
   f.card.querySelectorAll = () => [new URL(origin + '/video/7100000000000000002')]
   assert.equal(search().notes.length, 0)
   f.location.pathname += '其他'

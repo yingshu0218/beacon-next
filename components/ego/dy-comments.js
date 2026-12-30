@@ -95,7 +95,11 @@ export function readDouyin({ cfg, view, control, point }) {
       const waterfall = card.matches('.search-result-card') && /^waterfall_item_(\d{1,22})$/.exec(card.parentElement?.id)?.[1]
       const id = one([...new Set([card.getAttribute('data-modal-id'), waterfall, ...paths.map(m => m[2])].filter(Boolean))])
       if (!id || !/^\d{1,22}$/.test(id)) continue
-      cards.set(id, { note_id: id, path: '/' + (paths[0]?.[1] || 'note') + '/' + id, title: text(card).slice(0, 200) })
+      const title = text(card).slice(0, 200)
+      // 生成回答和相关搜索也有瀑布流编号，不能单凭该编号把导航卡当作品。
+      if (waterfall && !paths.length && !card.getAttribute('data-modal-id') &&
+          /^(?:生成回答|相关搜索)(?:\s|$)/.test(title)) continue
+      cards.set(id, { note_id: id, path: '/' + (paths[0]?.[1] || 'note') + '/' + id, title })
     }
     const notes = [...cards.values()].slice(0, 50)
     return { notes, empty: !notes.length && /暂无相关|未找到相关|没有搜索结果/.test(document.body.innerText),
@@ -526,12 +530,14 @@ export async function douyinComments(space, cfg) {
     await wheelTarget(page, target)
     const check = await read(page, view, 'scroll', target)
     if (view !== 'search') need(check.point, 'scrollTargetChanged')
-    await page.mouse.wheel(0, 460, { label: view === 'search' ? '浏览下一屏搜索结果' : '阅读下一屏评论' })
+    const up = reportScroll && cfg.direction === 'up'
+    const wheelDelta = up ? -460 : 460
+    await page.mouse.wheel(0, wheelDelta, { label: view === 'search' ? '浏览下一屏搜索结果' : up ? '回看上一屏评论' : '阅读下一屏评论' })
     await interval(1000,'comment.scroll')
     const after = await read(page, view, 'scroll')
     if(reportScroll) {
       const facts=s=>({position:s.position,visible:s.comments.map(c=>c.comment_id),hint:s.commentHint})
-      return {ok:true,wheelDelta:460,before:facts(check),after:facts(after)}
+      return {ok:true,wheelDelta,before:facts(check),after:facts(after)}
     }
     const keys = s => (s.notes || s.comments).map(r => r.note_id || r.comment_id).join('|')
     return { ok: true, end: keys(start) === keys(after) }

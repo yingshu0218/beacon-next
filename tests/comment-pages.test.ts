@@ -89,6 +89,12 @@ test('抖音评论私信有暂时没有更多提示仍按请求滚动一次并�
   assert.equal(r.after.position.top,460)
   assert.deepEqual(r.before.visible,['old'])
   assert.deepEqual(r.after.visible,['new'])
+  const back=await douyinComments(space,{...cfg,op:'scroll_comments',detailLabel:'p2',direction:'up'})
+  assert.equal(wheels,2)
+  assert.equal(back.wheelDelta,-460)
+  assert.equal(back.after.position.top,0)
+  assert.deepEqual(back.after.visible,['old'])
+  assert.equal('end' in back,false)
 })
 
 test('抖音已打开会话，提交前核验一次，释放不再访问本人主页',async()=>{
