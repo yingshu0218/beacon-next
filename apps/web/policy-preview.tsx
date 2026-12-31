@@ -15,7 +15,7 @@ export function PolicyDetails({snapshot:v,available}:Partial<Preview>) {
     <strong>规范 2.0 · {v.hash.slice(0,12)} · 任务 v{v.taskVersion}</strong>
     <p>{available?'可申请动作':'本单授权'}　{(available||v.allowed).map(a=>actions[a]).join('、')||'只读'}　内容模式　{modes[v.content]}</p>
     <small>继承自内置规范{v.sources.map(x=>' · '+x.title+' v'+x.version+' / '+x.hash.slice(0,8)).join('')}</small>
-    <p>{Object.entries(v.limits).map(([k,x])=>limitNames[k as keyof typeof limitNames]+' '+(x===true?'是':Array.isArray(x)?x.join('、'):x)).join('　')}</p>
+    <p>{Object.entries(v.limits).map(([k,x])=>(k==='maxRecoveries' && ['dy_mutual','xhs_mutual'].includes(v.kind)?'连续无成果续领上限':limitNames[k as keyof typeof limitNames])+' '+(x===true?'是':Array.isArray(x)?x.join('、'):x)).join('　')}</p>
     {v.rules.map((rule,i)=><div key={i}><b>{natureNames[rule.nature]} · {rule.title}</b><p>{rule.body}</p></div>)}
   </section>
 }

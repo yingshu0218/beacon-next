@@ -155,6 +155,20 @@ for(const kind of ['dy_mutual','xhs_mutual']) test(kind+' 提交与复核持续�
     assert.equal(events.some(e=>e.kind==='platform'||e.kind==='workspace'),false)
   }
 })
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 点击后身份资料暂缺仅允许原轮只读复核，不补点',async()=>{
+  const {open,follow,mock,events,calls,run,tools}=setup(kind)
+  await open()
+  Object.assign(mock,{fault:'identityUncertain',clicked:true})
+  assert.equal((await follow()).result,'unknown')
+  assert.equal(events.find(e=>e.proof)?.proof.code,'followIdentityPending')
+  assert.ok(tools.needsIdentityReview)
+  await assert.rejects(follow(),/冻结写入/)
+  Object.assign(mock,{fault:'',clicked:false})
+  await run('check',{label:'p2'})
+  assert.ok(!tools.needsIdentityReview)
+  await assert.rejects(follow())
+  assert.equal(calls.filter(c=>['follow','follow_home'].includes(c.step)).length,1)
+})
 for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 关注复核不明仅跳过当前人，续领可只读补证，成功重置主页失败计数',async()=>{
   const first=setup(kind)
   await first.open()
@@ -269,6 +283,54 @@ for(const kind of ['dy_mutual','xhs_mutual']) {
     }
   })
 }
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 复核索引复用、草稿保护、临时清理失败与只读重开',async()=>{
+  const pages=new Set<string>(),ops:string[]=[],closed:string[]=[]
+  let homeCount=0,chatCount=0,notOpen=true
+  const pending=Array.from({length:4},(_,i)=>({operationId:crypto.randomUUID(),target:'u'+i,text,action:'message',status:'unknown'}))
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow','message'],limits:{}},
+      task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({status:'running',stats:{},pending,invitations:[],allowed:[]}),local:()=>{},
+    report:async(e:Result)=>{
+      if(e.proof)pending.splice(pending.findIndex(p=>p.operationId===e.proof.operationId),1)
+      return {accepted:e.proof?.result}
+    },
+    tool:async(op:string,args:Result={})=>{
+      const step=args.step||op,target=args.target
+      ops.push(step)
+      if(step==='check')return {ok:true,self_user_id:'me'}
+      if(step==='open_home'){
+        const label='p'+(++homeCount+1)
+        pages.add(label)
+        return {ok:true,label,target,relation:'unknown'}
+      }
+      if(step==='verify_follow')return {ok:true,target,after:'followed'}
+      if(step==='open_chat')return {ok:true,target,opened:true,chatLabel:'chat'+(++chatCount)}
+      if(step==='read_chat'){
+        if(notOpen){notOpen=false;return {ok:true,target,skip:'chatNotOpen'}}
+        return {ok:true,target,matched:true,identityVerified:true,messages:[{mine:true,fromMe:true,bubble:true,text,id:kind==='dy_mutual'?'123':'me.'+target+'.abc'}]}
+      }
+      if(step==='close_chat'||step==='leave_home'){
+        closed.push(step+target)
+        if(target==='u0')throw new ActionFailure('technicalTimeout')
+        if(target==='u1')return {ok:true,closed:false,skip:'draft'}
+        if(step==='leave_home')pages.delete(args.label)
+        return {ok:true,closed:true}
+      }
+      throw Error('禁止写入 '+step)
+    }} as unknown as Port)
+  await tools.execute('check',{})
+  const review=()=>tools.execute('review_message',{operationId:pending[0].operationId})
+  assert.equal((await review()).result,'unknown')
+  await assert.rejects(tools.execute('message',{target:'u0',text}),/先打开/)
+  for(let i=0;i<4;i++)assert.equal((await review()).result,'confirmed')
+  assert.equal(homeCount,4)
+  assert.equal(chatCount,5)
+  assert.equal(closed.filter(s=>s.endsWith('u0')).length,1)
+  assert.equal(closed.filter(s=>s.endsWith('u1')).length,1)
+  assert.equal(pages.size,3)
+  assert.equal(ops.filter(s=>s==='message').length,0)
+})
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')
   await run('check')

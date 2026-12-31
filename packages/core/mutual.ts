@@ -4,6 +4,17 @@ import type { Order, State } from './model.ts'
 export const isMutual = (kind: string) => kind === 'xhs_mutual' || kind === 'dy_mutual'
 // 仅协议二的双平台互关开放 Hermes 自动接续。存量 DSH 任务保留原范围。
 export const mutualAgent = (agent?:string) => agent==='DSH'||agent==='Hermes'
+// 旧单没有连续计数时，只采信当前运行轮次自己提交并验收的原始成果。绝不追溯重启已结算的轮次。
+export function hasCurrentRecoveryResult(s:State,o:Order,now:number) {
+  const a=o.attempts.at(-1)
+  return o.recoveryStreak===undefined && !!o.recoveries && isMutual(o.task.kind) && o.status==='running' &&
+    !o.control && !o.hold && now>=o.start && now<o.deadline && a?.status==='running' && mutualAgent(a.manual?.agent) &&
+    s.operations?.some(r=>r.orderId===o.id && r.attemptId===a.id && r.agent===a.manual?.agent && r.deviceId===a.deviceId &&
+      r.account===o.account.account && r.kind===o.task.kind && (r.intent.action==='message'||r.intent.action==='follow') &&
+      r.status==='confirmed' && r.at>=a.start && r.evidence.some(e=>e.orderId===o.id && e.attemptId===a.id &&
+        e.operationId===r.id && e.deviceId===a.deviceId && e.agent===r.agent && e.recorded>=r.at && e.recorded<=now &&
+        e.accepted==='confirmed' && !e.correction))
+}
 export const canRecoverSession = (o:Order,agent?:string) =>
   agent==='DSH'||(agent==='Hermes' && o.protocol===2 && isMutual(o.task.kind))
 export const mutualRiskRule='关注回退、复核未关注或结果不明，无论连续多少人，都不能推断账号受限。仅跳过该对象，不补点、不发信，按 allowed 继续。平台限制由 EGO 根据可见提示上报，禁止自行上报 platform 或据此中断、结束整单。'

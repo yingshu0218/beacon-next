@@ -210,6 +210,8 @@ function fourAccounts(kind:'dy_mutual'|'xhs_mutual'){
 for(const kind of ['dy_mutual','xhs_mutual'] as const) {
   for(const auto of [false,true])for(const conflict of ['queue','skip'])test(kind+' 计划缺项不禁用、不误判资源冲突、不追补过期单 '+conflict+' 自动匹配 '+auto,()=>{
     const {s,profiles,accounts,task,device}=fourAccounts(kind)
+    // 保证次日过期 31 分钟时尚未跨到第三个排期日。
+    s.now=device.lastSeen=Date.parse('2026-12-28T10:00:00+08:00')
     if(auto){
       s.components[0].windowsTest=true
       s.devices[0].windowsTest=true
@@ -686,6 +688,74 @@ for(const kind of ['xhs_mutual','dy_mutual'] as const)for(const agent of ['DSH',
       }
     }
   })
+for(const kind of ['xhs_mutual','dy_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)
+for(const mode of ['follow','message','review','legacy','old'])test(kind+' '+agent+' 连续无成果上限按本轮验收重算 '+mode,()=>{
+  const {s,device,run}=setup(kind,direct)
+  run(true)
+  const d=claim(s,device.id)!,b={id:d.id,attempt:d.attempts.at(-1)!.id,owner:'a'.repeat(64)}
+  report(s,device.id,{id:b.id,attempt:b.attempt,seq:1,step:0,status:'waiting',message:'收单'})
+  manualClaim(s,device.id,{...b,agent})
+  const o=s.orders[0],deadline=o.deadline
+  let seq=0
+  const send=(event:object)=>reportTask(s,device.id,{...b,seq:++seq,event}).result
+  const status=()=>taskStatus(s,device.id,b)
+  const recover=()=>{
+    const r=send({type:'end',cause:'temporary',message:'技术中断'})
+    assert.equal(r.status,'recovering')
+    b.attempt=r.nextAttempt!
+    const params={...b,agent,automatic:true}
+    manualClaim(s,device.id,params)
+    manualClaim(s,device.id,params)
+    seq=0
+  }
+  const follow={action:'follow',target:'someone',account:o.account.account,profile:o.account.profile,
+    source:'指定名单',recipient:'测试',relation:'unfollowed',operationId:crypto.randomUUID(),reason:'同行'}
+  const message={...follow,action:'message',relation:'followed',text:'一起交流行业信息',operationId:crypto.randomUUID()}
+  const reserve=(intent:typeof follow)=>taskIntent(s,device.id,{...b,intent})
+  const event=(msg:boolean,result='confirmed')=>({type:'proof',proof:{eventId:crypto.randomUUID(),
+    operationId:(msg?message:follow).operationId,account:o.account.account,target:follow.target,detail:'隔离核实',at:Date.now(),result,
+    ...(msg?{outgoing:true,text:message.text,...(result==='confirmed'&&{receiptId:kind==='xhs_mutual'?o.account.account+'.someone.abc':'123'})}:
+      {relation:'followed'})}})
+  if(mode==='message'||mode==='old'){
+    reserve(follow)
+    send(event(false))
+    if(mode==='old'){reserve(message);send(event(true,'unknown'))}
+  }
+  for(let n=1;n<=3;n++){
+    recover()
+    send({type:'progress',message:'只读进度'})
+    assert.equal(status().recoveryStreak,n)
+  }
+  assert.equal(status().recoveries,3)
+  const msg=mode==='message'||mode==='old'||mode==='review'
+  if(mode==='review'){
+    // 测试同轮关注待核后按原操作确认。
+    reserve(follow)
+    send({type:'proof',proof:{...event(false,'unknown').proof,relation:undefined,code:'followUnverified'}})
+    assert.equal(status().recoveryStreak,3)
+  }else if(mode!=='old')reserve(msg?message:follow)
+  const confirmed=event(mode==='message'||mode==='old')
+  send(confirmed)
+  if(mode==='old'){
+    assert.equal(status().recoveryStreak,3)
+    assert.equal(send({type:'end',cause:'temporary',message:'继续中断'}).status,'waiting')
+    return
+  }
+  if(mode==='legacy'){
+    delete o.recoveryStreak
+    tick(s)
+  }
+  assert.equal(status().recoveryStreak,0)
+  assert.equal(status().recoveries,3)
+  for(let n=1;n<=3;n++){
+    recover()
+    send(confirmed)
+    assert.equal(status().recoveryStreak,n)
+    assert.equal(status().recoveries,3+n)
+  }
+  assert.equal(send({type:'end',cause:'temporary',message:'连续无成果'}).status,'waiting')
+  assert.equal(o.deadline,deadline)
+})
 for(const kind of ['xhs_mutual','dy_mutual'] as const) test(kind+' 指定名单无需关键词，独立账号可并行，同账号和同 Profile 仍互斥',()=>{
   const {s,task,run}=setup(kind,direct)
   assert.equal(task.limit,10)

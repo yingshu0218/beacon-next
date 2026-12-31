@@ -197,6 +197,40 @@ test('独立核验页先于实际关注预留，19 人只分配一次，原页�
   assert.ok(result.beforeSubmit && result.code==='spaceUnavailable')
   assert.equal(pressed.length,19)
 })
+test('旧核验页失效或有草稿时保留旧页，预留新页再点击，跨站不继续',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time)
+  t.mock.method(clock,'sleep',async(ms:number)=>{time+=ms})
+  for(const mode of ['changed','draft','error','other','full']){
+    const {page,space,state,pressed,probes,waits}=dy()
+    state.relation='unfollowed'
+    const baseUrl='https://www.douyin.com'
+    const old={...base,label:'p4',url:async()=>mode==='other'?'https://example.org/':mode==='error'?'chrome-error://chromewebdata/':
+      baseUrl+'/user/'+(mode==='draft'?'old':'changed'),evaluate:async(fn:Function)=>fn.name==='readDouyinChat'?
+        {ok:true,editor:{text:'保留草稿'}}:page.evaluate(fn)}
+    space.pages=async()=>[{...base,label:'p1',url:async()=>baseUrl},page,old,...probes,...(mode==='full'?[{...base,label:'p5'},{...base,label:'p6'}]:[])]
+    const create=space.newPage
+    space.newPage=async()=>{
+      const p=await create()
+      let url='about:blank'
+      p.url=async()=>url
+      p.goto=async(dest:string)=>{url=dest;await page.loadProbe()}
+      return p
+    }
+    const cfg:Row={op:'follow',label:'p2',target:'target',accountId:'self',waitFile:waits,reuseProbe:true,relationProbe:{label:'p4',target:'old'}}
+    const out=await douyinMutual(space,cfg)
+    if(mode==='other'||mode==='full'){
+      assert.equal(out.code,mode==='other'?'wrongSite':'followProbeCapacity')
+      assert.deepEqual(pressed,[])
+      if(mode==='full')assert.equal(cfg.relationProbe,null)
+    }else{
+      assert.equal(out.after,'followed')
+      assert.deepEqual(cfg.relationProbe,{label:'p3',target:'target'})
+      assert.deepEqual(pressed,['follow'])
+      assert.deepEqual(waits,['follow'])
+    }
+  }
+})
 test('独立页无法打开、额度耗尽、空间失效都在提交前返回具体原因',async()=>{
   for(const [message,code] of [['cannot create page','followProbeUnavailable'],['page limit','followProbeCapacity'],
     ['full','followProbeCapacity'],['ownership changed','spaceUnavailable']]) {

@@ -1,12 +1,12 @@
 import { z } from 'zod'
-import { isUnfollow } from './model.ts'
+import { isUnfollow, recoveryCount, recoveryLimit } from './model.ts'
 import { availableUnfollows, summarizeUnfollows } from './unfollow.ts'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
-import { greetingBudget, greetingDay, greetingStop, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
+import { greetingBudget, greetingDay, greetingStop, hasCurrentRecoveryResult, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   businessOutcome, protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
@@ -257,7 +257,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
       pending:progress.held,awaitingHandoff:pendingDyHandoff(o),finishKeepsRemainder:!!o.dyGenerated||xhsCommentReview(o),
     }}),
     ...((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && o.failures && {targetFailures:{...o.failures}}),
-    recoveries:o.recoveries??0,hold:o.hold,deadline:o.deadline}
+    recoveries:o.recoveries??0,...(isMutual(o.task.kind) && {recoveryStreak:hasCurrentRecoveryResult(s,o,now)?0:recoveryCount(o),recoveryLimit:recoveryLimit(o)}),
+    hold:o.hold,deadline:o.deadline}
 }
 
 export function taskIntent(s:State,deviceId:string,input:unknown,now=Date.now()) {
@@ -539,6 +540,16 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       const wasOpen=openOperation(original)
       const currentSubmission=original.status==='pending' && original.attemptId===a.id
       const op=applyProof(s,o,event.proof,now,event.correction)
+      if(live && currentSubmission && op.orderId===o.id && isMutual(o.task.kind) && op.intent.action==='follow' &&
+        event.proof.code==='followIdentityPending' && op.status==='unknown' && op.targetHold)a.identityReview=true
+      // 只看原操作从未决到验收的转换。旧轮补证、历史纠正和重传不能扩大自动恢复空间。
+      if(live && isMutual(o.task.kind) && mutualAgent(a.manual!.agent) && recoveryCount(o)>0 &&
+        op.orderId===o.id && op.attemptId===a.id && wasOpen && !event.correction && op.status==='confirmed' &&
+        (op.intent.action==='follow'||op.intent.action==='message')){
+        const count=recoveryCount(o)
+        o.recoveryStreak=0
+        log('本轮新增'+(op.intent.action==='follow'?'关注':'私信')+'已确认，连续自动续领次数从 '+count+' 清零，累计 '+o.recoveries+' 次')
+      }
       const origin=s.orders.find(x=>x.id===op.orderId)
       if(origin) afterEvidence(origin,now)
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
@@ -673,6 +684,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       log('本批公告回报 '+event.rows.length+' 条')
       break
     case 'end':
+      if(hasCurrentRecoveryResult(s,o,now))o.recoveryStreak=0
       if(o.task.kind==='dy_inbox' && event.cause==='finish' && !o.control && now<o.deadline)
         requireFact(o.inbox && (!o.task.params.includeReplies || o.replyNotices),'请先调用 inspect_inbox 和本单授权的 inspect_replies 取得巡检回执')
       if(isUnfollow(o.task.kind) && event.cause==='finish' && !o.control && now<o.deadline) {

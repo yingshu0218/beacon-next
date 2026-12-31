@@ -288,13 +288,20 @@ export async function douyinMutual(space, cfg) {
     if(existing) {
       if(existing.label==='p1' || existing.label===cfg.label || existing.spaceId!==space.spaceId ||
           existing.openedBy==='unknown') throw Error('spaceUnavailable')
-      if(ref.target) {
-        await pageFor(space,ref.label,ref.target)
-        await guardPage(existing,false,true)
-        const panel=await existing.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:ref.target}})
-        if(panel.ok || panel.code!=='chatUnavailable') throw Error('followProbeOccupied')
-      } else if(await existing.url()!=='about:blank') throw Error('spaceUnavailable')
-      return existing
+      try {
+        if(ref.target) {
+          await pageFor(space,ref.label,ref.target)
+          await guardPage(existing,false,true)
+          const panel=await existing.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:ref.target}})
+          if(['loginOrVerification','wrongSite','accountMismatch','identityUncertain'].includes(panel.code))throw Error(panel.code)
+          if(panel.ok || panel.code!=='chatUnavailable' || panel.editor?.text) throw Error('followProbeOccupied')
+        } else if(await existing.url()!=='about:blank') throw Error('spaceUnavailable')
+        return existing
+      } catch(error) {
+        if(!['targetHomeChanged','targetPageMissing','followProbeOccupied'].includes(error.message))throw error
+        // 只解除旧核验引用，留下原页、会话和草稿。提交后不再临时分配核验页。
+        cfg.relationProbe=null
+      }
     }
     if(cfg.reuseProbe) {
       cfg.relationProbe=null
@@ -720,12 +727,7 @@ export async function douyinMutual(space, cfg) {
       if (!p.followPoint) throw Error('followButtonMissing')
       const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
         if(cfg.reuseProbe) {
-          const ref=cfg.relationProbe
-          const ready=(await space.pages()).find(p=>p.label===ref?.label)
-          if(!ready) throw Error('followProbeMissing')
-          if(ready.spaceId!==space.spaceId || ready.openedBy==='unknown') throw Error('spaceUnavailable')
-          if(ref.target) await pageFor(space,ref.label,ref.target)
-          else if(await ready.url()!=='about:blank') throw Error('spaceUnavailable')
+          await reserveProbe(false)
         }
         await guardPage(page,true)
         const now = await readProfile(page, target, { on: 'follow', point })

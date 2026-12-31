@@ -3,7 +3,7 @@ import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
 import { unfollowCandidates, unfollowParams } from './unfollow.ts'
 import { isUnfollow } from './model.ts'
-import { acceptMutual, canRecoverSession, greetingBudget, greetingStop, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
+import { acceptMutual, canRecoverSession, greetingBudget, greetingStop, hasCurrentRecoveryResult, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -27,7 +27,7 @@ import {
   isXhsCommentTask, usesXhsFlow, compatibleNodes, defaultTaskLimit,
   dyPerWorkDefault, dyDmPerWorkDefault, dyChannels, dyStages,
   orderGoal,
-  nextManualAttempt, recoveryLimit, hasRoundWork, pendingDyHandoff,
+  nextManualAttempt, recoveryCount, recoveryLimit, hasRoundWork, pendingDyHandoff,
   templates,
   projectPurposes,
   online,
@@ -708,6 +708,7 @@ export function tick(s: State, now = Date.now()) {
     }
   }
   for (const o of s.orders) {
+    if(hasCurrentRecoveryResult(s,o,now))o.recoveryStreak=0
     if (o.status === 'running' && now >= o.deadline && !o.control) {
       o.control = 'stop'
       o.message = '执行窗口已结束，等待设备确认'
@@ -981,7 +982,8 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     if (continuing) {
       if (o.status === 'recovering') {
         need(canRecoverSession(o,agent) && agent===a.manual?.agent && owner === a.manual?.owner &&
-          (o.recoveries ?? 0) < recoveryLimit(o) && (o.recoverUntil || 0) > now,'自动续领仅限原执行器的原对话')
+          recoveryCount(o) < recoveryLimit(o) && (o.recoverUntil || 0) > now,'自动续领仅限原执行器的原对话')
+        if(isMutual(o.task.kind))o.recoveryStreak=recoveryCount(o)+1
         o.recoveries = (o.recoveries || 0) + 1
         delete o.recoverUntil
       }
@@ -1095,7 +1097,7 @@ export function manualReport(s: State, deviceId: string, data: unknown, now = Da
         o.status = 'waiting'
         if (now < o.deadline) m.nextAttempt = id()
         if (r.recoverable && r.phase === 'failed' && m.agent === 'DSH' && m.started && m.nextAttempt &&
-            (o.recoveries ?? 0) < 3 && now + 15000 < o.deadline) {
+            recoveryCount(o) < recoveryLimit(o) && now + 15000 < o.deadline) {
           o.status = 'recovering'
           o.recoverUntil = Math.min(o.deadline, now + 90000)
         }

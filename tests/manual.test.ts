@@ -637,6 +637,21 @@ test(kind+' '+agent+' 原轮乱序补证按原操作解除继承的回执故障'
   assert.equal(o.stats.unknownMessages,0)
   assert.deepEqual(taskStatus(s,'pc',next,60).allowed,['message'])
 })
+for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 关注后登录资料待复核冻结本单，原轮核实后仍保留占额',()=>{
+  const {s,o,b,intent}=prepare(kind)
+  o.task.limit=50
+  taskIntent(s,'pc',{...b,intent},20)
+  const r=reportTask(s,'pc',{...b,seq:1,event:{type:'proof',proof:{eventId:crypto.randomUUID(),
+    operationId:intent.operationId,account:'self',target:'u',at:21,detail:'身份待核',result:'unknown',code:'followIdentityPending'}}},21).result
+  assert.equal(r.status,'running')
+  assert.ok(r.identityReview && !r.allowed.length)
+  assert.throws(()=>taskIntent(s,'pc',{...b,intent:{...intent,target:'v',operationId:crypto.randomUUID()}},22))
+  const restored=reportTask(s,'pc',{...b,seq:2,event:{type:'progress',identityReview:false,message:'原账号核实一致'}},23).result
+  assert.equal(restored.stats.pendingQuota,1)
+  assert.equal(restored.progress?.newTargets,49)
+  assert.deepEqual(restored.allowed,['follow'])
+  assert.throws(()=>taskIntent(s,'pc',{...b,intent:{...intent,operationId:crypto.randomUUID()}},24))
+})
 test('互关三笔回执异常仅暂停首信，服务端核对原操作关联和正式编号后恢复',()=>{
   const {s,o,b,intent}=prepare('xhs_mutual')
   const a=o.attempts[0]

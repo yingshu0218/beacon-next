@@ -307,7 +307,12 @@ export class TaskTools {
     }
     if(spec.action==='follow' && observation.result==='unknown' && !observation.code &&
         (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual'||order.task.kind==='xhs_comment_dm')) {
-      if(this.stopping || this.identityIssue || !observing || this.port.signal.aborted) observation.code='followContextLost'
+      const home=this.memory.get('home:'+intent.target)
+      if(issue==='identityUncertain' && this.identityPending && !this.stopping && observing && !this.port.signal.aborted &&
+        this.memory.get('self')===intent.account && home?.target===intent.target && home.label && home.label===args.label){
+        observation.code='followIdentityPending'
+        observation.detail+=' · 登录资料待核实，冻结写入。只读 check 后复核原关注，禁止补点'
+      } else if(this.stopping || this.identityIssue || !observing || this.port.signal.aborted) observation.code='followContextLost'
       else {
         observation.code='followUnverified'
         observation.detail+=' · 该目标关注未决占一格，禁止补点和发私信，继续其他目标'
@@ -423,7 +428,10 @@ export class TaskTools {
       }
       if(e instanceof ActionFailure && this.targetIssue(e.code) && target && !this.stopping) {
         if(e.code==='restrictedTarget') this.memory.set('restricted:'+target,true)
-        if(e.code==='targetPageMissing'||e.code==='targetHomeChanged') this.memory.delete('home:'+target)
+        if(e.code==='targetPageMissing'||e.code==='targetHomeChanged'){
+          this.memory.delete('home:'+target)
+          this.memory.delete('review:'+target)
+        }
         await report({type:'progress',message:'对象单独处理 · '+e.code+' · 不补点、不重发'})
         return {target,code:e.code,skipTarget:true,reviewOnly:true,scope:'target',continueNext:true,
           ...(review && {operationId:args.operationId,result:'unknown'})}

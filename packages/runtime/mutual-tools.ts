@@ -9,6 +9,7 @@ const keyword=z.string().trim().min(1).max(120)
 const reason=z.string().trim().min(1).max(400)
 const clean=(v:unknown,n=200)=>String(v??'').replace(/\s+/g,' ').trim().slice(0,n)
 const homeKey=(target:string)=>'home:'+target
+const reviewKey=(target:string)=>'review:'+target
 const unavailable=(o:Order,kind:'home'|'author',key:string)=>
   o.attempts.some(a=>a.unavailable?.includes(digestKey(a.id+'|'+kind+'|'+key)))
 async function skipUnavailable(ctx:ActionContext,kind:'home'|'author',key:string,code:string) {
@@ -80,8 +81,56 @@ type Advanced=(ctx:ActionContext,op:string,args:Result)=>Promise<Result>
 const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
 const dyOpen:Advanced=(ctx,op,args)=>ctx.read(op,args)
 function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
+  // 回收是旧目标的可选步骤，不能把它的局部错误归到正在打开的新目标。
+  async function retireError(ctx:ActionContext,key:string,h:Result,error:unknown){
+    if(!(error instanceof ActionFailure))throw error
+    if(['targetPageMissing','targetHomeChanged'].includes(error.code)){
+      ctx.memory.delete(key)
+      return
+    }
+    if(error.code==='restrictedTarget')ctx.memory.set('restricted:'+h.target,true)
+    else if(!/^(technicalTimeout|timeout|network_?error|executor_?error|ETIMEDOUT|ECONNRESET|chatUnavailable|chatIdentityUnknown|editorChanged)$/i.test(error.code))throw error
+    h.keepPage=true
+    await ctx.report({type:'progress',message:'旧目标页面未回收，保留现场 · '+error.code})
+  }
+  // 复核页按目标和原操作绑定。home() 不读取这个索引，因此不能凭补证页授权写入。
+  async function reviewHome(ctx:ActionContext,target:string,operationId:string,keyword:string){
+    const h=ctx.memory.get(homeKey(target))
+    if(h?.target===target && h.label)return h
+    const cached=ctx.memory.get(reviewKey(target))
+    if(cached?.target===target && cached.operationId===operationId && cached.label)return cached
+    requireFact(!cached,'该目标另有未清理的复核页，请先核实原操作')
+    await trimHomes(ctx,target)
+    const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
+    requireFact(p.target===target && p.label && p.label!=='p1','无法核实原目标主页')
+    const page={...p,operationId,args:{target,label:p.label,keyword}}
+    ctx.memory.set(reviewKey(target),page)
+    return page
+  }
+  async function trimReviews(ctx:ActionContext,target:string){
+    const pages=[...ctx.memory].filter(([key,h])=>key.startsWith('review:') && h?.operationId &&
+      key===reviewKey(h.target) && h.target!==target && h.args?.label===h.label && h.args.target===h.target)
+    if(!pages.length)return
+    const state=await ctx.status()
+    for(const [key,h] of pages){
+      if(h.keepPage || h.draft || state.pending.some(p=>p.target===h.target||p.operationId===h.operationId) ||
+        [...ctx.memory].some(([k,p])=>k!==key && (k.startsWith('home:')||k.startsWith('review:')) &&
+          (p.label===h.label || h.chatLabel && p.chatLabel===h.chatLabel)))continue
+      try{
+        if(xhs && h.chatLabel){
+          const chat=await user(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})
+          if(!chat.closed){h.keepPage=true;continue}
+          delete h.chatLabel
+        }
+        const r=await user(ctx,'leave_home',{...h.args,retire:true})
+        if(r.closed===false || r.skip)h.keepPage=true
+        else ctx.memory.delete(key)
+      }catch(error){await retireError(ctx,key,h,error)}
+    }
+  }
   // 保留最近主页。只回收本轮无待办的旧主页，组件在关闭前再次核对草稿与归属。
   async function trimHomes(ctx:ActionContext,target:string) {
+    await trimReviews(ctx,target)
     if(xhs) return
     const homes=[...ctx.memory].filter(([key,h])=>key.startsWith('home:') && h?.label && h.label!=='p1' &&
       h.args?.label===h.label && h.args.target===h.target && key===homeKey(h.target))
@@ -93,12 +142,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
          homes.some(([other,p])=>key!==other && p.label===h.label)) continue
       try {
         const r=await user(ctx,'leave_home',{...h.args,retire:true})
-        if(r.closed===false) h.keepPage=true
+        if(r.closed===false || r.skip) h.keepPage=true
         else ctx.memory.delete(key)
-      } catch(e) {
-        if(!(e instanceof ActionFailure) || !['targetPageMissing','targetHomeChanged'].includes(e.code)) throw e
-        ctx.memory.delete(key)
-      }
+      } catch(e) {await retireError(ctx,key,h,e)}
     }
   }
   const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',{...h.args,...(!xhs && h.relation==='followed' && {expectFollowed:true})})
@@ -183,7 +229,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(item,'本单没有对应的待处理首信')
       await trimHomes(ctx,target)
       const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user',...(!xhs && {expectFollowed:true})}
-      const p=await open(ctx,'open_home',args)
+      const cached=ctx.memory.get(reviewKey(target))
+      let p
+      if(cached && cached.target===target && cached.operationId===item.operationId && !cached.chatLabel && !cached.draft){
+        const fresh=await verify(ctx,cached)
+        requireFact(fresh.target===target && fresh.after==='followed','重用复核页前须核实原目标及已关注关系')
+        p={...cached,relation:'followed'}
+        ctx.memory.delete(reviewKey(target))
+      }else p=await open(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
       await ctx.report({type:'verified',kind:'home'})
       ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId,commentId:item.commentId})
@@ -235,10 +288,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       return profile
     }),
     leave_home:action('关闭本轮指定主页',{target:uid},async(ctx,{target})=>{
-      const h=home(ctx,target)
+      identity(ctx)
+      const key=ctx.memory.has(homeKey(target))?homeKey(target):reviewKey(target)
+      const h=ctx.memory.get(key)
+      requireFact(h && h.target===target && h.label,'请先打开并核对目标主页')
+      requireFact(!xhs || key!==reviewKey(target) || !h.chatLabel,'先核实并关闭复核聊天页')
       requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
       const r=await user(ctx,'leave_home',h.args)
-      if(r.closed!==false) ctx.memory.delete(homeKey(target))
+      if(r.closed!==false && !r.skip) ctx.memory.delete(key)
       return r
     }),
     verify_follow:action('仅复核，不点击关注',{target:uid},async(ctx,{target})=>{
@@ -283,8 +340,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(item,'本单没有可复核的未决关注')
       const {target}=item,keyword=item.keyword||'原关注只读复核'
       const h=ctx.memory.get(homeKey(target))
-      if(!h?.label) await trimHomes(ctx,target)
-      const p=h?.target===target && h.label?h:await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
+      const p=await reviewHome(ctx,target,operationId,keyword)
       requireFact(p.target===target && p.label,'无法核实原目标主页')
       const check=await user(ctx,'verify_follow',{target,label:p.label,keyword})
       requireFact(check.target===target,'回读归属不符')
@@ -305,21 +361,30 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const {target,text}=pending
       const keyword=pending.keyword||'原首信只读复核'
       // 不创建可写的 home 记录。续领无旧标签时，仅按中台绑定的对象恢复会话。
-      const h=ctx.memory.get(homeKey(target))
-      let args=h?.target===target && h.label ? {...h.args,chatLabel:h.chatLabel}:undefined
-      if(!args) {
-        await trimHomes(ctx,target)
-        const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
-        requireFact(p.target===target && p.label && p.relation==='followed','无法核实原目标与关注关系')
+      const h=await reviewHome(ctx,target,operationId,keyword)
+      if(h===ctx.memory.get(reviewKey(target))){
+        if(h.relation!=='followed'){
+          const relation=await verify(ctx,h)
+          requireFact(relation.target===target,'原目标复核归属不符')
+          h.relation=relation.after
+        }
+        requireFact(h.relation==='followed','无法核实原目标与关注关系')
         await ctx.report({type:'verified',kind:'home'})
-        args={target,label:p.label,keyword}
       }
+      const args={...h.args,chatLabel:h.chatLabel}
       if(!h?.prepared && !args.chatLabel) {
         const view=await user(ctx,'open_chat',args)
         requireFact(view.opened && view.target===target,'未能打开原会话')
-        args.chatLabel=view.chatLabel
+        args.chatLabel=h.chatLabel=view.chatLabel
+        h.prepared=true
       }
       const view=await user(ctx,'read_chat',args)
+      if(view.skip==='chatNotOpen' && view.target===target && !view.draft && !h.draft && !h.ownDraft && !h.checkedDraft){
+        delete h.prepared
+        delete h.chatLabel
+        return {operationId,target,result:'unknown',detail:'原会话已关闭，可仅用原操作编号再次只读复核，禁止重发'}
+      }
+      if(h===ctx.memory.get(reviewKey(target)))h.draft=!!view.draft
       requireFact(view.target===target && (xhs?view.matched:view.identityVerified) && !view.draft,'原会话归属不符或仍有草稿')
       const refused=(m:Result)=>xhs?m.rejected==='recipientRejected':
         m.bubble===true && ['对方仅接收互关用户的私信','对方仅接收其关注用户的私信'].includes(m.rejected)
@@ -453,7 +518,8 @@ export const xhsMutualActions:Actions={
     return ctx.read('expand_replies',{expectedNoteId:n.note_id,comment_id:commentId})
   }),
   close_chat:action('核实并关闭独立聊天页，保留主页',{target:uid},async(ctx,{target})=>{
-    const h=ctx.memory.get(homeKey(target))
+    identity(ctx)
+    const h=ctx.memory.get(homeKey(target))??ctx.memory.get(reviewKey(target))
     requireFact(h?.chatLabel,'没有可关闭的已核实聊天页')
     requireFact(!(await ctx.status()).pending.some(p=>p.target===target),'待核实操作须保留现场')
     const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel})

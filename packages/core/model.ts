@@ -359,7 +359,10 @@ export type Order = {
   documents?: Doc[]
   // 领取时读取项目历史，只发给本次领取的客户端。
   mutualHistory?: { follow: string[]; message: string[]; receipts?: string[] }
+  /** 历史累计自动续领次数，永不因业务进展清零。 */
   recoveries?: number
+  /** 双平台互关自上次本轮确认新增成果后的自动续领次数。旧单未记录时沿用累计值。 */
+  recoveryStreak?: number
   recoverUntil?: number
   processedNotes?: string[]
   dyWorkProgress?: Record<string,{state?:string;comments:number;confirmed:number;pending:number;locked?:boolean}>
@@ -397,6 +400,10 @@ export type Lead = {
 }
 // 与执行中心的业务进度一致。累计值只取核验回执，不相加各轮的累计快照。
 export const recoveryLimit = (o: Pick<Order,'policy'>) => o.policy?.limits.maxRecoveries ?? 3
+export function recoveryCount(o:Pick<Order,'task'|'recoveries'|'recoveryStreak'>) {
+  const total=o.recoveries??0
+  return o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual' ? o.recoveryStreak??total : total
+}
 export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
   if (!o.write || o.task.kind === 'dy_leads') return 'read'
   if (isUnfollow(o.task.kind)) return 'unfollowed'

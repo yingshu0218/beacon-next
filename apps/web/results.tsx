@@ -6,7 +6,7 @@ import { PlatformTimes } from './platform-times'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
-import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -417,12 +417,13 @@ function OrderDetail({ o }: { o: Order }) {
           <div className={'banner ' + (o.status === 'waiting' || uncertain || o.control ? 'warn' : '')}>
             {uncertain ? '尚未确认提交结果。请先核对原记录，避免重复发送。' :
               handoff && ['paused','failed','review','waiting'].includes(o.status) ? <>本渠道已达标，待{resume?'在客户端续领':'恢复原单'}核对交接。不会增加额度或自动领取下一单。</> :
-              o.status==='recovering' ? <>原 {o.attempts.at(-1)?.manual?.agent || '执行'} 对话正在恢复，已自动续领 {o.recoveries || 0} / {recoveryLimit(o)} 次。</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
+              o.status==='recovering' ? <>原 {o.attempts.at(-1)?.manual?.agent || '执行'} 对话正在恢复。{!isMutual(o.task.kind) && <>已自动续领 {recoveryCount(o)} / {recoveryLimit(o)} 次。</>}</> : resume ? <>已核实 {goal.completed} / {goal.target}，剩余 {goal.remaining}。在客户端复制续领指令，交给原对话或另一位 Agent。不会自动续跑。</> :
               o.status === 'waiting' && o.deadline <= s.now ? external ? '授权已到期。' : <>授权已到期，保留累计进度 {goal.completed} / {goal.target}。</> :
               latest?.manual && latest.end && isMutual(o.task.kind) ? <>{metric.label} {goal.completed} / {goal.target} {metric.unit}{o.write && <> · 私信成功 {o.stats.sent || 0} 条</>}</> :
               latest?.manual && latest.end && isCommentTask(o.task.kind)
                 ? <>累计{metric.label} {goal.completed} / {goal.target} {metric.unit} · 各轮详情见执行记录</>
                 : o.message || '等待回报'}
+            {isMutual(o.task.kind) && <p>连续无成果自动续领 {recoveryCount(o)} / {recoveryLimit(o)} 次 · 累计 {o.recoveries??0} 次。本轮新关注或新私信通过验收后连续次数清零。</p>}
             {isDyCommentTask(o.task.kind) && <>
               {(o.status==='paused'||o.status==='failed'||o.status==='stopped'||o.status==='review'||o.status==='partial') && <p>{o.message}</p>}
               {!!quota?.advisories?.length && <p>多个对象出现相同现象（{quota.advisories.join('、')}），仅供排查，不会因此停单。</p>}

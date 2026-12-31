@@ -1,4 +1,4 @@
-import { isUnfollow, isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryLimit, type Order, type Status } from './model.ts'
+import { isUnfollow, isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, type Order, type Status } from './model.ts'
 
 import { canRecoverSession } from './mutual.ts'
 export const stopReasons=['identity','workspace','platform','login','captcha','takeover','user'] as const
@@ -67,13 +67,13 @@ export function endRound(o:Order,requested:RoundEnd,message:string,now:number,ro
   else {
     m.nextAttempt=crypto.randomUUID()
     o.status=cause==='pause'?'paused':'waiting'
-    if(cause==='temporary' && canRecoverSession(o,m.agent) && (o.recoveries??0)<recoveryLimit(o) &&
+    if(cause==='temporary' && canRecoverSession(o,m.agent) && recoveryCount(o)<recoveryLimit(o) &&
       now+15000<o.deadline && !o.hold && (dy || !o.stats.quotaUnknown)) {
       o.status='recovering'
       o.recoverUntil=Math.min(o.deadline,now+90000)
     }
   }
-  const manual=cause==='temporary' && o.status==='waiting' && (o.recoveries??0)>=recoveryLimit(o)
+  const manual=cause==='temporary' && o.status==='waiting' && recoveryCount(o)>=recoveryLimit(o)
   const label=xhs && o.status==='partial'?'本单按实结束，未达目标':(dy||xhs) && atDeadline && o.status!=='stopped'?'执行窗口已结束':
     closedChannel?(met?'本渠道达标':'本渠道主动收尾，未达目标'):
     (dy||xhs) && o.status==='review'?'本轮结束，等待核实':

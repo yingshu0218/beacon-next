@@ -126,7 +126,8 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
     a.id===r.attemptId && a.deviceId===r.deviceId && (isMutual(r.kind)||r.kind==='xhs_comment_dm' && !!p.code)) {
     // 只隔离原执行轮次已回报的单目标结果。在途授权、冲突证据与独立安全事件不在此放行。
     if(p.code==='restrictedTarget'||p.code==='targetPageMissing') r.targetHold=p.code
-    else if(!p.code || p.code==='followReverted' || p.code==='followUnverified') r.targetHold='followUnverified'
+    else if(!p.code || p.code==='followReverted' || p.code==='followUnverified' ||
+      isMutual(r.kind) && p.code==='followIdentityPending' && prior==='pending') r.targetHold='followUnverified'
   }
   r.status=decision
   r.evidence.push({...p,recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
