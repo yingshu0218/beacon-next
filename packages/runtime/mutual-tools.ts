@@ -93,7 +93,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     if(!retry && !/^(restrictedTarget|executor_?error|chatUnavailable|chatIdentityUnknown|editorChanged)$/i.test(error.code))throw error
     if(retry){
       h.retryRetire=(h.retryRetire||0)+1
-      if(h.retryRetire>=3)h.retireAfter=Date.now()+30000
+      if(h.retryRetire>=(xhs?2:3))h.retireAfter=Date.now()+30000
     }
     else h.keepPage=true
     await ctx.report({type:'progress',message:'旧目标页面未回收，保留现场 · '+error.code})
