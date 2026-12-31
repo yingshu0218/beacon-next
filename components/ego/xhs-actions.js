@@ -14,7 +14,7 @@
 
 import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js';
 import { xhsRestriction } from './xhs-restriction.js';
-import { beforeWrite, checkRestrictions, pageRestriction, checkTransportFailure } from './platform-evidence.js';
+import { beforeWrite, checkRestrictions, pageRestriction, checkTransportFailure, transientPageRead, interruptedHome } from './platform-evidence.js';
 import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
@@ -1663,7 +1663,7 @@ export async function previewMutual(page, cfg, ctx) {
     const control=await page.evaluate(readSearchControl).catch(()=>null);
     pageEvidence={...view,search:control?.kind??control?.stage};
   };
-  let identityDetail, maySubmit=false;
+  let identityDetail, maySubmit=false, opening;
   const stop = (code, detail) => ({
     ok:false, code, stage, timing,...stats,identityDetail,
     ...(['message','follow_home'].includes(cfg.op) && !maySubmit ? {beforeSubmit:true} : {}),
@@ -1778,6 +1778,8 @@ export async function previewMutual(page, cfg, ctx) {
       } while(Date.now()<end);
       return stop('followNotConfirmed');
     };
+    if(directed && cfg.op==='leave_home' && cfg.interruptedOpening)
+      return await interruptedHome(ctx.task,cfg.label,cfg.target,ORIGIN,current,verify,true);
     if (directed && cfg.op==='open_home' && (cfg.fromNote || cfg.direct)) {
       if ((!cfg.direct && ctx.state.opened?.id!==cfg.fromNote) || !/^[a-zA-Z0-9_-]{1,128}$/.test(cfg.target)) return stop('noteChanged');
       const profileLink=async()=>cfg.direct ? ORIGIN+'/user/profile/'+cfg.target : await page.evaluate(({target,note})=>{
@@ -1791,7 +1793,7 @@ export async function previewMutual(page, cfg, ctx) {
       const issue=await verify(page);
       if(issue) return stop(issue);
       if((await profileLink())!==href) return stop('profileLinkMissing');
-      const home=await ctx.task.newPage();
+      const home=opening=await ctx.task.newPage();
       if (!home || home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown' || !home.label || home.label==='p1') return stop('SPACE_UNAVAILABLE');
       try {
         await home.goto(href,{waitUntil:'domcontentloaded',timeout:30000});
@@ -1800,6 +1802,7 @@ export async function previewMutual(page, cfg, ctx) {
         const issue=await verify(page);
         if(issue) return stop(issue);
         if(home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown') return stop('SPACE_UNAVAILABLE');
+        if(transientPageRead(error))throw error;
         const url=await home.url();
         if(url==='about:blank' || url==='chrome-error://chromewebdata/') {
           await home.close().catch(()=>{});
@@ -1838,6 +1841,7 @@ export async function previewMutual(page, cfg, ctx) {
         const risk=await verify(home);
         if(risk) return stop(risk);
         if(!(await home.evaluate(readMutualHome,choice)).ok) return stop('SITE_CHANGED');
+        if(cfg.reviewOnly && (home.openedBy!=='agent' || !await cleanPage(home,ctx.task)))return {ok:true,target:cfg.target,closed:false,skip:'reviewRequired'};
         await measured('back',()=>home.close());
         return {ok:true,target:cfg.target,timing};
       }
@@ -2027,7 +2031,7 @@ export async function previewMutual(page, cfg, ctx) {
       const popup=page.waitForEvent('popup',{timeout:12_000}).catch(()=>null);
       const pressed=await measured('profile',()=>click(fresh.value,fresh.nth));
       if (!pressed.ok) return {issue:stop('SITE_CHANGED')};
-      const home=await popup;
+      const home=opening=await popup;
       if (!home) return {issue:stop('profilePopupMissing')};
       if (home.spaceId!==ctx.task.spaceId || home.openedBy==='unknown') return {issue:stop('SPACE_UNAVAILABLE')};
       stage='profile';
@@ -2094,6 +2098,11 @@ export async function previewMutual(page, cfg, ctx) {
     }
     return stop('EXECUTOR_ERROR');
   } catch (error) {
+    if(cfg.op==='open_home' && transientPageRead(error)){
+      if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message))return stop('SPACE_UNAVAILABLE');
+      const result=await interruptedHome(ctx.task,opening?.label,cfg.target,ORIGIN,current,verify);
+      return {...stop(result.code),...result};
+    }
     if (error?.message==='interrupted') return stop(error.code);
     if (cfg.op==='check' && checkTransportFailure(error)) return stop('technicalTimeout');
     return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');

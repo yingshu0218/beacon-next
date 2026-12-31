@@ -421,6 +421,64 @@ test('双平台仅受管新目标页导航失败可按主页恢复，真实跨�
     assert.equal(r.code,code)
   }
 })
+test('双平台主页连接、地址或资料读取中断按技术延后，无法确认安全时保留关闭引用',async()=>{
+  for(const xhs of [false,true])for(const mode of ['connect','url','profile','draft','takeover','foreign']){
+    const origin=xhs?'https://www.xiaohongshu.com':'https://www.douyin.com'
+    const href=origin+(xhs?'/user/profile/':'/user/')+'target'
+    let opened=false,restored=false,closes=0
+    const p1={...base,label:'p1',title:async()=>'',url:async()=>origin,
+      evaluate:async(fn:Function)=>fn.name==='xhsRestriction'?null:{readyState:'complete'}}
+    const p2={...base,title:async()=>'',url:async()=>{
+      if(!restored && mode==='url')throw Error('CDP request timed out')
+      return mode==='connect'?'chrome-error://chromewebdata/':mode==='foreign'?'https://example.org':href
+    },goto:async()=>{if(['connect','url','foreign'].includes(mode))throw Error('net::ERR_CONNECTION_TIMED_OUT')},
+      close:async()=>{closes++;opened=false},
+      evaluate:async(fn:Function)=>{
+        if(fn.name==='xhsRestriction')return null
+        if(['readDyMutualProfile','readMutualHome'].includes(fn.name))throw Error('Protocol error (Runtime.callFunctionOn): timed out')
+        if(String(fn).includes('contenteditable=true'))return restored || mode!=='draft'
+        return {readyState:'complete'}
+      }}
+    const task={spaceId:'s',page:()=>p1,newPage:async()=>{opened=true;return p2},
+      pages:async()=>opened?[p1,mode==='takeover'?{...p2,openedBy:'unknown'}:p2]:[p1]}
+    const ctx={mutual:true,task,expectedAccount:'me',selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false}
+    const run=(step:string,extra={})=>{
+      const cfg={op:step,step,from:'direct',direct:true,keyword:'test',target:'target',waitFile:[],...extra}
+      return xhs?ACTIONS.mutual_user(p1,cfg,ctx):douyinMutual(task,cfg)
+    }
+    const out=await run('open_home')
+    const keep=mode==='url'||mode==='draft'
+    assert.equal(out.code,mode==='takeover'?'spaceUnavailable':mode==='foreign'?'wrongSite':'technicalTimeout',mode)
+    assert.equal(closes,mode==='connect'||mode==='profile'?1:0,mode)
+    if(keep){
+      assert.deepEqual(out.retainedHome,{target:'target',label:'p2'})
+      restored=true
+      assert.ok((await run('leave_home',{label:'p2',interruptedOpening:true})).closed)
+      assert.equal(closes,1)
+    }
+  }
+})
+test('小红书收起详情后卡片位置改变或丢回包只复核原列表，不重复发 Esc',async()=>{
+  const id='123456789012345678901234',keyword='行业'
+  let esc=0,account='me',search=true
+  const ctx:Row={mutual:true,state:{opened:{id,keyword,top:1,author:'u1'}},task:{spaceId:'s'},expectedAccount:'me',
+    mutualLogin:function login(){},stopped:async()=>false}
+  const page={...base,label:'p1',keyboard:{press:async()=>{esc++}},waitForSelector:async()=>{},
+    evaluate:async(fn:Function,arg:Row)=>{
+      if(fn.name==='readResults')return arg.checkOnly?{ok:search}:{top:121}
+      if(fn.name==='login')return {count:1,code:account==='me'?undefined:'accountMismatch'}
+      return String(fn).includes('const bar =')?null:true
+    }}
+  const run=(confirmReturned=false)=>ACTIONS.close_note(page,{expectedNoteId:id,keyword,confirmReturned},ctx)
+  assert.ok((await run()).rescanRequired)
+  assert.equal(ctx.state.opened,undefined)
+  assert.ok((await run(true)).closed)
+  account='other'
+  assert.equal((await run(true)).code,'accountMismatch')
+  account='me';search=false
+  assert.equal((await run(true)).ok,false)
+  assert.equal(esc,1)
+})
 test('小红书目标页或聊天页消失与实际空间失效分开处理',async()=>{
   const page={...base,label:'p1'}
   for(const step of ['verify_follow','follow_home','open_chat','read_chat','close_chat','message']){

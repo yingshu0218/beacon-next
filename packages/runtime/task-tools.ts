@@ -204,7 +204,7 @@ export class TaskTools {
         if(!this.stopping && (e.code==='identityUncertain'||checking)){
           this.checkTransport=checking &&
             ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
-            /^(executorError|technicalTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
+            /^(executorError|technicalTimeout|spaceConnectionTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
           if(!this.checkTransport && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))this.identityPending=true
           this.identityIssue=e.message
           if(args.finalCheck && !this.checkTransport && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'

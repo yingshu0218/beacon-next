@@ -146,8 +146,23 @@ async function open_note(page, cfg, ctx) {
 }
 
 async function close_note(page, cfg, ctx) {
-  const old = ctx.state.opened;
+  const confirming=ctx.mutual && cfg.confirmReturned;
+  const old = ctx.state.opened || (confirming && ctx.state.lastClosed);
   if (!old || old.id !== cfg.expectedNoteId || old.keyword !== cfg.keyword) return fail('noteChanged');
+  const finish=changed=>{
+    if(ctx.mutual)ctx.state.lastClosed={id:old.id,keyword:old.keyword};
+    delete ctx.state.opened;
+    return changed?{ok:true,closed:true,rescanRequired:true}:{ok:true};
+  };
+  const returned=async()=>{
+    if(page.label!=='p1'||page.spaceId!==ctx.task.spaceId||page.openedBy==='unknown')return fail('SPACE_UNAVAILABLE');
+    if(await ctx.stopped())return fail('stopped');
+    const proof=await page.evaluate(ctx.mutualLogin,ctx.expectedAccount);
+    if(!proof || proof.code || proof.count!==1)return fail(proof?.code||'identityUncertain');
+    const search=await page.evaluate(readResults,{keyword:old.keyword,checkOnly:true});
+    return search?.ok?finish(true):fail(search?.code||'searchPositionChanged');
+  };
+  if(confirming)return returned();
   if(cfg.closeOnly && (!ctx.mutual || old.author || page.label!=='p1' || page.spaceId!==ctx.task.spaceId ||
     page.openedBy==='unknown'))return fail('reviewRequired');
   const activeEditor = await page.evaluate(() => {
@@ -200,12 +215,12 @@ async function close_note(page, cfg, ctx) {
   for (let i = 0; i < 10; i++) {
     const card = await page.evaluate(readResults, { keyword: old.keyword, id: old.id });
     if (card && Math.abs(card.top - old.top) < 12) {
-      delete ctx.state.opened;
-      return { ok: true };
+      return finish(false);
     }
+    if(ctx.mutual && card)return returned();
     if(i<9) await delay(200);
   }
-  return fail('searchPositionChanged');
+  return ctx.mutual?returned():fail('searchPositionChanged');
 }
 
 // 只在「排序依据」这一组内匹配，避免点击同名推荐词或卡片文字。

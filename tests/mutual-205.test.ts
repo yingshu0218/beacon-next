@@ -460,6 +460,91 @@ for(const kind of ['dy_mutual','xhs_mutual']){
     assert.equal(closes,2)
   })
 }
+for(const kind of ['dy_mutual','xhs_mutual']){
+  test(kind+' 重复打开同一主页只复核一次原引用，空间超时不累计聊天故障',async()=>{
+    const visits:string[]=[],events:Result[]=[]
+    const targets=['u1','u2','u3']
+    const tools=new TaskTools({signal:new AbortController().signal,
+      order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow','message'],limits:{targets}},
+        task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+      check:async()=>({allowed:['follow','message'],status:'running',stats:{},pending:[],invitations:targets.map(target=>({target}))}),
+      local:()=>{},report:async(e:Result)=>{events.push(e);return {}},tool:async(op:string,args:Result={})=>{
+        const step=args.step||op,target=args.target
+        if(step==='check')return {ok:true,self_user_id:'me'}
+        if(step==='open_home'){visits.push(target);return {ok:true,target,label:'p'+(visits.length+1),relation:'followed'}}
+        if(step==='verify_follow')return {ok:true,target,after:'followed'}
+        assert.equal(step,'open_chat')
+        throw new ActionFailure('spaceConnectionTimeout','连接超时',true)
+      }} as unknown as Port)
+    await tools.execute('check',{})
+    for(const target of targets){
+      for(let i=0;i<4;i++)await tools.execute('open_home',{target,source:'指定名单'})
+      for(let i=0;i<4;i++)assert.ok((await tools.execute('resume_home',{target})).reused)
+      await assert.rejects(tools.execute('open_chat',{target}),/连接超时/)
+    }
+    assert.deepEqual(visits,targets)
+    assert.ok(!events.some(e=>e.type==='diagnostic'||e.type==='incident'))
+  })
+  test(kind+' 打开中断时只保留关闭权限，确认已关闭才可开新页',async()=>{
+    const steps:string[]=[]
+    let recovered=false
+    const tools=new TaskTools({signal:new AbortController().signal,
+      order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow'],limits:{targets:[target]}},
+        task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+      check:async()=>({allowed:['follow'],status:'running',stats:{},pending:[],invitations:[]}),
+      local:()=>{},report:async()=>({}),tool:async(op:string,args:Result={})=>{
+        const step=args.step||op
+        if(step==='check')return {ok:true,self_user_id:'me'}
+        steps.push(step)
+        if(step==='leave_home'){
+          assert.ok(args.interruptedOpening && args.label==='p2')
+          if(!recovered)throw new ActionFailure('technicalTimeout')
+          return {ok:true,closed:true}
+        }
+        assert.equal(step,'open_home')
+        if(!recovered)throw Object.assign(new ActionFailure('technicalTimeout'),{retainedHome:{target,label:'p2'}})
+        return {ok:true,target,label:'p3',relation:'followed'}
+      }} as unknown as Port)
+    await tools.execute('check',{})
+    const visit=()=>tools.execute('open_home',{target,source:'指定名单'})
+    assert.ok((await visit()).deferred)
+    await assert.rejects(tools.execute('verify_follow',{target}),/打开/)
+    recovered=true
+    await tools.execute('check',{})
+    assert.equal((await visit()).label,'p3')
+    assert.deepEqual(steps,['open_home','leave_home','leave_home','open_home'])
+  })
+}
+for(const action of ['message','follow'])test('抖音七人未决只读复核可回收纯复核页，保留原操作 '+action,async()=>{
+  const pending=Array.from({length:7},(_,i)=>({target:'u'+i,operationId:crypto.randomUUID(),status:'unknown',action,text,targetHold:'followUnverified'}))
+  const pages=new Set<string>(),events:Result[]=[]
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:[],limits:{}},
+      task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({allowed:[],status:'running',stats:{},pending,invitations:[]}),
+    local:()=>{},report:async(e:Result)=>{events.push(e);return {}},tool:async(op:string,args:Result={})=>{
+      const target=args.target
+      if(op==='check')return {ok:true,self_user_id:'me'}
+      if(op==='open_home'){
+        if(pages.size>=3)throw new ActionFailure('followProbeCapacity','已满',true)
+        pages.add(target)
+        return {ok:true,target,label:'p'+(Number(target.slice(1))+2),relation:'followed'}
+      }
+      if(op==='verify_follow')return {ok:true,target,after:'unknown'}
+      if(op==='open_chat')return {ok:true,target,opened:true}
+      if(op==='read_chat')return {ok:true,target,identityVerified:true,messages:[]}
+      assert.equal(op,'leave_home')
+      assert.ok(args.reviewOnly && args.retire)
+      if(action==='message')assert.ok(events.some(e=>e.message?.includes(args.reviewSnapshot)))
+      assert.ok(pages.delete(target))
+      return {ok:true,closed:true}
+    }} as unknown as Port)
+  await tools.execute('check',{})
+  for(const {operationId} of pending)assert.equal((await tools.execute('review_'+action,{operationId})).result,'unknown')
+  assert.equal(pending.length,7)
+  assert.ok(pages.size<=3)
+  assert.ok(!events.some(e=>e.type==='proof'))
+})
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')
   await run('check')

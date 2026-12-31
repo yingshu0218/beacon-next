@@ -26,6 +26,7 @@ export class ScrollFailure extends Error {
 // 让手动 Agent 重试；账号、风控、授权或提交未确认等不可逆状态不在此列。
 export class ActionFailure extends Error {
   retainedNote?:{id:string,label:string}
+  retainedHome?:{target:string,label:string}
   constructor(readonly code: string, message = code + '，请人工核对', readonly beforeSubmit = false, readonly chatLabel?:string) {
     super(message)
     this.name = 'ActionFailure'
@@ -432,6 +433,10 @@ export async function createTool(
       const failure=new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
         mutual && code==='identityUncertain' ? result.chatLabel : cfg.reviewIdentity ? result.homeLabel : undefined)
       const ref=result.retainedNote
+      const home=result.retainedHome
+      if(mutual && (['open_home','open_comment_home'].includes(op) || op==='mutual_user' && params.step==='open_home') &&
+        home?.target && home.target===params.target && /^p\d+$/.test(home.label) && home.label!=='p1')
+        failure.retainedHome={target:home.target,label:home.label}
       if(op==='open_note' && ref?.id && ref.id===params.note_id &&
         (kind==='dy_mutual' && /^p\d+$/.test(ref.label) && ref.label!=='p1' || kind==='xhs_mutual' && ref.label==='p1'))
         failure.retainedNote={id:ref.id,label:ref.label}

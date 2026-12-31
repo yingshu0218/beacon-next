@@ -1,10 +1,11 @@
 // EGO 每次调用独享进程。只在受管空间的对应站点截取视口，不读取用户自有标签页。
 import { xhsRestriction } from './xhs-restriction.js'
+import { cleanPage } from './comment-pages.js'
 let active
 
 // 仅对只读身份检查标识明确的通信中断。结构变化、错号、接管和一般执行错误保留原码。
 export function checkTransportFailure(error) {
-  return /^(ETIMEDOUT|ECONNRESET)$/.test(error?.code) ||
+  return /^(ETIMEDOUT|ECONNRESET|ECONNREFUSED)$/.test(error?.code) ||
     /(?:page\.goto|navigation|cdp|protocol(?: error)?|request).{0,90}timed? ?out|net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|TIMED_OUT|CLOSED|REFUSED|ABORTED)|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED)\b/i.test(error?.message)
 }
 
@@ -144,6 +145,47 @@ export async function checkRestrictions(task) {
     }
   }
   return unavailable || local
+}
+
+// 仅对进入主页时中断、本轮自建且从未交给写入工具的页面使用。引用只允许核实和关闭。
+export async function interruptedHome(task,label,target,origin,live,guard,cleanup=false) {
+  const ref={target,label}
+  const retained={ok:false,code:'technicalTimeout',retainedHome:ref}
+  const done=cleanup?{ok:true,target,closed:true}:{ok:false,code:'technicalTimeout'}
+  if(!label)return done
+  if(label==='p1'||!/^p\d+$/.test(label)||!target)return {ok:false,code:'spaceUnavailable'}
+  const expected=(origin==='https://www.douyin.com'?'/user/':'/user/profile/')+target
+  const lookup=async()=>{
+    const pages=await task.pages()
+    const p=pages.find(row=>row.label===label),primary=pages.find(row=>row.label==='p1')
+    if(!primary || primary.spaceId!==task.spaceId || primary.openedBy==='unknown' ||
+        p && (p.spaceId!==task.spaceId || p.openedBy!=='agent'))throw Error('spaceUnavailable')
+    return p
+  }
+  try{
+    await live()
+    const p=await lookup()
+    if(!p)return done
+    const href=await p.url()
+    if(!['about:blank','chrome-error://chromewebdata/'].includes(href)){
+      const url=new URL(href)
+      if(url.origin!==origin)return {ok:false,code:'wrongSite'}
+      if(url.pathname.replace(/\/$/,'')!==expected)return retained
+      const issue=await guard(p)
+      if(issue)return {ok:false,code:issue,retainedHome:ref}
+      if(await cleanPage(p,task)!==true)return retained
+    }
+    const current=await lookup()
+    if(!current)return done
+    if(await current.url()!==href)return retained
+    await live()
+    try{await current.close()}catch(e){if(!transientPageRead(e))throw e}
+    return await lookup()?retained:done
+  }catch(error){
+    if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message))return {ok:false,code:'spaceUnavailable'}
+    if(transientPageRead(error))return retained
+    throw error
+  }
 }
 
 export async function primaryNavigationIssue(task,page) {

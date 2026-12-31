@@ -56,20 +56,35 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
     saved.name!==name || saved.profileId!==profileId || saved.accountId!==accountId)))conflict()
   if(!id && (!checking || path && existsSync(path+'.creating')))unverified()
   if(!cfg.spaceId && !state.spaceId && id && !checking)unverified()
-  let timedOut=0
-  for(let i=0;i<3;i++){
+  const checkLive=()=>{
     if(cfg.op!=='end' && (Date.now()>=cfg.deadline || cfg.stopFile && existsSync(cfg.stopFile)))throw Error('stopped')
+  }
+  // 同一轮最多有一个通信失败。只有三轮均为通信故障时才移交上层只读复核。
+  const transport=error=>{
+    if(/ownership|takeover|accountMismatch|user.?control|spaceUnavailable/i.test(error?.message))conflict()
+    if(error?.message==='stopped')throw error
+    return transientPageRead(error) || [error?.code,error?.cause?.code].includes('ECONNREFUSED') ||
+      /^connect ECONNREFUSED(?:\s|$)/.test(error?.message)
+  }
+  let communicationFailures=0
+  for(let i=0;i<3;i++){
+    checkLive()
     let list
     try {list=await api.list()} catch(error){
-      if(/ownership|takeover|accountMismatch|user.?control|spaceUnavailable/i.test(error.message))conflict()
-      if(transientPageRead(error))timedOut++
+      if(transport(error))communicationFailures++
     }
+    checkLive()
     if(Array.isArray(list) && list.every(x=>x && x.id && x.name)){
       const entries=list.filter(x=>x.id===id || x.name===name)
       if(!id){
         if(entries.length)unverified()
         if(path)try{writeFileSync(path+'.creating','1',{flag:'wx',mode:0o600,flush:true})}catch{unverified()}
-        const created=await api.open(name,{profileId})
+        // 创建请求已经发出，丢回包不能按普通连接中断再次创建。
+        let created
+        try{created=await api.open(name,{profileId})}catch(error){
+          if(transport(error))unverified()
+          throw error
+        }
         if(!created?.spaceId)unverified()
         if(path)try{
           writeFileSync(path,JSON.stringify({id:created.spaceId,name,profileId,accountId}),{flag:'wx',mode:0o600,flush:true})
@@ -86,16 +101,17 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
             if(task.spaceId!==id)conflict()
             return task
           }catch(error){
-            if(entry.profileId!==profileId || !transientPageRead(error) ||
-              /ownership|takeover|accountMismatch|user.?control|spaceUnavailable/i.test(error.message))throw error
-            if(i===2)throw Error('technicalTimeout')
+            if(!transport(error) || entry.profileId!==profileId)unverified()
+            communicationFailures++
           }
         }
       }
     }
     if(i<2)await delay(300*(i+1))
   }
-  if(id && timedOut===3)throw Error('technicalTimeout')
+  checkLive()
+  const beforeCreation=!id && checking && path && !existsSync(path) && !existsSync(path+'.creating')
+  if((id || beforeCreation) && communicationFailures===3)throw Error('technicalTimeout')
   unverified()
 }
 

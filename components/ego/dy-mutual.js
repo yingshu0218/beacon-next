@@ -1,8 +1,9 @@
 // 抖音互关单项工具。来自搜索、作品或名单的目标都须核实本轮空间及主页。
 // 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
-import { beforeWrite, pageRestriction, transientPageRead } from './platform-evidence.js'
+import { beforeWrite, pageRestriction, transientPageRead, interruptedHome } from './platform-evidence.js'
 import { cleanPage } from './comment-pages.js'
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { humanClick, humanMove } from './human.js'
 import { prepareChatWindow, douyinComments, readDouyin, readDouyinChat } from './dy-comments.js'
@@ -416,6 +417,8 @@ export async function douyinMutual(space, cfg) {
     }
   }
   const op = String(cfg.op || '')
+  if(op==='leave_home' && cfg.interruptedOpening)
+    return interruptedHome(space,cfg.label,cfg.target,BASE,checkLive,guardPage,true)
   if(cfg.reuseProbe && ['open_home','open_comment_home','open_note'].includes(op) && (await space.pages()).length>=5)
     return {ok:false,code:'followProbeCapacity',beforeSubmit:true}
 
@@ -488,6 +491,8 @@ export async function douyinMutual(space, cfg) {
     const sig = v => (v.candidates || v.notes || []).map(x => x.id || x.note_id).join('|')
     return { ok: true, moved: sig(before) !== sig(after) || beforeY !== afterY, end: !!after.end }
   }
+  let opening
+  try {
   if (op === 'open_home') {
     checkLive()
     const target = String(cfg.target || '')
@@ -516,13 +521,13 @@ export async function douyinMutual(space, cfg) {
         const n = (now.candidates || []).find(x => x.id === target)
         return !!(n && Math.abs(n.point.x - point.x) < 24 && Math.abs(n.point.y - point.y) < 24)
       } })
-      page = await popup
+      opening=page=await popup
       if (page && (page.spaceId !== space.spaceId || page.openedBy === 'unknown')) throw Error('spaceUnavailable')
       if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
       if (!page) throw Error('profilePopupMissing')
     } else {
       await pace('profile_open')
-      page = await space.newPage()
+      opening=page=await space.newPage()
       if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
       try {
         await page.goto(BASE + '/user/' + encodeURIComponent(target), { waitUntil: 'load', timeout: 45000 })
@@ -530,6 +535,7 @@ export async function douyinMutual(space, cfg) {
         if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message)) throw Error('spaceUnavailable')
         await guardPage(home)
         if(page.spaceId!==space.spaceId || page.openedBy==='unknown') throw Error('spaceUnavailable')
+        if(transientPageRead(error))throw error
         const url=await page.url()
         if(url==='about:blank' || url==='chrome-error://chromewebdata/') {
           await page.close().catch(()=>{})
@@ -694,7 +700,7 @@ export async function douyinMutual(space, cfg) {
       const now = await notePage.evaluate(readCommentAvatar, { commentId: cfg.comment_id, userId: target })
       return !!(now.ok && Math.abs(now.point.x - point.x) < 24 && Math.abs(now.point.y - point.y) < 24)
     } })
-    const page = await popup
+    const page = opening = await popup
     if (page && (page.spaceId !== space.spaceId || page.openedBy === 'unknown')) throw Error('spaceUnavailable')
     if (!tap.ok) { if (page) await page.close().catch(() => {}); throw Error('profileOpenFailed') }
     if (!page) throw Error('profilePopupMissing')
@@ -725,6 +731,11 @@ export async function douyinMutual(space, cfg) {
       hasMessage: !!p.messagePoint, followPoint: p.followPoint, messagePoint: p.messagePoint, from: 'comment',
     }
   }
+  } catch(error) {
+    if(!['open_home','open_comment_home'].includes(op) || !transientPageRead(error))throw error
+    if(/ownership|takeover|spaceUnavailable|user.?control|closed by user/i.test(error.message))throw Error('spaceUnavailable')
+    return interruptedHome(space,opening?.label,cfg.target,BASE,checkLive,guardPage)
+  }
   if (op === 'close_note') {
     const label = String(cfg.label || '')
     if(!(await space.pages()).some(p=>p.label===label))return {ok:true,alreadyClosed:true}
@@ -739,12 +750,23 @@ export async function douyinMutual(space, cfg) {
     if (!page) return { ok: true, target, alreadyClosed: true }
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     await pageFor(space,cfg.label,target)
-    const before=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
+    const chatCfg={mutual:true,expectedUserId:target}
+    if(cfg.reviewSnapshot){
+      const profile=await readProfile(page,target)
+      if(!profile.ok || !profile.nickname)return {ok:true,target,closed:false,skip:'checkChat'}
+      chatCfg.expectedNickname=profile.nickname
+    }
+    const unchanged=view=>view.ok && !view.editor?.text && norm(view.nickname)===norm(chatCfg.expectedNickname) &&
+      Array.isArray(view.messages) && createHash('sha256').update(JSON.stringify(view.messages)).digest('hex')===cfg.reviewSnapshot
+    const before=await page.evaluate(readDouyinChat,{cfg:chatCfg})
+    if(cfg.reviewSnapshot && !unchanged(before))return {ok:true,target,closed:false,skip:'checkChat'}
     if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')
     await guardPage(page)
     await pageFor(space,cfg.label,target)
-    const panel=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
+    const panel=await page.evaluate(readDouyinChat,{cfg:chatCfg})
+    if(cfg.reviewOnly && (page.openedBy!=='agent' || (cfg.reviewSnapshot?!unchanged(panel):panel.ok) ||
+        await cleanPage(page,space)!==true))return {ok:true,target,closed:false,skip:'checkChat'}
     if(panel.editor?.text || panel.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await page.close()
     return { ok: true, target }

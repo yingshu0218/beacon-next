@@ -18,7 +18,7 @@ const cfg = __BEACON_OP__;
 const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js');
 const OP = cfg && cfg.op ? String(cfg.op) : '';
 
-const { ACTIONS, budgetGate, budgetSnapshot, classifyRisk } = await import(`${SCRIPTS}/xhs-actions.js`);
+const { ACTIONS, budgetGate, budgetSnapshot, classifyRisk, mutualLogin } = await import(`${SCRIPTS}/xhs-actions.js`);
 const { usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
 
 const SPACE_DIR = `${STATE}/xhs`;
@@ -98,7 +98,8 @@ if (cfg.mutual) {
   try {
     task=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg,state);
   } catch(error) {
-    const code=['spaceUnavailable','stopped','technicalTimeout'].includes(error.message)?error.message:'spaceUnverified';
+    const code=error.message==='technicalTimeout'?'spaceConnectionTimeout':
+      ['spaceUnavailable','stopped'].includes(error.message)?error.message:'spaceUnverified';
     emit({op:OP,ok:false,code,beforeSubmit:true});
     process.exit(0);
   }
@@ -207,6 +208,7 @@ const ctx = {
   reviewIdentity: cfg.reviewIdentity === true,
   mutualNap,
   expectedAccount: ACCOUNT,
+  mutualLogin,
   mutualWrite: cfg.mutualWrite === true,
   state,
   stopped: async () => Date.now() >= cfg.deadline || fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
@@ -261,7 +263,8 @@ const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','review_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
-  if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
+  if(cfg.mutual && OP==='close_note' && !current) cfg.confirmReturned=true;
+  else if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
 if (!skip && (OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
     !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||

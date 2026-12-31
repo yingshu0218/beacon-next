@@ -10,7 +10,7 @@ import {upgrade} from '../packages/core/migration.ts'
 import {ManualDesk} from '../apps/client/manual.ts'
 import {saveDelivery,manualPrompt} from '../apps/client/delivery.ts'
 import {prepareRun} from '../apps/client/workspace.ts'
-import {mkdtempSync,mkdirSync,realpathSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdtempSync,mkdirSync,realpathSync,rmSync,readFileSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {timingBatch,type TimingBatch} from '../packages/core/step-times.ts'
@@ -527,6 +527,51 @@ for(const op of ['check','mutual_user'])test(op+' 只重查空间目录，丢首
     assert.equal(opened,mode==='timeout'?3:mode==='recover'?2:1)
     assert.equal(n,mode==='timeout'?3:mode==='stop'?1:2)
   }
+})
+for(const op of ['check','mutual_user'])test(op+' 绑定空间目录与重连交错通信故障按轮核实，不重放创建',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'beacon-space-io-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const {mutualSpace}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const cfg={op,step:'check',accountId:'a',spaceName:'session',profileId:'p',mutualBindingFile:join(folder,'binding.json')}
+  const entry={id:'original',name:'session',profileId:'p',ownership:'agent'}
+  const live={...cfg,spaceId:entry.id}
+  const noWait=async()=>{}
+  const refused=()=>Object.assign(Error('connect ECONNREFUSED 127.0.0.1'),{code:'ECONNREFUSED'})
+  for(const sequence of ['OLL','LOL','LLO','OOL','OLO','LOO','LLL','OOO','ELO','OEL','LOE','LIO','LTO']){
+    let reads=0,opens=0
+    const api={list:async()=>{
+      const step=sequence[reads++]
+      if(step==='L')throw reads===2?refused():Error('CDP request timed out')
+      if(step==='E')return []
+      if(step==='I')throw Error('invalid response')
+      if(step==='T')return [{...entry,ownership:'human'}]
+      return [entry]
+    },open:async(id:string)=>{
+      assert.equal(id,entry.id)
+      opens++
+      if(reads<=3)throw reads===2?refused():Error('CDP request timed out')
+      return {spaceId:id}
+    }}
+    const run=()=>mutualSpace(api,live,{},noWait)
+    const technical=/^[OL]+$/.test(sequence)
+    await assert.rejects(run(),technical?/technicalTimeout/:sequence.includes('T')?/spaceUnavailable/:/spaceUnverified/,sequence)
+    assert.equal(reads,sequence.includes('T')?2:3)
+    assert.equal(opens,sequence.includes('T')?0:sequence.split('O').length-1)
+    if(technical)assert.equal((await run()).spaceId,entry.id)
+  }
+  let creates=0,reads=0
+  const api={list:async()=>{reads++;throw refused()},open:async()=>{creates++;throw Error('technicalTimeout')}}
+  await assert.rejects(mutualSpace(api,cfg,{},noWait),/technicalTimeout/)
+  assert.equal(creates,0)
+  assert.equal(reads,3)
+  assert.ok(!existsSync(cfg.mutualBindingFile+'.creating'))
+  const create={...api,list:async()=>[]}
+  await assert.rejects(mutualSpace(create,cfg,{},noWait),/spaceUnverified/)
+  assert.ok(existsSync(cfg.mutualBindingFile+'.creating'))
+  await assert.rejects(mutualSpace(create,cfg,{},noWait),/spaceUnverified/)
+  await assert.rejects(mutualSpace(api,cfg,{},noWait),/spaceUnverified/)
+  assert.equal(creates,1)
+  assert.equal(reads,3)
 })
 test('混合、重复或截断的目录不能证明真缺失',()=>{
   for(const items of [['A',null],['A','A'],Array.from({length:101},(_,i)=>String(i))]){
