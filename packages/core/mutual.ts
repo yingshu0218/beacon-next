@@ -31,7 +31,8 @@ export function greetingBudget(s:State,o:Order,now:number) {
   }
   const platform=s.xhsGreetingStops?.[account]===day
   const occupied=new Set([...used,...held])
-  const reached=platform || occupied.size>=greetingLimit
+  // 未决和在途只占用席位，仍可只读核实。仅平台明确提示或已确认人数达标才结束。
+  const reached=platform || used.size>=greetingLimit
   const remaining=reached?0:Math.max(0,greetingLimit-new Set([...occupied,...pending]).size)
   return {day,limit:greetingLimit,confirmed:used.size,held:held.size,pending:pending.size,remaining,reached,platform}
 }

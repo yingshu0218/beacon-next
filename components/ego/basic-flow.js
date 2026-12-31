@@ -27,10 +27,17 @@ async function basic() {
     const text=document.body?.innerText||''
     const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
       !el.closest('article,.note-item,.comment-item,.chat-item,[data-e2e="im-dialog"],[contenteditable=true]')
+    // 读取器由 EGO 单独序列化，规则与 xhsRestriction 的可见提示交叉回归。
+    const prompt=value=>{
+      const other=String(value||'').replace(/\s/g,'').replace(/(?:对方|该用户|此用户)操作(?:过于)?频繁[，,]?(?:暂时|暂)?无法接收(?:消息|私信)/g,'')
+      const signal=other.replace(/(?:勿|不要|不可|不得|禁止)[^，,。！!；;|]{0,16}?(?:输入|填写|提交|获取|索取|发送|提供|透露|泄露|转发)(?:您的|你的)?(?:手机|短信|安全)?验证码/g,'')
+      const verification=/安全验证(?!码)|滑块验证|滑动验证|拖动滑块|扫码验证|请(?:进行身份|完成)验证|验证后继续|(?:输入|填写|提交|获取|校验)(?:您的|你的)?(?:手机|短信|安全)?验证码|验证码(?:错误|已失效|已过期|不正确|已发送)|短信验证(?!码)|^验证码登录$/.test(signal)
+      return verification || /请先登录|登录后继续|(?:请求|访问|操作)(?:过于|太)?频繁|操作过快|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/.test(other)
+    }
     const notices=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],.login-modal,[class*="verify" i]')]
       .filter(visible).map(el=>el.innerText).join(' ')
     return {origin:location.origin,path:location.pathname,title:document.title,width:innerWidth,height:innerHeight,
-      risk:/扫码验证身份|请进行身份验证|请完成验证|请先登录|登录后继续|访问频繁|操作频繁|安全验证/.test(notices) || [...document.querySelectorAll('[id*="captcha"],iframe[src*="captcha"],[data-e2e="login-mask"]')].some(visible),
+      risk:prompt(notices) || [...document.querySelectorAll('[id*="captcha"],iframe[src*="captcha"],[data-e2e="login-mask"]')].some(visible),
       text:text.slice(0,12000)}
   })
   const state=await inspect()

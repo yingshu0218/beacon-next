@@ -21,7 +21,7 @@ const SCRIPTS = new URL('.', import.meta.url).href;
 const { humanClickLocator, humanDelay, humanMove } = await import(`${SCRIPTS}human.js`);
 const { resolve } = await import(`${SCRIPTS}locate.js`);
 
-import { sleep, feedback, interval, setPhase } from './step-clock.js';
+import { sleep, feedback, interval, setPhase, targetPageIssue } from './step-clock.js';
 const rnd = (min, max) => min + Math.random() * (max - min);
 const rint = (min, max) => Math.round(rnd(min, max));
 const norm = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -116,19 +116,18 @@ export function classifyRisk(input = {}) {
   const text=norm(input.toast||'')||(/^(?:操作频繁，请稍后再试|安全验证|请完成验证|扫码验证身份)$/.test(body)?body:'');
   const onXhs = /xiaohongshu\.com/.test(href);
   const restriction=onXhs && !input.visibleProbe && xhsRestriction(input);
-  if(restriction) return restriction;
+  const signal=xhsRestriction({signals:true,toast:text});
+  if(restriction && restriction!=='restrictedTarget') return restriction;
 
-  if (onXhs && (input.hasCaptcha || (/\/captcha(?:[/?#]|$)/i.test(href.split('?')[0]) || /安全验证|滑动验证|拖动滑块|请完成验证|扫码验证身份/i.test(text)))) {
+  if (onXhs && (input.hasCaptcha || /\/captcha(?:[/?#]|$)/i.test(href.split('?')[0]) || signal.notice==='verification')) {
     return 'captcha';
   }
-  if (input.hasLoginContainer || /website-login|\/login(?:[/?#]|$)/.test(href)) return 'login';
-  if (/一天最多可以和\d+个未关注自己的人打招呼/.test(text)) return 'greetingLimit';
-  const other=text.replace(/(?:对(?:该用户|此用户|对方)发送(?:消息|私信)(?:次数|数量)|对方接收(?:消息|私信)(?:次数|数量)|[你您]与对方的(?:消息|私信)数量)已?达到上限(?:[，,]\s*请稍后再试)?|(?:对方设置了隐私权限|(?:该用户|此用户|对方)暂不可联系)(?:[，,]\s*请稍后再试)?|(?:该用户|此用户|对方)操作频繁[，,]\s*暂时无法接收(?:消息|私信)/g,'');
-  if (/操作频繁|请求过于频繁|操作过快|访问频繁|达到上限|请求频繁/.test(other)) return 'rate';
-  if (other!==text && !/稍后再试|系统繁忙/.test(other)) return 'restrictedTarget';
+  if (input.hasLoginContainer || signal.notice==='login' || /website-login|\/login(?:[/?#]|$)/.test(href)) return 'login';
+  if (signal.notice==='greetingLimit') return 'greetingLimit';
+  if (signal.notice==='rate' || /达到上限/.test(signal.other)) return 'rate';
+  if (restriction || signal.target) return 'restrictedTarget';
   if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(text)) return 'noteUnavailable';
-  if (/网络异常|网络连接失败|用户主页加载失败|主页加载失败/.test(text)) return 'network';
-  if (/稍后再试|系统繁忙/.test(text)) return 'rate';
+  if (/网络异常|网络连接失败|加载失败|稍后再试|系统繁忙/.test(text)) return 'network';
   if (/笔记不存在|暂时无法浏览|笔记已删除|当前笔记无法/.test(body+' '+text)) return 'noteUnavailable';
   if (!onXhs) return 'network';
   if (input.readyState && input.readyState !== 'complete' && norm(input.bodyText || '').length < 20) return 'network';
@@ -1690,7 +1689,7 @@ export async function previewMutual(page, cfg, ctx) {
       if(restriction) return restriction;
     }
     const view = await probe(p,true);
-    if (new URL(view.href).origin !== ORIGIN) return 'wrongSite';
+    if (new URL(view.href).origin !== ORIGIN) return await targetPageIssue(ctx.task,p,view.href,ORIGIN)||'wrongSite';
     if (view.risk) return risk(view.risk);
     if(login) {
       const proof=await p.evaluate(mutualLogin,ctx.expectedAccount);
@@ -1738,7 +1737,11 @@ export async function previewMutual(page, cfg, ctx) {
       if (!label || label==='p1') return;
       const pages=await ctx.task.pages();
       const home=pages.find(p=>p.label===label);
-      if (home && home.spaceId===ctx.task.spaceId && home.openedBy!=='unknown') return home;
+      if (home && home.spaceId===ctx.task.spaceId && home.openedBy!=='unknown') {
+        const issue=await targetPageIssue(ctx.task,home,await home.url(),ORIGIN);
+        if(issue)throw Object.assign(Error('interrupted'),{code:issue});
+        return home;
+      }
       if(!home && pages.some(p=>p.label==='p1' && p.spaceId===ctx.task.spaceId && p.openedBy!=='unknown')) {
         if(cfg.op==='leave_home') return;
         throw Object.assign(Error('interrupted'),{code:'targetPageMissing'});

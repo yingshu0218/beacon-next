@@ -201,15 +201,30 @@ test('小红书十人按账号跨单，互关豁免，最后一席在途锁定�
   assert.equal(greetingBudget(s,prepare().o,22),undefined)
 })
 test('未提交不计人数，第十人只有临时编号也停止后续写入，保留待核实',()=>{
-  const {s,o,invite}=dailyFixture()
+  const {s,o,b,invite}=dailyFixture()
   invite('draft',{result:'notSubmitted',outgoing:undefined,receiptId:undefined})
   assert.equal(greetingBudget(s,o,22)?.remaining,10)
   for(let i=0;i<9;i++)invite('u'+i)
-  invite('unknown',{receiptId:'0000000000020-12345678'})
+  const pending=invite('unknown',{receiptId:'0000000000020-12345678'})
   assert.equal(o.stats.sent,9)
   assert.equal(o.stats.unknownMessages,1)
-  assert.equal(o.status,'stopped')
+  assert.equal(o.status,'running')
+  assert.deepEqual(taskStatus(s,'pc',b,22).allowed,[])
   assert.equal(greetingBudget(s,o,22)?.remaining,0)
+  assert.equal(greetingBudget(s,o,22)?.reached,false)
+  reportTask(s,'pc',{...b,seq:23,event:{type:'proof',proof:{operationId:pending.id,eventId:crypto.randomUUID(),
+    target:'unknown',account:'self',at:23,result:'failed',observed:'rejected',code:'recipientRejected',
+    detail:'原气泡明确对方拒收',outgoing:true,text:pending.intent.text}}},23)
+  assert.equal(greetingBudget(s,o,23)?.remaining,1)
+  assert.ok(taskStatus(s,'pc',b,23).allowed.includes('follow'))
+  assert.throws(()=>reserveOperation(s,o,{...pending.intent,operationId:crypto.randomUUID()},23))
+})
+test('互关目标与打招呼上限同时完成按完成结算',()=>{
+  const {o,invite}=dailyFixture()
+  o.task.limit=10
+  for(let i=0;i<10;i++)invite('u'+i)
+  assert.equal(o.stats.sent,10)
+  assert.equal(o.status,'done')
 })
 test('直接发送成功清除开聊和收件人异常，历史补证只清本条回执异常',()=>{
   const {o,s,b,invite}=dailyFixture()
@@ -575,6 +590,52 @@ test('双平台会话、收件人、入口及回执诊断只限制私信，不�
     o.hold='风险'
     assert.deepEqual(taskStatus(s,'pc',b,3).allowed,[])
   }
+})
+for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)
+test(kind+' '+agent+' 原轮乱序补证按原操作解除继承的回执故障',()=>{
+  const {s,o,b,intent}=prepare(kind)
+  const first=o.attempts[0]
+  first.manual!.agent=agent
+  first.executorVersion='2.0.36-wintest'
+  o.task.limit=4
+  let seq=0
+  const send=(event:unknown)=>reportTask(s,'pc',{...b,seq:++seq,event},20+seq)
+  const proof=(i:Intent,fields:object)=>send({type:'proof',proof:{eventId:crypto.randomUUID(),operationId:i.operationId,
+    target:i.target,account:'self',detail:'隔离回执',at:20+seq,...fields}})
+  const messages:Intent[]=[]
+  for(const target of ['u','v','w','next']){
+    const f={...intent,operationId:crypto.randomUUID(),target}
+    taskIntent(s,'pc',{...b,intent:f},20+seq)
+    proof(f,{result:'confirmed',relation:'followed'})
+    if(target==='next')break
+    const m:Intent={...f,action:'message',operationId:crypto.randomUUID(),relation:'followed',text:'一起交流行业信息'}
+    taskIntent(s,'pc',{...b,intent:m},20+seq)
+    proof(m,{result:'unknown',text:m.text})
+    messages.push(m)
+    send({type:'diagnostic',target,kind:'receipt',verified:false})
+  }
+  const next={...b,attempt:crypto.randomUUID()}
+  const current={...structuredClone(first),id:next.attempt,receipts:[]}
+  first.status='failed'
+  first.manual!.phase='failed'
+  first.manual!.nextAttempt=next.attempt
+  o.attempts.push(current)
+  assert.deepEqual(taskStatus(s,'pc',next,50).allowed,[])
+  const confirmed=(m:Intent)=>({result:'confirmed',outgoing:true,text:m.text,receiptId:kind==='dy_mutual'?String(10000+m.target.charCodeAt(0)):'self.'+m.target+'.abc'})
+  proof(messages[2],confirmed(messages[2]))
+  assert.deepEqual(current.faults?.receipt,['u','v'])
+  proof(messages[1],{result:'failed',observed:'rejected',code:'recipientRejected',outgoing:true,text:messages[1].text})
+  assert.deepEqual(current.faults?.receipt,['u'])
+  proof(messages[0],{result:'unknown',text:messages[0].text})
+  assert.deepEqual(current.faults?.receipt,['u'])
+  if(kind==='dy_mutual'){
+    proof(messages[0],confirmed(messages[2]))
+    assert.deepEqual(current.faults?.receipt,['u'])
+  }
+  proof(messages[0],confirmed(messages[0]))
+  assert.deepEqual(current.faults?.receipt,[])
+  assert.equal(o.stats.unknownMessages,0)
+  assert.deepEqual(taskStatus(s,'pc',next,60).allowed,['message'])
 })
 test('互关三笔回执异常仅暂停首信，服务端核对原操作关联和正式编号后恢复',()=>{
   const {s,o,b,intent}=prepare('xhs_mutual')

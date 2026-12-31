@@ -253,7 +253,7 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
     assert.ok(claim(s,'pc',later))
     assert.throws(()=>manualClaim(s,'pc',{...b,attempt:ack.nextAttempt,agent:'DSH',automatic:true},later))
   })
-  for(const mode of ['directory','heartbeat','protocol','lostEnd','lostEndTwice','lostClaim','lostReply','lostDrain','lostStatus','race','reconnect','executor','executorOnce','executorDirectory','executorFinal'])
+  for(const mode of ['directory','heartbeat','protocol','lostEnd','lostEndTwice','lostClaim','lostReply','lostDrain','lostStatus','race','reconnect','executor','executorOnce','executorDirectory','executorFinal','identityPending'])
     test(kind+' 四单同机 DSH/Hermes 安全接续 '+mode,async t=>{
       const {s,profiles,accounts,run}=fourAccounts(kind)
       run(true,accounts)
@@ -309,6 +309,11 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
         return async(op:string)=>{
           calls++
           assert.ok(['mutual_user','check'].includes(op))
+          if(mode==='identityPending'){
+            if(++tries===1)throw new ActionFailure('identityUncertain')
+            if(tries===2)throw new ActionFailure('technicalTimeout')
+            return {ok:true,self_user_id:o.account.account,identity:o.account.account}
+          }
           if(mode==='executorOnce' && tries++ || mode==='executorFinal' && ++tries!==2)
             return {ok:true,self_user_id:o.account.account,identity:o.account.account}
           if(mode==='executorDirectory' && calls===8)update([])
@@ -338,6 +343,20 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
         if(waits===13){update(profiles);device.lastSeen=Date.now();device.taskProtocol=2}
       }
       const interrupt=()=>all('interrupt',{cause:'temporary',message:'关注前网络异常，未点击，申请临时恢复'})
+      if(mode==='identityPending'){
+        for(const {ctx,ref} of refs)
+          await assert.rejects(desk.call('beacon_task_ego',{...ref,op:'check',args:{}},ctx),/identityUncertain/)
+        assert.ok((await interrupt()).every(a=>a.identityReview && !a.allowed.length && !a.stopped))
+        device.lastSeen=Date.now()-46000
+        const frozen=await status()
+        assert.ok(frozen.every(a=>a.identityReview && !a.allowed.length && !a.stopped && !a.continued))
+        device.lastSeen=Date.now()
+        const verified=await all('ego',{op:'check',args:{final:true}})
+        assert.ok(verified.every(a=>!a.identityReview && a.allowed.includes('follow') && !a.stopped))
+        assert.ok(s.orders.every(o=>o.attempts.length===1 && !o.hold && !o.attempts[0].identityReview))
+        assert.equal(calls,12)
+        return
+      }
       if(mode==='reconnect'){
         const fresh=new ManualDesk((desk as any).agent)
         fresh.recover()
@@ -358,7 +377,7 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
           const flushing=desk.flush()
           try {
             const uploading=await status()
-            assert.ok(uploading.every(r=>r.uploading && r.queued && !r.allowed.length))
+            assert.ok(uploading.every(r=>r.uploading && r.queued && !r.allowed.length && r.paused && r.recovering && r.control==='pause' && !r.stopped))
             await assert.rejects(desk.call('beacon_task_status',refs[0].ref,{...refs[0].ctx,session:'other'}))
             await assert.rejects(desk.call('beacon_task_ego',{...refs[0].ref,op:'check',args:{}},refs[0].ctx),/尚未返回/)
           } finally {
@@ -376,6 +395,17 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
         const failures=await Promise.allSettled(refs.map(({ctx,ref})=>desk.call('beacon_task_interrupt',{...ref,cause:'temporary',message:'网络中断'},ctx)))
         assert.ok(failures.every(f=>f.status==='rejected'))
         desk.sync([],[])
+        for(const cause of ['heartbeat','profile','protocol']){
+          waits=0
+          if(cause==='profile')update([])
+          if(cause==='heartbeat')device.lastSeen=Date.now()-46000
+          if(cause==='protocol')device.taskProtocol=undefined
+          const paused=await status()
+          assert.ok(paused.every(r=>r.successorWait && !r.allowed.length && r.control==='pause' && r.paused && !r.stopped && !r.continued))
+          update(profiles)
+          device.lastSeen=Date.now()
+          device.taskProtocol=2
+        }
       }
       if(mode==='lostReply')await interrupt()
       if(mode==='executorFinal')await all('ego',{op:'check',args:{}})

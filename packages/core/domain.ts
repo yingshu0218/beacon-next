@@ -753,6 +753,7 @@ function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deli
   return installed.version
 }
 function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false) {
+  if(o.status==='queued' && greetingBudget(s,o,now)?.remaining===0)return false
   if (o.hold || o.protocol!==2 || d.taskProtocol!==2 || (s.schemaVersion===2 && componentFor(s,d)?.taskProtocol!==2)) return false
   if (d.diagnostics?.[0]?.status === 'running') return false
   if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))

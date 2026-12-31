@@ -10,7 +10,7 @@ import { createDyPacer } from './dy-pacing.js'
 import { readDouyinSearchPage, readDouyinSearchUsers, readDouyinSearchNotes, searchDouyinKeyword } from './dy-search.js'
 
 const BASE = 'https://www.douyin.com'
-import { sleep, feedback } from './step-clock.js'
+import { sleep, feedback, targetPageIssue } from './step-clock.js'
 const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
 
 // 在主页新标签里读取：目标 ID、昵称、抖音号、简介、近期作品、我方关注状态和私信入口。
@@ -27,11 +27,20 @@ export function readDyMutualProfile({ target, point, on }) {
   const text = el => (el?.innerText || '').trim()
   if (location.origin !== 'https://www.douyin.com') return { code: 'wrongSite' }
   const body = document.body?.innerText || ''
-  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  // 读取器由 EGO 单独序列化，规则与 xhsRestriction 的可见提示交叉回归。
+  const prompt=value=>{
+    const other=String(value||'').replace(/\s/g,'').replace(/(?:对方|该用户|此用户)操作(?:过于)?频繁[，,]?(?:暂时|暂)?无法接收(?:消息|私信)/g,'')
+    const signal=other.replace(/(?:勿|不要|不可|不得|禁止)[^，,。！!；;|]{0,16}?(?:输入|填写|提交|获取|索取|发送|提供|透露|泄露|转发)(?:您的|你的)?(?:手机|短信|安全)?验证码/g,'')
+    const verification=/安全验证(?!码)|滑块验证|滑动验证|拖动滑块|扫码验证|请(?:进行身份|完成)验证|验证后继续|(?:输入|填写|提交|获取|校验)(?:您的|你的)?(?:手机|短信|安全)?验证码|验证码(?:错误|已失效|已过期|不正确|已发送)|短信验证(?!码)|^验证码登录$/.test(signal)
+    return verification || /请先登录|登录后继续|(?:请求|访问|操作)(?:过于|太)?频繁|操作过快|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/.test(other)
+  }
+  const noticeVisible=el=>visible(el) && !el.hidden && el.getAttribute?.("aria-hidden")!=="true" &&
+    getComputedStyle(el).opacity!=="0" && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+    !el.closest?.('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]')
   const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
   if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
-      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
-      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
+      alerts.some(el=>noticeVisible(el) && prompt(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"],input[autocomplete="one-time-code"],input[placeholder*="验证码"]')].some(noticeVisible))
     return { code: 'loginOrVerification' }
   let path = ''
   try { path = decodeURIComponent(location.pathname).replace(/\/$/, '') } catch { return { code: 'wrongSite' } }
@@ -184,7 +193,7 @@ async function pageFor(space, label, target) {
   if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
   let url
   try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
-  if (url.origin !== BASE) throw Error('wrongSite')
+  if (url.origin !== BASE) throw Error(await targetPageIssue(space,page,url.href,BASE)||'wrongSite')
   if (url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetHomeChanged')
   return page
 }
@@ -674,10 +683,7 @@ export async function douyinMutual(space, cfg) {
     const page = pages.find(p => p.label === cfg.label)
     if (!page) return { ok: true, target, alreadyClosed: true }
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
-    let url
-    try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
-    if (url.origin !== BASE) throw Error('wrongSite')
-    if (url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetHomeChanged')
+    await pageFor(space,cfg.label,target)
     const before=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
     if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')

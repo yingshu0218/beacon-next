@@ -130,7 +130,8 @@ export class TaskTools {
   private budgetStop=''
   private identityIssue=''
   private checkTransport=false
-  get technicalCheck(){return this.checkTransport && !!this.identityIssue}
+  private identityPending=false
+  get technicalCheck(){return this.checkTransport && !!this.identityIssue && !this.identityPending}
   private mismatchDetail=''
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
@@ -185,6 +186,8 @@ export class TaskTools {
       return result
     } catch(e) {
       if(e instanceof ActionFailure) {
+        if(checking && e.code==='followProbeCapacity' && this.port.order.task.kind==='dy_mutual')
+          throw new ActionFailure(e.code,'复核页已满，使用 check 指定本轮已知页面 label 核实，不关闭未决页面',true)
         if((this.port.order.task.kind==='xhs_mutual'||isXhsCommentTask(this.port.order.task.kind)) && ['opsLimit','writesLimit','budgetExceeded'].includes(e.code)) {
           this.preserve()
           this.budgetStop=e.code
@@ -199,9 +202,10 @@ export class TaskTools {
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
         }
         if(!this.stopping && (e.code==='identityUncertain'||checking)){
-          this.checkTransport=checking && (!this.identityIssue || this.checkTransport) &&
+          this.checkTransport=checking &&
             ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
             /^(executorError|technicalTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
+          if(!this.checkTransport && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))this.identityPending=true
           this.identityIssue=e.message
           if(args.finalCheck && !this.checkTransport && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
         }
@@ -215,7 +219,7 @@ export class TaskTools {
     try {return await this.invoke(op,args)}
     catch(error) {
       // 仅自动重读通信失败的互关身份检查。再次请求授权，绝不重放写动作或普通业务工具。
-      if(!this.technicalCheck || !(error instanceof ActionFailure) ||
+      if(!this.checkTransport || !(error instanceof ActionFailure) || error.code==='followProbeCapacity' ||
         !(op==='check' || op==='mutual_user' && args.step==='check')) throw error
       await this.guard()
       return this.invoke(op,args)
@@ -331,6 +335,7 @@ export class TaskTools {
     const tool=actions[name]
     const data=tool.schema.parse(input)
     const status=await this.guard()
+    if(status.identityReview && ['dy_mutual','xhs_mutual'].includes(order.task.kind))this.identityPending=true
     const args=data as Result
     const review=name==='review_follow'||name==='review_message'||name==='review_comment'
     const target=review?status.pending.find(p=>p.operationId===args.operationId)?.target:
@@ -350,6 +355,7 @@ export class TaskTools {
       if(isCommentOutreach(order.task.kind) && (name==='read_chat'||issue==='inboxOnly'||issue==='targetMismatch')) return
       if(order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual'||isCommentOutreach(order.task.kind)) {
         if(name==='read_chat' && issue==='chatUnavailable') return
+        if(!isCommentOutreach(order.task.kind) && /^(chatIdentityUnknown|recipientUnknown)$/i.test(issue)) return
         if(/^(chatIdentityUnknown|recipientMismatch|targetMismatch|chatMismatch|recipientUnknown)$/i.test(issue))
           return diagnostic('recipient',false)
         const editor=/^editor(?:Missing|Unavailable|Obstructed|Disabled|NotFound)$/i.test(issue)
@@ -375,7 +381,8 @@ export class TaskTools {
       if(reviewable && (r.draft || r.skip==='draft' || r.skip==='draftMismatch' || r.receipt?.entered && !r.receipt?.canceled ||
         ['draft','draftMismatch','historyAfterInput'].includes(r.receipt?.skip))) this.preserve()
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
-        if(reviewable && (this.identityIssue || status.identityReview)) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
+        if((reviewable && (this.identityIssue || status.identityReview)) || this.identityPending) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
+        this.identityPending=false
         this.identityIssue=''
         this.checkTransport=false
       }
@@ -441,7 +448,7 @@ export class TaskTools {
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})
       else if(this.budgetStop && !this.closed) await report({type:'end',cause:'limit',message:'执行技术预算已用尽，保留现场 · '+this.budgetStop})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
-        await report({type:'progress',...(reviewable && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
+        await report({type:'progress',...((reviewable || this.identityPending) && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }
   async close() {

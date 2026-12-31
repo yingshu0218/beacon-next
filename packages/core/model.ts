@@ -440,7 +440,7 @@ export function socialProgress(o:Order,control?:string) {
   const repeated=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
   const dy=isDyCommentTask(o.task.kind)
   const faults=dy?[]:repeated
-  const reviewing=handlesOnWork(o.task.kind) && !!o.attempts.at(-1)?.identityReview
+  const reviewing=(handlesOnWork(o.task.kind)||o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') && !!o.attempts.at(-1)?.identityReview
   const reason=cleanup && o.write && o.status==='running' && !control && !o.control && !o.hold && !o.stats.uncertain ?
     o.attempts.at(-1)?.unfollowBatch?.after!==undefined?'本轮已核对总数':!available?'已达取消上限，请核对总数':'':o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
     (o.stats.unresolved?'前置关注额度已满，仅可复核原操作':'前置关注已用完，首信已处置，按实际人数收尾'):control||o.control||o.status!=='running'?'当前执行单不可写':

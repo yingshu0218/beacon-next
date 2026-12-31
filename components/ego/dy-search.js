@@ -14,11 +14,20 @@ export function readDouyinSearchPage(keyword) {
       r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
   }
   const body = document.body?.innerText || ''
-  const prompt=/短信验证|输入验证码|安全验证|请完成验证|扫码验证身份|验证后继续|请先登录|登录后继续|请求频繁|访问频繁|操作频繁|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/
+  // 读取器由 EGO 单独序列化，规则与 xhsRestriction 的可见提示交叉回归。
+  const prompt=value=>{
+    const other=String(value||'').replace(/\s/g,'').replace(/(?:对方|该用户|此用户)操作(?:过于)?频繁[，,]?(?:暂时|暂)?无法接收(?:消息|私信)/g,'')
+    const signal=other.replace(/(?:勿|不要|不可|不得|禁止)[^，,。！!；;|]{0,16}?(?:输入|填写|提交|获取|索取|发送|提供|透露|泄露|转发)(?:您的|你的)?(?:手机|短信|安全)?验证码/g,'')
+    const verification=/安全验证(?!码)|滑块验证|滑动验证|拖动滑块|扫码验证|请(?:进行身份|完成)验证|验证后继续|(?:输入|填写|提交|获取|校验)(?:您的|你的)?(?:手机|短信|安全)?验证码|验证码(?:错误|已失效|已过期|不正确|已发送)|短信验证(?!码)|^验证码登录$/.test(signal)
+    return verification || /请先登录|登录后继续|(?:请求|访问|操作)(?:过于|太)?频繁|操作过快|^(?:您|你|本人|本账号|当前账号).{0,18}(?:已被禁言|禁止评论)/.test(other)
+  }
+  const noticeVisible=el=>visible(el) && !el.hidden && el.getAttribute?.("aria-hidden")!=="true" &&
+    getComputedStyle(el).opacity!=="0" && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+    !el.closest?.('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]')
   const alerts=[...document.querySelectorAll('[role="alert"],[role="alertdialog"],[class*="toast" i],[class*="verify" i],.ant-message-notice')]
   if (/^(?:安全验证|请完成验证|扫码验证身份|请先登录|登录后继续)$/.test(document.body?.innerText?.trim()) ||
-      alerts.some(el=>visible(el) && getComputedStyle(el).opacity!=='0' && !el.closest('article,[data-e2e="comment-item"],[data-e2e="im-dialog"],[contenteditable="true"]') && prompt.test(el.innerText)) ||
-      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"]')].some(el=>visible(el) && getComputedStyle(el).opacity!=='0'))
+      alerts.some(el=>noticeVisible(el) && prompt(el.innerText)) ||
+      [...document.querySelectorAll('[data-e2e="login-mask"],[id*="captcha"],iframe[src*="captcha"],input[autocomplete="one-time-code"],input[placeholder*="验证码"]')].some(noticeVisible))
     return { code: 'loginOrVerification' }
   const match = /^(?:\/user\/[^/]+)?\/(?:jingxuan\/)?search\/([^/]+)\/?$/.exec(location.pathname)
   let found = ''

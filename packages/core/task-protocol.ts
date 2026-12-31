@@ -172,16 +172,19 @@ function currentWork(s:State,o:Order,{noteId,users,commentIds,preFollow}:WorkQue
     survey:s.workSurveys?.[project+'|'+o.task.kind]?.[noteId]}
 }
 // 仅找回已存在、未开始执行的直接后继。绝不由旧轮推导第二次续领。
-export function unstartedSuccessor(s:State,o:Order,deviceId:string,previous:string,owner:string,now:number) {
+function boundSuccessor(s:State,o:Order,deviceId:string,previous:string,owner:string) {
   const prior=o.attempts.at(-2),current=o.attempts.at(-1)
   if(!isMutual(o.task.kind) || o.status!=='running' || current?.status!=='running' ||
      prior?.id!==previous || prior.manual?.phase!=='failed' || prior.manual.nextAttempt!==current.id ||
      prior.deviceId!==deviceId || current.deviceId!==deviceId || o.deviceId!==deviceId ||
      prior.manual.owner!==owner || current.manual?.owner!==owner || prior.manual.agent!==current.manual.agent ||
      !mutualAgent(current.manual.agent) || current.receipts?.length!==0 || current.identityReview ||
-     o.stats.uncertain || currentPermit(s,o,now) ||
+     o.stats.uncertain ||
      s.operations?.some(op=>op.orderId===o.id && op.attemptId===current.id))return
   return current.id
+}
+export function unstartedSuccessor(s:State,o:Order,deviceId:string,previous:string,owner:string,now:number) {
+  if(!currentPermit(s,o,now))return boundSuccessor(s,o,deviceId,previous,owner)
 }
 export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now()) {
   const {work,...b}=statusQuery.parse(input)
@@ -189,7 +192,11 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
   const dy=isDyCommentTask(o.task.kind), comment=dy || xhsCommentReview(o)
   // 已结算的轮次没有工具权限。续领、正常结束和暂停均不构成强停指令。
-  const control=live?currentPermit(s,o,now):a!==o.attempts.at(-1)?'stop':comment && o.status==='paused'?'pause':
+  const successor=!live && boundSuccessor(s,o,deviceId,a.id,b.owner)
+  const permit=live || successor?currentPermit(s,o,now):undefined
+  const successorWait=!!successor && permit==='pause' && !o.control && !o.hold &&
+    ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')
+  const control=live?permit:successorWait?'pause':a!==o.attempts.at(-1)?'stop':comment && o.status==='paused'?'pause':
     comment && !['stopped','expired'].includes(o.status) && now<o.deadline?undefined:'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
   const summary=(r:(typeof ops)[number])=>({operationId:r.id,action:r.intent.action,target:r.intent.target,status:r.status,
@@ -201,13 +208,14 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   if(greetings?.remaining===0) {
     progress.newTargets=0
     progress.canWrite=false
-    progress.reason=greetings.platform?'小红书已提示今日打招呼达上限':greetingStop
+    progress.reason=greetings.platform?'小红书已提示今日打招呼达上限':greetings.reached?greetingStop:
+      '当日剩余打招呼名额已由在途或未决私信占用，仅限只读对账，禁止重发'
   }
   const invitations=unfinishedInvitations(ops)
   if(greetings && o.task.kind==='xhs_comment_dm')
     progress.newTargets=Math.min(progress.newTargets,Math.max(0,greetings.remaining-invitations.length-(o.stats.pendingFollows||0)))
-  const reviewable=handlesOnWork(o.task.kind)
-  const reviewing=reviewable && !!a.identityReview && o.status==='running' && !control
+  const reviewable=handlesOnWork(o.task.kind)||isMutual(o.task.kind)
+  const reviewing=reviewable && !!a.identityReview && live && (!control || isMutual(o.task.kind))
   const allowed=!live || reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
     if(progress.faults.some(x=>faultBlocks(o,x,action))) return false
@@ -230,7 +238,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const recoverable=recovering && now<(o.recoverUntil||0) && nextManualAttempt(o,now) && !a.identityReview &&
     !ops.some(op=>op.status==='pending')
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
-    ...(!live && {successorAttempt:unstartedSuccessor(s,o,deviceId,a.id,b.owner,now)}),
+    ...(successorWait && {successorWait:true}),...(successor && !permit && {successorAttempt:successor}),
     ...(recovering && {recoveryReady:!!recoverable && !currentPermit(s,o,now),
       recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')}),
     ...(directory && {controlReason:directory,profileProbe:device?.profileProbe}),
@@ -517,7 +525,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'progress':
-      if(event.identityReview!==undefined && handlesOnWork(o.task.kind))
+      if(event.identityReview!==undefined && (handlesOnWork(o.task.kind)||isMutual(o.task.kind)))
         a.identityReview=event.identityReview
       log(event.message)
       break
@@ -536,7 +544,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
         if(op.intent.action==='message' && (!(mutualReview(o)||isXhsCommentTask(o.task.kind)) || wasOpen)) {
           if((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && !currentSubmission) {
-            if(a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
+            if(!isMutual(o.task.kind) && a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
           } else {
             a.faults.receipt=[]
             a.faults.control=[]
@@ -554,7 +562,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         }
       }
       if(live) {
-        if(wasOpen && op.orderId===o.id && (mutualReview(o)||isCommentTask(o.task.kind)) && op.intent.action==='message' &&
+        if(wasOpen && op.orderId===o.id && isCommentTask(o.task.kind) && op.intent.action==='message' &&
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+businessOutcome(op)+' · '+event.proof.detail)
@@ -562,7 +570,8 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
         else if(greetingBudget(s,o,now)?.reached) {
-          if(o.task.kind==='xhs_comment_dm' && !orderGoal(o).remaining && !o.stats.invitations && !o.control && !o.hold)
+          if((o.task.kind==='xhs_comment_dm'||o.task.kind==='xhs_mutual' && !o.stats.unresolved) &&
+            !orderGoal(o).remaining && !o.stats.invitations && !o.control && !o.hold)
             endRound(o,'finish','已完成私信目标，当日打招呼名额已用完',now)
           else endRound(o,'stop',greetingStop,now)
         }

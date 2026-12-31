@@ -17,7 +17,7 @@ const hooks=registerHooks({load(url,ctx,next){
     }
     export const humanClickLocator=humanClick`:
     url===ego('mutual-wait')?'export const mutualWait=file=>async(ms,key)=>file.push(key)':
-    url===ego('step-clock')?'export const clock={sleep:async()=>{}};export const sleep=(...args)=>clock.sleep(...args);export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn()':null
+    url===ego('step-clock')?'export const clock={sleep:async()=>{}};export const sleep=(...args)=>clock.sleep(...args);export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn();export {targetPageIssue} from "./step-clock.js?real"':null
   return source?{format:'module',shortCircuit:true,source}:next(url,ctx)
 }})
 const {douyinMutual}=await import(ego('dy-mutual'))
@@ -292,7 +292,7 @@ test('小红书目标页或聊天页消失与实际空间失效分开处理',asy
   for(const step of ['verify_follow','follow_home','open_chat','read_chat','close_chat','message']){
     const chat=['read_chat','close_chat','message'].includes(step)
     for(const lost of [true,false]){
-      const ctx={mutual:true,mutualWrite:true,task:{spaceId:'s',pages:async()=>lost?[]:chat?[page,base]:[page]},
+      const ctx={mutual:true,mutualWrite:true,task:{spaceId:'s',pages:async()=>lost?[]:chat?[page,{...base,url:async()=>'https://www.xiaohongshu.com/user/profile/target'}]:[page]},
         expectedAccount:'me',selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false}
       const r=await ACTIONS.mutual_user(page,{step,target:'target',keyword:'test',label:'p2',track:'hello',chatLabel:chat?'p3':undefined},ctx)
       assert.equal(r.code,lost?'SPACE_UNAVAILABLE':'targetPageMissing',step)

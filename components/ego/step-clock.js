@@ -88,6 +88,24 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
   unverified()
 }
 
+// 只读回查已有目标标签，不刷新、不关闭，也不在恢复后继续先前的写操作。
+export async function targetPageIssue(space,page,url,origin) {
+  const blank=value=>value==='about:blank'||value==='chrome-error://chromewebdata/'
+  if(!blank(url) || !page.label || page.label==='p1')return
+  for(let i=0;i<2;i++){
+    await sleep(250,'pageLoad')
+    const pages=await space.pages()
+    const primary=pages.find(p=>p.label==='p1'),target=pages.find(p=>p.label===page.label)
+    if(!primary || primary.spaceId!==space.spaceId || primary.openedBy==='unknown' ||
+      target && (target.spaceId!==space.spaceId || target.openedBy==='unknown'))return 'spaceUnavailable'
+    if(new URL(await primary.url()).origin!==origin)return 'wrongSite'
+    if(!target)return 'targetPageMissing'
+    const current=await target.url()
+    if(!blank(current))return new URL(current).origin===origin?'targetPageMissing':'wrongSite'
+  }
+  return 'targetPageMissing'
+}
+
 export function clockApi(cfg,list,open) {
   file=cfg.trace
   serial=0

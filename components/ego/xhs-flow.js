@@ -242,8 +242,7 @@ const pageSignal=!restricted && !checkOp && await page.evaluate(() => {
   const warnings=[...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')]
     .filter(visible).map(n=>n.innerText).join(' ');
   if (location.origin !== 'https://www.xiaohongshu.com') return 'wrongSite';
-  if (/扫码验证身份|安全验证|请完成验证/.test(warnings) ||
-      [...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"]')].some(visible)) return 'captcha';
+  if ([...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"],input[autocomplete="one-time-code"],input[placeholder*="验证码"]')].some(visible)) return 'captcha';
   if ([...document.querySelectorAll('.login-modal')].some(visible)) return 'loginRequired';
   return {toast:warnings,href:location.href};
 });

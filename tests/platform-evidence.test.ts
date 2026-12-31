@@ -17,6 +17,66 @@ const {xhsRestriction}=await import(ego('xhs-restriction'))
 const folder=()=>mkdtempSync(join(tmpdir(),'beacon-images-'))
 const info=()=>({id:crypto.randomUUID(),attempt:crypto.randomUUID(),call:crypto.randomUUID(),op:'follow',at:Date.now()})
 const screenshot='/9j/QUJD/9k='
+test('抖音五个独立页面读取器均区分反诈提醒、对方限制、本人验证和限频',async()=>{
+  const {readDouyin,readDouyinChat,readDouyinProfile}=await import(ego('dy-comments'))
+  const {readDouyinSearchPage}=await import(ego('dy-search'))
+  const {readDyMutualProfile}=await import(ego('dy-mutual'))
+  const location=new URL('https://www.douyin.com/user/uid')
+  const box={innerText:'',hidden:false,closest:()=>null,getBoundingClientRect:()=>({left:1,top:1,right:21,bottom:21,width:20,height:20})}
+  const document={body:{innerText:''},querySelectorAll:(s:string)=>s.includes('alertdialog')?[box]:[]}
+  const input={cfg:{expectedUserId:'uid'},target:'uid',view:'risk'}
+  const world={document,location,input,URL,innerWidth:300,innerHeight:300,getComputedStyle:()=>({opacity:'1',visibility:'visible'})}
+  for(const fn of [readDouyin,readDouyinChat,readDouyinProfile,readDouyinSearchPage,readDyMutualProfile]){
+    const risk=(text:string,hidden=false)=>{
+      Object.assign(box,{innerText:text,hidden})
+      return runInNewContext('('+fn+')(input)',world)?.code==='loginOrVerification'
+    }
+    for(const text of ['不要把验证码告诉别人','请勿向陌生人提供验证码','防诈提醒，请勿输入验证码','对方操作频繁，暂时无法接收消息']){
+      assert.equal(risk(text),false,fn.name+text)
+      assert.ok(risk(text+'。请输入验证码'),fn.name+text)
+      assert.ok(risk(text+'。操作频繁'),fn.name+text)
+    }
+    assert.ok(!risk('安全验证',true))
+  }
+})
+test('小红书互关身份入口区分技术故障、目标限制和真实平台告警',async()=>{
+  const {ACTIONS}=await import(ego('xhs-actions'))
+  const page={url:async()=>'https://www.xiaohongshu.com/explore',title:async()=>''}
+  for(const [toast,code] of [['加载失败，请稍后再试','NETWORK_ERROR'],['系统繁忙，请稍后再试','NETWORK_ERROR'],
+    ['对方暂时无法接收消息，请稍后再试','restrictedTarget'],['该用户已将你拉黑，请稍后再试','restrictedTarget'],
+    ['该用户已将你拉黑，请稍后再试。操作频繁','RATE_LIMITED'],['系统繁忙，操作频繁','RATE_LIMITED'],
+    ['对方暂时无法接收消息，请稍后再试。请输入验证码','RISK_CONTROL']]){
+    const res=await ACTIONS.mutual_user({...page,evaluate:async()=>({toast,bodyText:'',readyState:'complete'})},
+      {step:'check'},{human:{profiles:{browse:{}}},stopped:async()=>false})
+    assert.equal(res.code,code,toast)
+  }
+})
+test('双平台目标页为空白或浏览器错误只读回查，真实跨站和接管仍阻断',async()=>{
+  const {ACTIONS}=await import(ego('xhs-actions'))
+  const {douyinMutual}=await import(ego('dy-mutual'))
+  await Promise.all([false,true].map(async xhs=>{
+    const origin=xhs?'https://www.xiaohongshu.com':'https://www.douyin.com'
+    const main={label:'p1',openedBy:'agent',spaceId:'s',url:async()=>origin+'/'}
+    let url='',reads=0
+    const home={...main,label:'p2',url:async()=>{reads++;return url},title:async()=>'',evaluate:async()=>({})}
+    const task={spaceId:'s',page:()=>main,pages:async()=>[main,home]}
+    for(const op of ['leave_home','verify_follow']){
+      const args={label:'p2',target:'uid',keyword:'test'}
+      const read=async()=>xhs?(await ACTIONS.mutual_user(main,{step:op,...args},{task,selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false})).code:
+        douyinMutual(task,{op,...args}).catch((e:Error)=>e.message)
+      for(url of ['about:blank','chrome-error://chromewebdata/']){
+        reads=0
+        assert.equal(await read(),'targetPageMissing')
+        assert.equal(reads,3)
+      }
+      url='https://example.org/'
+      assert.equal(await read(),'wrongSite')
+      home.openedBy='unknown'
+      assert.match(await read(),/space_?unavailable/i)
+      home.openedBy='agent'
+    }
+  }))
+})
 const title='账号封禁说明\n因违反社区公约，目前账号处于封禁状态，请使用小红书 APP 进行申诉。'
 function site(xhs:boolean) {
   const origin=xhs?'https://www.xiaohongshu.com':'https://www.douyin.com'
@@ -56,9 +116,16 @@ for(const xhs of [true,false]){
     old.state.popup=true
     for(const [text,expected] of [
       ['谨防诈骗，请勿向任何人泄露验证码',undefined],
+      ['请勿向陌生人提供验证码',undefined],
+      ['不要把验证码告诉别人',undefined],
+      ['平台提醒：任何索要验证码的都是诈骗',undefined],
+      ['防诈提醒，请勿输入验证码',undefined],
+      ['请勿向陌生人提供验证码。请输入短信验证码','platformVerification'],
+      ['不要把验证码告诉别人，操作频繁','rateLimit'],
       ['对方账号已被封禁，您暂时无法向其发送消息',undefined],
       ['该用户已被禁言，您暂时无法与其互动',undefined],
       ['对方操作频繁，暂时无法接收消息',undefined],
+      ['对方暂时无法接收消息，请稍后再试',undefined],
       ['请输入验证码','platformVerification'],
       ['该用户已被禁言，您的账号已被封禁','restrictedUnknown'],
       ['对方操作频繁，暂时无法接收消息。操作频繁','restrictedUnknown'],

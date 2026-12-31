@@ -21,7 +21,17 @@ export function xhsRestriction(input) {
     return target && subjects.every(t=>/^(?:目前|当前)?(?:对方|该用户|此用户)/.test(t))
       ?'restrictedTarget':'restrictedUnknown'
   }
-  if(!dom) return classify(input.toast)||null
+  function signals(text) {
+    const normalized=normalize(text)
+    // 只去掉本分句中明确指向收件人的提示，保留同框的独立限频和验证要求。
+    const other=normalized.replace(/(?:(?:对(?:该用户|此用户|对方)发送(?:消息|私信)(?:次数|数量)|对方接收(?:消息|私信)(?:次数|数量)|[你您]与对方的(?:消息|私信)数量)已?达到上限|对方设置了隐私权限|(?:该用户|此用户|对方)已?(?:将[你您]拉黑|把[你您]拉黑|拉黑了[你您]|将[你您]加入黑名单)|(?:该用户|此用户|对方)(?:暂不可联系|(?:操作(?:过于)?频繁[，,]?)?(?:暂时|暂)?无法接收(?:消息|私信)))(?:[，,]请稍后再试)?/g,'')
+    const signal=other.replace(/(?:勿|不要|不可|不得|禁止)[^，,。！!；;|]{0,16}?(?:输入|填写|提交|获取|索取|发送|提供|透露|泄露|转发)(?:您的|你的)?(?:手机|短信|安全)?验证码/g,'')
+    const verification=/安全验证(?!码)|滑块验证|滑动验证|拖动滑块|扫码验证|请(?:进行身份|完成)验证|验证后继续|(?:输入|填写|提交|获取|校验)(?:您的|你的)?(?:手机|短信|安全)?验证码|验证码(?:错误|已失效|已过期|不正确|已发送)|短信验证(?!码)|^验证码登录$/.test(signal)
+    const notice=verification?'verification':/一天最多可以和\d+个未关注自己的人打招呼/.test(signal)?'greetingLimit':
+      /(?:操作|请求|访问)(?:过于|太)?频繁|操作过快/.test(signal)?'rate':/请先登录|登录后继续/.test(signal)?'login':undefined
+    return {notice,target:other!==normalized,other}
+  }
+  if(!dom) return input.signals?signals(input.toast):classify(input.toast)||null
   function shown(el) {
     for(let node=el;node;node=node.parentElement) {
       const s=getComputedStyle(node)
@@ -56,14 +66,9 @@ export function xhsRestriction(input) {
     const text=[box,...box.querySelectorAll('*')].filter(el=>!el.closest(content) &&
       [...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()) && shown(el))
       .map(el=>[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('')).join('\n')
-    const normalized=normalize(text)
-    const other=normalized.replace(/(?:对方|该用户|此用户)操作频繁[，,]暂时无法接收(?:消息|私信)/g,'')
-    const value=classify(text) || (other!==normalized?'restrictedTarget':undefined)
-    const signal=other.replace(/(?:请勿|不要|切勿|请不要|不可|不得)(?:向任何人|向他人|向对方)?(?:泄露|透露|提供|转发|告知)(?:您的|你的|短信)?验证码/g,'')
-    if(/安全验证|验证码|滑块验证|扫码验证|请完成验证/.test(signal)) warning='verification'
-    else if(/一天最多可以和\d+个未关注自己的人打招呼/.test(signal)) warning='greetingLimit'
-    else if(!warning && /操作频繁|请求过于频繁|操作过快|访问频繁/.test(signal)) warning='rate'
-    else if(!warning && /请先登录|登录后继续/.test(signal)) warning='login'
+    const signal=signals(text)
+    const value=classify(text) || (signal.target?'restrictedTarget':undefined)
+    if(signal.notice==='verification' || !warning || (signal.notice==='greetingLimit' && warning!=='verification')) warning=signal.notice
     if(value){
       popup=kind
       if(restriction && restriction!==value) restriction='restrictedUnknown'
@@ -71,6 +76,7 @@ export function xhsRestriction(input) {
       notice='restriction'
     }
   }
+  if(all('input[autocomplete="one-time-code"],input[placeholder*="验证码"],iframe[src*="captcha"],#captcha,.captcha').some(el=>!el.closest(content)&&shown(el))) warning='verification'
   if(warning && restriction==='restrictedTarget') restriction='restrictedUnknown'
   if(warning && !restriction) notice=warning
   if(!input?.inspect) return restriction||null

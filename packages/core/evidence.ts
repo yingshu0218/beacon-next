@@ -141,6 +141,13 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   } else if(isMutual(r.kind)) updateMutual(s,r,p)
   else projectContact(s,r,p,now)
   if(origin) {
+    // 补证可以来自旧轮。按原单、原操作消除继承的回执故障，不清除同一目标的其他未决。
+    if(isMutual(r.kind) && r.intent.action==='message' && (prior==='unknown'||prior==='submitted') &&
+      (decision==='confirmed'||decision==='failed') && !s.operations?.some(x=>x.id!==r.id &&
+        x.orderId===r.orderId && x.intent.action==='message' && x.intent.target===r.intent.target && openOperation(x))){
+      const faults=origin.attempts.at(-1)?.faults
+      if(faults?.receipt)faults.receipt=faults.receipt.filter(target=>target!==r.intent.target)
+    }
     if(r.intent.action==='greet' && prior!=='confirmed' && decision==='confirmed') {
       if(p.quotaAfter===undefined) {
         delete origin.stats.quota

@@ -42,6 +42,16 @@ const context = z.object({ clock:pluginClock,mutualOnly:z.literal(true).optional
   tenderTask: z.strictObject({ projectId: z.string().min(1), taskId: z.string().min(1) }).optional() })
 
 const binding = (item: Bound) => ({ id:item.workspace.orderId,attempt:item.workspace.attemptId,owner:item.manual.owner })
+function mutualControl(state:Ack,uploading=false){
+  const recovering=state.status==='recovering'
+  const manual=state.status==='waiting' && !!state.nextAttempt
+  const stopped=state.status==='stopped'||state.status==='expired'||state.status==='running' && state.control==='stop'
+  const paused=!stopped && (recovering || manual || state.status==='paused' || state.control==='pause' || uploading)
+  return {paused,stopped,recovering,...(paused && {control:'pause',allowed:[]}),
+    ...(state.status==='done' && {completed:true,control:undefined,allowed:[]}),
+    ...(manual && {manualContinuation:true,advice:'本轮结束，等待明确安排后人工续领，不自动领取。'}),
+    ...(recovering && {advice:'保持冻结，仅在原会话查询状态，禁止重放动作。'})}
+}
 export class ManualDesk {
   private sessions=new Map<string,Session>()
   private journal!:OperationJournal
@@ -320,6 +330,13 @@ export class ManualDesk {
     let ack=await read()
     const id=item.workspace.attemptId
     const live=this.sessions.get(id)
+    if(wait && ack.successorWait && mutualAgent(item.manual.agent)){
+      for(let i=0;i<3 && ack.successorWait && !this.agent.manualUnavailable && Date.now()+2500<item.deadline;i++){
+        this.agent.lastProbe=0
+        await this.profileDelay(2500)
+        ack=await read()
+      }
+    }
     // 只重查授权，不重试动作。一次探测抖动可在原轮恢复，期间不使用旧 Profile 发放许可。
     if(wait && live && mutualAgent(item.manual.agent) && temporaryControl(ack.controlReason)){
       this.agent.log('临时冻结写入 · '+ack.controlReason+' · '+id)
@@ -479,6 +496,7 @@ export class ManualDesk {
       requireFact(row.manual.owner===owner && row.manual.agent===agent,'请在原对话操作')
       const ack:Ack=await this.agent.request('device/task/status',binding(row as Bound))
       return {orderId,attemptId,status:ack.status,phase:ack.phase,stats:ack.stats,goal:ack.goal,control:ack.control,
+        ...((row.mutual||row.goal?.metric==='followed') && mutualControl(ack,true)),
         allowed:[],queued:true,uploading:true,advice:'本轮回执上传中，仅可稍后重查原编号，禁止重放动作。'}
     }
     requireFact(!this.pending.has(attemptId),'本轮动作尚未返回，禁止重复提交')
@@ -581,6 +599,11 @@ export class ManualDesk {
             case 'interrupt': {
               const transport=live.tools?.technicalCheck && (action==='finish' || action==='interrupt' && args.cause==='temporary')
               const identity=action!=='progress' && (!transport && live.tools?.needsIdentityReview || ack.identityReview)
+              if(identity && action==='interrupt' && args.cause==='temporary' && isMutual(live.order.task.kind) &&
+                !ack.control && !this.ending.has(attemptId)){
+                result={identityReview:true,advice:'保留原轮，仅在本会话使用 check 只读核实身份，不重放中断动作。'}
+                break
+              }
               if(identity) {
                 live.tools?.preserve()
                 if(!isDyCommentTask(live.order.task.kind)) {
@@ -636,6 +659,8 @@ export class ManualDesk {
           if(ended.status==='recovering' && ended.nextAttempt)
             item=await this.continueRound(item,ended.nextAttempt,timed?.clock)
           state=await this.check(item)
+        } else if(temporaryControl(reason) && isMutual(current.order.task.kind)) {
+          result={identityReview:true,advice:'等待连接恢复，在原轮只读核实登录身份，禁止重放动作。'}
         } else {
           current.tools?.preserve()
           state=await this.report(item,{type:'incident',kind:reason==='profileMissing'?'workspace':'identity',
@@ -649,6 +674,7 @@ export class ManualDesk {
       if(item.collection && args.tenders?.length && (state.stats.incomplete||0)>(priorIncomplete||0)) fault='tenderIncomplete'
       completed=true
       return {orderId,attemptId:id,project:item.project,write:item.write,...state,result,
+        ...(state.successorWait && {allowed:[],advice:'已确认同单后继轮次，等待设备复核。仅原会话用旧编号重查状态，不重新领取或重放动作。'}),
         ...(reconnectRequired && {reconnectRequired:true,allowed:[],progress:{...state.progress,canWrite:false,newTargets:0},
           advice:'仅在原会话使用 claim 重连本轮原编号，先 check 核实身份，禁止重放动作。'}),
         ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
@@ -660,11 +686,8 @@ export class ManualDesk {
         ...((item.dyComment||item.xhsComment) && {paused:state.control==='pause'||state.status==='paused',
           continued:id!==attemptId}),
         stopped:item.dyComment||item.xhsComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):
-          (item.mutual||item.goal?.metric==='followed') && (state.status==='recovering' && !!state.nextAttempt ||
-            state.control==='pause'||state.status==='paused')?false:!!state.control || !ongoing(item),
-        ...((item.mutual||item.goal?.metric==='followed') && {paused:state.control==='pause'||state.status==='paused',
-          ...(state.status==='recovering' && state.nextAttempt && {control:'pause',advice:'保持冻结，仅在原会话查询状态，禁止重放动作。'}),
-          recovering:state.status==='recovering' && !!state.nextAttempt}),queued:!!this.waiting(item)}
+          !!state.control || !ongoing(item),
+        ...((item.mutual||item.goal?.metric==='followed') && mutualControl(state)),queued:!!this.waiting(item)}
     } finally {
       if(timed?.clock) {
         try {

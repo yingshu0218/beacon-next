@@ -190,7 +190,7 @@ function validateIntent(o:Order,i:Intent) {
   if(i.draft!==undefined || i.review!==undefined)
     requireFact(policy.xhsOutreach && isXhsCommentTask(k) && (i.draft===undefined || i.action==='follow'),
       '首信草稿仅用于新规范下的前置关注，正文仅按本渠道授权审核')
-  if(handlesOnWork(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
+  if(handlesOnWork(k)||isMutual(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
   const limits=policy.limits
   requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
     '目标超出名单或受到保护')

@@ -88,6 +88,15 @@ function setup(kind:string) {
   const follow=()=>run('follow',{target,reason:'行业相关'})
   return {tools,run,open,follow,mock,events,calls,state}
 }
+test('复核页已满需指定已有标签，只报容量不足，不改变已核实的登录身份',async()=>{
+  const {open,run,mock,tools,events}=setup('dy_mutual')
+  await open()
+  mock.fault='followProbeCapacity'
+  await assert.rejects(run('check',{final:true}),/label/)
+  assert.ok(!tools.needsIdentityReview && !events.some(e=>e.type==='incident'))
+  mock.fault=''
+  await run('check',{label:'p2'})
+})
 test('抖音未能预留复核页不提交、不触发二次复核或账号事件，点击后缺页则保留未决',async()=>{
   for(const clicked of [false,true]) {
     const {open,follow,mock,events,calls}=setup('dy_mutual')
@@ -278,6 +287,30 @@ test('续领后仅凭本单未决操作只读复核，不创建发送授权',asy
   assert.equal(events.at(-1)?.proof.noteId,'note')
 })
 for(const kind of ['dy_mutual','xhs_mutual']){
+  test(kind+' 身份疑点后最终复核遇通信错误仍保留只读核实，不能提交',async()=>{
+    const {run,mock,tools,calls,events,open,follow}=setup(kind)
+    await open()
+    mock.fault='identityUncertain'
+    await assert.rejects(run('check'))
+    mock.fault='technicalTimeout'
+    const n=calls.length
+    await assert.rejects(run('check',{final:true}))
+    assert.equal(calls.length,n+2)
+    assert.ok(tools.needsIdentityReview && !tools.technicalCheck)
+    await assert.rejects(follow(),/冻结写入/)
+    assert.ok(!events.some(e=>e.type==='incident'))
+    mock.fault=''
+    await run('check',{label:'p2'})
+    assert.ok(!tools.needsIdentityReview)
+  })
+  test(kind+' 会话身份证据不足单独跳过，不登记通道故障',async()=>{
+    const {run,mock,events,open,follow}=setup(kind)
+    await open()
+    await follow()
+    mock.fault='chatIdentityUnknown'
+    await run('read_chat',{target}).catch(e=>assert.equal(e.code,'chatIdentityUnknown'))
+    assert.ok(!events.some(e=>e.type==='diagnostic' && !e.verified))
+  })
   test(kind+' 身份不足保留原轮，复核后只接续已明确未提交的动作',async()=>{
     const {open,run,follow,tools,mock,events,calls}=setup(kind)
     await open()
