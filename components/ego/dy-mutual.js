@@ -756,16 +756,29 @@ export async function douyinMutual(space, cfg) {
       if(!profile.ok || !profile.nickname)return {ok:true,target,closed:false,skip:'checkChat'}
       chatCfg.expectedNickname=profile.nickname
     }
-    const unchanged=view=>view.ok && !view.editor?.text && norm(view.nickname)===norm(chatCfg.expectedNickname) &&
-      Array.isArray(view.messages) && createHash('sha256').update(JSON.stringify(view.messages)).digest('hex')===cfg.reviewSnapshot
+    const snapshotIssue=view=>{
+      if(!cfg.reviewSnapshot && !cfg.reviewEmpty)return
+      if(['loginOrVerification','wrongSite','accountMismatch'].includes(view.code))throw Error(view.code)
+      if(cfg.reviewEmpty){
+        if(view.editor?.text || view.draft || page.openedBy!=='agent')return 'checkChat'
+        return view.code==='chatUnavailable'?undefined:'reviewSnapshotChanged'
+      }
+      if(!view.ok || view.code || view.editor?.text || view.draft || page.openedBy!=='agent' ||
+        norm(view.nickname)!==norm(chatCfg.expectedNickname) || !Array.isArray(view.messages))return 'checkChat'
+      if(createHash('sha256').update(JSON.stringify(view.messages)).digest('hex')!==cfg.reviewSnapshot)
+        return 'reviewSnapshotChanged'
+    }
     const before=await page.evaluate(readDouyinChat,{cfg:chatCfg})
-    if(cfg.reviewSnapshot && !unchanged(before))return {ok:true,target,closed:false,skip:'checkChat'}
+    const initial=snapshotIssue(before)
+    if(initial)return {ok:true,target,closed:false,skip:initial}
     if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')
     await guardPage(page)
     await pageFor(space,cfg.label,target)
     const panel=await page.evaluate(readDouyinChat,{cfg:chatCfg})
-    if(cfg.reviewOnly && (page.openedBy!=='agent' || (cfg.reviewSnapshot?!unchanged(panel):panel.ok) ||
+    const final=snapshotIssue(panel)
+    if(final)return {ok:true,target,closed:false,skip:final}
+    if(cfg.reviewOnly && (page.openedBy!=='agent' || (!cfg.reviewSnapshot && panel.ok) ||
         await cleanPage(page,space)!==true))return {ok:true,target,closed:false,skip:'checkChat'}
     if(panel.editor?.text || panel.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await page.close()
@@ -880,6 +893,7 @@ export async function douyinMutual(space, cfg) {
         const cur = await feedback(()=>chat(),'chatReady')
         // 抽屉先挂载编辑器，异步替换上一个会话的标题。只等待，不操作未匹配的会话。
         if (cur.ok && (cur.editor || cur.linked && history(cur.messages||[])) && norm(cur.nickname) === norm(profile.nickname)) {
+          reason='chatNotStable'
           if (!matchedSince) matchedSince = Date.now()
           if (Date.now() - matchedSince >= 1000) return cur
         } else {
@@ -932,12 +946,12 @@ export async function douyinMutual(space, cfg) {
       if (!tap.ok) {
         reason = 'messageEntryClickFailed_' + tap.code
         state = await waitChat(2500)
-        if (state) break
+        if (state || reason==='chatNotStable') break
         continue
       }
       reason = 'chatUnavailable'
       state = await waitChat(attempt === 0 ? 16000 : 10000)
-      if (reason === 'targetMismatch'||reason==='chatNicknameConflict'||reason==='inboxOnly') break
+      if (['targetMismatch','chatNicknameConflict','inboxOnly','chatNotStable'].includes(reason)) break
     }
     await confirmRelation()
     if (!state) {
@@ -945,6 +959,9 @@ export async function douyinMutual(space, cfg) {
       if(panel.ok && panel.linked && norm(panel.nickname)===norm(profile.nickname) && !panel.editor)
         return {ok:true,target,readOnly:true,identityVerified:true,history:history(panel.messages||[]),
           ...(op==='open_chat'?{opened:true}:{skip:'chatReadOnly',sent:false})}
+      if(panel.ok)reason=norm(panel.nickname)!==norm(profile.nickname)?conflict(panel):panel.editor?'chatNotStable':'editorUnavailable'
+      else if(panel.code)reason=panel.code
+      if(reason==='chatNotStable')return skip(reason,{reviewOnly:true,detail:'会话刚匹配，稳定时间不足，仅可只读核实'})
       return skip(reason,{panel:panel.ok?'conversation':panel.code,canDismiss:!!panel.dismiss,controls:panel.controls,obstructed:panel.obstructed})
     }
     if (norm(state.nickname) !== norm(profile.nickname)) return skip(conflict(state))

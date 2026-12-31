@@ -1858,22 +1858,54 @@ export async function previewMutual(page, cfg, ctx) {
       let chat=null;
       const skip=async reason=>({ok:true,target,sent:false,skip:reason,timing,chatLabel:chat?.label});
       if (cfg.chatLabel) {
-        chat=await ownedHome(cfg.chatLabel);
+        try {chat=await ownedHome(cfg.chatLabel)}
+        catch(error){
+          if(!cfg.reviewOnly || error.code!=='targetPageMissing' || !['close_chat','read_chat'].includes(cfg.op))throw error;
+          const pages=await ctx.task.pages();
+          const primary=pages.find(p=>p.label==='p1'),original=pages.find(p=>p.label===label);
+          if(!primary || primary.spaceId!==ctx.task.spaceId || primary.openedBy==='unknown')return stop('SPACE_UNAVAILABLE');
+          if(!original)throw error;
+          if(original.spaceId!==ctx.task.spaceId || original.openedBy!==home.openedBy)return stop('SPACE_UNAVAILABLE');
+          if(pages.some(p=>p.label===cfg.chatLabel))return stop('technicalTimeout');
+          const issue=await verify(original);
+          if(issue)return stop(issue);
+          const state=await original.evaluate(readMutualHome,{target,action:'chat'});
+          if(!state.ok)return stop(state.code||'targetHomeChanged');
+          return cfg.op==='close_chat'?{ok:true,target,closed:true,alreadyClosed:true}:skip('chatNotOpen');
+        }
         if(!chat || chat.label===label) return stop('SPACE_UNAVAILABLE');
         const issue=await verify(chat);
         if(issue) return stop(issue);
         const view=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
         if(view.platformAlert && cfg.op!=='read_chat') return stop(view.platformAlert);
         if (!view.matched) return skip('chatIdentityUnknown');
-        if(view.readOnly && !['read_chat','open_chat'].includes(cfg.op)) return skip('chatReadOnly');
+        const closingReview=cfg.op==='close_chat' && cfg.reviewOnly===true && cfg.reviewResolved===true;
+        if(view.readOnly && !closingReview && !['read_chat','open_chat'].includes(cfg.op)) return skip('chatReadOnly');
         if (cfg.op==='close_chat') {
+          if(cfg.reviewOnly && chat.openedBy!=='agent')return stop('SPACE_UNAVAILABLE');
+          const initialUrl=cfg.reviewOnly && await chat.url();
           if(view.draft) return skip('draft');
           await ctx.pace?.('message_close');
           const risk=await verify(chat);
           if(risk) return stop(risk);
           const again=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
-          if(again.readOnly) return skip('chatReadOnly');
+          if(again.platformAlert)return stop(again.platformAlert);
+          if(again.readOnly && !closingReview) return skip('chatReadOnly');
           if(!again.matched || again.draft) return skip(again.draft?'draft':'chatIdentityUnknown');
+          if(cfg.reviewOnly){
+            const current=await ownedHome(cfg.chatLabel);
+            if(!current || current.openedBy!=='agent')return stop('SPACE_UNAVAILABLE');
+            if(await current.url()!==initialUrl || await cleanPage(current,ctx.task)!==true)return skip('reviewRequired');
+            // 只读、隐藏或不可编辑并不代表编辑器没有草稿。
+            if(await current.evaluate(()=>[...document.querySelectorAll('.xhs-im-input-bar-editor,textarea,[contenteditable=true]')]
+              .every(el=>!(el.value||el.textContent||el.innerText||'').replace(/[\u200b\u200c\u200d\ufeff]/g,'').trim() &&
+                !el.querySelector('img,video,audio,[data-attachment]')))!==true)return skip('draft');
+            if(await ctx.stopped())return stop('STOPPED');
+            const final=await current.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
+            if(final.platformAlert)return stop(final.platformAlert);
+            if(!final.matched || final.draft || final.readOnly && !closingReview || await current.url()!==initialUrl)return skip('reviewRequired');
+            chat=current;
+          }
           await chat.close();
           return {ok:true,target,closed:true};
         }
@@ -1907,9 +1939,11 @@ export async function previewMutual(page, cfg, ctx) {
         if(risk) return stop(risk);
         const view=await chat.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
         if(view.platformAlert) return stop(view.platformAlert);
-        if(view.matched && view.readOnly) return cfg.op==='open_chat'?
+        if(!view.matched)return skip('chatIdentityUnknown');
+        if(view.readOnly) return cfg.op==='open_chat'?
           {ok:true,opened:true,target,chatLabel:chat.label,...view}:skip('chatReadOnly');
-        return skip('editorUnavailable');
+        if(!view.editorVisible)return skip('editorUnavailable');
+        // 等待结束时输入框刚渲染，继续原会话的风险、身份和控件复核，不再点击入口。
       }
       blocked=await verify(home);
       if (blocked) return stop(blocked);
