@@ -1,6 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
+import {recordProfileSample,reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
+import {Agent,defaults,readProfiles} from '../apps/client/agent.ts'
+import {ActionFailure} from '../packages/runtime/ego.ts'
 import {claim,command,report,manualClaim,tick} from '../packages/core/domain.ts'
 import {emptyState,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
@@ -195,6 +197,167 @@ test('抖音同账号双渠道在暂停、续领和临时中断后保留额度�
   assert.equal(s.contacts.length,4)
 })
 const direct={criteria:'行业相关',message:'相互关注',target:'someone',strictKeywords:true}
+function fourAccounts(kind:'dy_mutual'|'xhs_mutual'){
+  const f=setup(kind,direct)
+  const {s,task,device}=f
+  const profiles=['A','B','C','D']
+  for(const profile of profiles.slice(2))
+    s.projects[0].accounts.push({...s.projects[0].accounts[0],account:'user'+profile,profile})
+  device.profiles=profiles
+  task.accountIds=profiles.map(p=>'user'+p)
+  return {...f,profiles,accounts:task.accountIds}
+}
+for(const kind of ['dy_mutual','xhs_mutual'] as const) {
+  for(const conflict of ['queue','skip'])test(kind+' 计划缺项不禁用、不误判资源冲突、不追补过期单 '+conflict,()=>{
+    const {s,profiles,accounts,task,device}=fourAccounts(kind)
+    const start=s.now+1000
+    command(s,{op:'plan',plan:{taskId:task.id,start,repeat:'daily',accountIds:accounts,minutes:30,conflict,write:true}},s.now)
+    device.profiles=['D']
+    tick(s,start)
+    assert.equal(s.orders.length,4)
+    assert.equal(claim(s,'pc',start)?.account.profile,'D')
+    assert.equal(claim(s,'pc',start),undefined)
+    assert.equal(s.orders.filter(o=>o.status==='queued').length,3)
+    device.profiles=profiles
+    assert.ok(claim(s,'pc',start+5000))
+    tick(s,start+5000)
+    assert.equal(s.orders.length,4)
+    assert.ok(s.plans[0].enabled && !s.plans[0].migrationHold)
+    tick(s,start+86400000+31*60000)
+    assert.equal(s.orders.length,4)
+    device.profiles=['A','B','C']
+    tick(s,start+2*86400000)
+    assert.equal(s.orders.length,8)
+    assert.ok(s.plans[0].enabled && !s.plans[0].migrationHold)
+    s.plans[0].enabled=false
+    tick(s,start+3*86400000)
+    assert.equal(s.orders.length,8)
+  })
+  test(kind+' 原会话恢复期间保留同账号资源，恢复窗过后释放',()=>{
+    const {s,run,device}=setup(kind,direct)
+    run(true)
+    const o=claim(s,'pc')!,attempt=o.attempts[0].id,b={id:o.id,attempt,owner:'c'.repeat(64)}
+    report(s,'pc',{id:o.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    manualClaim(s,'pc',{...b,agent:'DSH'})
+    const ack=reportTask(s,'pc',{...b,seq:1,event:{type:'end',cause:'temporary',message:'技术中断'}}).result
+    assert.ok(ack.nextAttempt)
+    run(true)
+    assert.equal(claim(s,'pc'),undefined)
+    const later=Date.now()+91000
+    device.lastSeen=later
+    assert.ok(claim(s,'pc',later))
+    assert.throws(()=>manualClaim(s,'pc',{...b,attempt:ack.nextAttempt,agent:'DSH',automatic:true},later))
+  })
+  for(const mode of ['directory','heartbeat','protocol','lostEnd','executor','executorDirectory'])
+    test(kind+' 四单同机 DSH/Hermes 安全接续 '+mode,async t=>{
+      const {s,profiles,accounts,run}=fourAccounts(kind)
+      run(true,accounts)
+      const device=s.devices[0]
+      const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-four-')))
+      t.after(()=>rmSync(folder,{recursive:true,force:true}))
+      const inbox=profiles.map(()=>{
+        const d=claim(s,'pc')!,attempt=d.attempts.at(-1)!.id
+        report(s,'pc',{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+        const cwd=join(folder,d.workDir!)
+        mkdirSync(cwd,{recursive:true})
+        return saveDelivery(d,prepareRun({cwd,orderId:d.id,taskId:d.task.id},attempt),cwd,'2.0.34-wintest')
+      })
+      const lost=new Set<string>()
+      const outbox:any[]=[]
+      const desk=new ManualDesk({folder,version:'2.0.34-wintest',config:{},state:{inbox,outbox},
+        save(){},log(){},ensure:async()=>'',request:async(path:string,input:any)=>{
+          if(path==='device/task/claim')return structuredClone(manualClaim(s,'pc',input))
+          if(path==='device/task/report'){
+            const r=reportTask(s,'pc',input).result
+            if(mode==='lostEnd' && input.event.type==='end' && !lost.has(input.attempt)){
+              lost.add(input.attempt)
+              throw Error('模拟响应丢失')
+            }
+            return r
+          }
+          if(path==='device/task/status')return taskStatus(s,'pc',input)
+          if(path==='device/task/times'||path==='device/task/incidents')return {}
+          throw Error('不允许的请求 '+path)
+        }} as any)
+      let calls=0
+      desk.makeTool=async()=>async(op:string)=>{calls++;assert.ok(['mutual_user','check'].includes(op));throw new ActionFailure('executorError')}
+      desk.recover()
+      const refs=inbox.map((item,i)=>({ctx:{agent:i%2?'Hermes':'DSH',session:'s'+i,cwd:item.projectDir},
+        ref:{orderId:item.workspace.orderId,attemptId:item.workspace.attemptId},profile:item.profile}))
+      const all=(name:string,args={})=>Promise.all(refs.map(({ctx,ref})=>desk.call('beacon_task_'+name,{...ref,...args},ctx))) as Promise<any[]>
+      await all('claim')
+      const status=()=>all('status')
+      if(mode.startsWith('executor')){
+        for(const {ref,ctx} of refs)await assert.rejects(desk.call('beacon_task_ego',{...ref,op:'check',args:{}},ctx),/executorError/)
+        assert.ok((await status()).every(a=>a.identityReview && !a.allowed.length))
+      }
+      const update=(items:unknown)=>{
+        const sample={...readProfiles(items),profileSample:crypto.randomUUID()}
+        recordProfileSample(s,device,sample)
+        Object.assign(device,sample)
+      }
+      if(mode==='directory')update(['D'])
+      if(mode==='executorDirectory')update([])
+      if(mode==='heartbeat')device.lastSeen=Date.now()-46000
+      if(mode==='protocol')device.taskProtocol=undefined
+      let waits=0
+      desk.profileDelay=async()=>{
+        waits++
+        if(waits>32)throw Error('无界等待')
+        if(mode==='directory' && waits===3)update(profiles)
+        if(waits===13){update(profiles);device.lastSeen=Date.now();device.taskProtocol=2}
+      }
+      const interrupt=()=>all('interrupt',{cause:'temporary',message:'临时连接失败'})
+      if(mode==='lostEnd'){
+        const results=await Promise.allSettled(refs.map(({ctx,ref})=>desk.call('beacon_task_interrupt',{...ref,cause:'temporary',message:'网络中断'},ctx)))
+        assert.ok(results.every(r=>r.status==='rejected'))
+        assert.equal(outbox.length,4)
+        await desk.flush()
+        assert.equal(outbox.length,0)
+        desk.sync([],[])
+        assert.ok(inbox.every(i=>i.nextAttempt))
+        assert.ok(s.orders.every(o=>o.status==='recovering' && o.attempts.length===1))
+        await assert.rejects(desk.call('beacon_task_status',refs[0].ref,{...refs[0].ctx,session:'other'}))
+      }
+      const results=await (mode==='executor'||mode==='protocol'?interrupt():status())
+      assert.equal(results.length,4)
+      assert.ok(results.every(r=>!r.stopped && r.status==='running' && r.allowed.includes('follow')))
+      assert.ok(s.orders.every(o=>!o.hold && o.attempts.length===(mode==='directory'?1:2)))
+      assert.equal(calls,mode.startsWith('executor')?4:0)
+      assert.equal(s.operations?.length||0,0)
+      if(mode==='lostEnd'){
+        await status()
+        assert.ok(s.orders.every(o=>o.attempts.length===2))
+      }
+      await desk.timings.flush()
+    })
+}
+test('混合、重复或截断的目录不能证明真缺失',()=>{
+  for(const items of [['A',null],['A','A'],Array.from({length:101},(_,i)=>String(i))]){
+    assert.equal(readProfiles(items).profileProbe,'invalid')
+  }
+})
+test('慢回执不阻止心跳，多个心跳只执行一次补传',{timeout:5000},async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'beacon-heartbeat-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const agent=new Agent(folder,{...defaults,pair:{id:'pc',token:'test',code:'123456',expires:Date.now()+60000},
+    approved:true},'test',()=>{},()=>{})
+  agent.lastProbe=Date.now()
+  let release!:()=>void,flushes=0,polls=0
+  const slow=new Promise<void>(resolve=>{release=resolve})
+  agent.manual.flush=async()=>{flushes++;await slow;return ''}
+  agent.request=async(path:string)=>{
+    assert.equal(path,'device/poll')
+    polls++
+    return {controls:[],name:'test',paused:false}
+  }
+  try {
+    await agent.cycle()
+    await agent.cycle()
+    assert.equal(polls,2)
+    assert.equal(flushes,1)
+  } finally {release();await agent.flush()}
+})
 test('同设备四个 DSH 原会话遇目录整体探测失败均暂停写入，单个账号缺失和人工停止独立处理',()=>{
   const {s,device,run,task}=setup('dy_mutual',direct)
   const profiles=['A','B','C','D']
@@ -230,6 +393,11 @@ test('同设备四个 DSH 原会话遇目录整体探测失败均暂停写入，
   assert.equal(rounds[0].status().control,'stop')
   s.devices[0].profileProbe='ok'
   device.profiles=profiles.filter(p=>p!==rounds[1].profile)
+  assert.equal(rounds[1].status().controlReason,'profileProbeUnavailable')
+  const sample={profiles:device.profiles,profileProbe:'ok' as const,profileSample:crypto.randomUUID()}
+  for(let i=0;i<5;i++)recordProfileSample(s,s.devices[0],sample)
+  assert.equal(rounds[1].status().controlReason,'profileProbeUnavailable')
+  for(let i=0;i<2;i++)recordProfileSample(s,s.devices[0],{...sample,profileSample:crypto.randomUUID()})
   assert.equal(rounds[1].status().controlReason,'profileMissing')
   assert.ok(rounds.slice(2).every(r=>r.status().allowed.includes('follow')))
   assert.ok(s.orders.every(o=>o.attempts.length===1))
@@ -251,7 +419,7 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH',
     let dropped=false
     const times:TimingBatch[]=[]
     const device=s.devices[0]
-    const desk=new ManualDesk({folder,version:'2.0.27-wintest',config:{},state:{inbox:[item],outbox:[]},publishedProfiles:device,
+    const desk=new ManualDesk({folder,version:'2.0.27-wintest',config:{},state:{inbox:[item],outbox:[]},
       save(){},log(){},request:async(path:string,input:any)=>{
         if(path==='device/task/claim'){
           const response=manualClaim(s,'pc',input)
@@ -275,12 +443,13 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH',
     desk.profileDelay=async()=>{
       waits++
       if(waits===1 && mode==='brief' || waits===4 && mode==='timeout') restore()
-      if(waits===4 && mode==='persistent') device.profileProbe='ok'
-      if(waits>4) throw Error('无界重试')
+      if(mode==='missing') recordProfileSample(s,device,{...device,profileSample:crypto.randomUUID()})
+      if(waits>30) throw Error('无界重试')
     }
     if(mode!=='temporary'){
       device.profiles=mode==='missing'?['B']:[]
       device.profileProbe=mode==='legacy'?undefined:mode==='missing'?'ok':'timeout'
+      if(mode==='missing') recordProfileSample(s,device,{...device,profileSample:crypto.randomUUID()})
       if(mode==='binding') s.projects[0].accounts[0].profile='B'
       if(mode==='pause') command(s,{op:'control',id:d.id,action:'pause'})
     }
@@ -291,8 +460,8 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH',
     assert.equal(s.operations?.length||0,0)
     if(mode!=='temporary' && mode!=='timeout') {
       assert.equal(s.orders[0].attempts.length,1)
-      assert.equal(waits,mode==='brief'?1:mode==='persistent'?4:0)
-      assert.equal(ack.stopped,mode!=='brief')
+      assert.equal(waits,mode==='brief'?1:mode==='persistent'?30:mode==='missing'?2:0)
+      assert.equal(ack.stopped,!['brief','persistent','pause'].includes(mode))
       if(mode==='brief') assert.ok(ack.allowed.includes('follow'))
       else assert.deepEqual(ack.allowed,[])
       if(mode==='missing'||mode==='binding') {

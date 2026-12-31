@@ -76,7 +76,27 @@ function session(s:State,deviceId:string,b:TaskBinding) {
     a.receipts,'执行单、设备或会话归属不一致')
   return {o,a,d}
 }
-// 目录未读到时不发放任何写权限。明确的账号解绑、有效目录里缺少指定账号仍然硬停。
+// 只有实际独立读取的完整目录能证明缺失。心跳重传、重读 status 都不累计次数。
+type ProbeDevice=State['devices'][number]
+export function recordProfileSample(s:State,d:ProbeDevice,env:Pick<ProbeDevice,'profiles'|'profileProbe'> & {profileSample?:string}) {
+  const {profiles,profileProbe,profileSample}=env
+  const reliable=profileProbe==='ok' && profiles.length>0 && profiles.length<100 && new Set(profiles).size===profiles.length
+  const next=new Map<string,string[]>()
+  for(const o of s.orders) {
+    if(o.deviceId!==d.id || !isMutual(o.task.kind) || !['running','recovering'].includes(o.status)) continue
+    const profile=o.account.profile
+    const visible=profiles.includes(profile)
+    const prior=d.profileMisses?.find(m=>m.profile===profile)?.samples??[]
+    const samples=!visible && reliable && profileSample?[...new Set([...prior,profileSample])].slice(0,3):[]
+    if(samples.length) next.set(profile,samples)
+    const a=o.attempts.at(-1)
+    if(a?.manual && a.status==='running' && (visible!==d.profiles.includes(profile) ||
+       d.profileProbe!==profileProbe || prior.length!==samples.length))
+      a.logs.push({at:Date.now(),step:0,phase:'running',message:'EGO Profile 探测 · '+(profileProbe??'旧版')+
+        ' · '+profiles.length+' 个 · 本单'+(visible?'可见':'不可见，独立有效探测 '+samples.length+'/3')})
+  }
+  d.profileMisses=next.size?[...next].map(([profile,samples])=>({profile,samples})):undefined
+}
 function mutualDirectory(s:State,o:Order) {
   if(!isMutual(o.task.kind)) return
   const d=s.devices.find(x=>x.id===o.deviceId)
@@ -84,14 +104,28 @@ function mutualDirectory(s:State,o:Order) {
   if(!d || !project) return
   const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
   if(!account || account.profile!==o.account.profile || account.deviceId && account.deviceId!==d.id) return 'bindingChanged'
-  if(d.profileProbe && d.profileProbe!=='ok' && !d.profiles.length) return 'profileProbeUnavailable'
-  if(!d.profiles.includes(o.account.profile)) return 'profileMissing'
+  if(!d.profiles.includes(o.account.profile)) {
+    if(!d.profileProbe || d.profileProbe==='ok' && d.profileMisses?.some(m=>m.profile===o.account.profile && m.samples.length>=3))
+      return 'profileMissing'
+    return 'profileProbeUnavailable'
+  }
+}
+function mutualIssue(s:State,o:Order,now:number) {
+  if(!isMutual(o.task.kind))return
+  const d=s.devices.find(x=>x.id===o.deviceId)
+  if(!d || d.paused || d.diagnostics?.[0]?.status==='running' || o.group && d.group!==o.group)return
+  const directory=mutualDirectory(s,o)
+  if(directory==='bindingChanged') return directory
+  if(!online(d,now))return 'heartbeatStale'
+  if(d.taskProtocol!==2)return 'protocolUnavailable'
+  return directory
 }
 export function currentPermit(s:State,o:Order,now:number) {
   const d=s.devices.find(x=>x.id===o.deviceId)
   const project=s.projects.find(x=>x.id===o.project.id)
   if(o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
   if(greetingBudget(s,o,now)?.reached) return 'stop'
+  if(!o.control && mutualIssue(s,o,now)==='bindingChanged') return 'stop'
   if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) || d.paused ||
     d.diagnostics?.[0]?.status==='running' || (o.group && d.group!==o.group)) return 'pause'
   if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
@@ -179,9 +213,13 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   }
   const device=s.devices.find(x=>x.id===deviceId)
   const directory=live && control && !o.control && !o.hold && now<o.deadline && now>=o.start &&
-    !greetings?.reached && device && device.taskProtocol===2 && online(device,now) && !device.paused &&
-    device.diagnostics?.[0]?.status!=='running' && (!o.group || device.group===o.group) ? mutualDirectory(s,o):undefined
+    !greetings?.reached ? mutualIssue(s,o,now):undefined
+  const recovering=isMutual(o.task.kind) && o.status==='recovering' && a===o.attempts.at(-1)
+  const recoverable=recovering && now<(o.recoverUntil||0) && nextManualAttempt(o,now) && !a.identityReview &&
+    !ops.some(op=>op.status==='pending')
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    ...(recovering && {recoveryReady:!!recoverable && !currentPermit(s,o,now),
+      recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')}),
     ...(directory && {controlReason:directory,profileProbe:device?.profileProbe}),
     ...(cleanup && {unfollowTargets:targets,unfollowBatch:a.unfollowBatch}),
     ...(work && live && !control && isCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),

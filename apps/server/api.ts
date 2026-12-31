@@ -26,7 +26,7 @@ import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
-import { lookupIntent, reportTask, taskHistory, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
+import { lookupIntent, recordProfileSample, reportTask, taskHistory, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
 import { policyCatalog, applies, composePolicy, composeTaskPreview, editPolicy } from '../../packages/core/policy.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
@@ -38,6 +38,7 @@ const environment = z.object({
   env: z.record(clean, z.string().max(250)),
   profiles: z.array(clean).max(100),
   profileProbe:z.enum(['ok','empty','timeout','unavailable','invalid']).optional(),
+  profileSample:z.uuid().optional(),
   liepinProfiles: z.array(linkSchema).max(100).optional(),
   profileReceipt: receipt.optional(),
   profileBusy: z.boolean().optional(),
@@ -493,15 +494,7 @@ export function makeServer(opts: Options) {
     return db.tx(({ state: s }) => {
       const d = s.devices.find((x) => x.id === id)!
       const changed = d.version !== env.version || !d.canDiagnose
-      if(env.profileProbe && d.profileProbe!==env.profileProbe && (d.profileProbe || env.profileProbe!=='ok')) {
-        for(const o of s.orders) {
-          if(o.deviceId!==id || o.status!=='running' || !['dy_mutual','xhs_mutual'].includes(o.task.kind)) continue
-          const a=o.attempts.at(-1)
-          if(a?.manual && a.status==='running') a.logs.push({at:Date.now(),step:0,phase:'running',
-            message:'EGO Profile 探测 · '+env.profileProbe+' · '+env.profiles.length+' 个 · 本单'+
-              (env.profiles.includes(o.account.profile)?'可见':'不可见')})
-        }
-      }
+      recordProfileSample(s,d,env)
       Object.assign(d, {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,

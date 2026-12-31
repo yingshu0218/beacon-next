@@ -179,6 +179,7 @@ export type Project = {
 }
 export type Device = {
   profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
+  profileMisses?:{profile:string;samples:string[]}[]
   taskProtocol?: 2
   id: string
   name: string

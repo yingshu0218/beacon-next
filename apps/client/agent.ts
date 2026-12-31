@@ -81,6 +81,7 @@ type Queue = {
 }
 type Probe = {
   profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
+  profileSample?:string
   profiles: string[]
   profileNames?: Record<string, string>
   bots: string[]
@@ -98,6 +99,8 @@ export function readProfiles(items: unknown) {
   }
   return {
     profiles: [...entries.keys()],
+    profileProbe: (!Array.isArray(items) || items.length!==entries.size || entries.size>=100 ||
+      [...entries.keys()].some(id=>id.trim()!==id) ? 'invalid' : entries.size?'ok':'empty') as Probe['profileProbe'],
     profileNames: Object.fromEntries([...entries].filter(([, name]) => name)),
   }
 }
@@ -129,14 +132,13 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
       const signal=AbortSignal.timeout(8000)
       try {
         const res = await invokeEgo(
-          'console.log(JSON.stringify({items:(await profiles()).map(({id,name})=>({id,name}))}))',
+          'console.log(JSON.stringify({items:(await profiles()).map(p=>typeof p==="string"?p:({id:p?.id,name:p?.name}))}))',
           folder,
           signal,
           config.ego,
         )
         directory = readProfiles(res.items)
-        profileProbe = !Array.isArray(res.items) || (res.items.length && !directory.profiles.length)
-          ? 'invalid' : directory.profiles.length ? 'ok' : 'empty'
+        profileProbe=directory.profileProbe
       } catch(error) {
         profileProbe=signal.aborted || /timeout|timed out|abort/i.test(String(error))?'timeout':'unavailable'
       }
@@ -147,7 +149,7 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   env.Hermes = deliveryOnly ? '仅收单，未调用' : bots.length ? '已连接' : '未连接'
   env['模型接口'] = deliveryOnly ? '未调用' : bots.length ? '可访问，运行时核验' : '未连接'
   env['账号登录'] = '执行时核对'
-  return { ...directory, profileProbe, bots, env }
+  return { ...directory, profileProbe, profileSample:crypto.randomUUID(), bots, env }
 }
 export class Agent {
   state: Queue
@@ -155,7 +157,6 @@ export class Agent {
   env: Probe = { profiles: [], bots: [], env: {} }
   lastSeen = 0
   lastProbe = 0
-  publishedProfiles?:Probe
   message = '等待连接'
   paused = false
   localMcp = false
@@ -324,7 +325,11 @@ export class Agent {
     }
     this.log(o.task.name + ' · ' + message)
   }
-  async flush() {
+  private receiptFlight?:Promise<string>
+  flush() {
+    return this.receiptFlight??=this.flushQueue().finally(()=>{this.receiptFlight=undefined})
+  }
+  private async flushQueue() {
     // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
     const groups = new Map<string,Queue['outbox']>()
     for (const event of this.state.outbox) {
@@ -589,7 +594,7 @@ export class Agent {
         this.persist()
         this.log('设备已授权')
       }
-      const recheck=this.manual.active.some(i=>i.mutual || i.goal?.metric==='followed') && this.env.profileProbe && this.env.profileProbe!=='ok'
+      const recheck=this.manual.active.some(i=>(i.mutual || i.goal?.metric==='followed') && !this.env.profiles.includes(i.profile))
       if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > (recheck?3500:60000)) {
         this.lastProbe = Date.now()
         const next=await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
@@ -605,11 +610,15 @@ export class Agent {
         this.config.tenderAccess ? '模型不可用' : '未开启'
       void this.manual.timings.flush()
       void this.manual.evidence.flush()
-      const receiptProblem = await this.flush()
+      // 保持回执单路按序发送。慢回执不占用设备心跳周期，也不重复启动同一批补传。
+      let timeout:ReturnType<typeof setTimeout>|undefined
+      const receiptProblem = await Promise.race([this.flush(),new Promise<string>(resolve=>{
+        timeout=setTimeout(()=>resolve('回执仍在上传'),500)
+      })]).finally(()=>clearTimeout(timeout))
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))
       const sentReceipt = this.profileReceipt
-      const published=this.env
+      const pollStarted=Date.now()
       const result = await this.request('device/poll', {
         name: hostname(),
         os,
@@ -642,7 +651,6 @@ export class Agent {
         diagnosticReceipt: this.state.diagnostic,
         accept: !this.inspecting && !this.checking && !this.config.pause && (this.env.profiles.length > 0 || !!this.tenderAccess),
       })
-      this.publishedProfiles=published
       this.tenderProjects = result.tenderProjects || []
       if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
         this.state.deliveryOnly = result.deliveryOnly
@@ -651,7 +659,7 @@ export class Agent {
       }
       if (sentReceipt === this.profileReceipt) this.profileReceipt = undefined
       this.lastSeen = Date.now()
-      this.manual.sync(result.delivered, result.continuations, result.clearedDeliveries,result.upgraded)
+      this.manual.sync(result.delivered, result.continuations, result.clearedDeliveries,result.upgraded,pollStarted)
       this.name = result.name
       this.paused = result.paused
       this.message =

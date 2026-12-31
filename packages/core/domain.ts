@@ -214,6 +214,8 @@ function snapshot(
   const unified=generated || task.kind==='dy_comment_dm' && (!planId || !!p.dyChannels)
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
+  // 已授权计划按原账号和窗口生成快照。目录只在领取时决定可用性，不能因一次缺项禁用整个计划。
+  const plannedMutual=!!planId && isMutual(task.kind)
   const tender = task.kind === 'tender_research'
   if (tender) {
     need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
@@ -229,7 +231,7 @@ function snapshot(
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
-    d.profiles.includes(account.profile) && hasExecutor(d, task)
+    (plannedMutual || d.profiles.includes(account.profile)) && hasExecutor(d, task)
   const testDevice = !device && isUnfollow(task.kind)
     ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
         d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
@@ -298,12 +300,12 @@ function snapshot(
   if (isMutual(task.kind)) {
     paramsForMutual(task.params)
     task={...task,params:mutualParams(task.params,task.limit)}
-    need(task.mode !== 'script' && (!device || device.profiles.includes(account.profile)), '请核对互关账号和执行模式')
+    need(task.mode !== 'script' && (plannedMutual || !device || device.profiles.includes(account.profile)), '请核对互关账号和执行模式')
   }
   if (usesXhsFlow(task.kind)) {
     need(task.mode !== 'script', '请为小红书获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
-    if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
+    if (device && !plannedMutual) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
     if (isXhsCommentTask(task.kind) && (task.params.strictKeywords || task.params.expandKeywords===false))
       need(task.params.keyword || project.keywords.length, '限定检索时请指定关键词')
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
@@ -772,7 +774,8 @@ function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false)
   if(ignoreLocks) return true
   const commentProject = o.write && isCommentTask(o.task.kind) ? o.project.id : undefined
   return !s.orders.some(a => a!==o && (a.status === 'running' ||
-    (isDyCommentTask(a.task.kind) && a.status==='recovering' && (a.recoverUntil??0)>now)) &&
+    (a.status==='recovering' && (a.recoverUntil??0)>now && (isDyCommentTask(a.task.kind) ||
+      isMutual(a.task.kind) && !!nextManualAttempt(a,now)))) &&
     a.start < o.deadline && a.deadline > o.start &&
     orderConflicts(a, o.account, d.id, commentProject))
 }
@@ -814,7 +817,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     if (!eligible(o, device, s, now)) {
       // 只有可执行设备上的资源互斥才是排期冲突。离线、等待升级或暂不可用不消耗整单。
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now)) &&
-          (!(isDyCommentTask(o.task.kind)||o.task.kind==='dy_inbox') || s.devices.some(d=>eligible(o,d,s,now,true)))) {
+          (!(isMutual(o.task.kind)||isDyCommentTask(o.task.kind)||o.task.kind==='dy_inbox') || s.devices.some(d=>eligible(o,d,s,now,true)))) {
         o.status = 'skipped'
         o.message = '执行资源冲突'
       }
@@ -933,11 +936,13 @@ function manualTarget(s: State, deviceId: string, data: unknown) {
 
 /** 第一次复用收件批次。只有显式领取上轮结算后的新编号才创建下一轮。 */
 export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
-  const { id, attempt, owner, agent } = manualBinding.extend({ agent: z.enum(agentNames).optional() }).parse(data)
+  const { id, attempt, owner, agent, automatic } = manualBinding.extend({ agent: z.enum(agentNames).optional(),automatic:z.literal(true).optional() }).parse(data)
   const o = find(s.orders, id), d = find(s.devices, deviceId)
   need(o.protocol===2,'旧单已停止领取，请先迁移或核实')
   let a = need(o.attempts.at(-1), '尚未收单')
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
+  if(automatic && continuing) need(o.status==='recovering' && !a.identityReview &&
+    !s.operations?.some(op=>op.orderId===id && op.status==='pending'),'自动续领条件已变化')
   // 新单须有能在关注前审稿的执行端。已冻结旧单沿用原工具和回执。
   if(o.write && isXhsCommentTask(o.task.kind) && (!o.policy || o.policy.xhsOutreach) && d.windowsTest)
     need(d.version.localeCompare('2.0.28-wintest','en',{numeric:true})>=0,'请先升级 Windows 客户端至 2.0.28 或更新版本后领取小红书获客单')

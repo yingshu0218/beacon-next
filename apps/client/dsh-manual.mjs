@@ -37,7 +37,7 @@ const object={type:'object',additionalProperties:true}
 const rounds=[
   ['list','列出本机已投递及可续领任务，查单不领取。',{},[]],
   ['claim','按授权领取本轮或在原会话重连。核对账号、规范、目标余量和工具参数。外部公告按 collection 只读调查。'],
-  ['status','查询进度、余量、控制信号及待办。互关各工具如返回 continued，用同单新 attemptId 先 check 再核对余量和未决，不重放原动作。'],
+  ['status','查询进度、余量、控制信号及待办。互关临时中断回执丢失或 recovering 时仅原会话用原编号查询。返回 continued 后用同单新 attemptId 先 check 再核对余量和未决，不重放原动作。'],
   ['context','省略 documentId 读取授权项目和参数。手册、Skill 的正文在 guidance 内。只对 documents 返回的 ID 指定 documentId。',{documentId:text}],
   ['history','查询同一授权范围内的操作、保护与审核经验。按用户或原操作编号查询。',{target:text,operationId:text}],
   ['ego','在本轮授权范围内自主选择领取返回的 EGO 工具。严格按工具参数传 args。写入自动登记，未决只能复核。',{op:text,args:object},['op']],

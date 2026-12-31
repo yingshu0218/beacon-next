@@ -129,6 +129,8 @@ export class TaskTools {
   private retained=false
   private budgetStop=''
   private identityIssue=''
+  private checkTransport=false
+  get technicalCheck(){return this.checkTransport && !!this.identityIssue}
   private mismatchDetail=''
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
@@ -196,6 +198,9 @@ export class TaskTools {
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
         }
         if(!this.stopping && (e.code==='identityUncertain'||checking)){
+          this.checkTransport=checking && !args.finalCheck && (!this.identityIssue || this.checkTransport) &&
+            ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
+            /^(executorError|technicalTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
           this.identityIssue=e.message
           if(args.finalCheck && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
         }
@@ -364,6 +369,7 @@ export class TaskTools {
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
         if(reviewable && (this.identityIssue || status.identityReview)) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityIssue=''
+        this.checkTransport=false
       }
       if(name==='message' && ((order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') && r.receipt?.target===target ||
         isCommentOutreach(order.task.kind) && target && (r.receipt?.target?.user_id===target||r.receipt?.target===target))) {
