@@ -364,6 +364,34 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 保留本单�
   reportTask(s,'pc',{...b,seq:1,event:{type:'candidate',...row}})
   assert.deepEqual(taskHistory(s,'pc',b).candidates,[row])
 })
+test('抖音只接受关注或互关用户的会话正常跳过，多人连续拒收仍可继续且不能重发',()=>{
+  const {s,o,b,intent}=prepare()
+  o.task.limit=10
+  let seq=0
+  const prove=(i:Intent,fields:object)=>reportTask(s,'pc',{...b,seq:++seq,event:{type:'proof',proof:{
+    operationId:i.operationId,eventId:crypto.randomUUID(),target:i.target,account:'self',at:20+seq,
+    detail:'对方不接收陌生人私信，已跳过',...fields}}},20+seq).result
+  for(let n=0;n<4;n++) {
+    const follow={...intent,target:'u'+n,operationId:crypto.randomUUID()}
+    taskIntent(s,'pc',{...b,intent:follow},20+seq)
+    prove(follow,{result:'confirmed',relation:'followed'})
+    const dm:Intent={...follow,action:'message',text:'一起交流行业信息',relation:'followed',operationId:crypto.randomUUID()}
+    taskIntent(s,'pc',{...b,intent:dm},20+seq)
+    if(n%2) prove(dm,{result:'unknown'})
+    const ack=prove(dm,{result:'failed',observed:'rejected',code:'recipientRejected',text:dm.text,outgoing:true})
+    assert.equal(ack.accepted,'skipped')
+    assert.equal(s.mutualRecords![0].message,'skipped')
+    assert.equal(ack.stats.skippedMessages,n+1)
+    assert.equal(ack.stats.failedMessages,0)
+    assert.equal(ack.stats.followed,n+1)
+    assert.equal(ack.stats.invitations,0)
+    assert.equal(ack.stats.sent,0)
+    assert.equal(ack.stats.unresolved,0)
+    assert.equal(ack.progress?.newTargets,9-n)
+    assert.ok(!ack.control && !o.hold)
+    assert.throws(()=>taskIntent(s,'pc',{...b,intent:{...dm,operationId:crypto.randomUUID()}},21+seq))
+  }
+})
 for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注不重复计量，受保护的私信单独结算',()=>{
   const {s,o,b,intent}=prepare(kind)
   assert.throws(()=>taskIntent(s,'pc',{...b,owner:'c'.repeat(64),intent},2))

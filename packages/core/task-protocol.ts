@@ -8,7 +8,7 @@ import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
 import { greetingBudget, greetingDay, greetingStop, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
-  protectedActions, unfinishedInvitations } from './operations.ts'
+  businessOutcome, protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
@@ -237,7 +237,7 @@ export function taskHistory(s:State,deviceId:string,input:unknown) {
     return {target,noteId,commentId,reason,source,keyword}
   })].filter(c=>(!target||c.target===target)&&!ops.some(r=>r.intent.target===c.target && r.status!=='notSubmitted'))
   return {protection,candidates:Array.from(new Map(candidates.map(c=>[c.target,c])).values()),surveys:o.surveys,workProgress:s.workSurveys?.[surveyScope(o)],operations:ops.slice(-100).map(r=>({operationId:r.id,orderId:r.orderId,at:r.at,
-    action:r.intent.action,target:r.intent.target,status:r.status,noteId:r.intent.noteId,commentId:r.intent.commentId,
+    action:r.intent.action,target:r.intent.target,status:businessOutcome(r),noteId:r.intent.noteId,commentId:r.intent.commentId,
     ...(operationId && {intent:r.intent,evidence:r.evidence})})),
     ...(target && {history:s.contacts.filter(c=>c.projectId===o.project.id && c.platform===o.account.platform &&
       c.userId===target).map(c=>({channel:c.channel,noteId:c.noteId,commentId:c.commentId,corrected:c.corrected})),
@@ -347,7 +347,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
   const ack=()=>{
     const op=event.type==='proof'?s.operations?.find(x=>x.id===event.proof.operationId):undefined
     const noteId=event.type==='read'?event.key:event.type==='processed'?event.noteId:op?.intent.noteId
-    return {result:{...taskStatus(s,deviceId,b,now),accepted:op?.status,
+    return {result:{...taskStatus(s,deviceId,b,now),accepted:op && businessOutcome(op),
       ...(isCommentTask(o.task.kind) && noteId && {workQuota:commentQuota(s,o,noteId,o.task.kind==='xhs_comment_dm')})},reports}
   }
   if(seq<=receipts.length) {
@@ -506,7 +506,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         if(wasOpen && op.orderId===o.id && (mutualReview(o)||isCommentTask(o.task.kind)) && op.intent.action==='message' &&
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
-        log(op.intent.action+' · '+op.status+' · '+event.proof.detail)
+        log(op.intent.action+' · '+businessOutcome(op)+' · '+event.proof.detail)
         if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)

@@ -62,7 +62,12 @@ export async function followProof(target:string,r:Result,verify:()=>Promise<Resu
 }
 export function messageProof(r:Result,target:string,text:string):Observation {
   if(r.target!==target) return {result:'unknown',detail:'回执对象不一致'}
-  if(r.rejected && r.code==='recipientRejected') return {result:'failed',observed:'rejected',detail:'收件人或会话拒收 · '+clean(r.skip)}
+  if(r.rejected && r.code==='recipientRejected') {
+    if(['对方仅接收互关用户的私信','对方仅接收其关注用户的私信'].includes(r.skip))
+      return {result:'failed',observed:'rejected',code:'recipientRejected',outgoing:true,text,
+        detail:'对方不接收陌生人私信，已跳过 · '+r.skip}
+    return {result:'failed',observed:'rejected',detail:'收件人或会话拒收 · '+clean(r.skip)}
+  }
   if(r.rejected) return {result:'unknown',detail:'仅见失败标记，保留未决，禁止重发'}
   if(r.skip && !r.sent && !r.uncertain && !r.mayHaveSubmitted && !r.needs_check)
     return {result:'notSubmitted',detail:'未发送 · '+clean(r.skip)}
@@ -326,8 +331,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(msg && refused(msg)) {
         const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
           result:'failed',observed:'rejected',outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
-          detail:'原会话唯一本方同文消息明确遭收件人或会话拒收，保留关注，不重发'}})
-        return {operationId,target,result:ack.accepted,skipTarget:true}
+          ...(!xhs && {code:'recipientRejected'}),
+          detail:xhs?'原会话唯一本方同文消息明确遭收件人或会话拒收，保留关注，不重发':'对方不接收陌生人私信，已跳过 · '+msg.rejected}})
+        return {operationId,target,result:ack.accepted,skipTarget:true,
+          ...(ack.accepted==='skipped' && {skipped:true,continueNext:true,detail:'对方不接收陌生人私信，保留关注，不重发'})}
       }
       const [a,b,key,...rest]=String(msg?.id||'').split('.')
       const valid=xhs?key && !rest.length && ((a===account && b===target)||(b===account && a===target)):/^[1-9]\d*$/.test(msg?.id)

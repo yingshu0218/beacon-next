@@ -122,6 +122,9 @@ export async function finishEvidence(result) {
     const view=await inspect(page).catch(()=>undefined)
     const alerts=[trigger,view,closed].map(alertOf).filter(Boolean)
     const restriction=alerts.find(code=>code!=='restrictedTarget')||alerts[0]
+    if(active.mutual && active.origin==='https://www.douyin.com' && result.ok && result.rejected &&
+       result.code==='recipientRejected' && !restriction && !result.platformAlert && !result.risk && !result.stop &&
+       !result.uncertain && !result.needs_check) return result
     const code=restriction || result.platformAlert || problem(result) ||
       (view?.notice && view.notice!=='none'?view.notice:view?.hint?'unverifiedText':undefined)
     if(!code) return result

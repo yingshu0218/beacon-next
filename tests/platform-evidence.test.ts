@@ -35,6 +35,17 @@ function site(xhs:boolean) {
   return {page,state,location,space:{spaceId:'s',pages:async()=>[page]},cfg:{mutual:xhs,op:'follow',label:'p2',evidence:true},
     inspect:()=>evaluate(xhsRestriction,{inspect:true,origin})}
 }
+test('抖音收件人隐私拒收不进异常队列，同时出现验证时仍上报',async()=>{
+  const {page,state,space,cfg}=site(false)
+  const result={ok:true,rejected:true,code:'recipientRejected',skip:'对方仅接收其关注用户的私信'}
+  await beginEvidence({...cfg,mutualPreview:true,op:'message'},space)
+  assert.equal((await finishEvidence({...result})).__evidence,undefined)
+  await beginEvidence({...cfg,mutualPreview:true,op:'message'},space)
+  state.popup=true
+  state.text='请输入验证码'
+  assert.equal(await pageRestriction(page),'platformVerification')
+  assert.equal((await finishEvidence({...result})).__evidence.code,'platformVerification')
+})
 for(const xhs of [true,false]){
   const platform=xhs?'小红书':'抖音'
   test(platform+' 旧标签中的反诈提醒或对方限制不阻断新用户，实际验证和混合告警仍拦截',async()=>{

@@ -68,6 +68,7 @@ export type MutualRecord = Omit<MutualReceipt, 'action' | 'result' | 'detail'> &
   account: string; platform: string
   follow: MutualReceipt['result']; followDetail: string; followAt: number
   message?: MutualReceipt['result']; messageDetail?: string; messageAt?: number
+  privacySkip?:boolean
   reciprocal?: 'pending' | 'yes' | 'no' | 'lost' | 'unknown' | 'invalid'
   firstReciprocalAt?: number; checkedAt?: number
 }
@@ -82,7 +83,7 @@ export function mutualHistory(s: State, o: Order) {
   for (const r of s.mutualRecords ?? []) {
     if (r.platform !== o.account.platform || r.account !== o.account.account) continue
     follow.add(r.userId)
-    if (r.message && ['confirmed','unknown','pending','failed'].includes(r.message)) message.add(r.userId)
+    if (r.privacySkip || r.message && ['confirmed','unknown','pending','failed'].includes(r.message)) message.add(r.userId)
   }
   return { follow: [...follow], message: [...message], receipts:s.legacyMutualReceipts?.[o.account.platform+'|'+o.account.account] }
 }

@@ -72,6 +72,12 @@ export function requireFact(ok:unknown, message:string):asserts ok {
 export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
 }
+// 保留实际提交且被平台拒收的底层回执用于去重。互关业务按收件人设置正常跳过。
+export function businessOutcome(op:Operation):Outcome {
+  const proof=op.evidence.at(-1)
+  return op.kind==='dy_mutual' && op.intent.action==='message' && op.status==='failed' &&
+    proof?.observed==='rejected' && proof.code==='recipientRejected'?'skipped':op.status
+}
 export function blocksOrder(op:Operation) {
   if(op.intent.action==='unfollow') return op.status==='pending'
   if(op.targetHold && op.status==='unknown' && op.intent.action==='follow' && (isMutual(op.kind)||op.kind==='xhs_comment_dm')) return false
@@ -320,7 +326,7 @@ export function protectedActions(s:State,o:Order,target:string) {
   const legacy=s.legacyMutualReceipts?.[platform+'|'+account]??[]
   const results=(action:'follow'|'message')=>{
     const r=rows.findLast(x=>x.intent.action===action && !['notSubmitted','skipped'].includes(x.status))
-    if(r) return {blocked:true,status:r.status,sameOrder:r.orderId===o.id}
+    if(r) return {blocked:true,status:businessOutcome(r),sameOrder:r.orderId===o.id}
     if(legacy.includes(digestKey(action+'|'+target))) return {blocked:true,status:'legacy'}
     const history=mutualHistory(s,o)
     if(history[action].includes(target)) return {blocked:true,status:'history'}
@@ -371,8 +377,8 @@ export function recalculate(s:State,o:Order) {
     // 抖音已知对象的未决只占额度。即使占满也要允许在原窗口续领只读补证。
     (!isMutual(o.task.kind) && !isDyCommentTask(o.task.kind) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
   o.stats.unresolved=rows.filter(openOperation).length
-  o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='skipped').length
-  o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&r.status==='failed').length
+  o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='skipped').length
+  o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='failed').length
   o.stats.invitations=unfinishedInvitations(rows).length
   for(const a of o.attempts) if(a.manual) {
     a.accepted=rows.filter(r=>r.attemptId===a.id && r.primary && r.status==='confirmed').length

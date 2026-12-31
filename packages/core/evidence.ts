@@ -1,13 +1,17 @@
 import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
 import { isDyCommentTask, mutualReview, type Order, type State } from './model.ts'
 import { isMutual, xhsMessageId } from './mutual.ts'
-import { openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
+import { businessOutcome, openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
 
 /** 对不完整的成功声明一律保留未决，不能让异常回执重新开放写入。 */
 function verdict(s:State,r:Operation,p:Proof):Outcome {
   const i=r.intent
   if(p.target!==i.target || p.account!==r.account) return 'unknown'
   if(p.result==='notSubmitted') return r.status==='pending' && !p.receiptId && !p.outgoing ? 'notSubmitted':'unknown'
+  if(p.code==='recipientRejected' && r.kind==='dy_mutual') {
+    return i.action==='message' && p.result==='failed' && p.observed==='rejected' && p.outgoing &&
+      p.text===i.text && p.noteId===i.noteId && p.commentId===i.commentId?'failed':'unknown'
+  }
   if(p.observed==='rejected') return 'failed'
   if(p.result==='failed') return (p.relation==='unfollowed' && i.action==='follow')?'failed':'unknown'
   if(i.action==='unfollow') {
@@ -45,7 +49,9 @@ function updateMutual(s:State,r:Operation,p:Proof) {
   if(r.status==='notSubmitted') return
   const result=r.status==='submitted'?'unknown':r.status
   if(i.action==='message') {
-    if(row) Object.assign(row,{message:result,messageDetail:p.detail,messageAt:p.at,text:i.text,messageId:p.receiptId})
+    const privacySkip=businessOutcome(r)==='skipped'
+    if(row) Object.assign(row,{message:privacySkip?'skipped':result,privacySkip:privacySkip||undefined,
+      messageDetail:p.detail,messageAt:p.at,text:i.text,messageId:p.receiptId})
     return
   }
   if(row) {

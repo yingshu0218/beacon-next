@@ -303,6 +303,7 @@ export class TaskTools {
     const ack=await report({type:'proof',proof})
     if(ack.channel) this.memory.set('channelAvailable',ack.channel.available)
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
+      ...(ack.accepted==='skipped' && {skipped:true,continueNext:!this.stopping&&!this.identityIssue}),
       ...(spec.action==='unfollow' && ack.accepted!=='confirmed' && {skipTarget:true,continueNext:!this.stopping&&!this.identityIssue}),
       ...((raw.skipTarget && proof.result==='notSubmitted' || this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || issue==='targetHomeChanged' || proof.observed==='rejected' ||
         proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
@@ -366,7 +367,7 @@ export class TaskTools {
       }
       if(name==='message' && ((order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual') && r.receipt?.target===target ||
         isCommentOutreach(order.task.kind) && target && (r.receipt?.target?.user_id===target||r.receipt?.target===target))) {
-        const refusal=r.receipt.code==='recipientRejected' && r.receipt.rejected && r.result==='failed'
+        const refusal=r.receipt.code==='recipientRejected' && r.receipt.rejected && ['failed','skipped'].includes(r.result)
         const stage=r.receipt.skip||r.receipt.code
         if(refusal || ['history','draft','draftMismatch','chatReadOnly'].includes(stage)) {
           await diagnostic('chat',true)
