@@ -1,6 +1,6 @@
 // 抖音互关单项工具。来自搜索、作品或名单的目标都须核实本轮空间及主页。
 // 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
-import { beforeWrite, pageRestriction } from './platform-evidence.js'
+import { beforeWrite, pageRestriction, transientPageRead } from './platform-evidence.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { humanClick, humanMove } from './human.js'
@@ -184,7 +184,7 @@ async function readNoteAuthorId(page) {
   })
 }
 
-async function pageFor(space, label, target) {
+async function pageFor(space, label, target, previousProbe=false) {
   if (!label) throw Error('homeLabelMissing')
   const pages = await space.pages()
   const page = pages.find(p => p.label === label && p.label !== 'p1')
@@ -192,7 +192,14 @@ async function pageFor(space, label, target) {
     ?'targetPageMissing':'spaceUnavailable')
   if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
   let url
-  try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
+  try { url = new URL(await page.url()) }
+  catch(error) {
+    if(previousProbe && transientPageRead(error)) {
+      if(previousProbe==='retry')throw error
+      return pageFor(space,label,target,'retry')
+    }
+    throw Error('homeUnavailable')
+  }
   if (url.origin !== BASE) throw Error(await targetPageIssue(space,page,url.href,BASE)||'wrongSite')
   if (url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetHomeChanged')
   return page
@@ -232,10 +239,11 @@ export async function douyinMutual(space, cfg) {
     return p
   }
   // 常规观察只读风险，不反复扫描登录身份。最终按下前才提取本轮身份凭据。
-  const guardPage = async (page,write=false,identity=write) => {
+  const guardPage = async (page,write=false,identity=write,previousProbe=false) => {
     checkLive()
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
-    await alert(page,write)
+    const prior=previousProbe && cfg.evidence ? await pageRestriction(page,true) : await alert(page,write)
+    if(prior && prior!=='restrictedTarget') throw Error(prior)
     const result=await page.evaluate(readDouyin,{view:identity?'identity':'risk',
       cfg:{mutual:true,accountId:cfg.accountId,checkedAvatar:cfg.profileProof?.avatar}})
     if(identity && ['identityNotReady','identityUncertain'].includes(result.code)) {
@@ -245,6 +253,7 @@ export async function douyinMutual(space, cfg) {
     }
     if(result.code) throw Error(result.code)
     if(identity && result.self_user_id!==cfg.accountId) throw Error(result.self_user_id?'accountMismatch':'identityUncertain')
+    if(prior) throw Error(prior)
   }
   const reloadDelay = 2500
   const stableRelation = async (page, target, confirming, refreshed = false) => {
@@ -288,17 +297,20 @@ export async function douyinMutual(space, cfg) {
     if(existing) {
       if(existing.label==='p1' || existing.label===cfg.label || existing.spaceId!==space.spaceId ||
           existing.openedBy==='unknown') throw Error('spaceUnavailable')
+      let previous=false
       try {
         if(ref.target) {
-          await pageFor(space,ref.label,ref.target)
-          await guardPage(existing,false,true)
+          previous=!!cfg.target && ref.target!==cfg.target
+          await pageFor(space,ref.label,ref.target,previous)
+          await guardPage(existing,false,true,previous)
           const panel=await existing.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:ref.target}})
           if(['loginOrVerification','wrongSite','accountMismatch','identityUncertain'].includes(panel.code))throw Error(panel.code)
           if(panel.ok || panel.code!=='chatUnavailable' || panel.editor?.text) throw Error('followProbeOccupied')
         } else if(await existing.url()!=='about:blank') throw Error('spaceUnavailable')
         return existing
       } catch(error) {
-        if(!['targetHomeChanged','targetPageMissing','followProbeOccupied'].includes(error.message))throw error
+        if(!['targetHomeChanged','targetPageMissing','followProbeOccupied'].includes(error.message) &&
+          !(previous && (error.message==='restrictedTarget' || transientPageRead(error))))throw error
         // 只解除旧核验引用，留下原页、会话和草稿。提交后不再临时分配核验页。
         cfg.relationProbe=null
       }
@@ -390,7 +402,20 @@ export async function douyinMutual(space, cfg) {
     if(cfg.recheck && cfg.reuseProbe && (await space.pages()).length>=5) throw Error('followProbeCapacity')
     const page=cfg.recheck?await space.newPage():home
     if(page.spaceId!==space.spaceId||page.openedBy==='unknown') throw Error('spaceUnavailable')
-    const result = await douyinComments(space, {...cfg,checkPage:page})
+    let result
+    try { result = await douyinComments(space, {...cfg,checkPage:page}) }
+    catch(error) {
+      // 仅回收本次新建、导航失败且仍为空的受管页。真实站点及登录风险现场保留。
+      if(cfg.recheck && transientPageRead(error) && page.openedBy==='agent' && page.label!=='p1' && /^p\d+$/.test(page.label)) {
+        const own=(await space.pages()).find(p=>p.label===page.label)
+        if(own && (own.spaceId!==space.spaceId || own.openedBy!=='agent')) throw Error('spaceUnavailable')
+        if(own && ['about:blank','chrome-error://chromewebdata/'].includes(await own.url())) {
+          checkLive()
+          await own.close()
+        }
+      }
+      throw error
+    }
     if(cfg.recheck) await page.close()
     else await prepareChatWindow(home,space,checkLive)
     return { ok: true, identity: result.identity, self_user_id: result.self_user_id,

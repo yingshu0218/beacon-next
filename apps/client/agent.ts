@@ -255,9 +255,12 @@ export class Agent {
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data),
     })
-    const body: any = await res.json()
-    if (!res.ok) throw Object.assign(Error(body.error || '中台返回 ' + res.status),{rejected:res.status===400})
-    return body
+    if (!res.ok) {
+      const body = await res.json().catch(()=>null)
+      const message=typeof body?.error==='string' && body.error || '中台返回 ' + res.status
+      throw Object.assign(Error(message),{status:res.status,rejected:res.status===400})
+    }
+    return res.json()
   }
   async connect(url: string) {
     if (this.state.jobs.length || this.state.outbox.length) throw Error('请先完成队列回传')

@@ -326,10 +326,37 @@ for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 复核索引复用、�
   for(let i=0;i<4;i++)assert.equal((await review()).result,'confirmed')
   assert.equal(homeCount,4)
   assert.equal(chatCount,5)
-  assert.equal(closed.filter(s=>s.endsWith('u0')).length,1)
+  assert.equal(closed.filter(s=>s.endsWith('u0')).length,2)
   assert.equal(closed.filter(s=>s.endsWith('u1')).length,1)
   assert.equal(pages.size,3)
   assert.equal(ops.filter(s=>s==='message').length,0)
+})
+test('临时清理超时仅在容量紧张时复查，交替故障不占满后续空间',async()=>{
+  const targets=Array.from({length:7},(_,i)=>'u'+(i+1)),pages=new Set<string>(),attempts=new Map<string,number>()
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow','message'],limits:{targets}},
+      task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({allowed:['follow','message'],status:'running',stats:{},pending:[],invitations:[]}),
+    local:()=>{},report:async()=>({}),tool:async(op:string,args:Result={})=>{
+      if(op==='check')return {ok:true,self_user_id:'me'}
+      const target=args.target
+      if(op==='open_home'){
+        assert.ok(pages.size<3)
+        pages.add(target)
+        return {ok:true,target,label:'p'+(targets.indexOf(target)+2),relation:'followed'}
+      }
+      assert.equal(op,'leave_home')
+      const n=(attempts.get(target)||0)+1
+      attempts.set(target,n)
+      if(n===1 && ['u1','u3','u5'].includes(target))throw new ActionFailure('technicalTimeout')
+      assert.ok(pages.delete(target))
+      return {ok:true,closed:true}
+    }} as unknown as Port)
+  await tools.execute('check',{})
+  for(const target of targets) await tools.execute('open_home',{target,source:'指定名单'})
+  assert.deepEqual([...pages],['u5','u6','u7'])
+  assert.equal(attempts.get('u1'),2)
+  assert.equal(attempts.get('u3'),2)
 })
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')

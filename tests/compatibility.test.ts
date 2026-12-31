@@ -255,7 +255,7 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
     assert.ok(claim(s,'pc',later))
     assert.throws(()=>manualClaim(s,'pc',{...b,attempt:ack.nextAttempt,agent:'DSH',automatic:true},later))
   })
-  for(const mode of ['directory','heartbeat','protocol','lostEnd','lostEndTwice','lostClaim','lostReply','lostDrain','lostStatus','race','reconnect','executor','executorOnce','executorDirectory','executorFinal','identityPending'])
+  for(const mode of ['directory','heartbeat','protocol','lostEnd','lostEndTwice','lostClaim','lostReply','lostDrain','lostStatus','lostGateway','race','reconnect','executor','executorOnce','executorDirectory','executorFinal','identityPending'])
     test(kind+' 四单同机 DSH/Hermes 安全接续 '+mode,async t=>{
       const {s,profiles,accounts,run}=fourAccounts(kind)
       run(true,accounts)
@@ -270,6 +270,10 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
         return saveDelivery(d,prepareRun({cwd,orderId:d.id,taskId:d.task.id},attempt),cwd,'2.0.34-wintest')
       })
       const lost=new Map<string,number>()
+      if(mode==='lostGateway') t.mock.method(globalThis,'fetch',async()=>{
+        const status=[502,503,504,502][lost.size-1]
+        return new Response(status===502?'<html>502</html>':status===503?'{"error":"服务暂不可用"}':'',{status})
+      })
       let releaseUpload:(()=>void)|undefined
       let blockUpload:Promise<void>|undefined
       const outbox:any[]=[]
@@ -296,8 +300,9 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
           }
           if(path==='device/task/status'){
             const r=taskStatus(s,'pc',input)
-            if(mode==='lostStatus' && r.status==='recovering' && !lost.has(input.attempt)){
+            if(['lostStatus','lostGateway'].includes(mode) && r.status==='recovering' && !lost.has(input.attempt)){
               lost.set(input.attempt,1)
+              if(mode==='lostGateway')return Agent.prototype.request.call({config:{url:'https://test.invalid'}} as Agent,path,input)
               throw Error('ECONNRESET')
             }
             return r
@@ -412,7 +417,8 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const) {
       if(mode==='lostReply')await interrupt()
       if(mode==='executorFinal')await all('ego',{op:'check',args:{}})
       const results=await (mode.startsWith('executor')?all('ego',{op:'check',args:{final:mode==='executorFinal'}}):
-        ['lostEnd','protocol','lostStatus','race'].includes(mode)?interrupt():status())
+        ['lostEnd','protocol','lostStatus','lostGateway','race'].includes(mode)?interrupt():status())
+      if(mode==='lostGateway')assert.equal(lost.size,4)
       assert.equal(results.length,4)
       assert.ok(results.every(r=>!r.stopped && r.status==='running' && r.allowed.includes('follow')))
       assert.ok(s.orders.every(o=>!o.hold && o.attempts.length===(['directory','executorOnce','executorFinal'].includes(mode)?1:2)))
@@ -460,6 +466,8 @@ test('小红书只读身份探针明确的 CDP 超时可重查，普通异常不
   const cfg={op:'check',date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format()}
   const {checkTransportFailure}=await import(new URL('../components/ego/platform-evidence.js',import.meta.url).href)
   assert.ok(checkTransportFailure(Error('page.goto: Timeout 45000ms exceeded')))
+  for(const reason of ['CONNECTION_RESET','CONNECTION_TIMED_OUT','CONNECTION_CLOSED','CONNECTION_REFUSED','CONNECTION_ABORTED','ADDRESS_UNREACHABLE'])
+    assert.ok(checkTransportFailure(Error('net::ERR_'+reason)))
   for(const code of ['accountMismatch','spaceUnavailable','siteChanged','EXECUTOR_ERROR'])
     assert.ok(!checkTransportFailure(Error(code)))
   const probe=(message:string)=>previewMutual({url:async()=>'https://www.xiaohongshu.com/',title:async()=>'',evaluate:async()=>{throw Error(message)}},cfg,

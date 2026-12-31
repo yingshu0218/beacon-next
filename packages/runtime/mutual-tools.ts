@@ -90,7 +90,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     }
     if(error.code==='restrictedTarget')ctx.memory.set('restricted:'+h.target,true)
     else if(!/^(technicalTimeout|timeout|network_?error|executor_?error|ETIMEDOUT|ECONNRESET|chatUnavailable|chatIdentityUnknown|editorChanged)$/i.test(error.code))throw error
-    h.keepPage=true
+    if(!h.retryRetire && /^(technicalTimeout|timeout|network_?error|ETIMEDOUT|ECONNRESET)$/i.test(error.code))h.retryRetire=true
+    else h.keepPage=true
     await ctx.report({type:'progress',message:'旧目标页面未回收，保留现场 · '+error.code})
   }
   // 复核页按目标和原操作绑定。home() 不读取这个索引，因此不能凭补证页授权写入。
@@ -107,13 +108,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     ctx.memory.set(reviewKey(target),page)
     return page
   }
-  async function trimReviews(ctx:ActionContext,target:string){
+  async function trimReviews(ctx:ActionContext,target:string,pressure:boolean){
     const pages=[...ctx.memory].filter(([key,h])=>key.startsWith('review:') && h?.operationId &&
       key===reviewKey(h.target) && h.target!==target && h.args?.label===h.label && h.args.target===h.target)
     if(!pages.length)return
     const state=await ctx.status()
     for(const [key,h] of pages){
-      if(h.keepPage || h.draft || state.pending.some(p=>p.target===h.target||p.operationId===h.operationId) ||
+      if(h.keepPage || h.retryRetire && !pressure || h.draft || h.ownDraft || h.checkedDraft ||
+        state.pending.some(p=>p.target===h.target||p.operationId===h.operationId) ||
         [...ctx.memory].some(([k,p])=>k!==key && (k.startsWith('home:')||k.startsWith('review:')) &&
           (p.label===h.label || h.chatLabel && p.chatLabel===h.chatLabel)))continue
       try{
@@ -130,7 +132,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
   }
   // 保留最近主页。只回收本轮无待办的旧主页，组件在关闭前再次核对草稿与归属。
   async function trimHomes(ctx:ActionContext,target:string) {
-    await trimReviews(ctx,target)
+    // 主标签、独立核验页和三张目标页会占满抖音空间。仅在容量紧张时复查一次技术中断的清理。
+    const pressure=[...ctx.memory].filter(([k,p])=>(k.startsWith('home:')||k.startsWith('review:')) && p?.label).length>=3
+    await trimReviews(ctx,target,pressure)
     if(xhs) return
     const homes=[...ctx.memory].filter(([key,h])=>key.startsWith('home:') && h?.label && h.label!=='p1' &&
       h.args?.label===h.label && h.args.target===h.target && key===homeKey(h.target))
@@ -138,7 +142,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     const state=await ctx.status()
     const retain=new Set([target,...state.pending.map(p=>p.target),...state.invitations.map(p=>p.target)])
     for(const [key,h] of homes.slice(0,-1)) {
-      if(retain.has(h.target) || h.ownDraft || h.checkedDraft || h.draft || h.keepPage ||
+      if(retain.has(h.target) || h.ownDraft || h.checkedDraft || h.draft || h.keepPage || h.retryRetire && !pressure ||
          homes.some(([other,p])=>key!==other && p.label===h.label)) continue
       try {
         const r=await user(ctx,'leave_home',{...h.args,retire:true})

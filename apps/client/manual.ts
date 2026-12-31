@@ -321,10 +321,12 @@ export class ManualDesk {
   private async check(item:Bound,work?:WorkQuery,wait=true) {
     const query=():Promise<Ack>=>this.agent.request('device/task/status',work?{...binding(item),work}:binding(item))
     const read=()=>query().catch(async error=>{
+      const transient=error?.status!=null ? [502,503,504].includes(error.status) :
+        /ECONNRESET|ETIMEDOUT|fetch failed|network|timeout|timed out|网络中断|连接中断/i.test([error?.message,error?.code,error?.cause?.code,error?.name].join(' '))
       if(error?.rejected || !mutualAgent(item.manual.agent) || !(item.mutual || item.goal?.metric==='followed') ||
-          Date.now()+15000>=item.deadline || this.agent.manualUnavailable ||
-          !/ECONNRESET|ETIMEDOUT|fetch failed|network|timeout|timed out|网络中断|连接中断/i.test([error?.message,error?.code,error?.cause?.code,error?.name].join(' ')))throw error
+          Date.now()+15000>=item.deadline || this.agent.manualUnavailable || !transient)throw error
       await this.profileDelay(300)
+      if(this.agent.manualUnavailable || Date.now()>=item.deadline)throw error
       return query()
     })
     let ack=await read()

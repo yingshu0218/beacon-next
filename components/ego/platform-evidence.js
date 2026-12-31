@@ -5,7 +5,11 @@ let active
 // 仅对只读身份检查标识明确的通信中断。结构变化、错号、接管和一般执行错误保留原码。
 export function checkTransportFailure(error) {
   return /^(ETIMEDOUT|ECONNRESET)$/.test(error?.code) ||
-    /(?:page\.goto|navigation|cdp|protocol error|request).{0,90}timed? ?out|net::ERR_(?:TIMED_OUT|CONNECTION_RESET|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED)/i.test(error?.message)
+    /(?:page\.goto|navigation|cdp|protocol(?: error)?|request).{0,90}timed? ?out|net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|TIMED_OUT|CLOSED|REFUSED|ABORTED)|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED)\b/i.test(error?.message)
+}
+
+export function transientPageRead(error) {
+  return checkTransportFailure(error) || /^(?:technicalTimeout|timeout|NETWORK_ERROR|ETIMEDOUT|ECONNRESET)$|Execution context was destroyed/i.test(error?.message)
 }
 
 function owned(page) {
@@ -51,7 +55,9 @@ export async function beginEvidence(cfg,space) {
   const label=cfg.chatLabel || cfg.reviewLabel || cfg.label || cfg.detailLabel || 'p1'
   const site=cfg.evidenceSite || (cfg.mutual?'xhs':'dy')
   const origin={xhs:'https://www.xiaohongshu.com',dy:'https://www.douyin.com',liepin:'https://h.liepin.com'}[site]
-  active={space,paths:new WeakMap(),origin,label,extended:!!cfg.monitorKind || !!cfg.mutual || !!cfg.mutualPreview,
+  active={space,paths:new WeakMap(),origin,label,
+    readOnlyReview:cfg.mutual && ['read_chat','verify_follow','leave_home','close_chat','open_home','open_chat','search_batch','scan','scroll_results'].includes(cfg.step),
+    extended:!!cfg.monitorKind || !!cfg.mutual || !!cfg.mutualPreview,
     mutual:!!cfg.mutual || !!cfg.mutualPreview || cfg.monitorKind?.endsWith('_mutual'),
     commentDM:cfg.monitorKind==='xhs_comment_dm'||cfg.monitorKind==='xhs_leads'}
   const page=(await space.pages().catch(()=>[])).find(p=>p.label===label)
@@ -77,17 +83,40 @@ export async function beforeWrite(page) {
   return alertOf(view)
 }
 
-export async function pageRestriction(page) {
+export async function pageRestriction(page,previousProbe=false) {
   if(!active) return page.evaluate(xhsRestriction)
   const view=await inspect(page)
+  // 旧独立核验页的对象提示不能成为新目标的回执证据。仍须向调用处报告，禁止复用该页。
+  if(previousProbe===true && active.mutual && page.label!==active.label && alertOf(view)==='restrictedTarget')
+    return 'restrictedTarget'
   if(alertOf(view) && !active.trigger) active.trigger=await capture(page,view)
   return alertOf(view)
 }
 export async function checkRestrictions(task) {
-  let local
+  let local,unavailable
   for(const page of await task.pages()){
     if(page.spaceId!==task.spaceId || page.openedBy==='unknown') continue
-    const issue=await pageRestriction(page)
+    let issue
+    try { issue=await pageRestriction(page) }
+    catch(error) {
+      if(!active?.mutual || !transientPageRead(error))throw error
+      // 单页导航可能销毁脚本上下文。重取受管页一次，不能漏掉其余标签的真实风险。
+      const retry=(await task.pages()).find(p=>p.label===page.label)
+      const required=page.label==='p1' || page.label===active.label || !active.readOnlyReview
+      if(!retry) {
+        if(required)unavailable='NETWORK_ERROR'
+        continue
+      }
+      if(!owned(retry) || retry.openedBy!==page.openedBy)return 'spaceUnavailable'
+      try { issue=await pageRestriction(retry) }
+      catch(again){
+        if(!transientPageRead(again))throw again
+        const url=await retry.url().catch(()=>null)
+        if(url && !['about:blank','chrome-error://chromewebdata/'].includes(url) && new URL(url).origin!==active.origin)return 'wrongSite'
+        if(required || !url)unavailable='NETWORK_ERROR'
+        continue
+      }
+    }
     if(issue==='restrictedTarget' && (active?.mutual || active?.commentDM)) {
       // 其他标签的对方限制不归给本次对象，也不能覆盖本页账号级告警。
       if(page.label===active.label) local=issue
@@ -99,7 +128,16 @@ export async function checkRestrictions(task) {
       return issue
     }
   }
-  return local
+  return unavailable || local
+}
+
+export async function primaryNavigationIssue(task,page) {
+  const primary=(await task.pages()).find(p=>p.label==='p1')
+  if(!primary || page.label!=='p1' || primary.spaceId!==task.spaceId ||
+    primary.openedBy==='unknown' || primary.openedBy!==page.openedBy)return 'spaceUnavailable'
+  const url=await primary.url()
+  if(['about:blank','chrome-error://chromewebdata/'].includes(url))return 'NETWORK_ERROR'
+  if(new URL(url).origin!=='https://www.xiaohongshu.com')return 'wrongSite'
 }
 
 export function trackPage(page) {

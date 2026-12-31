@@ -235,13 +235,19 @@ if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity &&
 const restrictions=cfg.mutual || cfg.reviewIdentity || cfg.monitorKind==='xhs_leads' ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
 const prior=evidence && await evidence.beginEvidence(cfg,task);
 const restricted=prior || (restrictions && !checkOp && await restrictions(task));
-if(restricted) skip={code:restricted};
-const pageSignal=!restricted && !checkOp && await page.evaluate(() => {
+if(restricted && !skip) skip={code:restricted};
+if(!skip && cfg.mutual && !checkOp) {
+  const {primaryNavigationIssue}=await import(SCRIPTS+'/platform-evidence.js');
+  const issue=await primaryNavigationIssue(task,page);
+  if(issue)skip={code:issue};
+}
+const pageSignal=!skip && !checkOp && await page.evaluate(() => {
   const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
     !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
   const warnings=[...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')]
     .filter(visible).map(n=>n.innerText).join(' ');
-  if (location.origin !== 'https://www.xiaohongshu.com') return 'wrongSite';
+  if (location.origin !== 'https://www.xiaohongshu.com')
+    return ['about:blank','chrome-error://chromewebdata/'].includes(location.href)?'NETWORK_ERROR':'wrongSite';
   if ([...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"],input[autocomplete="one-time-code"],input[placeholder*="验证码"]')].some(visible)) return 'captcha';
   if ([...document.querySelectorAll('.login-modal')].some(visible)) return 'loginRequired';
   return {toast:warnings,href:location.href};
@@ -250,7 +256,7 @@ const riskType=pageSignal && typeof pageSignal==='object' && classifyRisk({...pa
 const pageRisk=typeof pageSignal==='string'?pageSignal:riskType==='rate'?'rateLimit':
   ['restrictedTarget','greetingLimit','captcha','login'].includes(riskType)?riskType:null;
 const unrelatedTarget=(cfg.mutual || cfg.reviewIdentity) && pageRisk==='restrictedTarget' && (cfg.chatLabel||cfg.label||'p1')!==page.label;
-if(pageRisk && !skip && !unrelatedTarget) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit'].includes(pageRisk)?pageRisk:'blocked'};
+if(pageRisk && !skip && !unrelatedTarget) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit','NETWORK_ERROR'].includes(pageRisk)?pageRisk:'blocked'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release','relation'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','review_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {

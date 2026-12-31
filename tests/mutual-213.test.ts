@@ -201,13 +201,24 @@ test('旧核验页失效或有草稿时保留旧页，预留新页再点击，�
   let time=1000
   t.mock.method(Date,'now',()=>time)
   t.mock.method(clock,'sleep',async(ms:number)=>{time+=ms})
-  for(const mode of ['changed','draft','error','other','full']){
+  const {beginEvidence,finishEvidence}=await import(ego('platform-evidence'))
+  for(const mode of ['changed','draft','error','other','full','target','timeout','urlTimeout','captcha','self','mismatch','same']){
     const {page,space,state,pressed,probes,waits}=dy()
     state.relation='unfollowed'
     const baseUrl='https://www.douyin.com'
+    const evaluate=page.evaluate
+    page.evaluate=async(fn:Function)=>fn.name==='xhsRestriction'?{route:'profile',path:'/user/target',notice:'none'}:evaluate(fn)
+    const prior=mode==='same'?'target':'old'
     const old={...base,label:'p4',url:async()=>mode==='other'?'https://example.org/':mode==='error'?'chrome-error://chromewebdata/':
-      baseUrl+'/user/'+(mode==='draft'?'old':'changed'),evaluate:async(fn:Function)=>fn.name==='readDouyinChat'?
-        {ok:true,editor:{text:'保留草稿'}}:page.evaluate(fn)}
+      baseUrl+'/user/'+(['changed','full'].includes(mode)?'changed':prior),evaluate:async(fn:Function)=>{
+        if(fn.name==='xhsRestriction')return {route:'profile',path:'/user/'+prior,notice:mode==='captcha'?'verification':'none',
+          restriction:mode==='self'?'restrictedSelf':['target','same','mismatch'].includes(mode)?'restrictedTarget':undefined}
+        if(fn.name==='readDouyin' && mode==='mismatch')return {self_user_id:'other'}
+        if(fn.name==='readDouyin' && mode==='timeout')throw Error('CDP request timed out')
+        return fn.name==='readDouyinChat'?{ok:true,editor:{text:'保留草稿'}}:page.evaluate(fn)
+      }}
+    let reads=0
+    if(mode==='urlTimeout')old.url=async()=>{reads++;throw Error('Protocol error (Page.getNavigationHistory): timed out')}
     space.pages=async()=>[{...base,label:'p1',url:async()=>baseUrl},page,old,...probes,...(mode==='full'?[{...base,label:'p5'},{...base,label:'p6'}]:[])]
     const create=space.newPage
     space.newPage=async()=>{
@@ -217,18 +228,35 @@ test('旧核验页失效或有草稿时保留旧页，预留新页再点击，�
       p.goto=async(dest:string)=>{url=dest;await page.loadProbe()}
       return p
     }
-    const cfg:Row={op:'follow',label:'p2',target:'target',accountId:'self',waitFile:waits,reuseProbe:true,relationProbe:{label:'p4',target:'old'}}
-    const out=await douyinMutual(space,cfg)
-    if(mode==='other'||mode==='full'){
-      assert.equal(out.code,mode==='other'?'wrongSite':'followProbeCapacity')
+    const cfg:Row={op:'follow',label:'p2',target:'target',accountId:'self',waitFile:waits,reuseProbe:true,relationProbe:{label:'p4',target:prior},evidence:true,mutualPreview:true}
+    await beginEvidence(cfg,space)
+    const out=await finishEvidence(await douyinMutual(space,cfg))
+    if(mode==='urlTimeout')assert.equal(reads,2)
+    const block:Row={other:'wrongSite',full:'followProbeCapacity',captcha:'platformVerification',self:'restrictedSelf',mismatch:'accountMismatch',same:'restrictedTarget'}
+    if(block[mode]){
+      assert.equal(out.code,block[mode],mode)
       assert.deepEqual(pressed,[])
       if(mode==='full')assert.equal(cfg.relationProbe,null)
     }else{
-      assert.equal(out.after,'followed')
+      assert.equal(out.after,'followed',mode)
+      assert.equal(out.platformAlert,undefined,mode)
+      assert.equal(out.__evidence,undefined,mode)
       assert.deepEqual(cfg.relationProbe,{label:'p3',target:'target'})
       assert.deepEqual(pressed,['follow'])
       assert.deepEqual(waits,['follow'])
     }
+  }
+})
+test('抖音只读复核导航中断仅回收独占空白页，保留站点现场及接管页',async()=>{
+  for(const url of ['about:blank','chrome-error://chromewebdata/','https://www.douyin.com/','takeover']){
+    const {space,waits}=dy()
+    let closed=0
+    const tmp={...base,label:'p15',url:async()=>url,goto:async()=>{throw Error('net::ERR_CONNECTION_CLOSED')},close:async()=>closed++}
+    space.newPage=async()=>tmp
+    space.pages=async()=>[{...base,label:'p1'},{...tmp,openedBy:url==='takeover'?'unknown':'agent'}]
+    await assert.rejects(douyinMutual(space,{op:'check',deadline:Date.now()+60000,stopFile:'',recheck:true,reuseProbe:true,accountId:'self',waitFile:waits}),
+      url==='takeover'?/spaceUnavailable/:/ERR_CONNECTION_CLOSED/)
+    assert.equal(closed,url.startsWith('https')||url==='takeover'?0:1)
   }
 })
 test('独立页无法打开、额度耗尽、空间失效都在提交前返回具体原因',async()=>{

@@ -95,6 +95,32 @@ function site(xhs:boolean) {
   return {page,state,location,space:{spaceId:'s',pages:async()=>[page]},cfg:{mutual:xhs,op:'follow',label:'p2',evidence:true},
     inspect:()=>evaluate(xhsRestriction,{inspect:true,origin})}
 }
+test('小红书旧标签读失败有限复查，保留只读补证、写入保护及后续标签验证',async()=>{
+  const {primaryNavigationIssue}=await import(ego('platform-evidence'))
+  const cur=site(true),risk=site(true),p1={...cur.page,label:'p1'}
+  risk.page.label='p4'
+  let calls=0
+  const old={...cur.page,label:'p3',evaluate:async()=>{throw Error(++calls%2?'Execution context was destroyed':'Protocol timeout')}}
+  const task={spaceId:'s',pages:async()=>[p1,cur.page,old,risk.page]}
+  for(const step of ['read_chat','verify_follow','leave_home','open_chat','open_home','search_batch','message','follow_home']){
+    calls=0
+    risk.state.popup=false
+    await beginEvidence({...cur.cfg,step},task)
+    assert.equal(await checkRestrictions(task),['message','follow_home'].includes(step)?'NETWORK_ERROR':undefined,step)
+    assert.equal(calls,2)
+    risk.state.popup=true
+    risk.state.text='请输入验证码'
+    assert.equal(await checkRestrictions(task),'platformVerification')
+    await finishEvidence({ok:false})
+  }
+  assert.equal(await primaryNavigationIssue(task,p1),undefined)
+  for(const url of ['about:blank','chrome-error://chromewebdata/','https://example.org/']){
+    p1.url=async()=>url
+    assert.equal(await primaryNavigationIssue(task,p1),url.startsWith('https')?'wrongSite':'NETWORK_ERROR')
+  }
+  p1.openedBy='unknown'
+  assert.equal(await primaryNavigationIssue(task,p1),'spaceUnavailable')
+})
 test('抖音收件人隐私拒收不进异常队列，同时出现验证时仍上报',async()=>{
   const {page,state,space,cfg}=site(false)
   const result={ok:true,rejected:true,code:'recipientRejected',skip:'对方仅接收其关注用户的私信'}
