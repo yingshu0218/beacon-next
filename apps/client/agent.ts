@@ -80,6 +80,7 @@ type Queue = {
   logs: string[]
 }
 type Probe = {
+  profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
   profiles: string[]
   profileNames?: Record<string, string>
   bots: string[]
@@ -109,6 +110,7 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   const env: Record<string, string> = {}
   env['工作根目录'] = rootStatus(folder, config.workspaceParent, config.workspaceDirect)
   let directory = readProfiles([])
+  let profileProbe:Probe['profileProbe']='unavailable'
   const bots: string[] = []
   const model = config.model
   const checks = (deliveryOnly ? [] : model.bots?.length ? model.bots : ['default']).map(async (bot) => {
@@ -124,15 +126,20 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   checks.push(
     desktopEnvironment(onDsh).then(status => { Object.assign(env, status) }),
     (async () => {
+      const signal=AbortSignal.timeout(8000)
       try {
         const res = await invokeEgo(
           'console.log(JSON.stringify({items:(await profiles()).map(({id,name})=>({id,name}))}))',
           folder,
-          AbortSignal.timeout(8000),
+          signal,
           config.ego,
         )
         directory = readProfiles(res.items)
-      } catch {}
+        profileProbe = !Array.isArray(res.items) || (res.items.length && !directory.profiles.length)
+          ? 'invalid' : directory.profiles.length ? 'ok' : 'empty'
+      } catch(error) {
+        profileProbe=signal.aborted || /timeout|timed out|abort/i.test(String(error))?'timeout':'unavailable'
+      }
     })(),
   )
   await Promise.all(checks)
@@ -140,7 +147,7 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   env.Hermes = deliveryOnly ? '仅收单，未调用' : bots.length ? '已连接' : '未连接'
   env['模型接口'] = deliveryOnly ? '未调用' : bots.length ? '可访问，运行时核验' : '未连接'
   env['账号登录'] = '执行时核对'
-  return { ...directory, bots, env }
+  return { ...directory, profileProbe, bots, env }
 }
 export class Agent {
   state: Queue
@@ -148,6 +155,7 @@ export class Agent {
   env: Probe = { profiles: [], bots: [], env: {} }
   lastSeen = 0
   lastProbe = 0
+  publishedProfiles?:Probe
   message = '等待连接'
   paused = false
   localMcp = false
@@ -581,9 +589,13 @@ export class Agent {
         this.persist()
         this.log('设备已授权')
       }
-      if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > 60000) {
+      const recheck=this.manual.active.some(i=>i.mutual || i.goal?.metric==='followed') && this.env.profileProbe && this.env.profileProbe!=='ok'
+      if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > (recheck?3500:60000)) {
         this.lastProbe = Date.now()
-        this.env = await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
+        const next=await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
+        if(next.profileProbe!==this.env.profileProbe && this.manual.active.length)
+          this.log('EGO Profile 探测 · '+next.profileProbe+' · '+next.profiles.length+' 个')
+        this.env = next
       }
       this.env.env['本地 MCP'] = this.localMcp ? '已就绪' : '未启动'
       this.env.env['WorkBuddy 接单'] = this.buddyStatus()
@@ -597,6 +609,7 @@ export class Agent {
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))
       const sentReceipt = this.profileReceipt
+      const published=this.env
       const result = await this.request('device/poll', {
         name: hostname(),
         os,
@@ -629,6 +642,7 @@ export class Agent {
         diagnosticReceipt: this.state.diagnostic,
         accept: !this.inspecting && !this.checking && !this.config.pause && (this.env.profiles.length > 0 || !!this.tenderAccess),
       })
+      this.publishedProfiles=published
       this.tenderProjects = result.tenderProjects || []
       if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
         this.state.deliveryOnly = result.deliveryOnly

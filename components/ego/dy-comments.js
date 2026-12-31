@@ -408,10 +408,17 @@ export function readDouyinChat({ cfg, control, point }) {
   const includeFailures=cfg.mutual || cfg.commentReceipt
   // 拒收气泡可能没有服务端编号。仅接受本方消息内的可见失败控件，
   // 不从会话全文、对方气泡或引用中推断失败。
-  const retrySelector='.ContentSideSendStatusretry,[class*="SendStatusretry"]'
+  const retrySelector='.ContentSideSendStatusretry,[class*="SendStatusretry"],[class*="SendStatus"][class*="fail" i],[class*="SendStatus"] [aria-label="重试"]'
   if(includeFailures) for(const retry of all(dialog,retrySelector).filter(visible)) {
     if(rows.some(row=>row.contains(retry))) continue
-    const row=retry.closest('[data-message-id],.im-ui-message-item,[class*="isFromMe"]')
+    let row=retry.closest('[data-message-id],.im-ui-message-item,[class*="isFromMe"]')
+    // 本地失败行有时把重试按钮与正文放在同一个容器的两个子节点，且没有服务端 ID。
+    for(let n=retry.parentElement,i=0;(!row || !row.querySelector('.MessageItemTextbubbleTextContent')) &&
+        n && n!==dialog && i<5;n=n.parentElement,i++) {
+      const bodies=all(n,'.MessageItemTextbubbleTextContent')
+      if(bodies.length>1 || n.querySelector('[data-message-server-id]')) break
+      if(bodies.length===1 && n.querySelector('.messageMessageBoxisFromMe')?.contains(bodies[0])) {row=n;break}
+    }
     if(row && dialog.contains(row) && visible(row) && !rows.includes(row)) rows.push(row)
   }
   const messages = rows.map(el => {
@@ -421,21 +428,34 @@ export function readDouyinChat({ cfg, control, point }) {
     const body = one(all(el, '.MessageItemTextbubbleTextContent'))
     const rejected=all(el,retrySelector).some(r=>visible(r) &&
       !r.closest('.MessageItemTextbubbleTextContent,[class*="quote" i]'))
-    const setting=/^对方(?:设置了仅和(?:他|她|其|TA)互关的人可发消息|仅(?:接收|接受)互关(?:用户|好友|人)的?私信)(?:[，,。].*)?$/i
-    const targetOnly=rejected && [el,el.nextElementSibling,el.parentElement?.nextElementSibling]
-      .some(node=>node && dialog.contains(node) && visible(node) &&
-        [node,...all(node,'.SystemNormalSystemcontainer,[class*="SystemMessage"],[class*="SendStatus"],[role="status"]')]
-          .some(n=>visible(n) && !n.closest('.MessageItemTextbubbleTextContent,[class*="quote" i]') &&
-            !n.querySelector('.MessageItemTextbubbleTextContent,[class*="quote" i]') && setting.test(clean(text(n)))))
+    const setting=/^对方(?:设置了仅(?:和(?:他|她|其|TA)互关|(?:他|她|其|TA)关注)的人可发消息|仅(?:接收|接受)互关(?:用户|好友|人)的?私信)(?:[，,。]由于你不在范围内[，,]暂无法给对方发送消息)?[。！!]?$/i
+    const exclude='.MessageItemTextbubbleTextContent,[class*="quote" i],[class*="forward" i]'
+    const nearby=[el]
+    if(rejected && body) {
+      for(let n=el,i=0;n && n!==dialog && i<4;i++,n=n.parentElement) {
+        if(n!==el && all(n,'.MessageItemTextbubbleTextContent').length!==1) break
+        if(n.nextElementSibling) nearby.push(n.nextElementSibling)
+      }
+    }
+    const refusal=rejected && body && nearby.filter(n=>dialog.contains(n) && visible(n) &&
+      (n===el || !n.querySelector(exclude)))
+      .flatMap(n=>[n,...all(n,'.SystemNormalSystemcontainer,[class*="SystemMessage"],[class*="SendStatus"],[role="status"]')])
+      .find(n=>visible(n) && !n.closest(exclude) && !n.querySelector(exclude) &&
+        (cfg.mutual || text(n).includes('互关')) && setting.test(clean(text(n)).replace(/\s/g,'')))
+    const explicitSender=includeFailures && (el.hasAttribute?.('data-sender-id') || !!el.querySelector('[data-sender-id]'))
+    const avatar=includeFailures && !!el.querySelector('a[href*="/user/"],[class*="Avatar"]')
     return {
       id: el.getAttribute('data-message-server-id'),
       system: /isFullRowCenterMessage/.test(c) || !!el.querySelector('.SystemNormalSystemcontainer'),
-      ...(includeFailures && {sender:!!el.querySelector('[data-sender-id],a[href*="/user/"],[class*="Avatar"]') ||
-        el.hasAttribute?.('data-sender-id')===true, bubble:!!body}),
+      ...(includeFailures && {sender:!!(explicitSender || avatar),bubble:!!body}),
+      ...(cfg.mutual && avatar && !explicitSender && body && visible(body) &&
+        clean(text(body))==='我们已互相关注，可以开始聊天了' &&
+        !el.querySelector('[class*="quote" i],[class*="forward" i],video,audio,[class*="sticker" i]') &&
+        !body.querySelector('img,a') && {avatarOnly:true}),
       fromMe: !!el.querySelector('.messageMessageBoxisFromMe') || /isFromMe/.test(c),
       text: clean((body || content || el).innerText),
-      ...(rejected && { rejected: targetOnly
-        ? '对方仅接收互关用户的私信' : '平台提示发送失败' }),
+      ...(rejected && {rejected:refusal ? cfg.mutual && !text(refusal).includes('互关')
+        ? '对方仅接收其关注用户的私信':'对方仅接收互关用户的私信' : '平台提示发送失败'}),
     }
   }).filter(m => m.id || (includeFailures && m.fromMe && m.rejected && m.bubble))
   const editor = one(all(dialog, '.messageEditorinputArea[contenteditable="true"]').filter(visible))

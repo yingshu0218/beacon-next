@@ -178,6 +178,7 @@ export type Project = {
   accounts: Account[]
 }
 export type Device = {
+  profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
   taskProtocol?: 2
   id: string
   name: string

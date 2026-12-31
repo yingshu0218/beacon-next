@@ -77,4 +77,5 @@ try {
   output={ok:false,code:/^[\w]+$/.test(error.message)?error.message:fallback}
 }
 if(evidence) await evidence.finishEvidence(output)
+if(cfg.mutualPreview && cfg.reuseProbe) output.relationProbe=cfg.relationProbe??null
 console.log(JSON.stringify(output))

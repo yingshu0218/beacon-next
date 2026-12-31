@@ -76,6 +76,17 @@ function session(s:State,deviceId:string,b:TaskBinding) {
     a.receipts,'执行单、设备或会话归属不一致')
   return {o,a,d}
 }
+// 目录未读到时不发放任何写权限。明确的账号解绑、有效目录里缺少指定账号仍然硬停。
+function mutualDirectory(s:State,o:Order) {
+  if(!isMutual(o.task.kind)) return
+  const d=s.devices.find(x=>x.id===o.deviceId)
+  const project=s.projects.find(x=>x.id===o.project.id)
+  if(!d || !project) return
+  const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
+  if(!account || account.profile!==o.account.profile || account.deviceId && account.deviceId!==d.id) return 'bindingChanged'
+  if(d.profileProbe && d.profileProbe!=='ok' && !d.profiles.length) return 'profileProbeUnavailable'
+  if(!d.profiles.includes(o.account.profile)) return 'profileMissing'
+}
 export function currentPermit(s:State,o:Order,now:number) {
   const d=s.devices.find(x=>x.id===o.deviceId)
   const project=s.projects.find(x=>x.id===o.project.id)
@@ -86,7 +97,7 @@ export function currentPermit(s:State,o:Order,now:number) {
   if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
   if(o.task.kind==='tender_research') return d.dshAgent && !o.write && !o.offline &&
     d.tenderAccess?.projects.includes(o.project.id) && o.attempts.at(-1)?.model===d.tenderAccess.model?undefined:'stop'
-  if(!d.profiles.includes(o.account.profile)) return 'stop'
+  if(!d.profiles.includes(o.account.profile)) return mutualDirectory(s,o)==='profileProbeUnavailable'?'pause':'stop'
   if(isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return 'stop'
   if(o.task.kind==='dy_inbox' && (o.write || !componentFor(s,d)?.files.includes('dy-inbox.js'))) return 'stop'
   if(o.task.kind==='dy_inbox' && o.task.params.includeReplies && !componentFor(s,d)?.files.includes('dy-notices.js')) return 'stop'
@@ -166,7 +177,12 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     progress.canWrite=false
     progress.newTargets=0
   }
+  const device=s.devices.find(x=>x.id===deviceId)
+  const directory=live && control && !o.control && !o.hold && now<o.deadline && now>=o.start &&
+    !greetings?.reached && device && device.taskProtocol===2 && online(device,now) && !device.paused &&
+    device.diagnostics?.[0]?.status!=='running' && (!o.group || device.group===o.group) ? mutualDirectory(s,o):undefined
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    ...(directory && {controlReason:directory,profileProbe:device?.profileProbe}),
     ...(cleanup && {unfollowTargets:targets,unfollowBatch:a.unfollowBatch}),
     ...(work && live && !control && isCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
     message:reviewing?progress.reason:o.message,...(reviewable&&{identityReview:reviewing}),...(greetings&&{greetings}),

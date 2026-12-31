@@ -195,8 +195,48 @@ test('抖音同账号双渠道在暂停、续领和临时中断后保留额度�
   assert.equal(s.contacts.length,4)
 })
 const direct={criteria:'行业相关',message:'相互关注',target:'someone',strictKeywords:true}
+test('同设备四个 DSH 原会话遇目录整体探测失败均暂停写入，单个账号缺失和人工停止独立处理',()=>{
+  const {s,device,run,task}=setup('dy_mutual',direct)
+  const profiles=['A','B','C','D']
+  for(const profile of profiles.slice(2)) {
+    s.projects[0].accounts.push({...s.projects[0].accounts[0],account:'user'+profile,profile})
+  }
+  device.profiles=profiles
+  task.accountIds=profiles.map(p=>'user'+p)
+  run(true,task.accountIds)
+  const rounds=profiles.map((_,i)=>{
+    const d=claim(s,'pc')!
+    const attempt=d.attempts.at(-1)!.id
+    report(s,'pc',{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    const ref={id:d.id,attempt,owner:String(i+1).repeat(64)}
+    manualClaim(s,'pc',{...ref,agent:'DSH'})
+    return {...ref,profile:d.account.profile,status:()=>taskStatus(s,'pc',ref)}
+  })
+  assert.equal(new Set(rounds.map(r=>r.profile)).size,4)
+  device.profiles=[]
+  assert.ok(rounds.every(r=>r.status().control==='stop')) // 旧版无探测诊断时可复现
+  for(const failure of ['timeout','invalid','empty','unavailable'] as const) {
+    s.devices[0].profileProbe=failure
+    for(const r of rounds) {
+      const status=r.status()
+      assert.equal(status.control,'pause')
+      assert.equal(status.controlReason,'profileProbeUnavailable')
+      assert.deepEqual(status.allowed,[])
+      assert.equal(status.progress?.newTargets,0)
+    }
+  }
+  command(s,{op:'control',id:rounds[0].id,action:'stop'})
+  assert.equal(rounds[0].status().controlReason,undefined)
+  assert.equal(rounds[0].status().control,'stop')
+  s.devices[0].profileProbe='ok'
+  device.profiles=profiles.filter(p=>p!==rounds[1].profile)
+  assert.equal(rounds[1].status().controlReason,'profileMissing')
+  assert.ok(rounds.slice(2).every(r=>r.status().allowed.includes('follow')))
+  assert.ok(s.orders.every(o=>o.attempts.length===1))
+})
 for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH','Hermes'] as const)
-  test(kind+' '+agent+' 客户端续领丢失首次响应仅重取同轮，记录模型和调度时间',async t=>{
+ for(const mode of ['temporary','brief','timeout','missing','user','pause','persistent','legacy','binding'])
+  test(kind+' '+agent+' 客户端续领、探测与停止边界 '+mode,async t=>{
     const {s,run}=setup(kind,direct)
     run(true)
     const d=claim(s,'pc')!,attempt=d.attempts.at(-1)!.id
@@ -210,7 +250,8 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH',
     assert.match(manualPrompt(item,undefined,true),/Hermes/)
     let dropped=false
     const times:TimingBatch[]=[]
-    const desk=new ManualDesk({folder,version:'2.0.27-wintest',config:{},state:{inbox:[item],outbox:[]},
+    const device=s.devices[0]
+    const desk=new ManualDesk({folder,version:'2.0.27-wintest',config:{},state:{inbox:[item],outbox:[]},publishedProfiles:device,
       save(){},log(){},request:async(path:string,input:any)=>{
         if(path==='device/task/claim'){
           const response=manualClaim(s,'pc',input)
@@ -228,7 +269,48 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH',
     const entered=Date.now()
     await desk.call('beacon_task_claim',ref,{...context,clock:{entered,model:{start:entered-400,end:entered-50}}})
     await assert.rejects(desk.call('beacon_task_record',{...ref,event:{type:'incident',kind:'platform',origin:'ego',message:'连续回退'}},context),/不能推断/)
-    const ack=await desk.call('beacon_task_interrupt',{...ref,cause:'temporary',message:'连接超时'},context) as any
+    const before=device.profiles
+    const restore=()=>{device.profiles=before;device.profileProbe='ok'}
+    let waits=0
+    desk.profileDelay=async()=>{
+      waits++
+      if(waits===1 && mode==='brief' || waits===4 && mode==='timeout') restore()
+      if(waits===4 && mode==='persistent') device.profileProbe='ok'
+      if(waits>4) throw Error('无界重试')
+    }
+    if(mode!=='temporary'){
+      device.profiles=mode==='missing'?['B']:[]
+      device.profileProbe=mode==='legacy'?undefined:mode==='missing'?'ok':'timeout'
+      if(mode==='binding') s.projects[0].accounts[0].profile='B'
+      if(mode==='pause') command(s,{op:'control',id:d.id,action:'pause'})
+    }
+    const ack=await (mode==='temporary'?desk.call('beacon_task_interrupt',{...ref,cause:'temporary',message:'连接超时'},context):
+      mode==='user'?desk.call('beacon_task_record',{...ref,event:{type:'incident',kind:'user',message:'用户停止'}},context):
+      desk.call(mode==='timeout'?'beacon_task_ego':'beacon_task_status',{...ref,op:'follow'},context)) as any
+    assert.equal(s.orders[0].deadline,d.deadline)
+    assert.equal(s.operations?.length||0,0)
+    if(mode!=='temporary' && mode!=='timeout') {
+      assert.equal(s.orders[0].attempts.length,1)
+      assert.equal(waits,mode==='brief'?1:mode==='persistent'?4:0)
+      assert.equal(ack.stopped,mode!=='brief')
+      if(mode==='brief') assert.ok(ack.allowed.includes('follow'))
+      else assert.deepEqual(ack.allowed,[])
+      if(mode==='missing'||mode==='binding') {
+        assert.equal(ack.interruption,mode==='missing'?'profileMissing':'bindingChanged')
+        assert.ok(s.orders[0].hold)
+      }
+      if(mode==='pause') assert.equal(ack.control,'pause')
+      if(mode==='user') assert.equal(ack.status,'stopped')
+      if(mode==='legacy') assert.equal(ack.control,'stop')
+      if(mode==='persistent') assert.equal(ack.status,'recovering')
+      await desk.timings.flush()
+      return
+    }
+    if(mode==='timeout') {
+      assert.equal(ack.actionSkipped,true)
+      assert.equal(ack.interruption,'profileProbeUnavailable')
+      assert.equal(waits,4)
+    }
     assert.ok(dropped && ack.continued && !ack.stopped)
     assert.notEqual(ack.attemptId,attempt)
     assert.equal(ack.orderId,d.id)

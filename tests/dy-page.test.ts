@@ -114,6 +114,14 @@ test('抖音本方失败气泡无编号可判拒收，引用和普通对话不�
   f.document.querySelectorAll=((s:string)=>s.includes('role="alert"')?[alert]:s==='[data-e2e="im-dialog"]'?[dialog]:[]) as any
   const read=()=>f.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:'u',expectedNickname:'目标'}})
   assert.equal(read().messages[0].rejected,'对方仅接收互关用户的私信')
+  node.innerText='对方设置了仅他关注的人可发消息，由于你不在范围内，暂\n无法给对方发送消息'
+  assert.equal(read().messages[0].rejected,'对方仅接收其关注用户的私信')
+  node.innerText='网络异常'
+  assert.equal(read().messages[0].rejected,'平台提示发送失败')
+  node.innerText='对方设置了仅和他互关的人可发消息，由于你不在范围内，暂无法给对方发送消息'
+  Object.assign(node,{closest:()=>body})
+  assert.equal(read().messages[0].rejected,'平台提示发送失败')
+  Object.assign(node,{closest:()=>null})
   alert.innerText='该用户已被禁言'
   assert.equal(f.read('risk').ok,true)
   retry.closest=()=>null

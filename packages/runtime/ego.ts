@@ -285,6 +285,8 @@ export async function createTool(
     if (kind === 'dy_mutual') {
       Object.assign(cfg, {
         mutualPreview: true,
+        reuseProbe: true,
+        relationProbe: session.relationProbe ?? null,
         mutualWrite: o.write,
         directed: true,
         date: new Date(Date.now() + 28800000).toISOString().slice(0, 10),
@@ -365,6 +367,10 @@ export async function createTool(
       }
     }
     const result = raw
+    if (kind==='dy_mutual' && Object.hasOwn(result,'relationProbe')) {
+      session.relationProbe=result.relationProbe
+      delete result.relationProbe
+    }
     if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
       session.previewJobs = [...(session.previewJobs || []), result.job]
       session.previewIds = [...(session.previewIds || []), ...result.cards.map((card: Result) => card.resId)]

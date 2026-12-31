@@ -271,6 +271,8 @@ export class TaskTools {
         if(/draft|editor|focus|button|sendNotPressed|controlChanged/i.test(e.code)) this.preserve()
       }
       if(e instanceof ActionFailure && e.code==='identityUncertain') raw={code:e.code,beforeSubmit:e.beforeSubmit,chatLabel:e.chatLabel}
+      if(e instanceof ActionFailure && /^followProbe/.test(e.code) && spec.action==='follow')
+        raw={code:e.code,beforeSubmit:!observing && e.beforeSubmit}
       if(e instanceof ActionFailure && this.targetIssue(e.code)) raw={code:e.code,beforeSubmit:!observing && e.beforeSubmit}
       // 只读复核的 beforeSubmit 不能证明此前的实际点击没有发生。
       observation={result:!invoked || (!observing && e instanceof ActionFailure && e.beforeSubmit)?'notSubmitted':'unknown',detail:reason(e)}

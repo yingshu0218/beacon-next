@@ -6,6 +6,7 @@ import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platfor
 import { sealEvidence } from './evidence.ts'
 import { TimingQueue, UploadQueue } from './timing-queue.ts'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { z } from 'zod'
@@ -49,6 +50,7 @@ export class ManualDesk {
   readonly evidence=new UploadQueue<EvidenceUpload>(()=>this.agent.folder,b=>this.agent.request('device/task/incidents',b),
     m=>this.agent.log(m),'evidence-outbox',evidenceUpload,b=>b.at+'-'+b.call,'异常截图与记录')
   makeTool = createTool
+  profileDelay=(ms:number)=>sleep(ms)
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
   get busy() { return !!(this.active.length || this.pending.size || this.agent.state.outbox.length) }
@@ -288,10 +290,46 @@ export class ManualDesk {
     if(!this.sessions.has(attempt)) this.sessions.set(attempt,{order,ctrl:new AbortController()})
     return item
   }
-  private async check(item:Bound,work?:WorkQuery) {
-    const ack:Ack=await this.agent.request('device/task/status',work?{...binding(item),work}:binding(item))
+  private async check(item:Bound,work?:WorkQuery,wait=true) {
+    const read=():Promise<Ack>=>this.agent.request('device/task/status',work?{...binding(item),work}:binding(item))
+    let ack=await read()
+    const id=item.workspace.attemptId
+    const live=this.sessions.get(id)
+    // 只重查授权，不重试动作。一次探测抖动可在原轮恢复，期间不使用旧 Profile 发放许可。
+    if(wait && live && mutualAgent(item.manual.agent) && ack.controlReason==='profileProbeUnavailable'){
+      this.agent.log('Profile 目录暂不可用 · '+ack.profileProbe+' · '+id+' · 已挡住写入')
+      this.agent.lastProbe=0
+      for(let n=0;n<3 && ack.controlReason==='profileProbeUnavailable';n++){
+        if(this.ending.has(id)||this.agent.manualUnavailable||Date.now()+2500>=item.deadline)break
+        const at=Date.now()
+        await this.profileDelay(2500)
+        live.clock?.wait(at,Date.now(),2500)
+        ack=await read()
+      }
+      if(!ack.control && ack.status==='running')this.agent.log('原轮重新取得 Profile 授权 · '+id)
+    }
     if(!this.waiting(item)) this.update(item,ack)
     return ack
+  }
+  private async continueRound(item:Bound,next:string,waitForProfile=false,clock?:ToolTimes) {
+    const {owner,agent}=item.manual
+    requireFact(agent && !this.pending.has(next),'正在恢复')
+    this.pending.add(next)
+    try {
+      if(waitForProfile){
+        const until=Math.min(item.deadline-15000,Date.now()+70000)
+        while(!this.agent.publishedProfiles?.profiles.includes(item.profile)){
+          if(Date.now()+2500>=until || this.agent.manualUnavailable || item.nextAttempt!==next ||
+             this.agent.publishedProfiles?.profileProbe==='ok') return item
+          this.agent.lastProbe=0
+          const at=Date.now()
+          await this.profileDelay(2500)
+          clock?.wait(at,Date.now(),2500)
+        }
+      }
+      // 领取仍需中台重新核对原会话、账号绑定、控制信号、时限和余量。
+      return await this.claim(item,owner,agent,next)
+    } finally {this.pending.delete(next)}
   }
   private noPageIncident(batch:TimingBatch,code:string) {
     const {id,attempt,call,op,end:at}=batch
@@ -393,11 +431,18 @@ export class ManualDesk {
       }
       const priorIncomplete=item.manual.stats.incomplete
       let result:unknown
+      let interrupted:Ack|undefined
       if(action!=='status' && action!=='claim') {
         await this.drain(item)
-        const ack=await this.check(item)
+        const safety=action==='record' && args.event?.type==='incident'
+        const explicitEnd=action==='interrupt' && args.cause!=='temporary'
+        const ack=await this.check(item,undefined,!safety && !explicitEnd)
         const live=this.sessions.get(attemptId)
-        if(action==='evidence') {
+        const protectedReport=live && ack.controlReason && mutualAgent(agent) && (safety || explicitEnd)
+        if(live && ack.controlReason && mutualAgent(agent) && !protectedReport){
+          interrupted=ack
+          skipped=true
+        } else if(action==='evidence') {
           requireFact(!ack.control || !ongoing(item),'本轮已暂停')
           const proof=proofSchema.parse(args.proof)
           requireFact(!proof.followLabel && !isUnfollow(live?.order.task.kind),'取消关注由本机组件直接回传')
@@ -412,11 +457,18 @@ export class ManualDesk {
               stopped:!(row.dyComment||row.xhsComment) || ['stopped','expired'].includes(ack.status),
               ...((row.dyComment||row.xhsComment) && {paused:ack.status==='paused'})}
           }
-          requireFact(ongoing(item) && live && !ack.control,'本轮已停止或需在原会话重新连接')
+          requireFact(ongoing(item) && live && (!ack.control || protectedReport),'本轮已停止或需在原会话重新连接')
           this.local(item,live.order)
           switch(action) {
             case 'ego':
-              result=await (await this.tools(item,live)).execute(args.op,args.args??{})
+              try {result=await (await this.tools(item,live)).execute(args.op,args.args??{})}
+              catch(e){
+                if(!isMutual(live.order.task.kind) || !mutualAgent(agent) || !(e instanceof Error) ||
+                    e.message!=='本轮已暂停或结束')throw e
+                const latest=await this.check(item)
+                if(!latest.controlReason) throw e
+                interrupted=latest
+              }
               if(timed && result && typeof result==='object'){
                 const r=result as Record<string,unknown>
                 operationId=z.uuid().safeParse(r.operationId).data
@@ -465,7 +517,7 @@ export class ManualDesk {
                   break
                 }
               }
-              if(mutualAgent(agent) && isMutual(live.order.task.kind) && action!=='progress' && ack.allowed.length &&
+              if(mutualAgent(agent) && isMutual(live.order.task.kind) && action!=='progress' && (ack.allowed.length || protectedReport) &&
                   (args.cause==='stop'||inferredMutualStop(args.message||''))) throw Error(mutualRiskRule+' 用户明确要求停止请用 incident/user。')
               if(action==='interrupt'&&args.cause==='stop') live.tools?.preserve()
               if(item.collection && action==='finish') requireFact(args.coverage && args.tenders,'请提交覆盖依据和公告数组')
@@ -482,9 +534,7 @@ export class ManualDesk {
                   ...(action==='finish' && typeof args.roundOnly==='boolean' && handlesOnWork(live.order.task.kind) && {roundOnly:args.roundOnly})})
                 const next=ended.nextAttempt
                 if(cause==='temporary' && canRecoverSession(live.order,agent) && ended.status==='recovering' && next) {
-                  requireFact(!this.pending.has(next),'正在恢复')
-                  this.pending.add(next)
-                  try {item=await this.claim(item,owner,agent,next)} finally {this.pending.delete(next)}
+                  item=await this.continueRound(item,next)
                 }
               }
               break
@@ -493,7 +543,23 @@ export class ManualDesk {
           }
         }
       }
-      const state=await this.check(item)
+      let state=interrupted??await this.check(item)
+      const reason=state.controlReason
+      if(reason && ongoing(item) && current && mutualAgent(agent) && item.workspace.attemptId===attemptId &&
+         !this.ending.has(attemptId) && !this.agent.manualUnavailable && !this.waiting(item)){
+        fault=reason
+        await this.drain(item)
+        if(reason==='profileProbeUnavailable' && !current.tools?.needsIdentityReview && !state.identityReview){
+          const ended=await this.report(item,{type:'end',cause:'temporary',message:'EGO Profile 探测暂不可用 · '+state.profileProbe+'，原单待核实，不重放动作'})
+          if(ended.status==='recovering' && ended.nextAttempt)
+            item=await this.continueRound(item,ended.nextAttempt,true,timed?.clock)
+          state=await this.check(item)
+        } else {
+          current.tools?.preserve()
+          state=await this.report(item,{type:'incident',kind:reason==='profileMissing'?'workspace':'identity',
+            message:reason==='bindingChanged'?'账号与设备绑定已变化':reason==='profileMissing'?'有效 Profile 目录中缺少本单指定账号':'登录身份未核实，保留现场'})
+        }
+      }
       const id=item.workspace.attemptId
       const order=this.sessions.get(id)?.order
       if(item.collection && action==='interrupt') fault='tenderInterrupted'
@@ -504,6 +570,8 @@ export class ManualDesk {
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
         ...(id!==attemptId && {continued:true}),
+        ...(reason && {interruption:reason,actionSkipped:!!interrupted,
+          advice:'禁止重做原动作。仅当 continued 为 true 时用新 attemptId 先 check 核实身份，再核对 pending、invitations 与剩余额度。'}),
         ...((item.dyComment||item.xhsComment) && {paused:state.control==='pause'||state.status==='paused',
           continued:id!==attemptId}),
         stopped:item.dyComment||item.xhsComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):

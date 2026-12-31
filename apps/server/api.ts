@@ -37,6 +37,7 @@ const environment = z.object({
   name: clean,
   env: z.record(clean, z.string().max(250)),
   profiles: z.array(clean).max(100),
+  profileProbe:z.enum(['ok','empty','timeout','unavailable','invalid']).optional(),
   liepinProfiles: z.array(linkSchema).max(100).optional(),
   profileReceipt: receipt.optional(),
   profileBusy: z.boolean().optional(),
@@ -492,6 +493,15 @@ export function makeServer(opts: Options) {
     return db.tx(({ state: s }) => {
       const d = s.devices.find((x) => x.id === id)!
       const changed = d.version !== env.version || !d.canDiagnose
+      if(env.profileProbe && d.profileProbe!==env.profileProbe && (d.profileProbe || env.profileProbe!=='ok')) {
+        for(const o of s.orders) {
+          if(o.deviceId!==id || o.status!=='running' || !['dy_mutual','xhs_mutual'].includes(o.task.kind)) continue
+          const a=o.attempts.at(-1)
+          if(a?.manual && a.status==='running') a.logs.push({at:Date.now(),step:0,phase:'running',
+            message:'EGO Profile 探测 · '+env.profileProbe+' · '+env.profiles.length+' 个 · 本单'+
+              (env.profiles.includes(o.account.profile)?'可见':'不可见')})
+        }
+      }
       Object.assign(d, {
         canDiagnose: env.canDiagnose,
         canWorkspace: env.canWorkspace,
@@ -514,6 +524,7 @@ export function makeServer(opts: Options) {
         workbuddy: env.workbuddy,
         version: env.version,
         profiles: env.profiles,
+        profileProbe:env.profileProbe,
         liepinProfiles: env.liepinProfiles?.map(row =>
           env.profiles.includes(row.profile) ? row : { ...row, status: 'unavailable' }),
         profileNames: env.profileNames

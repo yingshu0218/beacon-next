@@ -194,7 +194,8 @@ export function hasDyHistory(messages,reviewed) {
   return messages.length!==reviewed.length || messages.some((m,i)=>{
     const old=reviewed[i]
     return !old || old.id!==m.id || old.text!==m.text || old.system!==m.system ||
-      old.bubble!==m.bubble || m.sender || m.fromMe || m.rejected
+      old.bubble!==m.bubble || !!old.sender!==!!m.sender || !!old.avatarOnly!==!!m.avatarOnly ||
+      (m.sender && !m.avatarOnly) || m.fromMe || m.rejected
   })
 }
 
@@ -267,17 +268,52 @@ export async function douyinMutual(space, cfg) {
   }
   // 点击页保留原文档，不能用 reload 中断可能仍在提交的关注。
   // 每次只在同一空间新建一个只读页，按目标 ID 独立加载，不复用搜索结果或乐观按钮。
+  // 每轮只借用本轮自己创建的核验页。点击前先拿到页面，禁止提交后才发现无法开页。
+  const reserveProbe = async (allocate=true) => {
+    checkLive()
+    const pages=await space.pages()
+    const ref=cfg.reuseProbe && cfg.relationProbe
+    if(cfg.reuseProbe && !pages.some(p=>p.label==='p1' && p.spaceId===space.spaceId && p.openedBy!=='unknown'))
+      throw Error('spaceUnavailable')
+    const existing=ref && pages.find(p=>p.label===ref.label)
+    if(existing) {
+      if(existing.label==='p1' || existing.label===cfg.label || existing.spaceId!==space.spaceId ||
+          existing.openedBy==='unknown') throw Error('spaceUnavailable')
+      if(ref.target) {
+        await pageFor(space,ref.label,ref.target)
+        await guardPage(existing,false,true)
+        const panel=await existing.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:ref.target}})
+        if(panel.ok || panel.code!=='chatUnavailable') throw Error('followProbeOccupied')
+      } else if(await existing.url()!=='about:blank') throw Error('spaceUnavailable')
+      return existing
+    }
+    if(cfg.reuseProbe) {
+      cfg.relationProbe=null
+      if(!allocate) throw Error('followProbeMissing')
+      if(pages.length>=5) throw Error('followProbeCapacity')
+    }
+    checkLive()
+    let probe
+    try {probe=await space.newPage()} catch(e) {
+      if(/ownership|takeover|space.?unavailable|user.?control|closed by user|space.*(missing|closed|not found)/i.test(e.message)) throw Error('spaceUnavailable')
+      if(/^(expired|stopped|wrongSite|accountMismatch|loginOrVerification)$/.test(e.message)) throw e
+      throw Error(/quota|limit|max.*(tabs|pages)|budget/i.test(e.message)?'followProbeCapacity':'followProbeUnavailable')
+    }
+    if(!probe.label || pages.some(p=>p.label===probe.label) || probe.label==='p1' ||
+       probe.spaceId!==space.spaceId || probe.openedBy==='unknown') throw Error('spaceUnavailable')
+    if(cfg.reuseProbe) {
+      if(await probe.url()!=='about:blank') throw Error('spaceUnavailable')
+      cfg.relationProbe={label:probe.label}
+    }
+    return probe
+  }
   const independentRelation = async (page,target) => {
     await guardPage(page)
     await sleep(reloadDelay,'relationStable')
     checkLive()
     await pageFor(space,cfg.label,target)
     await guardPage(page)
-    const prior=new Set((await space.pages()).map(p=>p.label))
-    checkLive()
-    const probe=await space.newPage()
-    if (!probe.label || prior.has(probe.label) || probe.label==='p1' ||
-        probe.spaceId!==space.spaceId || probe.openedBy==='unknown') throw Error('spaceUnavailable')
+    const probe=await reserveProbe(cfg.op!=='follow')
     let close=false
     try {
       checkLive()
@@ -296,6 +332,7 @@ export async function douyinMutual(space, cfg) {
         throw Error('followUnverified')
       }
       await pageFor(space,probe.label,target)
+      if(cfg.reuseProbe) cfg.relationProbe={label:probe.label,target}
       await guardPage(probe)
       const fresh=await stableRelation(probe,target,false,true)
       await pageFor(space,probe.label,target)
@@ -306,7 +343,7 @@ export async function douyinMutual(space, cfg) {
       const current=await feedback(()=>readProfile(probe,target),'relationStable')
       const source=original.ok?original.relation:'unknown'
       const independent=current.ok&&current.relation===fresh?fresh:'unknown'
-      close=true
+      close=!cfg.reuseProbe
       return {after:source===independent?source:'unknown',source,independent}
     } finally {
       if(close && !stopped()){
@@ -316,11 +353,14 @@ export async function douyinMutual(space, cfg) {
           const url=await owned.url()
           if(url!=='about:blank' && url!=='chrome-error://chromewebdata/') await pageFor(space,probe.label,target)
           await owned.close()
+          if(cfg.reuseProbe) cfg.relationProbe=null
         }
       }
     }
   }
   const op = String(cfg.op || '')
+  if(cfg.reuseProbe && ['open_home','open_comment_home','open_note'].includes(op) && (await space.pages()).length>=5)
+    throw Error('followProbeCapacity')
 
   if (op === 'check') {
     await pace('account_check')
@@ -331,6 +371,7 @@ export async function douyinMutual(space, cfg) {
       return {ok:true,identity:cfg.accountId,self_user_id:cfg.accountId}
     }
     // 只读复核保留原主页、草稿和会话，不能在原搜索页导航。
+    if(cfg.recheck && cfg.reuseProbe && (await space.pages()).length>=5) throw Error('followProbeCapacity')
     const page=cfg.recheck?await space.newPage():home
     if(page.spaceId!==space.spaceId||page.openedBy==='unknown') throw Error('spaceUnavailable')
     const result = await douyinComments(space, {...cfg,checkPage:page})
@@ -635,7 +676,8 @@ export async function douyinMutual(space, cfg) {
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
     let url
     try { url = new URL(await page.url()) } catch { throw Error('homeUnavailable') }
-    if (url.origin !== BASE || url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetMismatch')
+    if (url.origin !== BASE) throw Error('wrongSite')
+    if (url.pathname.replace(/\/$/, '') !== '/user/' + target) throw Error('targetHomeChanged')
     const before=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
     if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')
@@ -643,7 +685,7 @@ export async function douyinMutual(space, cfg) {
     await pageFor(space,cfg.label,target)
     const panel=await page.evaluate(readDouyinChat,{cfg:{mutual:true,expectedUserId:target}})
     if(panel.editor?.text || panel.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
-    await page.close().catch(() => {})
+    await page.close()
     return { ok: true, target }
   }
   if (op === 'verify_follow') {
@@ -662,6 +704,7 @@ export async function douyinMutual(space, cfg) {
       if(before.code) throw Error(before.code)
       if(before.relation==='followed') throw Error('alreadyFollowed')
       if(before.relation!=='unfollowed' || !before.followPoint) throw Error('followNotSubmitted')
+      if(cfg.reuseProbe) await reserveProbe()
       await pace('follow')
       await guardPage(page)
       const p = await readProfile(page, target)
@@ -670,6 +713,14 @@ export async function douyinMutual(space, cfg) {
       if (p.relation !== 'unfollowed') throw Error('unknownRelation')
       if (!p.followPoint) throw Error('followButtonMissing')
       const tap = await humanClick(page, p.followPoint, { beforePress: async point => {
+        if(cfg.reuseProbe) {
+          const ref=cfg.relationProbe
+          const ready=(await space.pages()).find(p=>p.label===ref?.label)
+          if(!ready) throw Error('followProbeMissing')
+          if(ready.spaceId!==space.spaceId || ready.openedBy==='unknown') throw Error('spaceUnavailable')
+          if(ref.target) await pageFor(space,ref.label,ref.target)
+          else if(await ready.url()!=='about:blank') throw Error('spaceUnavailable')
+        }
         await guardPage(page,true)
         const now = await readProfile(page, target, { on: 'follow', point })
         if (!now.ok || now.relation !== 'unfollowed' || !now.hit) return false
@@ -885,6 +936,7 @@ export async function douyinMutual(space, cfg) {
       if (pressed) throw Error('submitUnconfirmed')
       return skip('sendNotPressed')
     }
+    const refused=m=>['对方仅接收互关用户的私信','对方仅接收其关注用户的私信'].includes(m.rejected)
     let fresh = null
     for (let i = 0; i < 20 && !fresh; i++) {
       await sleep(500,'receiptPoll')
@@ -893,12 +945,12 @@ export async function douyinMutual(space, cfg) {
       if (!cur.ok) continue
       if (norm(cur.nickname) !== norm(profile.nickname)) break
       const added = cur.messages.filter(m => (m.id || m.rejected) && !known.has(m.id) &&
-        (!m.system || m.bubble && m.fromMe && m.rejected==='对方仅接收互关用户的私信'))
+        (!m.system || m.bubble && m.fromMe && refused(m)))
       const matches=added.filter(m=>m.fromMe && norm(m.text)===norm(text))
       if(matches.length>1) break
       const msg = matches[0]
       if (!msg) continue
-      if (msg.rejected==='对方仅接收互关用户的私信') return skip(msg.rejected, { rejected:true,code:'recipientRejected' })
+      if (msg.bubble && refused(msg)) return skip(msg.rejected, { rejected:true,code:'recipientRejected' })
       if (msg.rejected) break
       // 本地占位 ID（如 -1）不是平台回执。
       if (/^[1-9]\d+$/.test(msg.id)) fresh = msg

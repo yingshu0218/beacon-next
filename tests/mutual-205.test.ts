@@ -11,6 +11,18 @@ const pair=[
   {id:'1',text:'你们已互相关注对方',system:true},
   {id:'2',text:'我们已互相关注，可以开始聊天了',system:false}
 ]
+test('抖音互关提示组合只允许没有明确发送者的头像样式，原文、顺序和证据须持续匹配',()=>{
+  const rows=[{...pair[1],id:'112',sender:true,avatarOnly:true,bubble:true,fromMe:false},{...pair[0],id:'111'}]
+  const reviewed=reviewedNotices(rows,['111','112'])
+  assert.equal(hasDyHistory(rows,reviewed),false)
+  for(const change of [{avatarOnly:false},{bubble:false},{fromMe:true},{text:'你好'}]) {
+    const altered=[{...rows[0],...change},rows[1]]
+    assert.throws(()=>reviewedNotices(altered,['111','112']))
+    assert.equal(hasDyHistory(altered,reviewed),true)
+  }
+  assert.throws(()=>reviewedNotices([...rows,{id:'3',system:true,text:'其它'}],['111','112','3']))
+  assert.equal(hasDyHistory([...rows].reverse(),reviewed),true)
+})
 test('抖音纯互关提示复核生效，仅限本次会话证据',()=>{
   assert.equal(hasDyHistory(pair),true)
   const approved=reviewedNotices(pair,['1','2'])
@@ -76,6 +88,38 @@ function setup(kind:string) {
   const follow=()=>run('follow',{target,reason:'行业相关'})
   return {tools,run,open,follow,mock,events,calls,state}
 }
+test('抖音未能预留复核页不提交、不触发二次复核或账号事件，点击后缺页则保留未决',async()=>{
+  for(const clicked of [false,true]) {
+    const {open,follow,mock,events,calls}=setup('dy_mutual')
+    await open()
+    Object.assign(mock,{clicked,fault:clicked?'followProbeMissing':'followProbeCapacity'})
+    const r=await follow()
+    assert.equal(r.result,clicked?'unknown':'notSubmitted')
+    assert.ok(r.skipTarget)
+    assert.equal(calls.filter(c=>c.step==='verify_follow').length,Number(clicked))
+    assert.equal(events.some(e=>e.type==='incident'),false)
+    if(clicked) assert.equal(events.find(e=>e.proof)?.proof.code,'followUnverified')
+  }
+})
+test('连续切换主页只回收本轮已处理页，未决、待发、草稿与当前目标不自动关闭',async()=>{
+  const targets=['pending','pendingInvite','draft','sent','recent','next','last']
+  const closed:string[]=[]
+  const read=async(op:string,args:Result={})=>{
+    if(op==='check')return {ok:true,self_user_id:'me'}
+    if(op==='open_home')return {ok:true,target:args.target,label:'p'+(targets.indexOf(args.target)+2),nickname:'测试',relation:'followed'}
+    assert.equal(op,'leave_home')
+    closed.push(args.target)
+    return {ok:true,closed:args.target!=='draft'}
+  }
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow','message'],limits:{targets}},
+      task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({allowed:['follow','message'],status:'running',stats:{},pending:[{target:'pending'}],invitations:[{target:'pendingInvite'}]}),
+    local:()=>{},report:async()=>({}),tool:read} as unknown as Port)
+  await tools.execute('check',{})
+  for(const target of targets) await tools.execute('open_home',{target,source:'指定名单'})
+  assert.deepEqual(closed,['draft','sent','recent'])
+})
 test('回退和刷新故障仅只读复核一次，明确对方受限不影响全单',async()=>{
   for(const [fault,after,outcome] of [['followReverted','unfollowed','failed'],['followUnverified','followed','confirmed'],
     ['followUnverified','unknown','unknown'],['restrictedTarget','unknown','notSubmitted']]){

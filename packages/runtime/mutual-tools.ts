@@ -33,12 +33,15 @@ export function reviewedNotices(messages:Result[], ids:string[]) {
   requireFact(ids.length>0 && unique.size===ids.length && messages.length===ids.length &&
     new Set(messages.map(m=>m.id)).size===ids.length,'复核范围不一致，请重新 read_chat')
   for(const m of messages) {
-    requireFact(m.id && unique.has(m.id) && m.text && !m.mine && !m.fromMe && !m.sender && !m.rejected &&
+    const pairedAvatar=m.avatarOnly===true && m.bubble===true && m.system===false && m.fromMe===false &&
+      messages.length===2 && messages.every(x=>/^[1-9]\d+$/.test(x.id)) &&
+      m.text==='我们已互相关注，可以开始聊天了' && messages.some(x=>x.system && !x.bubble && !x.sender && x.text==='你们已互相关注对方')
+    requireFact(m.id && unique.has(m.id) && m.text && !m.mine && !m.fromMe && (!m.sender || pairedAvatar) && !m.rejected &&
       (m.system || m.notice || (m.text==='我们已互相关注，可以开始聊天了' &&
         messages.some(other=>other.system && other.text==='你们已互相关注对方'))),
       '存在历史沟通或提示依据不足，不可发送')
   }
-  return messages.map(({id,text,system,notice,bubble})=>({id,text,system,notice,bubble}))
+  return messages.map(({id,text,system,notice,bubble,sender,avatarOnly})=>({id,text,system,notice,bubble,sender,avatarOnly}))
 }
 const closed=(e:unknown)=>e instanceof ActionFailure &&
   /SPACE_?UNAVAILABLE|SESSION_UNAVAILABLE|accountMismatch|identityUncertain|login|captcha|risk|rate_?limit|platformBlocked|restricted|followReverted|followUnverified|stopped|expired|wrongSite|verification/i.test(e.code)
@@ -72,6 +75,27 @@ type Advanced=(ctx:ActionContext,op:string,args:Result)=>Promise<Result>
 const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
 const dyOpen:Advanced=(ctx,op,args)=>ctx.read(op,args)
 function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
+  // 保留最近主页。只回收本轮无待办的旧主页，组件在关闭前再次核对草稿与归属。
+  async function trimHomes(ctx:ActionContext,target:string) {
+    if(xhs) return
+    const homes=[...ctx.memory].filter(([key,h])=>key.startsWith('home:') && h?.label && h.label!=='p1' &&
+      h.args?.label===h.label && h.args.target===h.target && key===homeKey(h.target))
+    if(homes.length<2) return
+    const state=await ctx.status()
+    const retain=new Set([target,...state.pending.map(p=>p.target),...state.invitations.map(p=>p.target)])
+    for(const [key,h] of homes.slice(0,-1)) {
+      if(retain.has(h.target) || h.ownDraft || h.checkedDraft || h.draft || h.keepPage ||
+         homes.some(([other,p])=>key!==other && p.label===h.label)) continue
+      try {
+        const r=await user(ctx,'leave_home',{...h.args,retire:true})
+        if(r.closed===false) h.keepPage=true
+        else ctx.memory.delete(key)
+      } catch(e) {
+        if(!(e instanceof ActionFailure) || !['targetPageMissing','targetHomeChanged'].includes(e.code)) throw e
+        ctx.memory.delete(key)
+      }
+    }
+  }
   const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',{...h.args,...(!xhs && h.relation==='followed' && {expectFollowed:true})})
   function home(ctx:ActionContext,target:string) {
     identity(ctx)
@@ -128,6 +152,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(tab==='general' && row && !ctx.memory.has('unavailable:'+noteId) &&
         !unavailable(ctx.order,'author',noteId),
         '作品不在已核实结果中或已跳过')
+      await trimHomes(ctx,'')
       let r:Result
       try {
         r=await ctx.read('open_note',{keyword,note_id:noteId,...(!xhs && {path:row.path})})
@@ -151,6 +176,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       identity(ctx)
       const item=(await ctx.status()).invitations.find(x=>x.target===target)
       requireFact(item,'本单没有对应的待处理首信')
+      await trimHomes(ctx,target)
       const args={target,keyword:item.keyword||'本单已关注',direct:true,from:'direct',tab:'user',...(!xhs && {expectFollowed:true})}
       const p=await open(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
@@ -178,6 +204,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         {target,keyword:word,note_id:n.note_id,label:n.label,comment_id:commentId}:
         {target,keyword:word,tab:'user',from:source==='用户搜索'?'search':'direct'}
       const attempt=()=>open(ctx,!xhs && comment?'open_comment_home':'open_home',input)
+      await trimHomes(ctx,target)
       let profile:Result|undefined
       for(let i=0;i<2;i++) {
         try {
@@ -186,7 +213,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
           profile=r
           break
         } catch(e) {
-          if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','targetHomeChanged','opsLimit','writesLimit','budgetExceeded'].includes(e.code)) throw e
+          if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','targetHomeChanged','opsLimit','writesLimit','budgetExceeded','followProbeCapacity'].includes(e.code)) throw e
           if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
           if(i===1) return skipUnavailable(ctx,'home',target,e.code)
         }
@@ -234,6 +261,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(result.result==='confirmed') h.relation='followed'
       if(result.result==='unknown') h.relation='unknown'
       if(result.result==='failed') { h.relation='failed';result.skipTarget=true }
+      if(result.result==='notSubmitted' && /^followProbe/.test(result.receipt?.code||'')) {
+        result.skipTarget=true
+        result.advice='未点击关注。核对独立复核页，关闭已处理且无草稿、无待办的本轮主页，保留所有未决现场。'
+      }
       if(result.skipTarget && (result.result==='failed'||result.result==='unknown')) {
         result.advice='只跳过本目标，不补点、不发信。连续回退或未决不能推断账号受限，按 allowed 继续。'
       }
@@ -247,6 +278,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(item,'本单没有可复核的未决关注')
       const {target}=item,keyword=item.keyword||'原关注只读复核'
       const h=ctx.memory.get(homeKey(target))
+      if(!h?.label) await trimHomes(ctx,target)
       const p=h?.target===target && h.label?h:await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
       requireFact(p.target===target && p.label,'无法核实原目标主页')
       const check=await user(ctx,'verify_follow',{target,label:p.label,keyword})
@@ -271,6 +303,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=ctx.memory.get(homeKey(target))
       let args=h?.target===target && h.label ? {...h.args,chatLabel:h.chatLabel}:undefined
       if(!args) {
+        await trimHomes(ctx,target)
         const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
         requireFact(p.target===target && p.label && p.relation==='followed','无法核实原目标与关注关系')
         await ctx.report({type:'verified',kind:'home'})
@@ -283,12 +316,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       }
       const view=await user(ctx,'read_chat',args)
       requireFact(view.target===target && (xhs?view.matched:view.identityVerified) && !view.draft,'原会话归属不符或仍有草稿')
+      const refused=(m:Result)=>xhs?m.rejected==='recipientRejected':
+        m.bubble===true && ['对方仅接收互关用户的私信','对方仅接收其关注用户的私信'].includes(m.rejected)
       const matches=(view.messages||[]).filter((m:Result)=>
         (xhs?m.mine===true && m.bubble===true:m.fromMe===true) && m.text===text &&
-        ((!m.system && !m.notice) || m.bubble===true && m.rejected===(xhs?'recipientRejected':'对方仅接收互关用户的私信')))
+        ((!m.system && !m.notice) || m.bubble===true && refused(m)))
       const msg=matches.length===1?matches[0]:undefined
       const account=ctx.order.account.account
-      if(msg && (xhs?msg.rejected==='recipientRejected':msg.rejected==='对方仅接收互关用户的私信')) {
+      if(msg && refused(msg)) {
         const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
           result:'failed',observed:'rejected',outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
           detail:'原会话唯一本方同文消息明确遭收件人或会话拒收，保留关注，不重发'}})

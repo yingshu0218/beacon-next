@@ -159,6 +159,58 @@ test('抖音独立加载和只读复核前各等 2.5 秒，关系延迟 3.5 秒�
     assert.deepEqual(waits,['follow'])
   }
 })
+test('独立核验页先于实际关注预留，19 人只分配一次，原页不刷新',async t=>{
+  let time=1000
+  t.mock.method(Date,'now',()=>time)
+  t.mock.method(clock,'sleep',async(ms:number)=>{time+=ms})
+  const {page,space,state,pressed,probes,waits}=dy()
+  const p1={...base,label:'p1'}
+  space.pages=async()=>[p1,page,...probes]
+  const create=space.newPage
+  let created=0
+  space.newPage=async()=>{
+    assert.deepEqual(pressed,[])
+    created++
+    let url='about:blank'
+    const p=await create()
+    p.url=async()=>url
+    p.goto=async(dest:string)=>{url=dest;await page.loadProbe()}
+    return p
+  }
+  let ref:unknown=null
+  for(let i=0;i<19;i++) {
+    const target='person'+i
+    page.url=async()=>'https://www.douyin.com/user/'+target
+    state.relation='unfollowed'
+    const cfg:Row={op:'follow',label:'p2',target,accountId:'self',waitFile:waits,reuseProbe:true,relationProbe:ref}
+    assert.equal((await douyinMutual(space,cfg)).after,'followed')
+    ref=cfg.relationProbe
+    assert.deepEqual(ref,{label:'p3',target})
+  }
+  assert.equal(pressed.length,19)
+  assert.equal(created,1)
+  assert.equal(state.reloads,19)
+  assert.equal(waits.filter(w=>w==='follow').length,19)
+  probes[0].openedBy='unknown'
+  state.relation='unfollowed'
+  const result=await douyinMutual(space,{op:'follow',label:'p2',target:'person18',accountId:'self',waitFile:waits,reuseProbe:true,relationProbe:ref})
+  assert.ok(result.beforeSubmit && result.code==='spaceUnavailable')
+  assert.equal(pressed.length,19)
+})
+test('独立页无法打开、额度耗尽、空间失效都在提交前返回具体原因',async()=>{
+  for(const [message,code] of [['cannot create page','followProbeUnavailable'],['page limit','followProbeCapacity'],
+    ['full','followProbeCapacity'],['ownership changed','spaceUnavailable']]) {
+    const {page,space,state,pressed,waits}=dy()
+    space.pages=async()=>[{...base,label:'p1'},page,...(message==='full'?[3,4,5].map(i=>({...base,label:'p'+i})):[])]
+    space.newPage=async()=>{throw Error(message==='full'?'不得开新页':message)}
+    state.relation='unfollowed'
+    const r=await douyinMutual(space,{op:'follow',target:'target',label:'p2',accountId:'self',waitFile:waits,reuseProbe:true})
+    assert.equal(r.code,code)
+    assert.equal(r.beforeSubmit,true)
+    assert.deepEqual(pressed,[])
+    assert.deepEqual(waits,[])
+  }
+})
 test('原页乐观状态不构成成功，独立页首次读旧值，复核一致才确认，原页绝不重载',async t=>{
   let time=1000
   t.mock.method(Date,'now',()=>time)
