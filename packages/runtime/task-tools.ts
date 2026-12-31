@@ -162,6 +162,8 @@ export class TaskTools {
       (isUnfollow(this.port.order.task.kind) || handlesOnWork(this.port.order.task.kind) || ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))
     try {
       const result=await this.port.tool(op,args)
+      if(result.code==='primaryNavigationPending' && !result.stop && !result.risk && !result.platformAlert)
+        throw new ActionFailure(result.code,'主标签加载中，请先只读 check 核实原账号',notSubmitted(result))
       if((this.port.order.task.kind==='xhs_mutual'||isXhsCommentTask(this.port.order.task.kind)) && ['opsLimit','writesLimit','budgetExceeded'].includes(result.code) &&
         !result.stop && !result.risk) throw new ActionFailure(result.code,result.code,true)
       if(result.code==='identityUncertain') throw new ActionFailure('identityUncertain',result.identityDetail||'登录身份待核实',notSubmitted(result))
@@ -201,10 +203,11 @@ export class TaskTools {
           this.identityIssue=''
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
         }
-        if(!this.stopping && (e.code==='identityUncertain'||checking)){
-          this.checkTransport=checking &&
+        const primaryPending=e.code==='primaryNavigationPending'
+        if(!this.stopping && (primaryPending||e.code==='identityUncertain'||checking)){
+          this.checkTransport=(checking || primaryPending) &&
             ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
-            /^(executorError|technicalTimeout|spaceConnectionTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
+            /^(primaryNavigationPending|executorError|technicalTimeout|spaceConnectionTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
           if(!this.checkTransport && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))this.identityPending=true
           this.identityIssue=e.message
           if(args.finalCheck && !this.checkTransport && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'

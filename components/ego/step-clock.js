@@ -119,16 +119,25 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
 export async function targetPageIssue(space,page,url,origin) {
   const blank=value=>value==='about:blank'||value==='chrome-error://chromewebdata/'
   if(!blank(url) || !page.label || page.label==='p1')return
+  let owner
   for(let i=0;i<2;i++){
     await sleep(250,'pageLoad')
     const pages=await space.pages()
     const primary=pages.find(p=>p.label==='p1'),target=pages.find(p=>p.label===page.label)
-    if(!primary || primary.spaceId!==space.spaceId || primary.openedBy==='unknown' ||
-      target && (target.spaceId!==space.spaceId || target.openedBy==='unknown'))return 'spaceUnavailable'
-    if(new URL(await primary.url()).origin!==origin)return 'wrongSite'
+    if(!primary || primary.spaceId!==space.spaceId || !primary.openedBy || primary.openedBy==='unknown' ||
+      owner && primary.openedBy!==owner ||
+      target && (target.spaceId!==space.spaceId || target.openedBy==='unknown' || target.openedBy!==page.openedBy))return 'spaceUnavailable'
+    owner=primary.openedBy
+    const main=await primary.url()
+    if(!blank(main) && new URL(main).origin!==origin)return 'wrongSite'
+    const current=target && await target.url()
+    if(target && !blank(current) && new URL(current).origin!==origin)return 'wrongSite'
+    if(blank(main)){
+      if(i===1)return 'primaryNavigationPending'
+      continue
+    }
     if(!target)return 'targetPageMissing'
-    const current=await target.url()
-    if(!blank(current))return new URL(current).origin===origin?'targetPageMissing':'wrongSite'
+    if(!blank(current))return 'targetPageMissing'
   }
   return 'targetPageMissing'
 }

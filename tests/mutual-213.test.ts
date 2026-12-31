@@ -481,16 +481,101 @@ test('小红书收起详情后卡片位置改变或丢回包只复核原列表�
   assert.equal((await run(true)).ok,false)
   assert.equal(esc,1)
 })
-test('小红书目标页或聊天页消失与实际空间失效分开处理',async()=>{
+test('双平台主标签临时导航只读重查，持续失败冻结写入，跨站及接管不放行',async()=>{
+  const {targetPageIssue}=await import(ego('step-clock'))
+  const {checkTransportFailure}=await import(ego('platform-evidence'))
+  assert.ok(checkTransportFailure(Error('Execution context was destroyed, most likely because of a navigation')))
+  assert.ok(checkTransportFailure(Error('Protocol error (Runtime.callFunctionOn): Cannot find context with specified id')))
+  assert.ok(checkTransportFailure(Error('Execution context is not available in detached frame')))
+  assert.ok(!checkTransportFailure(Error('Protocol error (Runtime.callFunctionOn): target closed')))
+  assert.ok(!checkTransportFailure(Error('siteChanged')))
+  for(const kind of ['dy_mutual','xhs_mutual']){
+    const origin=kind==='dy_mutual'?'https://www.douyin.com':'https://www.xiaohongshu.com'
+    const page={...base,url:async()=>'about:blank'}
+    for(const mode of ['about:blank','chrome-error://chromewebdata/','persistent','foreign','takeover']){
+      let reads=0
+      const space={spaceId:'s',pages:async()=>[page,{...base,label:'p1',openedBy:mode==='takeover'?'unknown':'agent',
+        url:async()=>mode==='foreign'?'https://example.org/':mode==='persistent'?'about:blank':reads++?origin:mode}]}
+      const code=await targetPageIssue(space,page,'about:blank',origin)
+      assert.equal(code,mode==='takeover'?'spaceUnavailable':mode==='foreign'?'wrongSite':mode==='persistent'?'primaryNavigationPending':'targetPageMissing')
+    }
+    let checks=0
+    const tools=new TaskTools({signal:new AbortController().signal,
+      order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:[],limits:{}},task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+      check:async()=>({status:'running',allowed:[],stats:{},pending:[],invitations:[]}),local:()=>{},
+      report:async(e:Row)=>{assert.notEqual(e.type,'incident');return {}},
+      tool:async(op:string,args:Row={})=>{
+        if((args.step||op)==='check'){
+          if(++checks===1)throw new ActionFailure('primaryNavigationPending')
+          return {ok:true,self_user_id:'me'}
+        }
+        throw Error('不可重放其他动作')
+      }} as unknown as Port)
+    await tools.execute('check',{final:true})
+    assert.equal(checks,2)
+    assert.equal(tools.needsIdentityReview,false)
+  }
+})
+test('抖音聊天前的主页读失败只重核一次，不计聊天故障，不重放输入',async()=>{
+  for(const reason of ['Execution context was destroyed','Protocol error (Runtime.callFunctionOn): timed out']){
+    for(const recover of [true,false]){
+      const {page,run,pressed,state}=dy(),original=page.evaluate
+      let attempts=0,chats=0
+      state.open=true
+      page.evaluate=async(fn:Function)=>{
+        if(fn.name==='readDouyin' && (++attempts===1 || !recover))throw Error(reason)
+        if(fn.name==='readDouyinChat')chats++
+        return original(fn)
+      }
+      const result=await run('read_chat')
+      assert.equal(attempts,2)
+      assert.equal(chats,recover?1:0)
+      assert.equal(recover?result.identityVerified:result.code,recover?true:'profileReadInterrupted')
+      assert.deepEqual(pressed,[])
+    }
+  }
+})
+test('小红书主页消失与实际空间失效分开处理',async()=>{
   const page={...base,label:'p1'}
   for(const step of ['verify_follow','follow_home','open_chat','read_chat','close_chat','message']){
-    const chat=['read_chat','close_chat','message'].includes(step)
     for(const lost of [true,false]){
-      const ctx={mutual:true,mutualWrite:true,task:{spaceId:'s',pages:async()=>lost?[]:chat?[page,{...base,url:async()=>'https://www.xiaohongshu.com/user/profile/target'}]:[page]},
+      const ctx={mutual:true,mutualWrite:true,task:{spaceId:'s',pages:async()=>lost?[]:[page]},
         expectedAccount:'me',selfUserId:'me',human:{profiles:{browse:{}}},stopped:async()=>false}
-      const r=await ACTIONS.mutual_user(page,{step,target:'target',keyword:'test',label:'p2',track:'hello',chatLabel:chat?'p3':undefined},ctx)
+      const r=await ACTIONS.mutual_user(page,{step,target:'target',keyword:'test',label:'p2',track:'hello',chatLabel:'p3'},ctx)
       assert.equal(r.code,lost?'SPACE_UNAVAILABLE':'targetPageMissing',step)
     }
+  }
+})
+test('小红书普通聊天页自行消失不丢主页或待办，不自动重开或重发',async()=>{
+  for(const step of ['open_chat','read_chat','close_chat']){
+    const page={...base,label:'p1',url:async()=>'https://www.xiaohongshu.com/'}
+    const home={...base,url:async()=>'https://www.xiaohongshu.com/user/profile/target',title:async()=>'',
+      evaluate:async(fn:Function)=>fn.name==='xhsRestriction'?null:fn.name==='readMutualHome'?{ok:true,relation:'followed'}:{readyState:'complete'}}
+    const ctx={mutual:true,task:{spaceId:'s',pages:async()=>[page,home]},expectedAccount:'me',selfUserId:'me',
+      human:{profiles:{browse:{}}},stopped:async()=>false}
+    let opened=0,homes=0
+    const tools=new TaskTools({signal:new AbortController().signal,
+      order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['message'],limits:{}},task:{kind:'xhs_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+      check:async()=>({status:'running',allowed:['message'],stats:{},pending:[],invitations:[{target:'target',operationId:'id'}]}),
+      local:()=>{},report:async(e:Row)=>{assert.equal(e.type,'verified');return {}},
+      tool:async(op:string,args:Row={})=>{
+        if(args.step==='check')return {ok:true,self_user_id:'me'}
+        if(args.step==='open_home'){homes++;return {ok:true,label:'p2',target:'target',relation:'followed'}}
+        if(args.step==='open_chat'&&!args.chatLabel){opened++;return {ok:true,target:'target',opened:true,chatLabel:'p3',draft:'保留'}}
+        assert.ok(['open_chat','close_chat','read_chat'].includes(args.step))
+        const r=await ACTIONS.mutual_user(page,args,ctx)
+        if(!r.ok)throw new ActionFailure(r.code)
+        return r
+      }} as unknown as Port)
+    const run=(name:string)=>tools.execute(name,{target:'target'})
+    await tools.execute('check',{})
+    await run('resume_home')
+    await run('open_chat')
+    assert.ok((await run(step)).alreadyClosed)
+    assert.equal((await run('read_chat')).skip,'chatNotOpen')
+    await assert.rejects(tools.execute('message',{target:'target',text:'禁止发送'}),/草稿/)
+    assert.equal(homes,1)
+    assert.equal(opened,1)
   }
 })
 test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未决或关闭草稿',async()=>{
@@ -539,10 +624,11 @@ test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未�
   assert.ok(closed.length>=3)
   assert.equal(events.filter(e=>e.type==='proof').length,0)
 })
-for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七人只读复核快照与验收分离 '+mode+' 可用页数 '+slots,async()=>{
+for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','closed','no_entry','chatNotStable','interrupted','identityLoading','drawerGone'])test('抖音七人只读复核快照与验收分离 '+mode+' 可用页数 '+slots,async()=>{
   const records=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'本方原文'}))
   const pending=[...records],pages=new Map<string,Row>(),proofs=new Set<string>()
-  let serial=1,reads=0,timeout=slots===2
+  let serial=1,reads=0,timeout=slots===2 && !['identityLoading','interrupted','no_entry','chatNotStable'].includes(mode)
+  const opened=new Set<string>(),seen=new Set<string>()
   const reserved=slots===2?[{...base,label:'p9'},{...base,label:'p10'}]:[]
   const space={spaceId:'s',page:()=>({}),pages:async()=>[{...base,label:'p1'},...reserved,...pages.values()]}
   const tools=new TaskTools({signal:new AbortController().signal,
@@ -562,20 +648,29 @@ for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','c
         if(pages.size>=slots)throw new ActionFailure('followProbeCapacity','满页',true)
         const label='p'+(++serial)
         const msg={id:mode==='temporary'?'temp':'123',fromMe:true,text:'本方原文'}
+        let first=true
         const messages=mode==='ambiguous'?[msg,{...msg,id:'234'}]:[msg]
         pages.set(target,{...base,label,messages,url:async()=>'https://www.douyin.com/user/'+target,
           close:async()=>pages.delete(target),evaluate:async(fn:Function)=>{
             if(fn.name==='readDyMutualProfile')return {ok:true,nickname:target}
-            if(fn.name==='readDouyinChat')return mode==='closed'?{code:'chatUnavailable'}:{ok:true,nickname:target,linked:true,messages,editor:{text:''}}
+            if(fn.name==='readDouyinChat' && mode==='identityLoading' && first){first=false;return {code:'chatIdentityUnknown'}}
+            if(fn.name==='readDouyinChat')return mode==='drawerGone'||mode==='closed'||mode==='no_entry' && Number(target.slice(6))<4?{code:'chatUnavailable'}:{ok:true,nickname:target,linked:true,messages,editor:{text:''}}
             if(fn.name==='readDouyin')return {self_user_id:'me'}
             return true
           }})
         return {ok:true,target,label,relation:'followed'}
       }
-      if(op==='open_chat')return {ok:true,target,opened:true}
+      const early=Number(target.slice(6))<4
+      if(op==='open_chat'){
+        assert.ok(!opened.has(target));opened.add(target)
+        if(early && ['no_entry','chatNotStable'].includes(mode))return {ok:true,target,skip:mode}
+        return {ok:true,target,opened:true}
+      }
       if(op==='read_chat'){
         reads++
-        return mode==='closed'?{ok:true,target,skip:'chatNotOpen'}:{ok:true,target,identityVerified:true,messages:pages.get(target)!.messages}
+        if(mode==='drawerGone'){if(seen.has(target))return {ok:true,target,skip:'chatNotOpen'};seen.add(target)}
+        if(early && mode==='interrupted' && !seen.has(target)){seen.add(target);throw new ActionFailure('technicalTimeout')}
+        return mode==='closed'||mode==='no_entry' && early?{ok:true,target,skip:'chatNotOpen'}:{ok:true,target,identityVerified:true,messages:pages.get(target)!.messages}
       }
       assert.equal(op,'leave_home')
       if(timeout){timeout=false;throw new ActionFailure('technicalTimeout')}
@@ -583,28 +678,41 @@ for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','c
     }} as unknown as Port)
   await tools.execute('check',{})
   for(const {operationId,target} of records){
-    assert.equal((await tools.execute('review_message',{operationId})).result,mode==='settled'?'confirmed':'unknown')
+    const review=tools.execute('review_message',{operationId})
+    if(mode==='interrupted' && Number(target.slice(6))<4)await assert.rejects(review,/technicalTimeout/)
+    else assert.equal((await review).result,['settled','identityLoading','drawerGone'].includes(mode) ||
+      ['no_entry','chatNotStable','interrupted'].includes(mode) && Number(target.slice(6))>=4?'confirmed':'unknown')
     if(mode==='settled')pages.get(target)!.messages.push({id:'234',text:'收到'})
   }
-  assert.equal(proofs.size,mode==='settled'?7:0)
+  assert.equal(opened.size,7)
+  assert.equal(proofs.size,['settled','identityLoading','drawerGone'].includes(mode)?7:['no_entry','chatNotStable','interrupted'].includes(mode)?3:0)
   assert.equal(pending.length,7-proofs.size)
   assert.equal(timeout,false)
   assert.ok(pages.size<=slots)
   if(mode==='settled')assert.ok(reads>7)
 })
-for(const mode of ['editorUnavailable','chatIdentityUnknown','missing','readonly','draft'])test('小红书复核聊天标签只读重用与回收 '+mode,async()=>{
+for(const mode of ['editorUnavailable','chatIdentityUnknown','missing','readonly','draft','urlTimeout','closeTimeout','lostReply','identityLoading','homeUrl','homeClose'])test('小红书复核聊天标签只读重用与回收 '+mode,async()=>{
   const records=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'本方原文'}))
   const pending=[...records],pages=new Map<string,Row>(),proofs=new Set<string>()
   let serial=1,opens=0,ready=false,closes=0,timeout=mode==='missing'
   const ctx={mutual:true,task:{spaceId:'s',pages:async()=>[...pages.values()]},expectedAccount:'me',selfUserId:'me',
     human:{profiles:{browse:{}}},stopped:async()=>false}
+  const interrupted=new Set<string>()
+  const first=(label:string)=>!interrupted.has(label) && interrupted.add(label)
   const make=(label:string,target:string,chat=false)=>({...base,label,title:async()=>'',
-    url:async()=>'https://www.xiaohongshu.com/'+(chat?'chat/':'user/profile/')+target,
-    close:async()=>{closes++;pages.delete(label)},
+    url:async()=>{
+      if((chat && mode==='urlTimeout' || !chat && mode==='homeUrl' && !pages.has('p'+(Number(label.slice(1))+1))) && first(label))throw Error('CDP request timed out')
+      return 'https://www.xiaohongshu.com/'+(chat?'chat/':'user/profile/')+target
+    },
+    close:async()=>{
+      if((chat && mode==='closeTimeout' || !chat && mode==='homeClose') && first(label))throw Error('Protocol error (Target.closeTarget): timed out')
+      assert.ok(pages.delete(label));closes++
+      if(chat && mode==='lostReply')throw Error('CDP request timed out')
+    },
     evaluate:async(fn:Function)=>{
       if(fn.name==='xhsRestriction')return null
       if(fn.name==='readMutualHome')return {ok:true,relation:'followed'}
-      if(fn.name==='readMutualChat')return {matched:true,readOnly:true,messages:[]}
+      if(fn.name==='readMutualChat')return {matched:!(mode==='identityLoading' && first(label)),readOnly:true,messages:[]}
       if(String(fn).includes('contenteditable=true'))return !(mode==='draft' && target==='target0' && String(fn).includes('data-attachment'))
       return {readyState:'complete'}
     }})
@@ -661,8 +769,19 @@ for(const mode of ['editorUnavailable','chatIdentityUnknown','missing','readonly
   assert.equal(opens,7)
   assert.equal(pending.length,0)
   assert.equal(proofs.size,7)
-  assert.equal(closes,mode==='missing'?6:mode==='draft'?10:12)
-  assert.equal(pages.size,mode==='missing'?2:mode==='draft'?5:3)
+  const delayed=['urlTimeout','closeTimeout','lostReply','identityLoading'].includes(mode)
+  if(mode==='homeUrl'||mode==='homeClose'){
+    assert.equal(closes,11)
+    assert.equal(pages.size,4)
+  }else if(delayed){
+    // 最后一张旧页刚遇到首次异常，下一次切换才会复查。
+    assert.equal(closes,mode==='lostReply'?11:10)
+    assert.equal(pages.size,mode==='lostReply'?4:5)
+    for(const p of pages.values())assert.ok(p.label==='p1'||Number(p.label.slice(1))>=12)
+  }else{
+    assert.equal(closes,mode==='missing'?6:mode==='draft'?10:12)
+    assert.equal(pages.size,mode==='missing'?2:mode==='draft'?5:3)
+  }
 })
 test('抖音等待末尾才出现正确会话，未满一秒不记过时的编辑器或身份故障',async t=>{
   let now=10000

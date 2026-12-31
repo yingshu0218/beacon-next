@@ -759,6 +759,10 @@ export async function douyinMutual(space, cfg) {
     const snapshotIssue=view=>{
       if(!cfg.reviewSnapshot && !cfg.reviewEmpty)return
       if(['loginOrVerification','wrongSite','accountMismatch'].includes(view.code))throw Error(view.code)
+      if(cfg.reviewOnly && view.code==='chatIdentityUnknown' && !view.editor?.text && !view.draft &&
+        page.openedBy==='agent')return 'chatIdentityUnknown'
+      if(cfg.reviewOnly && cfg.reviewSnapshot && view.code==='chatUnavailable' && !view.editor?.text &&
+        !view.draft && page.openedBy==='agent')return 'reviewSnapshotChanged'
       if(cfg.reviewEmpty){
         if(view.editor?.text || view.draft || page.openedBy!=='agent')return 'checkChat'
         return view.code==='chatUnavailable'?undefined:'reviewSnapshotChanged'
@@ -838,9 +842,20 @@ export async function douyinMutual(space, cfg) {
     if (op==='message' && (!text || text.trim() !== text || /[\r\n]/.test(text))) throw Error('messageInvalid')
     let pressed = false
     try {
-    const page = await pageFor(space, cfg.label, target)
-    await guardPage(page)
-    const profile = await readProfile(page, target)
+    // 进入会话前只重读原主页一次。尚未触碰聊天控件，不能计入聊天通道故障。
+    let page,profile
+    for(let attempt=0;attempt<2;attempt++){
+      checkLive()
+      try{
+        page=await pageFor(space,cfg.label,target,'retry')
+        await guardPage(page)
+        profile=await readProfile(page,target)
+        break
+      }catch(error){
+        if(!transientPageRead(error))throw error
+        if(attempt)return {ok:false,target,code:'profileReadInterrupted',beforeSubmit:true}
+      }
+    }
     if (profile.code) return { ok: false, code: profile.code==='targetMismatch'?'targetHomeChanged':profile.code,beforeSubmit:true }
     if (profile.relation==='unfollowed' && (op!=='read_chat'||cfg.expectFollowed)) throw Error('followReverted')
     const confirmRelation=async (arg={})=>{

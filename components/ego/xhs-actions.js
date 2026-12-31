@@ -1860,18 +1860,22 @@ export async function previewMutual(page, cfg, ctx) {
       if (cfg.chatLabel) {
         try {chat=await ownedHome(cfg.chatLabel)}
         catch(error){
-          if(!cfg.reviewOnly || error.code!=='targetPageMissing' || !['close_chat','read_chat'].includes(cfg.op))throw error;
+          if(error.code!=='targetPageMissing' || !['open_chat','close_chat','read_chat','message'].includes(cfg.op))throw error;
           const pages=await ctx.task.pages();
           const primary=pages.find(p=>p.label==='p1'),original=pages.find(p=>p.label===label);
-          if(!primary || primary.spaceId!==ctx.task.spaceId || primary.openedBy==='unknown')return stop('SPACE_UNAVAILABLE');
+          if(!primary || primary.spaceId!==ctx.task.spaceId || primary.openedBy==='unknown' || primary.openedBy!==page.openedBy)return stop('SPACE_UNAVAILABLE');
           if(!original)throw error;
           if(original.spaceId!==ctx.task.spaceId || original.openedBy!==home.openedBy)return stop('SPACE_UNAVAILABLE');
           if(pages.some(p=>p.label===cfg.chatLabel))return stop('technicalTimeout');
+          const rootUrl=await primary.url();
+          if(['about:blank','chrome-error://chromewebdata/'].includes(rootUrl))return stop('primaryNavigationPending');
+          if(new URL(rootUrl).origin!==ORIGIN)return stop('wrongSite');
           const issue=await verify(original);
           if(issue)return stop(issue);
           const state=await original.evaluate(readMutualHome,{target,action:'chat'});
           if(!state.ok)return stop(state.code||'targetHomeChanged');
-          return cfg.op==='close_chat'?{ok:true,target,closed:true,alreadyClosed:true}:skip('chatNotOpen');
+          return cfg.op==='close_chat'?{ok:true,target,closed:true,alreadyClosed:true}:
+            {...await skip('chatNotOpen'),alreadyClosed:true,beforeSubmit:true};
         }
         if(!chat || chat.label===label) return stop('SPACE_UNAVAILABLE');
         const issue=await verify(chat);
@@ -1903,6 +1907,7 @@ export async function previewMutual(page, cfg, ctx) {
             if(await ctx.stopped())return stop('STOPPED');
             const final=await current.evaluate(readMutualChat,{target,action:'inspect',mutual:true});
             if(final.platformAlert)return stop(final.platformAlert);
+            if(closingReview && !final.matched && !final.draft && await current.url()===initialUrl)return skip('chatIdentityUnknown');
             if(!final.matched || final.draft || final.readOnly && !closingReview || await current.url()!==initialUrl)return skip('reviewRequired');
             chat=current;
           }
@@ -2138,7 +2143,8 @@ export async function previewMutual(page, cfg, ctx) {
       return {...stop(result.code),...result};
     }
     if (error?.message==='interrupted') return stop(error.code);
-    if (cfg.op==='check' && checkTransportFailure(error)) return stop('technicalTimeout');
+    if ((cfg.op==='check' || cfg.reviewOnly && (cfg.op==='leave_home' || cfg.op==='close_chat' && cfg.reviewResolved)) &&
+        checkTransportFailure(error)) return stop('technicalTimeout');
     return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');
   }
 }

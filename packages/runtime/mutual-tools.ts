@@ -9,6 +9,10 @@ const keyword=z.string().trim().min(1).max(120)
 const reason=z.string().trim().min(1).max(400)
 const clean=(v:unknown,n=200)=>String(v??'').replace(/\s+/g,' ').trim().slice(0,n)
 const homeKey=(target:string)=>'home:'+target
+function forgetMissingChat(h:Result){
+  if(h.ownDraft || h.checkedDraft || h.draft)h.lostDraft=true
+  for(const key of ['chatLabel','prepared','readOnly','inspection','checkedDraft','reviewChatId','resolvedChatLabel'])delete h[key]
+}
 const reviewKey=(target:string)=>'review:'+target
 const unavailable=(o:Order,kind:'home'|'author',key:string)=>
   o.attempts.some(a=>a.unavailable?.includes(digestKey(a.id+'|'+kind+'|'+key)))
@@ -82,6 +86,10 @@ const dyRead:Advanced=(ctx,op,args)=>ctx.read(op,args)
 const dyOpen:Advanced=(ctx,op,args)=>ctx.read(op,args)
 function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
   // 回收是旧目标的可选步骤，不能把它的局部错误归到正在打开的新目标。
+  function deferRetire(h:Result){
+    h.retryRetire=(h.retryRetire||0)+1
+    if(h.retryRetire>=(xhs?2:3))h.retireAfter=Date.now()+30000
+  }
   async function retireError(ctx:ActionContext,key:string,h:Result,error:unknown){
     if(!(error instanceof ActionFailure))throw error
     if(['targetPageMissing','targetHomeChanged'].includes(error.code)){
@@ -91,10 +99,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     if(error.code==='restrictedTarget')ctx.memory.set('restricted:'+h.target,true)
     const retry=/^(technicalTimeout|spaceConnectionTimeout|timeout|network_?error|ETIMEDOUT|ECONNRESET|homeUnavailable|SITE_CHANGED)$/i.test(error.code)
     if(!retry && !/^(restrictedTarget|executor_?error|chatUnavailable|chatIdentityUnknown|editorChanged)$/i.test(error.code))throw error
-    if(retry){
-      h.retryRetire=(h.retryRetire||0)+1
-      if(h.retryRetire>=(xhs?2:3))h.retireAfter=Date.now()+30000
-    }
+    if(retry)deferRetire(h)
     else h.keepPage=true
     await ctx.report({type:'progress',message:'旧目标页面未回收，保留现场 · '+error.code})
   }
@@ -132,7 +137,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     for(const [key,h] of pages){
       const isolated=h.reviewOnly && !ctx.memory.has(homeKey(h.target))
       const pure=pressure && isolated
-      const canRetireMessage=pure && !xhs && (h.reviewSnapshot && h.prepared || h.reviewEmpty && !h.prepared)
+      const needsView=pure && !xhs && !h.reviewSnapshot && !h.reviewEmpty && !h.snapshotChanged &&
+        state.pending.some(p=>p.target===h.target && p.operationId===h.operationId && p.status==='unknown' && p.action==='message')
+      const canRetireMessage=pure && !xhs && (needsView || h.reviewSnapshot && h.prepared || h.reviewEmpty && !h.prepared)
       const refresh=isolated && !xhs && h.snapshotChanged && !state.pending.some(p=>p.target===h.target||p.operationId===h.operationId)
       // 真实满页时，即使缓存只有一两张复核页，也允许首次核验并释放其中一张。
       // 小红书没有五页信号，已结案的清理超时在下一次切换目标时复查，仍受冷却限制。
@@ -144,21 +151,30 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         [...ctx.memory].some(([k,p])=>k!==key && (k.startsWith('home:')||k.startsWith('review:')) &&
           (p.label===h.label || h.chatLabel && p.chatLabel===h.chatLabel)))continue
       try{
-        if(refresh){
-          // 已结案只能核对页面是否可释放，不得再次上报业务凭证。
-          const current=await user(ctx,'read_chat',h.args)
-          if(!await saveReviewView(ctx,h,current))continue
+        if(refresh || needsView){
+          // 首次复核中断或已结案后收到新消息，只读当前页面，不重开、不上报业务凭证。
+          const current=await user(ctx,'read_chat',{...h.args,reviewOnly:true})
+          if(!await saveReviewView(ctx,h,current)){
+            if(current.draft)h.draft=true
+            else deferRetire(h)
+            continue
+          }
         }
         if(xhs && h.chatLabel){
           const resolved=h.reviewOnly && h.resolvedChatLabel===h.chatLabel
           const chat=await user(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel,reviewOnly:true,reviewResolved:resolved})
-          if(!chat.closed){h.keepPage=true;continue}
+          if(!chat.closed){
+            if(resolved && chat.target===h.target && chat.skip==='chatIdentityUnknown')deferRetire(h)
+            else h.keepPage=true
+            continue
+          }
           delete h.chatLabel
           delete h.reviewChatId
           delete h.resolvedChatLabel
         }
         const r=await user(ctx,'leave_home',{...h.args,retire:true,reviewOnly:true,reviewSnapshot:h.reviewSnapshot,reviewEmpty:h.reviewEmpty})
         if(!xhs && (h.reviewSnapshot||h.reviewEmpty) && r.target===h.target && r.skip==='reviewSnapshotChanged')h.snapshotChanged=true
+        else if(!xhs && isolated && r.target===h.target && r.skip==='chatIdentityUnknown')deferRetire(h)
         else if(r.closed===false || r.skip)h.keepPage=true
         else {
           ctx.memory.delete(key)
@@ -511,6 +527,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const args={...h.args,chatLabel:h.chatLabel,reviewOnly:!!h.reviewOnly || !!h.reviewChatId}
       if(!h?.prepared && !args.chatLabel) {
         const view=await user(ctx,'open_chat',args)
+        if(!xhs && h.reviewOnly && view.target===target && !view.opened && ['no_entry','chatNotStable'].includes(view.skip)){
+          if(view.draft)h.draft=true
+          return {operationId,target,result:'unknown',code:view.skip,detail:'会话暂不可核实，保留未决，禁止重发'}
+        }
         if(xhs && view.target===target && !view.opened && ['editorUnavailable','chatIdentityUnknown'].includes(view.skip) &&
           /^p[1-9]\d*$/.test(view.chatLabel) && view.chatLabel!=='p1' && view.chatLabel!==h.label){
           requireFact(![...ctx.memory.values()].some(p=>p?.label===view.chatLabel || p?.chatLabel===view.chatLabel),
@@ -570,10 +590,12 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=home(ctx,target)
       requireFact((await ctx.status()).invitations.some(r=>r.target===target),'本单无待发首信')
       const r=await user(ctx,'open_chat',{...h.args,chatLabel:h.chatLabel})
+      if(xhs && r.target===target && r.alreadyClosed)forgetMissingChat(h)
       if(r.target===target && r.chatLabel) h.chatLabel=r.chatLabel
       if(r.opened && r.target===target) {
         h.prepared=true
         h.readOnly=!!r.readOnly
+        if(xhs)h.draft=!!r.draft
       }
       return r
     }),
@@ -583,13 +605,15 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       delete h.checkedDraft
       const result=await user(ctx,'read_chat',{...h.args,chatLabel:h.chatLabel,...(!xhs && {expectFollowed:h.relation==='followed'})})
       if(result.target===target && (result.matched||result.identityVerified)) {
+        if(xhs)h.draft=!!result.draft
         h.prepared=true
         h.readOnly=!!result.readOnly
         if(!result.draft || result.draft===h.ownDraft) {
           h.inspection=result.messages
           h.checkedDraft=result.draft
         }
-      } else if(result.skip==='chatNotOpen') {
+      } else if(xhs && result.target===target && result.alreadyClosed)forgetMissingChat(h)
+      else if(result.skip==='chatNotOpen') {
         delete h.prepared
         delete h.chatLabel
       }
@@ -601,6 +625,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const h=home(ctx,target)
       const pending=(await ctx.status()).invitations.find(r=>r.target===target)
       requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
+      requireFact(!h.lostDraft,'原聊天页已关闭且曾有草稿，仅可只读核实，禁止发送')
       if(h.readOnly) return {target,skip:'chatReadOnly',skipTarget:true,detail:'会话仅可读取，未核实可编辑输入框，禁止发送'}
       const lim=ctx.order.policy!.limits
       const draft=text?.trim()
@@ -621,6 +646,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         xhs?'mutual_user':'message',data,r=>({...messageProof(r,target,draft),noteId:h.noteId,commentId:h.commentId,
           ...(xhs && r.target===target && r.peerFollows===true && {peerFollows:true as const})}))
       if(result.receipt?.chatLabel) h.chatLabel=result.receipt.chatLabel
+      if(xhs && result.result==='notSubmitted' && result.receipt?.target===target && result.receipt.alreadyClosed)forgetMissingChat(h)
       if(result.result==='notSubmitted' && result.receipt?.code==='identityUncertain') h.ownDraft=draft
       else delete h.ownDraft
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
@@ -683,6 +709,7 @@ export const xhsMutualActions:Actions={
       '待核实操作须保留现场')
     const resolved=h===ctx.memory.get(reviewKey(target)) && h.reviewOnly && h.resolvedChatLabel===h.chatLabel
     const r=await xhsUser(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel,reviewOnly:resolved||!!h.reviewChatId,reviewResolved:resolved})
+    if(r.alreadyClosed && r.target===target){forgetMissingChat(h);return r}
     if(r.closed) {
       delete h.reviewChatId
       delete h.resolvedChatLabel

@@ -3,14 +3,16 @@ import { xhsRestriction } from './xhs-restriction.js'
 import { cleanPage } from './comment-pages.js'
 let active
 
-// 仅对只读身份检查标识明确的通信中断。结构变化、错号、接管和一般执行错误保留原码。
+// 只读检查和复核页回收可重新核验明确的通信中断、导航切换。一般执行错误保留原码。
 export function checkTransportFailure(error) {
   return /^(ETIMEDOUT|ECONNRESET|ECONNREFUSED)$/.test(error?.code) ||
+    /Execution context was destroyed|Cannot find context with specified id|Execution context is not available in detached frame/i.test(error?.message) &&
+      !/accountMismatch|ownership|takeover|spaceUnavailable|user.?control|closed by user|target closed/i.test(error?.message) ||
     /(?:page\.goto|navigation|cdp|protocol(?: error)?|request).{0,90}timed? ?out|net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|TIMED_OUT|CLOSED|REFUSED|ABORTED)|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED)\b/i.test(error?.message)
 }
 
 export function transientPageRead(error) {
-  return checkTransportFailure(error) || /^(?:technicalTimeout|timeout|NETWORK_ERROR|ETIMEDOUT|ECONNRESET)$|Execution context was destroyed/i.test(error?.message)
+  return checkTransportFailure(error) || /^(?:technicalTimeout|timeout|NETWORK_ERROR|ETIMEDOUT|ECONNRESET)$/.test(error?.message)
 }
 
 function owned(page) {
