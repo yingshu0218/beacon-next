@@ -230,6 +230,7 @@ export async function createTool(
       dryRun: !o.write,
       armed: false,
     }
+    if(kind==='dy_mutual'||kind==='xhs_mutual')cfg.mutualBindingFile=join(work,'mutual-space.json')
     if(cleanup) {
       cfg.isDy=kind==='dy_unfollow'
       cfg.pacingStateFile=join(work,'unfollow-pacing.json')

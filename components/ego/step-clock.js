@@ -1,6 +1,6 @@
 // 每次 EGO 调用独享进程。仅写方法名、规范动作与时间，不读取参数、正文或页面内容。
 import { trackPage, closingPage } from './platform-evidence.js'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 const reasonScope=new AsyncLocalStorage()
 export function feedback(fn,reason='resultPoll') {
@@ -39,6 +39,53 @@ export async function measure(method, fn, planned, key, reason=classify(method))
     emit({seq,end:Date.now(),status:'error'})
     throw error
   }
+}
+
+// 仅重读空间目录，不重试开空间、业务操作或关闭动作。创建回包一到就独占保存本轮绑定。
+export async function mutualSpace(api,cfg,state={},delay=sleep) {
+  const {spaceName:name,profileId,accountId,mutualBindingFile:path}=cfg
+  const checking=cfg.op==='check'||(cfg.op==='mutual_user' && cfg.step==='check')
+  const conflict=()=>{throw Error('spaceUnavailable')}
+  const unverified=()=>{throw Error('spaceUnverified')}
+  if(!name || !profileId || !accountId || (state.spaceId && state.profileId!==profileId)) conflict()
+  let saved
+  if(path)try {saved=JSON.parse(readFileSync(path,'utf8'))}
+  catch(e){if(e.code!=='ENOENT')unverified()}
+  const id=cfg.spaceId || state.spaceId || saved?.id
+  if((state.spaceId && state.spaceId!==id) || (saved!==undefined && (!saved?.id || saved.id!==id ||
+    saved.name!==name || saved.profileId!==profileId || saved.accountId!==accountId)))conflict()
+  if(!id && (!checking || path && existsSync(path+'.creating')))unverified()
+  if(!cfg.spaceId && !state.spaceId && id && !checking)unverified()
+  for(let i=0;i<3;i++){
+    if(cfg.op!=='end' && (Date.now()>=cfg.deadline || cfg.stopFile && existsSync(cfg.stopFile)))throw Error('stopped')
+    let list
+    try {list=await api.list()} catch {}
+    if(Array.isArray(list) && list.every(x=>x && x.id && x.name)){
+      const entries=list.filter(x=>x.id===id || x.name===name)
+      if(!id){
+        if(entries.length)unverified()
+        if(path)try{writeFileSync(path+'.creating','1',{flag:'wx',mode:0o600,flush:true})}catch{unverified()}
+        const created=await api.open(name,{profileId})
+        if(!created?.spaceId)unverified()
+        if(path)try{
+          writeFileSync(path,JSON.stringify({id:created.spaceId,name,profileId,accountId}),{flag:'wx',mode:0o600,flush:true})
+        }catch{unverified()}
+        return created
+      }
+      if(entries.length){
+        const [entry]=entries
+        if(entries.length!==1 || entry.id!==id || entry.name!==name || entry.ownership!=='agent' ||
+          (entry.profileId && entry.profileId!==profileId))conflict()
+        if(entry.profileId===profileId || (!i && (cfg.spaceId || state.spaceId))){
+          const task=await api.open(id)
+          if(task.spaceId!==id)conflict()
+          return task
+        }
+      }
+    }
+    if(i<2)await delay(300*(i+1))
+  }
+  unverified()
 }
 
 export function clockApi(cfg,list,open) {

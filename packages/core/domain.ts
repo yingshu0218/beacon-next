@@ -14,7 +14,7 @@ import { acceptAgentTenders, acceptTender, agentTenders, collectionBrief, tender
 import { runbookByRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
-import { currentPermit } from './task-protocol.ts'
+import { currentPermit, mutualIssue, unstartedSuccessor } from './task-protocol.ts'
 import { bindPolicy, composePolicy, composeTaskPreview, channelTasks } from './policy.ts'
 import {
   agentNames,
@@ -241,7 +241,9 @@ function snapshot(
         d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
         componentFor(s,d)?.files.includes('dy-notices.js'))
     : !device && isMutual(task.kind)
-    ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id))
+    ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id)) ??
+      (plannedMutual && !componentFor(s,undefined) ? s.devices.find(d=>d.windowsTest && d.canDeliver &&
+        (!p.group || d.group===p.group) && !profileTaken(s,account,d.id) && componentFor(s,d)) : undefined)
     : !device && isDyCommentTask(task.kind)
     ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
         !profileTaken(s, account, d.id) && componentFor(s, d)?.files.includes('dy-comments.js') &&
@@ -936,11 +938,14 @@ function manualTarget(s: State, deviceId: string, data: unknown) {
 
 /** 第一次复用收件批次。只有显式领取上轮结算后的新编号才创建下一轮。 */
 export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
-  const { id, attempt, owner, agent, automatic } = manualBinding.extend({ agent: z.enum(agentNames).optional(),automatic:z.literal(true).optional() }).parse(data)
+  const { id, attempt, owner, agent, automatic,previous:priorId } = manualBinding.extend({ agent: z.enum(agentNames).optional(),automatic:z.literal(true).optional(),previous:ident.optional() }).parse(data)
   const o = find(s.orders, id), d = find(s.devices, deviceId)
   need(o.protocol===2,'旧单已停止领取，请先迁移或核实')
   let a = need(o.attempts.at(-1), '尚未收单')
   const continuing = !!agent && attempt === nextManualAttempt(o, now)
+  if(priorId) need(!continuing && !!agent && agent===a.manual?.agent &&
+    attempt===unstartedSuccessor(s,o,deviceId,priorId,owner,now),'仅能取回本会话尚未执行的直接后继轮次')
+  if(automatic && !continuing && isMutual(o.task.kind))need(a.receipts?.length===0,'接续轮次已经开始')
   if(automatic && continuing) need(o.status==='recovering' && !a.identityReview &&
     !s.operations?.some(op=>op.orderId===id && op.status==='pending'),'自动续领条件已变化')
   // 新单须有能在关注前审稿的执行端。已冻结旧单沿用原工具和回执。
@@ -949,6 +954,9 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
   need(a.deliveryOnly && a.deviceId === deviceId && o.deviceId === deviceId &&
     (a.id === attempt || continuing), '非本机最新收单批次')
   need(!o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
+  if(automatic && continuing && !o.hold && currentPermit(s,o,now)==='pause' &&
+    ['heartbeatStale','profileProbeUnavailable','protocolUnavailable'].includes(mutualIssue(s,o,now)??''))
+    throw Error('同单续领等待设备复核')
   if(o.protocol===2) {
     need(agent && !currentPermit(s,o,now) && !o.dyPending,'接入能力、账号或授权状态不符合要求')
     need(!a.manual || continuing || agent===a.manual.agent,'执行智能体与本轮归属不符')

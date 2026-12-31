@@ -25,6 +25,7 @@ function replace(path:string,row:Row) {
 
 /** 本机只允许从新建的独占意图开始写入。崩溃后只允许查询和补传，绝不重新执行。 */
 export class OperationJournal {
+  private owners=new Map<string,{id:string;profile:string;account:string}>()
   private dir:string
   private locks:string
   constructor(private folder:string) {
@@ -64,6 +65,7 @@ export class OperationJournal {
     }
   }
   begin(o:Order,binding:TaskBinding,input:Intent) {
+    requireFact(!this.blocked(o.id,o.account.profile,o.account.account),'本机有无法核实的回执，暂时禁止写入')
     const intent=intentSchema.parse(input)
     const id=intent.operationId
     requireFact(o.id===binding.id && o.attempts.at(-1)?.id===binding.attempt &&
@@ -72,6 +74,7 @@ export class OperationJournal {
     const row:Row={intent,binding,keys:protectionKeys(o,intent),stage:'local'}
     const path=this.path(id)
     writeFileSync(path,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
+    this.owners.set(id+'.json',{id:o.id,profile:intent.profile,account:intent.account})
     try {
       for(const key of row.keys)
         writeFileSync(join(this.locks,key),id,{flag:'wx',mode:0o600,flush:true})
@@ -83,6 +86,7 @@ export class OperationJournal {
     }
     return {
       arm:(permit:{operationId:string;keys:string[];deadline:number})=>{
+        requireFact(!this.blocked(o.id,o.account.profile,o.account.account),'本机回执待核实')
         requireFact(row.stage==='registering' && permit.operationId===id &&
           JSON.stringify(permit.keys)===JSON.stringify(row.keys) && permit.deadline===o.deadline &&
           Date.now()>=o.start && Date.now()<o.deadline,'本机与中台许可不一致或授权失效')
@@ -105,17 +109,42 @@ export class OperationJournal {
       if(existsSync(lock) && readFileSync(lock,'utf8')===row.intent.operationId) unlinkSync(lock)
     }
     unlinkSync(this.path(row.intent.operationId))
+    this.owners.delete(row.intent.operationId+'.json')
   }
   acknowledge(operationId:string,accepted:string) {
     const path=this.path(operationId)
     if(!existsSync(path)) return
-    const row=readRow(path)
+    const row=this.verified(operationId+'.json')
     // 只有双方都能证明未提交才解除本机占用。已提交失败、待核实和已确认均永久保护。
     if((accepted==='absent' && ['local','registering'].includes(row.stage)) ||
       (accepted==='notSubmitted' && (row.stage==='registering' || row.proof?.result==='notSubmitted'))) this.release(row)
-    else if(!['pending','absent'].includes(accepted)) unlinkSync(path)
+    else if(!['pending','absent'].includes(accepted)) {
+      unlinkSync(path)
+      this.owners.delete(operationId+'.json')
+    }
   }
-  pending() {
-    return readdirSync(this.dir).filter(f=>f.endsWith('.json')).map(f=>readRow(join(this.dir,f)))
+  private verified(file:string) {
+    const row=readRow(join(this.dir,file))
+    const {intent,proof,binding}=row
+    const owner=this.owners.get(file)
+    requireFact(file===intent.operationId+'.json' && (row.stage==='result')===!!proof &&
+      (!proof || (proof.operationId===intent.operationId && proof.account===intent.account && proof.target===intent.target)) &&
+      (!owner || (owner.id===binding.id && owner.profile===intent.profile && owner.account===intent.account)),'本机回执归属异常')
+    this.owners.set(file,{id:binding.id,profile:intent.profile,account:intent.account})
+    return row
   }
+  scan(){
+    const rows:Row[]=[],faults:({id:string;profile:string;account:string}|undefined)[]=[]
+    try {
+      for(const file of readdirSync(this.dir))if(file.endsWith('.json')){
+        try {rows.push(this.verified(file))}
+        catch {faults.push(this.owners.get(file))}
+      }
+    } catch {faults.push(undefined)}
+    return {rows,faults}
+  }
+  blocked(id:string,profile:string,account?:string) {
+    return this.scan().faults.some(o=>!o || o.id===id || o.profile===profile || o.account===account)
+  }
+  pending(){return this.scan().rows}
 }

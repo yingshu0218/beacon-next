@@ -15,5 +15,6 @@ const agent = new Agent(
 )
 if (!config.pair || process.argv[2]) await agent.connect(process.argv[2] || config.url)
 if (!config.approved) console.log('请在设备中确认短码', config.pair?.code)
+agent.startUploads()
 setInterval(() => void agent.cycle(), 3500)
 await agent.cycle()

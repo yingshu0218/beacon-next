@@ -9,7 +9,7 @@ export const canRecoverSession = (o:Order,agent?:string) =>
 export const mutualRiskRule='关注回退、复核未关注或结果不明，无论连续多少人，都不能推断账号受限。仅跳过该对象，不补点、不发信，按 allowed 继续。平台限制由 EGO 根据可见提示上报，禁止自行上报 platform 或据此中断、结束整单。'
 // 工具与中台共用。人工停止、接管、登录与身份等独立保护不受关注结果影响。
 export function inferredMutualStop(message:string) {
-  return /followReverted|followUnverified|复核仍未关注|关注.{0,14}(回退|失败|异常|不明|无效|不成功|未生效|未确认|受限|限制|频繁)|掉关|账号.{0,10}(限制|受限|被封|风控)|限频|rate.?limit|restrictedSelf/i.test(message)
+  return /followReverted|followUnverified|复核仍未关注|关注[^，。；\n]{0,14}(回退|不明|无效|不成功|未生效|未确认|受限|限制|频繁)|关注(?:操作|结果|回读|复核|验证|点击|连续|多次|一直|均|仍|都|已|了|\s|\d+次){0,6}(失败|异常)|掉关|账号.{0,10}(限制|受限|被封|风控)|限频|rate.?limit|restrictedSelf/i.test(message)
 }
 export const greetingLimit=10
 export const greetingDay=(ms:number)=>new Date(ms+28800000).toISOString().slice(0,10)

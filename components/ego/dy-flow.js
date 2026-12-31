@@ -8,21 +8,28 @@ const need = (x, code) => {
 }
 async function action() {
   const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
-  const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
-  if (cfg.op === 'end' && !spaces.length) return { ok: true }
-  const existing = spaces[0]
-  if (['check','inspect_inbox','inspect_replies'].includes(cfg.op) && !cfg.spaceId) need(!existing, 'spaceBusy')
-  else
-    need(
-      spaces.length === 1 &&
-        existing.id === cfg.spaceId &&
-        existing.ownership === 'agent' &&
-        (!existing.profileId || existing.profileId === cfg.profileId),
-      'spaceUnavailable',
-    )
-  let space = existing
-    ? await api.open(existing.id)
-    : await api.open(cfg.spaceName, { profileId: cfg.profileId })
+  let space
+  if(cfg.mutualPreview){
+    if(cfg.op==='end' && !cfg.spaceId)return {ok:true,closed:false}
+    try {space=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg)}
+    catch(error){return {ok:false,code:['stopped','spaceUnavailable'].includes(error.message)?error.message:'spaceUnverified',beforeSubmit:true}}
+  }else{
+    const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
+    if (cfg.op === 'end' && !spaces.length) return { ok: true }
+    const existing = spaces[0]
+    if (['check','inspect_inbox','inspect_replies'].includes(cfg.op) && !cfg.spaceId) need(!existing, 'spaceBusy')
+    else
+      need(
+        spaces.length === 1 &&
+          existing.id === cfg.spaceId &&
+          existing.ownership === 'agent' &&
+          (!existing.profileId || existing.profileId === cfg.profileId),
+        'spaceUnavailable',
+      )
+    space = existing
+      ? await api.open(existing.id)
+      : await api.open(cfg.spaceName, { profileId: cfg.profileId })
+  }
 
   if (cfg.op === 'end') {
     await space.finish({ keep: [] })
@@ -63,7 +70,8 @@ async function action() {
       return {...await douyinMutual(space, cfg),spaceId:space.spaceId}
     } catch (error) {
       if (cfg.op !== 'check') throw error
-      const code = error.message === 'identityNotReady' ? 'identityUncertain' : error.message
+      const transport=(await import(SCRIPTS+'/platform-evidence.js')).checkTransportFailure(error)
+      const code = transport?'technicalTimeout':error.message === 'identityNotReady' ? 'identityUncertain' : error.message
       return {ok:false,code:/^\w+$/.test(code)?code:'siteChanged',identityDetail:error.identityDetail,spaceId:space.spaceId}
     }
   }

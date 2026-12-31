@@ -326,6 +326,22 @@ export class Agent {
     this.log(o.task.name + ' · ' + message)
   }
   private receiptFlight?:Promise<string>
+  private receiptProblem=''
+  private uploadTimer?:ReturnType<typeof setInterval>
+  startUploads() {
+    if(this.uploadTimer)return
+    this.uploadTimer=setInterval(()=>this.uploadReceipts(),3500)
+    this.uploadTimer.unref()
+    this.uploadReceipts()
+  }
+  private uploadReceipts(){
+    if(!this.config.pair || !this.config.approved)return
+    void this.manual.timings.flush().catch(()=>this.log('计时待补传'))
+    void this.manual.evidence.flush().catch(()=>this.log('异常证据待补传'))
+    if(!this.receiptFlight)void this.flush().then(
+      problem=>{this.receiptProblem=problem},
+      ()=>{this.receiptProblem='上传中断，等待补传'})
+  }
   flush() {
     return this.receiptFlight??=this.flushQueue().finally(()=>{this.receiptFlight=undefined})
   }
@@ -608,13 +624,8 @@ export class Agent {
       this.env.env['DSH 自动调用'] = this.deliveryOnly ? '仅收单，未调用' : this.dshEnabled ? '已启用' : this.config.dshDefault ? '默认模型不可用' : '未开启'
       this.env.env['招投标研判'] = this.tenderAccess ? '已授权 ' + this.tenderAccess.projects.length + ' 个项目' :
         this.config.tenderAccess ? '模型不可用' : '未开启'
-      void this.manual.timings.flush()
-      void this.manual.evidence.flush()
-      // 保持回执单路按序发送。慢回执不占用设备心跳周期，也不重复启动同一批补传。
-      let timeout:ReturnType<typeof setTimeout>|undefined
-      const receiptProblem = await Promise.race([this.flush(),new Promise<string>(resolve=>{
-        timeout=setTimeout(()=>resolve('回执仍在上传'),500)
-      })]).finally(()=>clearTimeout(timeout))
+      // 桌面及命令行均有独立上传定时器。单次调用也不等待回执，不占用心跳周期。
+      if(!this.uploadTimer)this.uploadReceipts()
       const known = this.state.jobs.map((j) => j.order.attempts.at(-1)!.id)
       known.push(...this.manual.active.map(item => item.workspace.attemptId))
       const sentReceipt = this.profileReceipt
@@ -663,7 +674,7 @@ export class Agent {
       this.name = result.name
       this.paused = result.paused
       this.message =
-        this.paused || this.config.pause ? '暂停接单' : receiptProblem ? '部分回执待传 · ' + receiptProblem :
+        this.paused || this.config.pause ? '暂停接单' : this.receiptProblem ? '部分回执待传 · ' + this.receiptProblem :
           result.diagnostic ? '正在进行只读诊断' : '中台已连接'
       if (
         this.checking &&

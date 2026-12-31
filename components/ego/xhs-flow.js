@@ -94,7 +94,19 @@ if (!cfg.profileId || !cfg.spaceName || !cfg.accountId) throw Error('missing acc
 const checkOp = OP === 'check' || (OP === 'mutual_user' && cfg.step === 'check');
 const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
 let task;
-if (state.spaceId) {
+if (cfg.mutual) {
+  try {
+    task=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg,state);
+  } catch(error) {
+    const code=['spaceUnavailable','stopped'].includes(error.message)?error.message:'spaceUnverified';
+    emit({op:OP,ok:false,code,beforeSubmit:true});
+    process.exit(0);
+  }
+  if(!state.spaceId){
+    state={spaceId:task.spaceId,profileId:cfg.profileId};
+    await saveState();
+  }
+} else if (state.spaceId) {
   const entry = (await api.list()).find(s => s.id === state.spaceId);
   if (!entry || entry.name !== cfg.spaceName || entry.ownership !== 'agent' || state.profileId !== cfg.profileId || (entry.profileId && entry.profileId !== cfg.profileId)) {
     emit({ op: OP, ok: false, code: 'spaceUnavailable' });

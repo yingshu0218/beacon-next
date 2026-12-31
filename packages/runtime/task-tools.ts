@@ -111,7 +111,7 @@ const platformStops:Record<string,string>={
 }
 function stopKind(result:Result) {
   const code=String(result.code||'')
-  if(/spaceBusy|spaceUnavailable|spaceMismatch|profileMismatch|wrongSpace|wrongSite|ownership/i.test(code.replaceAll('_',''))) return 'workspace'
+  if(/spaceBusy|spaceUnavailable|spaceUnverified|spaceMismatch|profileMismatch|wrongSpace|wrongSite|ownership/i.test(code.replaceAll('_',''))) return 'workspace'
   if(/accountMismatch|wrongAccount|identityMismatch|accountChanged|identityChanged|SESSION_UNAVAILABLE/i.test(code)) return 'identity'
   if(/captcha|verification/i.test(code)) return 'captcha'
   if(/login|loggedOut/i.test(code)) return 'login'
@@ -192,17 +192,18 @@ export class TaskTools {
         }
         if(this.targetIssue(e.code) && !this.stopping) throw e
         this.stopping??=stopKind({code:e.code})
+        if(e.code==='spaceUnverified')this.stopDetail='无法核实原空间归属，保留现场待人工核查'
         if(Object.hasOwn(platformStops,e.code)) this.stopDetail=platformStops[e.code]
         if(this.stopping==='identity') {
           this.identityIssue=''
           if(e.code==='accountMismatch') this.mismatchDetail=reason(e)
         }
         if(!this.stopping && (e.code==='identityUncertain'||checking)){
-          this.checkTransport=checking && !args.finalCheck && (!this.identityIssue || this.checkTransport) &&
+          this.checkTransport=checking && (!this.identityIssue || this.checkTransport) &&
             ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
             /^(executorError|technicalTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
           this.identityIssue=e.message
-          if(args.finalCheck && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
+          if(args.finalCheck && !this.checkTransport && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
         }
       }
       throw e
@@ -211,7 +212,14 @@ export class TaskTools {
   private read:Tool=async(op,args={})=>{
     requireFact(!blockedRead.has(op) && (op!=='mutual_user'||['check','search_batch','scan','scroll_results','open_home','verify_follow','leave_home','open_chat','read_chat','close_chat'].includes(String(args.step))),'读取工具不能写入')
     await this.guard()
-    return this.invoke(op,args)
+    try {return await this.invoke(op,args)}
+    catch(error) {
+      // 仅自动重读通信失败的互关身份检查。再次请求授权，绝不重放写动作或普通业务工具。
+      if(!this.technicalCheck || !(error instanceof ActionFailure) ||
+        !(op==='check' || op==='mutual_user' && args.step==='check')) throw error
+      await this.guard()
+      return this.invoke(op,args)
+    }
   }
   private write:ActionContext['write']=async(spec,op,args,observe)=>{
     const {binding,order,journal,reserve,report,local}=this.port

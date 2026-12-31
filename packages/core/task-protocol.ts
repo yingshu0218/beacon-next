@@ -110,7 +110,7 @@ function mutualDirectory(s:State,o:Order) {
     return 'profileProbeUnavailable'
   }
 }
-function mutualIssue(s:State,o:Order,now:number) {
+export function mutualIssue(s:State,o:Order,now:number) {
   if(!isMutual(o.task.kind))return
   const d=s.devices.find(x=>x.id===o.deviceId)
   if(!d || d.paused || d.diagnostics?.[0]?.status==='running' || o.group && d.group!==o.group)return
@@ -171,6 +171,18 @@ function currentWork(s:State,o:Order,{noteId,users,commentIds,preFollow}:WorkQue
   return {...commentQuota(s,o,noteId),...dyWorkAccess(s,o,noteId),blocked:[...blocked],
     survey:s.workSurveys?.[project+'|'+o.task.kind]?.[noteId]}
 }
+// 仅找回已存在、未开始执行的直接后继。绝不由旧轮推导第二次续领。
+export function unstartedSuccessor(s:State,o:Order,deviceId:string,previous:string,owner:string,now:number) {
+  const prior=o.attempts.at(-2),current=o.attempts.at(-1)
+  if(!isMutual(o.task.kind) || o.status!=='running' || current?.status!=='running' ||
+     prior?.id!==previous || prior.manual?.phase!=='failed' || prior.manual.nextAttempt!==current.id ||
+     prior.deviceId!==deviceId || current.deviceId!==deviceId || o.deviceId!==deviceId ||
+     prior.manual.owner!==owner || current.manual?.owner!==owner || prior.manual.agent!==current.manual.agent ||
+     !mutualAgent(current.manual.agent) || current.receipts?.length!==0 || current.identityReview ||
+     o.stats.uncertain || currentPermit(s,o,now) ||
+     s.operations?.some(op=>op.orderId===o.id && op.attemptId===current.id))return
+  return current.id
+}
 export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now()) {
   const {work,...b}=statusQuery.parse(input)
   const {o,a}=session(s,deviceId,b)
@@ -218,6 +230,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const recoverable=recovering && now<(o.recoverUntil||0) && nextManualAttempt(o,now) && !a.identityReview &&
     !ops.some(op=>op.status==='pending')
   return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    ...(!live && {successorAttempt:unstartedSuccessor(s,o,deviceId,a.id,b.owner,now)}),
     ...(recovering && {recoveryReady:!!recoverable && !currentPermit(s,o,now),
       recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')}),
     ...(directory && {controlReason:directory,profileProbe:device?.profileProbe}),

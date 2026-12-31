@@ -224,6 +224,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
       show()
       ready()
       startLocal(agent, folder)
+      agent.startUploads()
       setInterval(() => void agent.cycle(), 3500)
       setInterval(() => agent.dispatch(), 1000)
       void agent.cycle()

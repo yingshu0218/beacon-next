@@ -14,7 +14,7 @@
 
 import { checkPageRoom, cleanPage, pageFailure } from './comment-pages.js';
 import { xhsRestriction } from './xhs-restriction.js';
-import { beforeWrite, checkRestrictions, pageRestriction } from './platform-evidence.js';
+import { beforeWrite, checkRestrictions, pageRestriction, checkTransportFailure } from './platform-evidence.js';
 import { navigation, readResults } from './xhs-comments.js';
 
 const SCRIPTS = new URL('.', import.meta.url).href;
@@ -2092,6 +2092,7 @@ export async function previewMutual(page, cfg, ctx) {
     return stop('EXECUTOR_ERROR');
   } catch (error) {
     if (error?.message==='interrupted') return stop(error.code);
+    if (cfg.op==='check' && checkTransportFailure(error)) return stop('technicalTimeout');
     return stop(error?.message === 'stopped' ? 'STOPPED' : 'EXECUTOR_ERROR');
   }
 }

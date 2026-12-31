@@ -2,6 +2,12 @@
 import { xhsRestriction } from './xhs-restriction.js'
 let active
 
+// 仅对只读身份检查标识明确的通信中断。结构变化、错号、接管和一般执行错误保留原码。
+export function checkTransportFailure(error) {
+  return /^(ETIMEDOUT|ECONNRESET)$/.test(error?.code) ||
+    /(?:page\.goto|navigation|cdp|protocol error|request).{0,90}timed? ?out|net::ERR_(?:TIMED_OUT|CONNECTION_RESET|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED)/i.test(error?.message)
+}
+
 function owned(page) {
   return active && page && page.spaceId===active.space.spaceId && page.openedBy!=='unknown' && /^p\d+$/.test(page.label)
 }
