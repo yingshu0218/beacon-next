@@ -502,6 +502,31 @@ for(const op of ['check','mutual_user'])test(op+' 只重查空间目录，丢首
   await assert.rejects(mutualSpace(api,live,{},noWait),/spaceUnverified/)
   assert.equal(reads,3)
   assert.deepEqual(opens,['session','original','original'])
+  for(const mode of ['technical','empty','invalid','unbound','takeover']){
+    let tries=0
+    const flaky={list:async()=>{
+      if(++tries===2){
+        if(mode==='empty')return []
+        if(mode==='invalid')throw Error('directory unavailable')
+        if(mode==='takeover')throw Error('ownership changed')
+      }
+      throw Error('CDP request timed out')
+    },open:async()=>assert.fail('不得创建或打开')}
+    await assert.rejects(mutualSpace(flaky,mode==='unbound'?{...cfg,mutualBindingFile:undefined}:live,{},noWait),
+      mode==='technical'?/technicalTimeout/:mode==='takeover'?/spaceUnavailable/:/spaceUnverified/)
+    assert.equal(tries,mode==='takeover'?2:3)
+  }
+  for(const mode of ['recover','timeout','takeover','other','stop']){
+    let n=0,opened=0,deadline=Date.now()+60000
+    const retry={list:async()=>{n++;return [n===1?entry:mode==='takeover'?{...entry,ownership:'human'}:mode==='other'?{...entry,id:'other'}:entry]},
+      open:async(id:string)=>{assert.equal(id,'original');opened++;if(opened===1||mode==='timeout')throw Error('CDP request timed out')
+        return {spaceId:id}}}
+    const run=()=>mutualSpace(retry,{...live,get deadline(){return deadline}},{},async()=>{if(mode==='stop')deadline=1})
+    if(mode==='recover')assert.equal((await run()).spaceId,entry.id)
+    else await assert.rejects(run(),mode==='timeout'?/technicalTimeout/:mode==='stop'?/stopped/:/spaceUnavailable/)
+    assert.equal(opened,mode==='timeout'?3:mode==='recover'?2:1)
+    assert.equal(n,mode==='timeout'?3:mode==='stop'?1:2)
+  }
 })
 test('混合、重复或截断的目录不能证明真缺失',()=>{
   for(const items of [['A',null],['A','A'],Array.from({length:101},(_,i)=>String(i))]){

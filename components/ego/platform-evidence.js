@@ -49,6 +49,14 @@ function alertOf(view) {
   if(view?.restriction) return view.restriction
   if(active?.extended) return ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin',greetingLimit:'greetingLimit'})[view?.notice]
 }
+// 用户入口按子步骤分发，综合搜索和作品入口则直接按 op 分发。不能用 step 覆盖写操作。
+function xhsMutualRead(cfg) {
+  if(!cfg.mutual)return false
+  if(cfg.op==='mutual_user')return ['read_chat','verify_follow','leave_home','close_chat','open_home',
+    'open_chat','search_batch','scan','scroll_results'].includes(cfg.step)
+  return cfg.step==null && ['search','list_notes','scroll_results','open_note','read_comments',
+    'scroll_comments','expand_replies','close_note'].includes(cfg.op)
+}
 export async function beginEvidence(cfg,space) {
   active=undefined
   if(!cfg.evidence || cfg.op==='end') return
@@ -56,7 +64,7 @@ export async function beginEvidence(cfg,space) {
   const site=cfg.evidenceSite || (cfg.mutual?'xhs':'dy')
   const origin={xhs:'https://www.xiaohongshu.com',dy:'https://www.douyin.com',liepin:'https://h.liepin.com'}[site]
   active={space,paths:new WeakMap(),origin,label,
-    readOnlyReview:cfg.mutual && ['read_chat','verify_follow','leave_home','close_chat','open_home','open_chat','search_batch','scan','scroll_results'].includes(cfg.step),
+    readOnlyReview:xhsMutualRead(cfg),requiredLabels:new Set(['p1',label,cfg.label,cfg.detailLabel,cfg.reviewLabel].filter(Boolean)),
     extended:!!cfg.monitorKind || !!cfg.mutual || !!cfg.mutualPreview,
     mutual:!!cfg.mutual || !!cfg.mutualPreview || cfg.monitorKind?.endsWith('_mutual'),
     commentDM:cfg.monitorKind==='xhs_comment_dm'||cfg.monitorKind==='xhs_leads'}
@@ -95,25 +103,32 @@ export async function pageRestriction(page,previousProbe=false) {
 export async function checkRestrictions(task) {
   let local,unavailable
   for(const page of await task.pages()){
-    if(page.spaceId!==task.spaceId || page.openedBy==='unknown') continue
+    const required=active?.requiredLabels.has(page.label) || page.label===active?.page?.label
+    if(page.spaceId!==task.spaceId || page.openedBy==='unknown') {
+      if(active?.mutual && required)return 'spaceUnavailable'
+      continue
+    }
     let issue
     try { issue=await pageRestriction(page) }
     catch(error) {
       if(!active?.mutual || !transientPageRead(error))throw error
       // 单页导航可能销毁脚本上下文。重取受管页一次，不能漏掉其余标签的真实风险。
       const retry=(await task.pages()).find(p=>p.label===page.label)
-      const required=page.label==='p1' || page.label===active.label || !active.readOnlyReview
+      const mustRead=required || !active.readOnlyReview
       if(!retry) {
-        if(required)unavailable='NETWORK_ERROR'
+        if(mustRead)unavailable='NETWORK_ERROR'
         continue
       }
       if(!owned(retry) || retry.openedBy!==page.openedBy)return 'spaceUnavailable'
       try { issue=await pageRestriction(retry) }
       catch(again){
         if(!transientPageRead(again))throw again
-        const url=await retry.url().catch(()=>null)
+        const url=await retry.url().catch(error=>{
+          if(!transientPageRead(error))throw error
+          return null
+        })
         if(url && !['about:blank','chrome-error://chromewebdata/'].includes(url) && new URL(url).origin!==active.origin)return 'wrongSite'
-        if(required || !url)unavailable='NETWORK_ERROR'
+        if(mustRead)unavailable='NETWORK_ERROR'
         continue
       }
     }

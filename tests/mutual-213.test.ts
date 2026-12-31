@@ -259,6 +259,78 @@ test('抖音只读复核导航中断仅回收独占空白页，保留站点现�
     assert.equal(closed,url.startsWith('https')||url==='takeover'?0:1)
   }
 })
+test('抖音作品页导航中断回收受管空页，关闭超时按实际列表确认，保留草稿和接管现场',async()=>{
+  const {page,space,waits}=dy()
+  let url='about:blank',present=false,closes=0,mode='ok'
+  const tmp={...base,url:async()=>url,goto:async()=>{throw Error('net::ERR_CONNECTION_TIMED_OUT')},
+    evaluate:async(fn:Function)=>fn.name==='readDouyin'?{}:mode!=='draft',
+    close:async()=>{closes++;if(mode!=='pending')present=false;if(mode!=='ok')throw Error('Protocol timeout')}}
+  page.evaluate=async()=>({keywordMatch:true})
+  space.pages=async()=>[{...page,label:'p1'},...(present?[tmp]:[])]
+  space.newPage=async()=>{assert.ok(!present);present=true;return tmp}
+  const open=()=>douyinMutual(space,{op:'open_note',note_id:'123',keyword:'行业',waitFile:waits,reuseProbe:true})
+  const close=()=>douyinMutual(space,{op:'close_note',expectedNoteId:'123',label:'p2',waitFile:waits})
+  for(let i=0;i<4;i++)assert.equal((await open()).code,'noteReadInterrupted')
+  assert.equal(closes,4)
+  mode='pending'
+  url='https://www.douyin.com/video/123'
+  assert.deepEqual((await open()).retainedNote,{id:'123',label:'p2'})
+  await assert.rejects(close(),/noteClosePending/)
+  mode='draft'
+  await assert.rejects(close(),/reviewRequired/)
+  tmp.openedBy='unknown'
+  await assert.rejects(close(),/spaceUnavailable/)
+  tmp.openedBy='agent'
+  url='https://www.douyin.com/video/999'
+  await assert.rejects(close(),/noteUnavailable/)
+  assert.equal(closes,6)
+  url='https://www.douyin.com/video/123'
+  mode='lostReply'
+  assert.ok((await close()).closed)
+  assert.ok((await close()).alreadyClosed)
+  assert.equal(closes,7)
+})
+test('小红书两读缺作者后首次退出失败，恢复仅可关闭原笔记，无草稿且未接管才操作',async()=>{
+  const id='123456789012345678901234',keyword='行业'
+  let esc=0,draft=false,authorReads=0
+  const ctx:Row={mutual:true,state:{},task:{spaceId:'s'},human:{profiles:{browse:{}}},stopped:async()=>false}
+  const page={...base,label:'p1',keyboard:{press:async()=>{esc++}},
+    waitForSelector:async(_sel:string,opts:Row)=>{if(opts.state==='hidden' && esc===1)throw Error('timeout')},
+    evaluate:async(fn:Function)=>{
+      if(fn.name==='readResults')return {nth:0,top:10}
+      const src=String(fn)
+      if(src.includes('author_id:')){authorReads++;return {note_id:id}}
+      if(src.includes('const bar ='))return draft?'保留文本':null
+      if(src.includes('note-detail-mask'))return null
+      return true
+    }}
+  const result=await ACTIONS.open_note(page,{note_id:id,keyword},ctx)
+  assert.equal(authorReads,2)
+  assert.equal(result.code,'closeFailed')
+  assert.deepEqual(result.retainedNote,{id,label:'p1'})
+  const close=(word=keyword)=>ACTIONS.close_note(page,{expectedNoteId:id,keyword:word,closeOnly:true},ctx)
+  assert.equal((await close('其他')).code,'noteChanged')
+  page.openedBy='unknown'
+  assert.equal((await close()).code,'reviewRequired')
+  page.openedBy='agent'
+  draft=true
+  assert.equal((await close()).code,'draftPresent')
+  draft=false
+  assert.equal(esc,1)
+  assert.ok((await close()).ok)
+  assert.equal(esc,2)
+  assert.equal(ctx.state.opened,undefined)
+})
+test('抖音三种开页遇到五页守卫时明确标记动作未开始',async()=>{
+  const {space,page,waits,pressed}=dy()
+  space.pages=async()=>[page,...[1,3,4,5].map(i=>({...base,label:'p'+i}))]
+  for(const op of ['open_home','open_comment_home','open_note']){
+    assert.deepEqual(await douyinMutual(space,{op,waitFile:waits,reuseProbe:true}),
+      {ok:false,code:'followProbeCapacity',beforeSubmit:true})
+  }
+  assert.deepEqual(pressed,[])
+  assert.deepEqual(waits,[])
+})
 test('独立页无法打开、额度耗尽、空间失效都在提交前返回具体原因',async()=>{
   for(const [message,code] of [['cannot create page','followProbeUnavailable'],['page limit','followProbeCapacity'],
     ['full','followProbeCapacity'],['ownership changed','spaceUnavailable']]) {

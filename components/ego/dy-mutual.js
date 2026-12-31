@@ -1,6 +1,7 @@
 // 抖音互关单项工具。来自搜索、作品或名单的目标都须核实本轮空间及主页。
 // 所有页面读取都通过 page.evaluate 的纯函数完成；写入只通过 Ego 拟人化点击/键盘。
 import { beforeWrite, pageRestriction, transientPageRead } from './platform-evidence.js'
+import { cleanPage } from './comment-pages.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { humanClick, humanMove } from './human.js'
@@ -255,6 +256,34 @@ export async function douyinMutual(space, cfg) {
     if(identity && result.self_user_id!==cfg.accountId) throw Error(result.self_user_id?'accountMismatch':'identityUncertain')
     if(prior) throw Error(prior)
   }
+  // 只处理本轮新建并绑定到原作品的标签。关闭回包丢失时以空间实际列表为准。
+  const closeWork=async(label,id,allowBlank=false)=>{
+    if(!/^p\d+$/.test(label) || label==='p1' || !/^\d{1,22}$/.test(id))throw Error('noteLabelMissing')
+    const ownedPage=async()=>{
+      const p=(await space.pages()).find(row=>row.label===label)
+      if(p && (p.spaceId!==space.spaceId || p.openedBy!=='agent'))throw Error('spaceUnavailable')
+      return p
+    }
+    const page=await ownedPage()
+    if(!page)return {ok:true,alreadyClosed:true}
+    const href=await page.url()
+    if(!allowBlank || !['about:blank','chrome-error://chromewebdata/'].includes(href)){
+      const url=new URL(href)
+      if(url.origin!==BASE)throw Error('wrongSite')
+      if(!['/video/'+id,'/note/'+id].includes(url.pathname.replace(/\/$/,'')))throw Error('noteUnavailable')
+      await guardPage(page)
+      if(!await cleanPage(page,space))throw Error('reviewRequired')
+    }
+    const current=await ownedPage()
+    if(!current)return {ok:true,alreadyClosed:true}
+    if(await current.url()!==href)throw Error('noteUnavailable')
+    checkLive()
+    try{await current.close()}catch(error){
+      if(/ownership|takeover|space.?unavailable|user.?control|closed by user/i.test(error.message))throw Error('spaceUnavailable')
+    }
+    if(await ownedPage())throw Error('noteClosePending')
+    return {ok:true,closed:true}
+  }
   const reloadDelay = 2500
   const stableRelation = async (page, target, confirming, refreshed = false) => {
     const end = Date.now() + (confirming ? 15000 : 9000)
@@ -388,7 +417,7 @@ export async function douyinMutual(space, cfg) {
   }
   const op = String(cfg.op || '')
   if(cfg.reuseProbe && ['open_home','open_comment_home','open_note'].includes(op) && (await space.pages()).length>=5)
-    throw Error('followProbeCapacity')
+    return {ok:false,code:'followProbeCapacity',beforeSubmit:true}
 
   if (op === 'check') {
     await pace('account_check')
@@ -634,11 +663,15 @@ export async function douyinMutual(space, cfg) {
         if (/^[\w]+$/.test(reason)) throw error
         throw Error('loginOrVerification')
       }
-      if (/^[\w]+$/.test(reason) && !/^TimeoutError$/i.test(reason)) {
-        if (['authorUnknown','commentUnavailable','noteUnavailable'].includes(reason)) await notePage.close().catch(() => {})
-        throw error
+      const interrupted = transientPageRead(error) || /net::ERR_(?:CONNECTION|NETWORK)|cannot find context with specified id|frame was detached|navigation timeout|timed?\s*out|TimeoutError/i.test(reason)
+      if(interrupted || ['authorUnknown','commentUnavailable','noteUnavailable'].includes(reason)){
+        try{await closeWork(notePage.label,noteId,true)}
+        catch(closeError){
+          if(!transientPageRead(closeError) && !['noteClosePending','reviewRequired','noteUnavailable'].includes(closeError.message))throw closeError
+          return {ok:false,code:'noteClosePending',message:stage,retainedNote:{id:noteId,label:notePage.label}}
+        }
       }
-      const interrupted = /net::ERR_(?:CONNECTION|NETWORK|TIMED_OUT|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED)|execution context was destroyed|cannot find context with specified id|frame was detached|navigation timeout|timed?\s*out|TimeoutError/i.test(reason)
+      if(!interrupted && /^[\w]+$/.test(reason))throw error
       return { ok: false, code: interrupted ? 'noteReadInterrupted' : stage + 'Failed', message: stage }
     }
   }
@@ -694,19 +727,9 @@ export async function douyinMutual(space, cfg) {
   }
   if (op === 'close_note') {
     const label = String(cfg.label || '')
-    if (!label || label === 'p1') throw Error('noteLabelMissing')
-    const pages = await space.pages()
-    const page = pages.find(p => p.label === label)
-    if (!page) return { ok: true, alreadyClosed: true }
-    if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
-    let url
-    try { url = new URL(await page.url()) } catch { throw Error('noteUnavailable') }
-    if (url.origin !== BASE || !/^\/(?:video|note)\/\d{1,22}\/?$/.test(url.pathname)) throw Error('noteUnavailable')
+    if(!(await space.pages()).some(p=>p.label===label))return {ok:true,alreadyClosed:true}
     await pace('note_close')
-    await guardPage(page)
-    if(new URL(await page.url()).pathname!==url.pathname) throw Error('noteUnavailable')
-    await page.close().catch(() => {})
-    return { ok: true }
+    return closeWork(label,String(cfg.expectedNoteId||''),cfg.closeOnly===true)
   }
   if (op === 'leave_home') {
     const target = String(cfg.target || '')

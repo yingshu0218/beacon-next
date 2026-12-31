@@ -358,6 +358,108 @@ test('临时清理超时仅在容量紧张时复查，交替故障不占满后�
   assert.equal(attempts.get('u1'),2)
   assert.equal(attempts.get('u3'),2)
 })
+for(const mode of ['success','draft','takeover','uncertain','pending','stillFull'])test('抖音主标签、作品、核验页和两主页满页时仅受控回收一次 '+mode,async()=>{
+  const targets=Array.from({length:7},(_,i)=>'u'+(i+1)),pages=new Set<string>(),closes:string[]=[],opens:string[]=[]
+  let full=0
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow','message'],limits:{targets}},
+      task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({allowed:['follow','message'],status:'running',stats:{},invitations:[],
+      pending:mode==='pending' && full?[{target:'u1'}]:[]}),
+    local:()=>{},report:async()=>({}),tool:async(op:string,args:Result={})=>{
+      if(op==='check')return {ok:true,self_user_id:'me'}
+      const target=args.target
+      if(op==='open_home'){
+        if(pages.size>=2 || mode==='stillFull' && full){
+          full++
+          throw new ActionFailure('followProbeCapacity','满页',mode!=='uncertain')
+        }
+        assert.ok(!pages.has(target))
+        pages.add(target)
+        opens.push(target)
+        return {ok:true,target,label:'p'+(targets.indexOf(target)+4),relation:'followed'}
+      }
+      assert.equal(op,'leave_home')
+      assert.ok(args.retire && pages.has(target))
+      closes.push(target)
+      if(['u1','u2'].includes(target) && closes.indexOf(target)===closes.length-1)throw new ActionFailure('technicalTimeout')
+      if(mode==='takeover')throw new ActionFailure('spaceUnavailable')
+      if(mode==='draft')return {ok:true,closed:false,skip:'draft'}
+      pages.delete(target)
+      return {ok:true,closed:true}
+    }} as unknown as Port)
+  await tools.execute('check',{})
+  const visit=(target:string)=>tools.execute('open_home',{target,source:'指定名单'})
+  for(const target of targets.slice(0,2))await visit(target)
+  if(mode==='success'){
+    for(const target of targets.slice(2))await visit(target)
+    assert.deepEqual(opens,targets)
+    assert.deepEqual(closes,['u1','u1','u2','u2','u3','u4','u5'])
+    assert.equal(full,2)
+  }else{
+    await assert.rejects(visit('u3'),mode==='takeover'?/spaceUnavailable/:/满页/)
+    assert.deepEqual(opens,targets.slice(0,2))
+    assert.equal(full,mode==='stillFull'?2:1)
+    assert.equal(closes.length,['pending','uncertain'].includes(mode)?1:2)
+  }
+})
+for(const kind of ['dy_mutual','xhs_mutual']){
+  test(kind+' 主页两次通信失败后仅暂缓，原轮恢复和续领后允许只读重查',async()=>{
+    for(const code of ['technicalTimeout','NETWORK_ERROR'])for(const renew of [false,true]){
+      const events:Result[]=[],visited:string[]=[]
+      const port={signal:new AbortController().signal,
+        order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow'],limits:{targets:['u1','u2']}},
+          task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+        check:async()=>({allowed:['follow'],status:'running',stats:{},pending:[],invitations:[]}),
+        local:()=>{},report:async(e:Result)=>{events.push(e);return {}},tool:async(op:string,args:Result={})=>{
+          const step=args.step||op
+          if(step==='check')return {ok:true,self_user_id:'me'}
+          assert.equal(step,'open_home')
+          visited.push(args.target)
+          if(visited.length<=2)throw new ActionFailure(code)
+          return {ok:true,target:args.target,label:'p'+visited.length,relation:'unfollowed'}
+        }} as unknown as Port
+      let tools=new TaskTools(port)
+      const visit=(target:string)=>tools.execute('open_home',{target,source:'指定名单'})
+      await tools.execute('check',{})
+      assert.ok((await visit('u1')).deferred)
+      assert.ok((await visit('u1')).continueNext)
+      if(renew){tools=new TaskTools(port);await tools.execute('check',{})}
+      else await visit('u2')
+      assert.equal((await visit('u1')).target,'u1')
+      assert.deepEqual(visited,renew?['u1','u1','u1']:['u1','u1','u2','u1'])
+      assert.ok(!events.some(e=>e.type==='incident'))
+    }
+  })
+  test(kind+' 缺作者的残留详情只有关闭权限，关闭失败保留原引用',async()=>{
+    const noteId='123456789012345678901234',keyword='行业',label=kind==='dy_mutual'?'p2':'p1'
+    let closes=0
+    const tools=new TaskTools({signal:new AbortController().signal,
+      order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['follow'],limits:{}},
+        task:{kind,params:{}},attempts:[],deadline:Date.now()+60000},
+      check:async()=>({allowed:['follow'],status:'running',stats:{},pending:[],invitations:[]}),
+      local:()=>{},report:async()=>({}),tool:async(op:string,args:Result={})=>{
+        const step=args.step||op
+        if(step==='check')return {ok:true,self_user_id:'me'}
+        if(step==='search'||step==='scan'||step==='list_notes')return {ok:true,notes:[{note_id:noteId}]}
+        if(step==='open_note')throw Object.assign(new ActionFailure('closeFailed'),{retainedNote:{id:noteId,label}})
+        assert.equal(step,'close_note')
+        assert.equal(args.expectedNoteId,noteId)
+        assert.ok(args.closeOnly && args.keyword===keyword)
+        if(++closes===1)throw new ActionFailure('noteClosePending')
+        return {ok:true,closed:true}
+      }} as unknown as Port)
+    await tools.execute('check',{})
+    await tools.execute('search',{keyword,tab:'general'})
+    await tools.execute('scan',{})
+    await assert.rejects(tools.execute('open_note',{noteId}),/close_note/)
+    await assert.rejects(tools.execute('open_home',{target:'u1',source:'作品作者'}),/核实当前作品/)
+    await assert.rejects(tools.execute('close_note',{}),/noteClosePending/)
+    assert.ok((await tools.execute('close_note',{})).closed)
+    await assert.rejects(tools.execute('close_note',{}),/核实当前作品/)
+    assert.equal(closes,2)
+  })
+}
 test('续领后仅凭本单未决操作只读复核，不创建发送授权',async()=>{
   const {state,run,mock,calls,events}=setup('xhs_mutual')
   await run('check')

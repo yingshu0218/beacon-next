@@ -102,19 +102,20 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     if(cached?.target===target && cached.operationId===operationId && cached.label)return cached
     requireFact(!cached,'该目标另有未清理的复核页，请先核实原操作')
     await trimHomes(ctx,target)
-    const p=await open(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
+    const p=await openPage(ctx,'open_home',{target,keyword,direct:true,from:'direct',tab:'user'})
     requireFact(p.target===target && p.label && p.label!=='p1','无法核实原目标主页')
     const page={...p,operationId,args:{target,label:p.label,keyword}}
     ctx.memory.set(reviewKey(target),page)
     return page
   }
-  async function trimReviews(ctx:ActionContext,target:string,pressure:boolean){
+  async function trimReviews(ctx:ActionContext,target:string,pressure:boolean,retryOnly:boolean){
     const pages=[...ctx.memory].filter(([key,h])=>key.startsWith('review:') && h?.operationId &&
       key===reviewKey(h.target) && h.target!==target && h.args?.label===h.label && h.args.target===h.target)
     if(!pages.length)return
     const state=await ctx.status()
     for(const [key,h] of pages){
-      if(h.keepPage || h.retryRetire && !pressure || h.draft || h.ownDraft || h.checkedDraft ||
+      if(retryOnly && !h.retryRetire || h.keepPage || h.retryRetire && !pressure || h.draft || h.ownDraft || h.checkedDraft ||
+        h.label===ctx.memory.get('note')?.label ||
         state.pending.some(p=>p.target===h.target||p.operationId===h.operationId) ||
         [...ctx.memory].some(([k,p])=>k!==key && (k.startsWith('home:')||k.startsWith('review:')) &&
           (p.label===h.label || h.chatLabel && p.chatLabel===h.chatLabel)))continue
@@ -126,15 +127,21 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         }
         const r=await user(ctx,'leave_home',{...h.args,retire:true})
         if(r.closed===false || r.skip)h.keepPage=true
-        else ctx.memory.delete(key)
+        else {
+          ctx.memory.delete(key)
+          if(retryOnly)return true
+        }
       }catch(error){await retireError(ctx,key,h,error)}
     }
   }
   // 保留最近主页。只回收本轮无待办的旧主页，组件在关闭前再次核对草稿与归属。
-  async function trimHomes(ctx:ActionContext,target:string) {
-    // 主标签、独立核验页和三张目标页会占满抖音空间。仅在容量紧张时复查一次技术中断的清理。
-    const pressure=[...ctx.memory].filter(([k,p])=>(k.startsWith('home:')||k.startsWith('review:')) && p?.label).length>=3
-    await trimReviews(ctx,target,pressure)
+  async function trimHomes(ctx:ActionContext,target:string,retryOnly=false) {
+    // 主标签和关系核验页之外，作品页也占一个位置。实际满页信号优先于本轮缓存的估计。
+    const noteLabel=ctx.memory.get('note')?.label
+    const labels=new Set([...ctx.memory].filter(([k,p])=>(k.startsWith('home:')||k.startsWith('review:')) && p?.label).map(([,p])=>p.label))
+    if(!xhs && noteLabel && noteLabel!=='p1')labels.add(noteLabel)
+    const pressure=retryOnly || labels.size>=3
+    if(await trimReviews(ctx,target,pressure,retryOnly))return true
     if(xhs) return
     const homes=[...ctx.memory].filter(([key,h])=>key.startsWith('home:') && h?.label && h.label!=='p1' &&
       h.args?.label===h.label && h.args.target===h.target && key===homeKey(h.target))
@@ -142,13 +149,27 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     const state=await ctx.status()
     const retain=new Set([target,...state.pending.map(p=>p.target),...state.invitations.map(p=>p.target)])
     for(const [key,h] of homes.slice(0,-1)) {
-      if(retain.has(h.target) || h.ownDraft || h.checkedDraft || h.draft || h.keepPage || h.retryRetire && !pressure ||
-         homes.some(([other,p])=>key!==other && p.label===h.label)) continue
+      if(retryOnly && !h.retryRetire || retain.has(h.target) || h.label===noteLabel || h.ownDraft || h.checkedDraft ||
+         h.draft || h.keepPage || h.retryRetire && !pressure ||
+         [...ctx.memory].some(([other,p])=>key!==other && (other.startsWith('home:')||other.startsWith('review:')) && p.label===h.label)) continue
       try {
         const r=await user(ctx,'leave_home',{...h.args,retire:true})
         if(r.closed===false || r.skip) h.keepPage=true
-        else ctx.memory.delete(key)
+        else {
+          ctx.memory.delete(key)
+          if(retryOnly)return true
+        }
       } catch(e) {await retireError(ctx,key,h,e)}
+    }
+  }
+  // 仅打开页面前的五页守卫可以进入这里。只在确认腾出位置后重试一次，不包装关注或私信。
+  async function openPage(ctx:ActionContext,op:'open_home'|'open_comment_home'|'open_note',args:Result){
+    const read=()=>op==='open_note'?ctx.read(op,args):open(ctx,op,args)
+    try {return await read()}
+    catch(e){
+      if(xhs || !(e instanceof ActionFailure) || e.code!=='followProbeCapacity' || !e.beforeSubmit ||
+        ctx.order.deadline<=Date.now() || !await trimHomes(ctx,args.target||'',true))throw e
+      return read()
     }
   }
   const verify=(ctx:ActionContext,h:Result)=>user(ctx,'verify_follow',{...h.args,...(!xhs && h.relation==='followed' && {expectFollowed:true})})
@@ -183,6 +204,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const self=r.self_user_id||r.identity
       requireFact(self===ctx.order.account.account,'账号身份未核实')
       ctx.memory.set('self',self)
+      ctx.memory.delete('deferredHome')
       return r
     }),
     search:action('搜索用户或综合作品',{keyword,tab:z.enum(['user','general'])},async(ctx,args)=>{
@@ -203,6 +225,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     scroll_results:action('滚动当前结果页',{},ctx=>query(ctx,'scroll_results',search(ctx))),
     open_note:action('打开已观察作品，读取并复核作者',{noteId:uid},async(ctx,{noteId})=>{
       const {keyword,tab}=search(ctx)
+      requireFact(!ctx.memory.has('closeOnly') && !ctx.memory.has('note'),'请先用 close_note 核实关闭上一个作品')
       const row=ctx.memory.get('results')?.notes?.find((r:Result)=>r.note_id===noteId)
       requireFact(tab==='general' && row && !ctx.memory.has('unavailable:'+noteId) &&
         !unavailable(ctx.order,'author',noteId),
@@ -210,10 +233,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       await trimHomes(ctx,'')
       let r:Result
       try {
-        r=await ctx.read('open_note',{keyword,note_id:noteId,...(!xhs && {path:row.path})})
+        r=await openPage(ctx,'open_note',{keyword,note_id:noteId,...(!xhs && {path:row.path})})
         requireFact(r.note_id===noteId,'作品归属发生变化')
         if(!r.author_id) throw new ActionFailure('authorUnknown')
       } catch(e) {
+        if(e instanceof ActionFailure && e.retainedNote?.id===noteId){
+          ctx.memory.set('closeOnly',{note_id:noteId,label:e.retainedNote.label,keyword})
+          throw new ActionFailure(e.code,'仅保留本次作品的关闭入口，请先用 close_note 核实关闭 · '+e.code)
+        }
         if(!(e instanceof ActionFailure) || e.code!=='authorUnknown') throw e
         return skipUnavailable(ctx,'author',noteId,e.code)
       }
@@ -222,9 +249,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       return r
     }),
     close_note:action('关闭已核实的作品',{},async ctx=>{
-      const n=note(ctx)
-      const r=await ctx.read('close_note',xhs?{expectedNoteId:n.note_id,keyword:n.keyword}:{label:n.label})
+      identity(ctx)
+      const retained=ctx.memory.get('closeOnly')
+      const n=retained||note(ctx)
+      const r=await ctx.read('close_note',{expectedNoteId:n.note_id,keyword:n.keyword,...(!xhs && {label:n.label}),closeOnly:!!retained})
+      requireFact(r.ok && !r.skip && r.closed!==false,'未能确认作品已关闭，保留原引用')
+      ctx.memory.delete('closeOnly')
       ctx.memory.delete('note')
+      if(retained && xhs)await skipUnavailable(ctx,'author',n.note_id,'authorUnknown')
       return r
     }),
     resume_home:action('凭本单已验收关注恢复待处理首信的主页，不再次关注',{target:uid},async(ctx,{target})=>{
@@ -240,7 +272,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         requireFact(fresh.target===target && fresh.after==='followed','重用复核页前须核实原目标及已关注关系')
         p={...cached,relation:'followed'}
         ctx.memory.delete(reviewKey(target))
-      }else p=await open(ctx,'open_home',args)
+      }else p=await openPage(ctx,'open_home',args)
       requireFact(p.target===target && p.label,'无法确认原目标')
       await ctx.report({type:'verified',kind:'home'})
       ctx.memory.set(homeKey(target),{...p,args:{target,label:p.label,keyword:args.keyword},source:item.source,noteId:item.noteId,commentId:item.commentId})
@@ -265,7 +297,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const input=xhs?{target,direct,keyword:word,fromNote:n?.note_id}:comment?
         {target,keyword:word,note_id:n.note_id,label:n.label,comment_id:commentId}:
         {target,keyword:word,tab:'user',from:source==='用户搜索'?'search':'direct'}
-      const attempt=()=>open(ctx,!xhs && comment?'open_comment_home':'open_home',input)
+      const attempt=()=>openPage(ctx,!xhs && comment?'open_comment_home':'open_home',input)
+      const deferred=m.get('deferredHome')??new Map()
+      const prior=deferred.get(target)
+      if(prior && Date.now()<prior.until)return prior.result
       await trimHomes(ctx,target)
       let profile:Result|undefined
       for(let i=0;i<2;i++) {
@@ -277,10 +312,21 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         } catch(e) {
           if(e instanceof ActionFailure && ['restrictedTarget','targetPageMissing','targetHomeChanged','opsLimit','writesLimit','budgetExceeded','followProbeCapacity'].includes(e.code)) throw e
           if(closed(e) || ctx.order.deadline<=Date.now() || !(e instanceof ActionFailure)) throw e
-          if(i===1) return skipUnavailable(ctx,'home',target,e.code)
+          if(i===1){
+            if(/^(technicalTimeout|timeout|NETWORK_?ERROR|ETIMEDOUT|ECONNRESET|network)$/i.test(e.code)){
+              const reason='主页通信中断，先继续其他人，恢复后可只读重查 · '+e.code
+              const result={skipped:true,deferred:true,continueNext:true,target,code:e.code,reason}
+              deferred.set(target,{until:Date.now()+30000,result})
+              m.set('deferredHome',deferred)
+              await ctx.report({type:'progress',message:target+' · '+reason})
+              return result
+            }
+            return skipUnavailable(ctx,'home',target,e.code)
+          }
         }
       }
       requireFact(profile,'主页无法核实')
+      m.delete('deferredHome')
       await ctx.report({type:'verified',kind:'home'})
       const state=relationLabel(profile)
       if(state && o.mutualHistory?.follow.includes(target)) await ctx.report({type:'relation',target,state,at:Date.now()})

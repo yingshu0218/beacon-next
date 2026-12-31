@@ -135,6 +135,8 @@ async function open_note(page, cfg, ctx) {
     if (!detail.author_id && detail.note_id === cfg.note_id) {
       ctx.state.opened = {id:cfg.note_id,keyword:cfg.keyword,top:card.top,sent:0};
       const closed=await close_note(page,{expectedNoteId:cfg.note_id,keyword:cfg.keyword},ctx);
+      if(ctx.mutual && !closed.ok && closed.code==='closeFailed')
+        return {...closed,retainedNote:{id:cfg.note_id,label:'p1'}};
       return closed.ok ? fail('authorUnknown') : closed;
     }
   }
@@ -146,6 +148,8 @@ async function open_note(page, cfg, ctx) {
 async function close_note(page, cfg, ctx) {
   const old = ctx.state.opened;
   if (!old || old.id !== cfg.expectedNoteId || old.keyword !== cfg.keyword) return fail('noteChanged');
+  if(cfg.closeOnly && (!ctx.mutual || old.author || page.label!=='p1' || page.spaceId!==ctx.task.spaceId ||
+    page.openedBy==='unknown'))return fail('reviewRequired');
   const activeEditor = await page.evaluate(() => {
     const bar = document.querySelector('.engage-bar.active');
     if (!bar) return null;
@@ -168,10 +172,10 @@ async function close_note(page, cfg, ctx) {
     if (still) return fail('draftPresent');
   }
   await ctx?.pace?.('note_close');
-  if(ctx.reviewIdentity && (await ctx.stopped() || !await page.evaluate(id=>
+  const safeToClose=async()=>!await ctx.stopped() && await page.evaluate(id=>
     location.pathname.split('/').filter(Boolean).at(-1)===id && !!document.querySelector('#noteContainer') &&
-    ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el=>el.innerText.trim()),old.id)))
-    return fail('reviewRequired');
+    ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el=>el.innerText.trim()),old.id);
+  if((ctx.reviewIdentity || ctx.mutual) && !await safeToClose())return fail('reviewRequired');
   await page.keyboard.press('Escape');
   try {
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 2000 });
@@ -185,6 +189,7 @@ async function close_note(page, cfg, ctx) {
       return x > 5 && document.elementFromPoint(x, y) === layer ? { x, y } : null;
     });
     if (!blank) return fail('closeFailed');
+    if(ctx.mutual && !await safeToClose())return fail('reviewRequired');
     await page.mouse.click(blank.x, blank.y);
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 3000 });
   }

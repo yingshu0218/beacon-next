@@ -25,6 +25,7 @@ export class ScrollFailure extends Error {
 // 动作本身没有完成，但结果不会把它当作一次成功的业务提交。调用方可以按错误码决定是否
 // 让手动 Agent 重试；账号、风控、授权或提交未确认等不可逆状态不在此列。
 export class ActionFailure extends Error {
+  retainedNote?:{id:string,label:string}
   constructor(readonly code: string, message = code + '，请人工核对', readonly beforeSubmit = false, readonly chatLabel?:string) {
     super(message)
     this.name = 'ActionFailure'
@@ -428,8 +429,13 @@ export async function createTool(
         (!result.risk || result.risk===code)) throw new ActionFailure(code,code,notSubmitted(result))
       const technical=usesXhsFlow(kind) && ['noteUnavailable','network'].includes(result.risk) && !result.stop && code!=='blocked'
       if(!technical && o.protocol===2 && (result.risk || result.stop || code==='blocked')) throw new ActionFailure('platformBlocked',code,notSubmitted(result))
-      throw new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
+      const failure=new ActionFailure(code, code + (detail ? ' · ' + detail : '') + '，请核对现场',notSubmitted(result),
         mutual && code==='identityUncertain' ? result.chatLabel : cfg.reviewIdentity ? result.homeLabel : undefined)
+      const ref=result.retainedNote
+      if(op==='open_note' && ref?.id && ref.id===params.note_id &&
+        (kind==='dy_mutual' && /^p\d+$/.test(ref.label) && ref.label!=='p1' || kind==='xhs_mutual' && ref.label==='p1'))
+        failure.retainedNote={id:ref.id,label:ref.label}
+      throw failure
     }
     return result
   }

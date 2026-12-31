@@ -105,7 +105,7 @@ test('小红书旧标签读失败有限复查，保留只读补证、写入保�
   for(const step of ['read_chat','verify_follow','leave_home','open_chat','open_home','search_batch','message','follow_home']){
     calls=0
     risk.state.popup=false
-    await beginEvidence({...cur.cfg,step},task)
+    await beginEvidence({...cur.cfg,op:'mutual_user',step},task)
     assert.equal(await checkRestrictions(task),['message','follow_home'].includes(step)?'NETWORK_ERROR':undefined,step)
     assert.equal(calls,2)
     risk.state.popup=true
@@ -120,6 +120,35 @@ test('小红书旧标签读失败有限复查，保留只读补证、写入保�
   }
   p1.openedBy='unknown'
   assert.equal(await primaryNavigationIssue(task,p1),'spaceUnavailable')
+})
+test('小红书综合搜索和作品八个只读入口按实际 op 隔离旧页，不绕过当前页、主标签、接管和写前风险',async()=>{
+  const p1=site(true),cur=site(true),old=site(true)
+  p1.page.label='p1'
+  old.page.label='p3'
+  const task={spaceId:'s',pages:async()=>[p1.page,cur.page,old.page]}
+  const probe=async(opts:Record<string,string>)=>{
+    await beginEvidence({...cur.cfg,...opts},task)
+    try{return await checkRestrictions(task)}finally{await finishEvidence({ok:false})}
+  }
+  for(const reason of ['Execution context was destroyed','Protocol timeout']){
+    let calls=0
+    old.page.evaluate=async()=>{calls++;throw Error(reason)}
+    old.page.url=async()=>{throw Error(reason)}
+    for(const op of ['search','list_notes','scroll_results','open_note','read_comments','scroll_comments','expand_replies','close_note']){
+      calls=0
+      assert.equal(await probe({op,label:'p1'}),undefined,op)
+      assert.equal(calls,2)
+    }
+    for(const op of ['message','follow_home','reply_comment','unknown'])assert.equal(await probe({op,step:'scan'}),'NETWORK_ERROR')
+    assert.equal(await probe({op:'open_note',label:'p3'}),'NETWORK_ERROR')
+    assert.equal(await probe({op:'mutual_user',step:'read_chat',label:'p3',chatLabel:'p2'}),'NETWORK_ERROR')
+    const original=p1.page.evaluate
+    p1.page.evaluate=old.page.evaluate
+    assert.equal(await probe({op:'read_comments'}),'NETWORK_ERROR')
+    p1.page.evaluate=original
+  }
+  cur.page.openedBy='unknown'
+  assert.equal(await probe({op:'read_comments'}),'spaceUnavailable')
 })
 test('抖音收件人隐私拒收不进异常队列，同时出现验证时仍上报',async()=>{
   const {page,state,space,cfg}=site(false)

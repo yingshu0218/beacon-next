@@ -98,7 +98,7 @@ if (cfg.mutual) {
   try {
     task=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg,state);
   } catch(error) {
-    const code=['spaceUnavailable','stopped'].includes(error.message)?error.message:'spaceUnverified';
+    const code=['spaceUnavailable','stopped','technicalTimeout'].includes(error.message)?error.message:'spaceUnverified';
     emit({op:OP,ok:false,code,beforeSubmit:true});
     process.exit(0);
   }

@@ -12,7 +12,7 @@ async function action() {
   if(cfg.mutualPreview){
     if(cfg.op==='end' && !cfg.spaceId)return {ok:true,closed:false}
     try {space=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg)}
-    catch(error){return {ok:false,code:['stopped','spaceUnavailable'].includes(error.message)?error.message:'spaceUnverified',beforeSubmit:true}}
+    catch(error){return {ok:false,code:['stopped','spaceUnavailable','technicalTimeout'].includes(error.message)?error.message:'spaceUnverified',beforeSubmit:true}}
   }else{
     const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
     if (cfg.op === 'end' && !spaces.length) return { ok: true }
