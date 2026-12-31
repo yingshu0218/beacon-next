@@ -130,10 +130,13 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     if(!pages.length)return
     const state=await ctx.status()
     for(const [key,h] of pages){
-      const pure=pressure && h.reviewOnly && !ctx.memory.has(homeKey(h.target))
+      const isolated=h.reviewOnly && !ctx.memory.has(homeKey(h.target))
+      const pure=pressure && isolated
       const canRetireMessage=pure && !xhs && (h.reviewSnapshot && h.prepared || h.reviewEmpty && !h.prepared)
-      const refresh=pure && !xhs && h.snapshotChanged && !state.pending.some(p=>p.target===h.target||p.operationId===h.operationId)
-      if(retryOnly && !h.retryRetire && !refresh || h.keepPage || h.snapshotChanged && !refresh || h.retireAfter>Date.now() || h.retryRetire && !pressure || h.draft || h.ownDraft || h.checkedDraft ||
+      const refresh=isolated && !xhs && h.snapshotChanged && !state.pending.some(p=>p.target===h.target||p.operationId===h.operationId)
+      // 真实满页时，即使缓存只有一两张复核页，也允许首次核验并释放其中一张。
+      // 小红书没有五页信号，已结案的清理超时在下一次切换目标时复查，仍受冷却限制。
+      if(retryOnly && !pure && !h.retryRetire || h.keepPage || h.snapshotChanged && !refresh || h.retireAfter>Date.now() || h.retryRetire && !pressure && !xhs || h.draft || h.ownDraft || h.checkedDraft ||
         h.label===ctx.memory.get('note')?.label ||
         state.pending.some(p=>(p.target===h.target||p.operationId===h.operationId) &&
           !(pure && p.target===h.target && p.operationId===h.operationId && p.status==='unknown' &&

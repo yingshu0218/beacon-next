@@ -539,11 +539,12 @@ test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未�
   assert.ok(closed.length>=3)
   assert.equal(events.filter(e=>e.type==='proof').length,0)
 })
-for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七人只读复核快照与验收分离 '+mode,async()=>{
+for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七人只读复核快照与验收分离 '+mode+' 可用页数 '+slots,async()=>{
   const records=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'本方原文'}))
   const pending=[...records],pages=new Map<string,Row>(),proofs=new Set<string>()
-  let serial=1,reads=0
-  const space={spaceId:'s',page:()=>({}),pages:async()=>[{...base,label:'p1'},...pages.values()]}
+  let serial=1,reads=0,timeout=slots===2
+  const reserved=slots===2?[{...base,label:'p9'},{...base,label:'p10'}]:[]
+  const space={spaceId:'s',page:()=>({}),pages:async()=>[{...base,label:'p1'},...reserved,...pages.values()]}
   const tools=new TaskTools({signal:new AbortController().signal,
     order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:[],limits:{}},task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
     check:async()=>({status:'running',allowed:[],stats:{},pending,invitations:[]}),local:()=>{},
@@ -558,7 +559,7 @@ for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七�
       const target=args.target
       if(op==='check')return {ok:true,self_user_id:'me'}
       if(op==='open_home'){
-        if(pages.size>=4)throw new ActionFailure('followProbeCapacity','满页',true)
+        if(pages.size>=slots)throw new ActionFailure('followProbeCapacity','满页',true)
         const label='p'+(++serial)
         const msg={id:mode==='temporary'?'temp':'123',fromMe:true,text:'本方原文'}
         const messages=mode==='ambiguous'?[msg,{...msg,id:'234'}]:[msg]
@@ -577,6 +578,7 @@ for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七�
         return mode==='closed'?{ok:true,target,skip:'chatNotOpen'}:{ok:true,target,identityVerified:true,messages:pages.get(target)!.messages}
       }
       assert.equal(op,'leave_home')
+      if(timeout){timeout=false;throw new ActionFailure('technicalTimeout')}
       return douyinMutual(space,{...args,op,waitFile:[]})
     }} as unknown as Port)
   await tools.execute('check',{})
@@ -586,12 +588,14 @@ for(const mode of ['settled','ambiguous','temporary','closed'])test('抖音七�
   }
   assert.equal(proofs.size,mode==='settled'?7:0)
   assert.equal(pending.length,7-proofs.size)
+  assert.equal(timeout,false)
+  assert.ok(pages.size<=slots)
   if(mode==='settled')assert.ok(reads>7)
 })
 for(const mode of ['editorUnavailable','chatIdentityUnknown','missing','readonly','draft'])test('小红书复核聊天标签只读重用与回收 '+mode,async()=>{
   const records=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'本方原文'}))
   const pending=[...records],pages=new Map<string,Row>(),proofs=new Set<string>()
-  let serial=1,opens=0,ready=false,closes=0
+  let serial=1,opens=0,ready=false,closes=0,timeout=mode==='missing'
   const ctx={mutual:true,task:{spaceId:'s',pages:async()=>[...pages.values()]},expectedAccount:'me',selfUserId:'me',
     human:{profiles:{browse:{}}},stopped:async()=>false}
   const make=(label:string,target:string,chat=false)=>({...base,label,title:async()=>'',
@@ -638,6 +642,7 @@ for(const mode of ['editorUnavailable','chatIdentityUnknown','missing','readonly
         return {ok:true,target,chatLabel:args.chatLabel,matched:true,readOnly:true,messages:[{mine:true,bubble:true,text:'本方原文',id:'me.'+target+'.abc'}]}
       }
       assert.ok(['close_chat','leave_home'].includes(step))
+      if(timeout){timeout=false;throw new ActionFailure('technicalTimeout')}
       const r=await ACTIONS.mutual_user(p1,args,ctx)
       if(!r.ok)throw new ActionFailure(r.code)
       return r
