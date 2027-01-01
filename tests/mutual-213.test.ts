@@ -633,11 +633,12 @@ for(const url of ['about:blank','chrome-error://chromewebdata/'])test('小红书
   assert.equal(opens,4)
   assert.equal(inspects,5)
 })
-test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未决或关闭草稿',async()=>{
+for(const slots of [4,2])test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未决或关闭草稿 '+slots,async()=>{
   const pending=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'原消息'}))
   const pages=new Map<string,Row>(),closed:string[]=[],messages=new Map<string,Row[]>(),events:Row[]=[]
-  let serial=1,draft=''
-  const space={spaceId:'s',page:()=>({}),pages:async()=>[{...base,label:'p1'},...pages.values()]}
+  let serial=1,draft='',timeout=slots===2
+  const reserved=slots===2?[{...base,label:'p9'},{...base,label:'p10'}]:[]
+  const space={spaceId:'s',page:()=>({}),pages:async()=>[{...base,label:'p1'},...reserved,...pages.values()]}
   const tools=new TaskTools({signal:new AbortController().signal,
     order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:[],limits:{}},task:{kind:'dy_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
     check:async()=>({status:'running',allowed:[],stats:{},pending,invitations:[]}),local:()=>{},
@@ -645,7 +646,7 @@ test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未�
       const target=args.target
       if(op==='check')return {ok:true,self_user_id:'me'}
       if(op==='open_home'){
-        if(pages.size>=4)throw new ActionFailure('followProbeCapacity','满页',true)
+        if(pages.size>=slots)throw new ActionFailure('followProbeCapacity','满页',true)
         const label='p'+(++serial)
         pages.set(target,{...base,label,url:async()=>'https://www.douyin.com/user/'+target,
           close:async()=>{closed.push(target);pages.delete(target)},
@@ -662,17 +663,17 @@ test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未�
       if(op==='read_chat')return {ok:true,target,identityVerified:true,messages:messages.get(target)||[]}
       assert.equal(op,'leave_home')
       assert.ok(args.reviewOnly && events.some(e=>e.message?.includes(args.reviewSnapshot)))
+      if(timeout){timeout=false;throw new ActionFailure('technicalTimeout')}
       return douyinMutual(space,{...args,op,waitFile:[]})
     }} as unknown as Port)
   await tools.execute('check',{})
   const review=(n:number)=>tools.execute('review_message',{operationId:pending[n].operationId})
   for(let i=0;i<4;i++){
     assert.equal((await review(i)).result,'unknown')
-    messages.set(pending[i].target,[{text:'新到消息',id:'1'}])
+    messages.set(pending[i].target,[i===1?{text:'原消息',fromMe:true,id:'1234567'}:{text:'新到消息',id:'1'}])
   }
-  draft=pending[0].target
+  draft=pending[slots===4?0:3].target
   // 关前新增消息即使与本方原文完全相符也只更新快照，不能借回收自动结算。
-  messages.set(pending[1].target,[{text:'原消息',fromMe:true,id:'1234567'}])
   for(let i=4;i<7;i++)assert.equal((await review(i)).result,'unknown')
   assert.ok(pages.has(draft))
   assert.ok(closed.length>=3)

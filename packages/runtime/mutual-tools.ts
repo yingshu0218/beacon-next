@@ -150,8 +150,9 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
         p.operationId===h.operationId && p.status==='unknown' && p.action==='message')
       const needsView=pendingMessage && !h.reviewSnapshot && !h.reviewEmpty && !h.snapshotChanged
       const canRetireMessage=pure && !xhs && (needsView || h.reviewSnapshot && h.prepared || h.reviewEmpty && !h.prepared)
-      const refresh=isolated && !xhs && h.snapshotChanged && (pendingMessage ||
-        !state.pending.some(p=>p.target===h.target||p.operationId===h.operationId))
+      // 浏览器可能还有作品、核验等未计入缓存的标签。首次得知已满时就核对最新快照。
+      const refresh=pendingMessage && (retryOnly || h.snapshotChanged) ||
+        isolated && !xhs && h.snapshotChanged && !state.pending.some(p=>p.target===h.target||p.operationId===h.operationId)
       // 真实满页时，即使缓存只有一两张复核页，也允许首次核验并释放其中一张。
       // 小红书没有五页信号，已结案的清理超时在下一次切换目标时复查，仍受冷却限制。
       if(retryOnly && !pure && !h.retryRetire || h.keepPage || h.snapshotChanged && !refresh || h.retireAfter>Date.now() || h.retryRetire && !pressure && !xhs || h.draft || h.ownDraft || h.checkedDraft ||
