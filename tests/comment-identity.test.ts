@@ -6,7 +6,7 @@ import {TaskTools,type Port} from '../packages/runtime/task-tools.ts'
 const noteId='1234567890123456',commentId='123',target='buyer'
 function fixture(kind:string,write=true,available=1) {
   const events:Result[]=[], calls:Result[]=[]
-  const state={channel:{available},allowed:write?['message','follow']:[],status:'running',stats:{},pending:[],invitations:[{target,commentId}]}
+  const state={channel:{available},allowed:write?(kind==='xhs_leads'?['comment']:['message','follow']):[],status:'running',stats:{},pending:[],invitations:[{target,commentId}]}
   const mock={fault:'',self:'me',submitted:false}
   const port={
     signal:new AbortController().signal,
@@ -22,6 +22,7 @@ function fixture(kind:string,write=true,available=1) {
       if(op==='observe') return {pages:['p1','p2','p3','p4']}
       if(op==='read_comments') return {note_id:noteId,comments:[{comment_id:commentId,user_id:target,nickname:'用户',text:'咨询'}]}
       if(op==='inspect_comment_user') return {ok:true,opened:true,matched:true,target,label:'p3'}
+      if(op==='close_note')return {ok:true,closed:true}
       return {ok:true,note_id:noteId,target:{comment_id:commentId,user_id:target},sent:true,message_id:kind==='xhs_comment_dm'?'me.buyer.456':'456',message_text:args.text}
     },
   } as unknown as Port
@@ -35,7 +36,7 @@ function fixture(kind:string,write=true,available=1) {
     await run('open_chat',{commentId})
   }
   const send=()=>run('message',{commentId,reason:'真实需求',text:'你好，方便交流吗？'})
-  return {run,open,send,tools,events,calls,mock}
+  return {run,open,send,tools,events,calls,mock,port}
 }
 test('小红书仍在详情时换词失败，允许关详情后按原词重读卡片',async()=>{
   const {run,calls,events,mock}=fixture('xhs_comment_dm')
@@ -155,3 +156,104 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm']){
     }
   })
 }
+
+for(const kind of ['dy_comment','dy_comment_dm','xhs_leads','xhs_comment_dm','dy_leads','dy_inbox','dy_unfollow','xhs_unfollow']){
+  test(kind+' 只读 check 通信中断只重查一次，超时不清除真实身份疑点',async()=>{
+    const {mock,tools,run,calls,events}=fixture(kind,false)
+    mock.fault='technicalTimeout'
+    await assert.rejects(run('check'))
+    assert.equal(calls.length,2)
+    assert.ok(tools.technicalCheck && !events.some(e=>e.identityReview || e.type==='incident'))
+    mock.fault='identityUncertain'
+    await assert.rejects(run('check'))
+    assert.equal(calls.length,3)
+    assert.equal(events.at(-1)?.identityReview,true)
+    mock.fault='timeout'
+    await assert.rejects(run('check'))
+    assert.equal(calls.length,5)
+    assert.ok(!tools.technicalCheck && tools.needsIdentityReview && events.at(-1)?.identityReview)
+    mock.fault='accountMismatch'
+    await assert.rejects(run('check'))
+    assert.equal(calls.length,6)
+    assert.equal(events.at(-1)?.type,'incident')
+  })
+}
+
+test('首次提交证据使用登记时钟，通信重查不改变业务提交次数',async()=>{
+  const {port,open,send,calls,events}=fixture('dy_comment_dm')
+  const at=Date.now()-3600000
+  port.reserve=async intent=>({operationId:intent.operationId,deadline:Date.now()+60000,keys:[],at})
+  await open()
+  await send()
+  const proofs=events.filter(e=>e.type==='proof')
+  assert.equal(proofs.length,1)
+  assert.ok(proofs[0].proof.at>=at && proofs[0].proof.at<at+30000)
+  assert.equal(calls.filter(c=>c.op==='dm_comment_user').length,1)
+})
+
+for(const kind of ['xhs_leads','xhs_comment_dm'])test(kind+' 作者未知的保留页只能核实关闭，超时重试仍绑定原词和 p1',async()=>{
+  const {run,port,calls}=fixture(kind)
+  const tool=port.tool
+  let closes=0
+  port.tool=async(op,args)=>{
+    if(op==='open_note')throw Object.assign(new ActionFailure('closeFailed'),{retainedNote:{id:noteId,label:'p1'}})
+    if(op==='close_note') {
+      assert.deepEqual(args,{expectedNoteId:noteId,keyword:'业务',detailLabel:'p1',closeOnly:true})
+      if(!closes++)throw new ActionFailure('technicalTimeout')
+      return {ok:true,closed:true}
+    }
+    return tool(op,args)
+  }
+  await run('check')
+  await run('search',{keyword:'业务'})
+  assert.ok((await run('open_note',{noteId})).closeOnly)
+  assert.deepEqual((await run('list_pages')).notes,[])
+  for(const name of ['read_comments','open_note','search',kind==='xhs_leads'?'comment':'follow'])
+    await assert.rejects(run(name),/作者未核实/)
+  await assert.rejects(run('close_note',{noteId:'other'}))
+  await assert.rejects(run('close_note'),/technicalTimeout/)
+  assert.ok((await run('close_note')).closed)
+  assert.equal(closes,2)
+  assert.ok(!calls.some(c=>c.op==='dm_comment_user'||c.op==='reply_comment'))
+})
+
+test('评论私信失联保留双层引用，确认消失才要求重新读取原评论',async()=>{
+  const {run,open,port}=fixture('xhs_comment_dm')
+  await open()
+  const tool=port.tool
+  let mode='timeout'
+  port.tool=async(op,args)=>{
+    if(op==='inspect_comment_user' && mode!=='restored'){
+      if(mode==='timeout')throw new ActionFailure('technicalTimeout')
+      return {ok:true,sessionGone:true,noteId,target,skip:'pageMissing'}
+    }
+    return tool(op,args)
+  }
+  await run('read_chat',{commentId})
+  assert.equal((await run('list_pages')).chats.length,1)
+  mode='gone'
+  await run('read_chat',{commentId})
+  assert.equal((await run('list_pages')).chats.length,0)
+  await assert.rejects(run('open_chat',{commentId}))
+  mode='restored'
+  await run('read_comments')
+  assert.ok((await run('open_chat',{commentId})).matched)
+})
+
+test('仅可重定位的未知结果允许关闭原笔记，保留会话及禁止关聊天页',async()=>{
+  const {run,open,port}=fixture('xhs_comment_dm')
+  await open()
+  const p:any={status:'pending',action:'message',text:'问候',target,commentId,noteId,keyword:'业务'}
+  const state:any=await port.check()
+  state.pending.push(p)
+  await assert.rejects(run('close_note'),/在途/)
+  p.status='unknown'
+  await assert.rejects(run('close_note'),/定位/)
+  p.source={nickname:'用户',commentText:'已变化'}
+  await assert.rejects(run('close_note'),/定位/)
+  p.source.commentText='咨询'
+  await run('close_note')
+  assert.equal((await run('list_pages')).chats.length,1)
+  await assert.rejects(run('close_chat',{commentId}),/未决/)
+  assert.ok((await run('read_chat',{commentId})).matched)
+})

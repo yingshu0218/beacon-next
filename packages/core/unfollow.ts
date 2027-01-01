@@ -54,7 +54,7 @@ export function unfollowCandidates(s: State, order: Order, now: number): Unfollo
     const accepted = follow.evidence.find(p => p.accepted === 'confirmed' && p.target === target &&
       p.account === row.account && p.relation === 'followed')
     if (!accepted || !accepted.at || !accepted.recorded || !follow.at) continue
-    const followedAt = Math.max(row.followAt, follow.at, accepted.at, accepted.recorded)
+    const followedAt = Math.max(row.followAt, follow.at, accepted.effectiveAt??accepted.at, accepted.recorded)
     if (now - followedAt > days * 86400000) candidates.push({ target, followId: follow.id, followedAt })
   }
   return candidates.sort((a, b) => a.followedAt - b.followedAt)

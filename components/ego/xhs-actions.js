@@ -185,22 +185,23 @@ async function probe(page, riskOnly=false) {
     const bodyText = (document.body?.innerText || '').slice(0,1600);
     const visible=el=>el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
       el.getClientRects().length && !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
-    const toast = [...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')].filter(visible)
-      .map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
+
     return {
       readyState: document.readyState,
       bodyText,
-      toast,
+      business:!!document.querySelectorAll('#noteContainer,[data-e2e="im-dialog"],.search-result-card,.chat-item,.comment-item').length,
       hasProfileLink: !riskOnly && Boolean(document.querySelector('a[href^="/user/profile/"]')),
-      hasLoginContainer: [...document.querySelectorAll('.login-container, .login-modal, #login-btn')].some(visible),
-      hasCaptcha: [...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"]')].some(visible),
+      hasLoginContainer: [...document.querySelectorAll('#login-btn')].some(visible),
     };
   },riskOnly);
-  // 正文或隐藏 toast 不构成封禁证据，限制由独立的可见性探针核对。
-  // 共享的非互关入口也须复核疑似限制的可见性。互关的 riskOnly 入口已单独核对并留证。
-  const restriction=!riskOnly && /封禁|封停|禁言|处罚|冻结|限制/.test((dom.bodyText||'')+(dom.toast||''))
-    ? await page.evaluate(xhsRestriction) : null;
-  const risk = restriction || classifyRisk({ href, title, ...dom, visibleProbe:true });
+  // 可见告警逐层分类，不能拼接不同弹窗的主体和正文。
+  const view=await page.evaluate(xhsRestriction,{inspect:true,probe:true});
+  const primary=classifyRisk({href,title,...dom,bodyText:dom.business?'':dom.bodyText,visibleProbe:true});
+  const warnings=(view?.toasts||[]).map(toast=>classifyRisk({href,toast,visibleProbe:true}));
+  const risk=({verification:'captcha',login:'login',rate:'rate',greetingLimit:'greetingLimit'})[view?.notice] ||
+    (view?.restriction!=='restrictedTarget' && view?.restriction) ||
+    [primary,...warnings].find(r=>['captcha','login','rate','greetingLimit'].includes(r)) ||
+    view?.restriction || warnings.find(Boolean) || primary;
   return { href, title, ...dom, risk };
 }
 
@@ -976,7 +977,7 @@ export async function commentLogin(target, self, ctx, attempts=48, intervalMs=25
 async function dm_comment_user(page, params, ctx) {
   const op = 'dm_comment_user';
   const mode=params.mode;
-  const readonly=['inspect','prepare','review','release','relation'].includes(mode);
+  const readonly=['inspect','diagnostic','prepare','review','release','relation'].includes(mode);
   if(!readonly && !['follow','send'].includes(mode)) return fail(op,'badParams');
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
   const text = String(params.text || '').trim();
@@ -1031,6 +1032,40 @@ async function dm_comment_user(page, params, ctx) {
     const key=[params.expectedNoteId,commentId,expectedUser].join(':');
     const sessions=ctx.state.commentSessions??={};
     const session=sessions[key]??={};
+    if(ctx.reviewIdentity && (session.home || session.chat || params.homeLabel || params.chatLabel)) {
+      const pages=await ctx.task.pages();
+      const trusted=p=>p && p.spaceId===ctx.task.spaceId && p.openedBy!=='unknown' && /^p\d+$/.test(p.label);
+      const byLabel=new Map(pages.map(p=>[p.label,p]));
+      const primary=byLabel.get('p1');
+      if(!pages.every(trusted) || byLabel.size!==pages.length || !primary || page.label!=='p1' || !trusted(page) ||
+         ctx.state.spaceId && ctx.state.spaceId!==ctx.task.spaceId) return failure('SPACE_UNAVAILABLE');
+      const labels=[session.home || params.homeLabel,session.chat || params.chatLabel].filter(Boolean);
+      if(labels.some(label=>label==='p1'||!/^p\d+$/.test(label)) || new Set(labels).size!==labels.length ||
+         session.home && params.homeLabel && session.home!==params.homeLabel ||
+         session.chat && params.chatLabel && session.chat!==params.chatLabel) return failure('SPACE_UNAVAILABLE');
+      if(labels.some(label=>!byLabel.has(label))) {
+        if(!readonly) return skip('pageMissing');
+        if(!ctx.state.spaceId || !primary.openedBy || primary.openedBy!==page.openedBy ||
+          page.targetId && primary.targetId!==page.targetId)return failure('SPACE_UNAVAILABLE');
+        if(new URL(await primary.url()).origin!==ORIGIN) return failure('wrongSite');
+        // 同一组的其余标签必须仍指向原用户，不能把换人或接管误作丢页。
+        const h=byLabel.get(session.home||params.homeLabel),c=byLabel.get(session.chat||params.chatLabel);
+        if(h) {
+          const u=new URL(await h.url());
+          if(u.origin!==ORIGIN)return failure('wrongSite');
+          if(u.pathname.replace(/\/$/,'')!=='/user/profile/'+expectedUser)return failure('targetMismatch');
+        }
+        if(c) {
+          if(new URL(await c.url()).origin!==ORIGIN)return failure('wrongSite');
+          if(!(await c.evaluate(readMutualChat,{target:expectedUser,action:'inspect'})).matched)return failure('targetMismatch');
+        }
+        if(!h) delete session.home;
+        if(!c) delete session.chat;
+        if(!h && !c) delete sessions[key];
+        return skip('pageMissing',{sessionGone:true,noteId:params.expectedNoteId});
+      }
+      if(params.homeLabel && !session.home || params.chatLabel && !session.chat)return failure('SPACE_UNAVAILABLE');
+    }
     const owned=async label=>{
       const p=(await ctx.task.pages()).find(p=>p.label===label);
       if (!p) throw Error('pageMissing');
@@ -1094,7 +1129,8 @@ async function dm_comment_user(page, params, ctx) {
     await home.waitForURL(new RegExp('/user/profile/' + expectedUser + '/?(?:[?#]|$)'), { timeout: 12_000 }).catch(() => {});
     let homeUrl;
     try { homeUrl = new URL(await home.url()); } catch { homeUrl = null; }
-    if (!homeUrl || homeUrl.origin !== ORIGIN || homeUrl.pathname.replace(/\/$/, '') !== '/user/profile/' + expectedUser)
+    if(homeUrl && homeUrl.origin!==ORIGIN)return failure('wrongSite');
+    if (!homeUrl || homeUrl.pathname.replace(/\/$/, '') !== '/user/profile/' + expectedUser)
       return failure('targetMismatch');
     await home.waitForSelector('.user-page-header, .user-info', { state: 'visible', timeout: 12_000 }).catch(() => {});
     let blocked = await probe(home);
@@ -1106,6 +1142,7 @@ async function dm_comment_user(page, params, ctx) {
     if (session.chat) {
       chat=await owned(session.chat);
       if (!chat || chat.label===home.label) return failure('SPACE_UNAVAILABLE');
+      if(new URL(await chat.url()).origin!==ORIGIN)return failure('wrongSite');
     }
     if(mode==='inspect'||mode==='relation') return {ok:true,target:expectedUser,after:profile.relation,policy:followPolicy,
       label:home.label,chatLabel:chat?.label};
@@ -1172,7 +1209,9 @@ async function dm_comment_user(page, params, ctx) {
     profile = await home.evaluate(readMutualHome, { target: expectedUser, action: 'comment_dm' });
     const afterFollow = commentDmAfterFollowPolicy(profile);
     if (afterFollow === 'siteChanged') return failure('SITE_CHANGED');
-    if (afterFollow !== 'send') return skip(afterFollow, { followed: true });
+    if(mode==='diagnostic') {
+      if(commentDmFollowPolicy(profile)!=='follow' && afterFollow!=='send') return skip('no_entry');
+    } else if (afterFollow !== 'send') return skip(afterFollow, { followed: true });
 
     stage='chatOpen';
     if(ctx.reviewIdentity) await checkPageRoom(ctx.task);
@@ -1213,9 +1252,10 @@ async function dm_comment_user(page, params, ctx) {
       if(row.platformAlert) throw Object.assign(Error(row.platformAlert),{code:row.platformAlert});
       return row;
     };
-    if(mode==='prepare'||mode==='review'){
+    if(mode==='prepare'||mode==='review'||mode==='diagnostic'){
       const view=await read('inspect');
       if(!view.matched) return skip('chatIdentityUnknown',{chatLabel:chat.label});
+      if(view.peer && norm(view.peer)!==norm(params.nickname)) return skip('recipientMismatch');
       return {ok:true,target:expectedUser,opened:true,label:home.label,chatLabel:chat.label,...view};
     }
     if(mode!=='send') return failure('badParams');
@@ -1297,6 +1337,7 @@ async function review_comment(page,p,ctx) {
   const read=async()=>{
     const row=await page.evaluate(readReplySnapshot,{commentId,selfUserId:account});
     if(row?.note_id!==noteId || row.target.user_id!==target || row.target.parent_comment_id!==p.expectedParent ||
+      p.expectedParent && norm(row.target.parent_text).slice(0,1500)!==norm(p.expectedParentText) ||
       norm(row.target.comment_text)!==norm(p.expectedText) || norm(row.target.nickname)!==norm(p.nickname)) return;
     const hits=row.replies.filter(r=>r.text===p.expectedReply && r.comment_id!==commentId);
     if(hits.length!==1 || (hits[0].reply_to || p.expectedParent) && hits[0].reply_to!==commentId) return;
@@ -1316,7 +1357,7 @@ async function review_comment(page,p,ctx) {
 
 export const ACTIONS = {
   review_comment,
-  inspect_comment_user:(page,params,ctx)=>dm_comment_user(page,{...params,mode:['prepare','review','release','relation'].includes(params.view)?params.view:'inspect',armed:false},ctx),
+  inspect_comment_user:(page,params,ctx)=>dm_comment_user(page,{...params,mode:['diagnostic','prepare','review','release','relation'].includes(params.view)?params.view:'inspect',armed:false},ctx),
   open, reload, recover, search, ...navigation, read_note, read_comments,
   expand_replies, reply_comment, cancel_reply, scroll, screenshot, check, dm_comment_user, mutual_user,
 };
@@ -1486,13 +1527,21 @@ export function readMutualChat({target,action,point,track,reviewed,account,quota
       return {matched:true,outgoing:true,code:'recipientRejected',rejected:true,skip:'对方拒收或本会话已达限',platformAlert};
     if(same.length>1) return {...unknown,platformAlert,reason:'本方同文多条'};
   }
-  if (!shown(editor) || editor.getAttribute('contenteditable')!=='true') {
+  if (!shown(editor) || editor.getAttribute('contenteditable')!=='true' || editor.disabled || editor.readOnly ||
+      editor.closest?.('[inert],[aria-disabled="true"],[aria-readonly="true"]') ||
+      editor.checkVisibility?.({opacityProperty:true,visibilityProperty:true})===false) {
     if(action==='inspect') return {matched:true,peer,history,messages,platformAlert,readOnly:true,
       identitySource:'url+activeConversation',editorVisible:false,reason:'会话仅可读取，未核实可编辑输入框'};
     return {...unknown,platformAlert,reason:'编辑器未就绪'};
   }
   const text=clean(editor.innerText);
-  if (action==='inspect') return {matched:true,peer,history,draft:text,messages,platformAlert,identitySource:'url+activeConversation',editorVisible:true};
+  if (action==='inspect') {
+    const rect=editor.getBoundingClientRect();
+    const enterReady=!!peer && !text && !history && !quotas.length &&
+      root.querySelectorAll?.('.xhs-im-input-bar-editor')?.length===1 &&
+      !!editor.contains?.(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+    return {matched:true,peer,history,draft:text,messages,platformAlert,identitySource:'url+activeConversation',editorVisible:true,enterReady};
+  }
   if (action==='editor') {
     if (history) return {skip:'history'};
     if (text) return {skip:'draft'};

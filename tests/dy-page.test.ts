@@ -298,3 +298,21 @@ test('抖音打开时已核实作者后，评论懒加载重绘不会丢失作�
   assert.equal(read.author_id, authorId)
   assert.equal(read.ready, true)
 })
+
+test('只读巡检 check 不读会话，列表和通知将身份缺失与错号分开',async()=>{
+  const {checkInbox}=await import(new URL('../components/ego/dy-inbox.js',import.meta.url).href)
+  const f=fixture(),views:string[]=[]
+  const page={evaluate:(fn:Function,args:{view:string})=>{views.push(args.view);return f.evaluate(fn,args)},
+    waitForFunction:async()=>{},goto:async(url:string)=>{f.location.href=url}}
+  const cfg={inbox:true,dryRun:true,accountId,deadline:Date.now()+15000,stopFile:''}
+  f.anchor.pathname='/user/'+accountId
+  assert.equal((await checkInbox({page:()=>page},cfg)).identity,accountId)
+  assert.ok(views.every(v=>v==='identity'||v==='account'))
+  for(const view of ['inbox','notices']){
+    f.anchor.pathname='/user/self'
+    assert.equal(f.read(view,{reviewIdentity:true}).code,'identityUncertain')
+    f.anchor.pathname='/user/other'
+    assert.equal(f.read(view,{reviewIdentity:true}).code,'accountMismatch')
+  }
+  await assert.rejects(checkInbox({page:()=>page},cfg),/accountMismatch/)
+})

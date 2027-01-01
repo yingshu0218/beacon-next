@@ -9,7 +9,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { externalTender, type Order } from '../../packages/core/model.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
-import { ManualDesk } from './manual.ts'
+import { ManualDesk, ongoing } from './manual.ts'
 import { taskEvent,type TaskEvent } from '../../packages/core/task-protocol.ts'
 import type { Progress } from '../../packages/runtime/tender-research.ts'
 import { invokeEgo } from '../../packages/runtime/ego.ts'
@@ -77,11 +77,13 @@ type Queue = {
   checking?: boolean
   jobs: Job[]
   outbox: (Report | ManualEvent | (TaskEvent & {status?:never}))[]
+  receiptReview?:{packet:TaskEvent;reason:string}[]
   logs: string[]
 }
 type Probe = {
   profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
   profileSample?:string
+  sampledAt?:number
   profiles: string[]
   profileNames?: Record<string, string>
   bots: string[]
@@ -113,7 +115,7 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
   const env: Record<string, string> = {}
   env['工作根目录'] = rootStatus(folder, config.workspaceParent, config.workspaceDirect)
   let directory = readProfiles([])
-  let profileProbe:Probe['profileProbe']='unavailable'
+  let sampledAt=performance.now()
   const bots: string[] = []
   const model = config.model
   const checks = (deliveryOnly ? [] : model.bots?.length ? model.bots : ['default']).map(async (bot) => {
@@ -138,18 +140,19 @@ export async function probe(folder: string, config: Settings, onDsh?: (root?: st
           config.ego,
         )
         directory = readProfiles(res.items)
-        profileProbe=directory.profileProbe
+        sampledAt=performance.now()
       } catch(error) {
-        profileProbe=signal.aborted || /timeout|timed out|abort/i.test(String(error))?'timeout':'unavailable'
+        directory.profileProbe=signal.aborted || /timeout|timed out|abort/i.test(String(error))?'timeout':'unavailable'
       }
     })(),
   )
   await Promise.all(checks)
-  env['Ego Browser'] = directory.profiles.length ? '已就绪' : '未检测到 Profile'
+  const {profileProbe}=directory
+  env['Ego Browser'] = profileProbe==='ok' ? '已就绪' : '探测异常 · '+profileProbe
   env.Hermes = deliveryOnly ? '仅收单，未调用' : bots.length ? '已连接' : '未连接'
   env['模型接口'] = deliveryOnly ? '未调用' : bots.length ? '可访问，运行时核验' : '未连接'
   env['账号登录'] = '执行时核对'
-  return { ...directory, profileProbe, profileSample:crypto.randomUUID(), bots, env }
+  return { ...directory, profileProbe, profileSample:crypto.randomUUID(), sampledAt, bots, env }
 }
 export class Agent {
   state: Queue
@@ -258,12 +261,12 @@ export class Agent {
     if (!res.ok) {
       const body = await res.json().catch(()=>null)
       const message=typeof body?.error==='string' && body.error || '中台返回 ' + res.status
-      throw Object.assign(Error(message),{status:res.status,rejected:res.status===400})
+      throw Object.assign(Error(message),{status:res.status,rejected:res.status===400,proofRejected:res.status===400 && body?.code==='PROOF_REJECTED'})
     }
     return res.json()
   }
   async connect(url: string) {
-    if (this.state.jobs.length || this.state.outbox.length) throw Error('请先完成队列回传')
+    if (this.state.jobs.length || this.state.outbox.length || this.state.receiptReview?.length) throw Error('请先完成队列回传')
     if (this.config.approved) throw Error('已授权的设备不能直接更换中台')
     const next = origin(url.trim())
     if (next !== this.config.url) {
@@ -352,7 +355,8 @@ export class Agent {
     // 同一批次严格按序，失败只保留该批次未确认的后缀。新到的事件留在下一次快照。
     const groups = new Map<string,Queue['outbox']>()
     for (const event of this.state.outbox) {
-      if('event' in event && !this.state.jobs.some(j=>j.order.attempts.at(-1)?.id===event.attempt)) continue
+      // proof 只能由 ManualDesk 按验收结果处理，不能走通用队列的成功删除路径。
+      if('event' in event && (event.event.type==='proof' || !this.state.jobs.some(j=>j.order.attempts.at(-1)?.id===event.attempt))) continue
       const events = groups.get(event.attempt) || []
       events.push(event)
       groups.set(event.attempt, events)
@@ -613,7 +617,9 @@ export class Agent {
         this.persist()
         this.log('设备已授权')
       }
-      const recheck=this.manual.active.some(i=>(i.mutual || i.goal?.metric==='followed') && !this.env.profiles.includes(i.profile))
+      const recheck=this.state.inbox?.some(i=>['抖音','小红书'].includes(i.platform) &&
+        (ongoing(i) || !i.manual && i.start<=Date.now() && i.deadline>Date.now()) &&
+        (this.env.profileProbe!=='ok' || !this.env.profiles.includes(i.profile)))
       if (!this.checking && !this.inspecting && Date.now() - this.lastProbe > (recheck?3500:60000)) {
         this.lastProbe = Date.now()
         const next=await probe(this.folder, this.config, this.detectDsh, this.deliveryOnly)
@@ -642,6 +648,7 @@ export class Agent {
         runbookSchema: 2,
         taskProtocol: 2,
         ...this.env,
+        profileAgeMs:this.env.sampledAt===undefined?undefined:Math.max(0,Math.floor(performance.now()-this.env.sampledAt)),
         liepinProfiles: publishedLinks(this.config),
         profileBusy: !!this.inspecting,
         profileReceipt: sentReceipt,
@@ -777,7 +784,7 @@ export class Agent {
       lastSeen: this.lastSeen,
       version: this.version,
       message: this.message,
-      pending: this.state.outbox.length,
+      pending: this.state.outbox.length+(this.state.receiptReview?.length??0),
       jobs: this.state.jobs.map((j) => ({
         name: j.order.task.name,
         mode: j.order.task.mode,

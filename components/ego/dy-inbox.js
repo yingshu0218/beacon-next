@@ -3,15 +3,21 @@ import { douyinComments, readDouyin } from './dy-comments.js'
 import { humanClick } from './human.js'
 import { sleep } from './step-clock.js'
 
-export async function inspectInbox(space,cfg) {
+export async function checkInbox(space,cfg) {
   if(!cfg.dryRun || cfg.armed) throw Error('notAuthorized')
-  const checked=await douyinComments(space,{...cfg,op:'check',reviewIdentity:true})
-  if(!checked.ok || checked.identity!==cfg.accountId) throw Error('accountMismatch')
+  const checked=await douyinComments(space,{...cfg,op:'check',reviewIdentity:true,commentMessage:false})
+  if(checked.identity && checked.identity!==cfg.accountId)throw Error('accountMismatch')
+  if(!checked.ok || !checked.identity)throw Error(checked.code||'identityUncertain')
+  return checked
+}
+
+export async function inspectInbox(space,cfg) {
+  const checked=await checkInbox(space,cfg)
   const page=space.page('p1')
   const read=async point=>{
     if(Date.now()>=cfg.deadline || existsSync(cfg.stopFile)) throw Error('stopped')
     const state=await page.evaluate(readDouyin,{view:'inbox',point,cfg:{
-      accountId:cfg.accountId,checkedAvatar:checked.profileProof?.avatar,
+      accountId:cfg.accountId,reviewIdentity:true,checkedAvatar:checked.profileProof?.avatar,
     }})
     if(state.code) throw Error(state.code)
     return state

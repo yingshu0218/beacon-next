@@ -43,14 +43,20 @@ export async function measure(method, fn, planned, key, reason=classify(method))
 
 // 重连仅限已绑定且重新核实的原 id。不重试创建、业务操作或关闭动作。
 export async function mutualSpace(api,cfg,state={},delay=sleep) {
-  const {spaceName:name,profileId,accountId,mutualBindingFile:path}=cfg
-  const checking=cfg.op==='check'||(cfg.op==='mutual_user' && cfg.step==='check')
+  const {spaceName:name,profileId,accountId,unfollowBindingFile,attemptId}=cfg
+  const strict=unfollowBindingFile || cfg.dyBindingFile
+  const path=strict || cfg.mutualBindingFile
+  const checking=cfg.dyBindingFile && cfg.inbox && ['inspect_inbox','inspect_replies'].includes(cfg.op) || cfg.op==='check'||(cfg.op==='mutual_user' && cfg.step==='check')
   const conflict=()=>{throw Error('spaceUnavailable')}
   const unverified=()=>{throw Error('spaceUnverified')}
   if(!name || !profileId || !accountId || (state.spaceId && state.profileId!==profileId)) conflict()
   let saved
   if(path)try {saved=JSON.parse(readFileSync(path,'utf8'))}
   catch(e){if(e.code!=='ENOENT')unverified()}
+  if(cfg.dyBindingFile && saved!==undefined && (typeof saved?.id!=='string' || !saved.id.trim() ||
+    Object.keys(saved).sort().join(',')!=='accountId,attemptId,id,name,ownership,profileId'))unverified()
+  if(strict && (!attemptId || name!=='Beacon '+attemptId ||
+    saved && (saved.attemptId!==attemptId || saved.ownership!=='agent') || cfg.spaceId && !saved))unverified()
   const id=cfg.spaceId || state.spaceId || saved?.id
   if((state.spaceId && state.spaceId!==id) || (saved!==undefined && (!saved?.id || saved.id!==id ||
     saved.name!==name || saved.profileId!==profileId || saved.accountId!==accountId)))conflict()
@@ -86,19 +92,24 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
           throw error
         }
         if(!created?.spaceId)unverified()
+        if(strict && (created.ownership && created.ownership!=='agent' ||
+          created.profileId && created.profileId!==profileId || created.name && created.name!==name))conflict()
         if(path)try{
-          writeFileSync(path,JSON.stringify({id:created.spaceId,name,profileId,accountId}),{flag:'wx',mode:0o600,flush:true})
+          writeFileSync(path,JSON.stringify({id:created.spaceId,name,profileId,accountId,
+            ...(strict && {attemptId,ownership:'agent'})}),{flag:'wx',mode:0o600,flush:true})
         }catch{unverified()}
         return created
       }
       if(entries.length){
         const [entry]=entries
         if(entries.length!==1 || entry.id!==id || entry.name!==name || entry.ownership!=='agent' ||
-          (entry.profileId && entry.profileId!==profileId))conflict()
+          ((strict || entry.profileId) && entry.profileId!==profileId))conflict()
         if(entry.profileId===profileId || (!i && (cfg.spaceId || state.spaceId))){
           try {
             const task=await api.open(id)
-            if(task.spaceId!==id)conflict()
+            if(task.spaceId!==id || cfg.dyBindingFile && (task.profileId && task.profileId!==profileId ||
+              task.name && task.name!==name || task.ownership && task.ownership!=='agent'))conflict()
+            if(cfg.dyBindingFile) cfg.reconnected=true
             return task
           }catch(error){
             if(!transport(error) || entry.profileId!==profileId)unverified()

@@ -26,11 +26,13 @@ import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
 import { tenderAccess } from '../../packages/core/tender-task.ts'
 import { scanNext } from './tender-scan.ts'
+import { BusinessRuleError } from '../../packages/core/operations.ts'
 import { lookupIntent, recordProfileSample, reportTask, taskHistory, taskIntent, taskStatus } from '../../packages/core/task-protocol.ts'
 import { policyCatalog, applies, composePolicy, composeTaskPreview, editPolicy } from '../../packages/core/policy.ts'
 
 type Options = { folder: string; release: string; password: string; origin?: string; publicDebugOrigin?: string; deliveryOnly?: boolean }
 const clean = z.string().trim().min(1).max(100)
+class ProofRejected extends Error {}
 const environment = z.object({
   version: clean,
   os: clean,
@@ -39,6 +41,7 @@ const environment = z.object({
   profiles: z.array(clean).max(100),
   profileProbe:z.enum(['ok','empty','timeout','unavailable','invalid']).optional(),
   profileSample:z.uuid().optional(),
+  profileAgeMs:z.int().nonnegative().optional(),
   liepinProfiles: z.array(linkSchema).max(100).optional(),
   profileReceipt: receipt.optional(),
   profileBusy: z.boolean().optional(),
@@ -172,7 +175,9 @@ export function makeServer(opts: Options) {
         : err.message.match(/SQLITE|ENOENT|EACCES|EPERM/)
           ? '数据存储或组件不可用'
           : err.message
-    rep.code(err.statusCode || 400).send({ error })
+    const proofRejected=err instanceof ProofRejected
+    const storage=/SQLITE|ENOENT|EACCES|EPERM/.test(err.message)
+    rep.code(err.statusCode || (storage?500:400)).send({ error,...(proofRejected && {code:'PROOF_REJECTED'}) })
   })
   api.get('/api/health', async () => ({ ok: true, version: appVersion }))
   // 本机联调使用单端口。线上大文件及静态资源由 Nginx 直接服务。
@@ -644,7 +649,17 @@ export function makeServer(opts: Options) {
   api.post('/api/device/task/report', async r => {
     const id=device(r)
     return db.tx(({state},archive)=>{
-      const {result,reports}=reportTask(state,id,r.body)
+      let response:ReturnType<typeof reportTask>
+      try {response=reportTask(state,id,r.body)}
+      catch(error) {
+        if((r.body as {event?:{type?:string}})?.event?.type==='proof') {
+          if(error instanceof BusinessRuleError || error instanceof z.ZodError)
+            throw new ProofRejected(error instanceof z.ZodError?'证据参数有误':error.message)
+          throw Object.assign(Error('回执处理暂不可用',{cause:error}),{statusCode:500})
+        }
+        throw error
+      }
+      const {result,reports}=response
       archive(reports)
       return result
     })

@@ -87,6 +87,22 @@ test('登录、审批、客户端领单、消息重放、管理工具和数据�
   }
   await devicePost('report',{...ref,seq:1,status:'waiting',step:0,message:'已收件'})
   await devicePost('task/claim',{...binding,protocol:2,agent:'DSH'})
+  const rejected=await post('/api/device/task/report',{...binding,seq:1,event:{type:'proof',proof:{
+    operationId:crypto.randomUUID(),eventId:crypto.randomUUID(),target:'x',account:'A',result:'unknown',at:Date.now(),detail:'无登记'}}},p.token)
+  assert.equal(rejected.statusCode,400)
+  assert.equal(rejected.json().code,'PROOF_REJECTED')
+  const badRequest=await post('/api/device/task/report',{...binding,seq:0,event:{type:'progress'}},p.token)
+  assert.equal(badRequest.statusCode,400)
+  assert.equal(badRequest.json().code,undefined)
+  const sample={profileProbe:'ok',profileSample:crypto.randomUUID(),accept:false}
+  await poll(sample)
+  const clock=(await state()).devices[0].profileSampleAt
+  await poll(sample)
+  const active=await post('/api/device/task/status',binding,p.token)
+  assert.equal(active.statusCode,200)
+  const device=(await state()).devices[0]
+  assert.equal(device.profileSampleAt,clock)
+  assert.ok(device.lastTaskAt>=clock)
   const url='https://www.douyin.com/video/1234'
   const event={type:'read',key:url,summary:'调查完成',survey:{state:'done',comments:1,author:'作者'},
     leads:[{commentId:'1',nickname:'test',text:'我要报名',url,keyword:'报名',reason:'明确报名'}]}

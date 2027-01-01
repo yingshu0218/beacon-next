@@ -1,5 +1,5 @@
 import { unfollowCandidates, summarizeUnfollows } from './unfollow.ts'
-import { isUnfollow } from './model.ts'
+import { isSocialTask, isUnfollow } from './model.ts'
 import { z } from 'zod'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
@@ -54,7 +54,7 @@ export type Proof = z.infer<typeof proofSchema>
 export type Outcome = Proof['result'] | 'pending' | 'skipped'
 type Evidence = Proof & {
   recorded:number; deviceId:string; orderId:string; attemptId:string; agent:AgentName
-  accepted:Outcome; correction?:string
+  accepted:Outcome; correction?:string; effectiveAt?:number
 }
 export type Operation = {
   legacyRecord?:string
@@ -66,8 +66,9 @@ export type Operation = {
   targetHold?:'restrictedTarget'|'targetPageMissing'|'followUnverified'
 }
 export const digestKey = (value:string) => createHash('sha256').update(value).digest('hex')
+export class BusinessRuleError extends Error {}
 export function requireFact(ok:unknown, message:string):asserts ok {
-  if (!ok) throw Error(message)
+  if (!ok) throw new BusinessRuleError(message)
 }
 export function openOperation(op:Operation) {
   return ['pending','unknown','submitted'].includes(op.status)
@@ -190,7 +191,7 @@ function validateIntent(o:Order,i:Intent) {
   if(i.draft!==undefined || i.review!==undefined)
     requireFact(policy.xhsOutreach && isXhsCommentTask(k) && (i.draft===undefined || i.action==='follow'),
       '首信草稿仅用于新规范下的前置关注，正文仅按本渠道授权审核')
-  if(handlesOnWork(k)||isMutual(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
+  if(isSocialTask(k)) requireFact(!o.attempts.at(-1)?.identityReview,'登录身份待复核，暂停写入')
   const limits=policy.limits
   requireFact(!limits.denyTargets?.includes(i.target) && (!limits.targets || limits.targets.includes(i.target)),
     '目标超出名单或受到保护')
@@ -374,8 +375,8 @@ export function recalculate(s:State,o:Order) {
   }
   o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
   o.stats.uncertain=Number(rows.some(blocksOrder) ||
-    // 抖音已知对象的未决只占额度。即使占满也要允许在原窗口续领只读补证。
-    (!isMutual(o.task.kind) && !isDyCommentTask(o.task.kind) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
+    // 支持只读补证的评论单中，已知对象的未决只占额度。即使占满也要允许在原窗口续领只读补证。
+    (!isMutual(o.task.kind) && !isDyCommentTask(o.task.kind) && !xhsCommentReview(o) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
   o.stats.unresolved=rows.filter(openOperation).length
   o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='skipped').length
   o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='failed').length

@@ -106,7 +106,11 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
     // 来源由原操作绑定，显式冲突仍交给 verdict 拒绝。
     p={...p,noteId:p.noteId??r.intent.noteId,commentId:p.commentId??r.intent.commentId}
   }
-  requireFact(p.at>=r.at-60000 && p.at<=now+60000,'证据时间异常')
+  // 归属已核实的证据统一容许 60 秒偏差，只校正业务时间，保留原始 at 和指纹。
+  const rawAt=p.at
+  const effectiveAt=Math.min(now,Math.max(r.at,rawAt))
+  requireFact(now>=r.at && Math.abs(rawAt-effectiveAt)<=60000,'证据时间异常')
+  if(rawAt!==effectiveAt)p={...p,at:effectiveAt}
   const archived=s.archivedResults?.find(x=>x.id===r.orderId)
   requireFact(origin || archived,'找不到原成果索引')
   const prior=r.status
@@ -130,7 +134,7 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
       isMutual(r.kind) && p.code==='followIdentityPending' && prior==='pending') r.targetHold='followUnverified'
   }
   r.status=decision
-  r.evidence.push({...p,recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
+  r.evidence.push({...p,at:rawAt,...(rawAt!==effectiveAt && {effectiveAt}),recorded:now,deviceId:a.deviceId,orderId:source.id,attemptId:a.id,
     agent:a.manual.agent,accepted:decision,correction})
   if (r.intent.action==='unfollow') {
     const original=s.operations?.find(op=>op.id===r.intent.followId)
@@ -143,7 +147,7 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   else projectContact(s,r,p,now)
   if(origin) {
     // 补证可以来自旧轮。按原单、原操作消除继承的回执故障，不清除同一目标的其他未决。
-    if(isMutual(r.kind) && r.intent.action==='message' && (prior==='unknown'||prior==='submitted') &&
+    if((isMutual(r.kind)||r.kind==='xhs_comment_dm') && r.intent.action==='message' && (prior==='unknown'||prior==='submitted') &&
       (decision==='confirmed'||decision==='failed') && !s.operations?.some(x=>x.id!==r.id &&
         x.orderId===r.orderId && x.intent.action==='message' && x.intent.target===r.intent.target && openOperation(x))){
       const faults=origin.attempts.at(-1)?.faults

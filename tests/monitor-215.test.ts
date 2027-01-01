@@ -21,7 +21,7 @@ for(const [kind,file,op,host] of cases) test(kind+' 受管页可见验证拦截�
   mkdirSync(join(root,'content'))
   writeFileSync(join(root,'content/screening.job-companies.json'),JSON.stringify({jobs:{job:'company'}}))
   const cfg={op,monitorKind:kind,trace,evidence:true,evidenceSite:host==='h.liepin.com'?'liepin':file,
-    accountId:'private',spaceName:'unit',profileId:'local',deadline:Date.now()+60000,comments:true,projectSpace:true}
+    accountId:'private',spaceName:'Beacon unit',...(file==='dy' && {attemptId:'unit',dyBindingFile:join(root,'dy-space.json')}),profileId:'local',deadline:Date.now()+60000,comments:true,projectSpace:true}
   const source=renderScreeningScript(readFileSync(join(scripts,file+'-flow.js'),'utf8'),root,cfg,scripts,root)
   writeFileSync(join(root,'run.mjs'),`
     const sample={spaceId:'s',label:'p1',openedBy:'agent',url:async()=>'https://${host}/private',

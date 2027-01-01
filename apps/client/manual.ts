@@ -1,6 +1,6 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
 import { isMutual, mutualAgent, canRecoverSession, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
-import { isUnfollow } from '../../packages/core/model.ts'
+import { completeDirectory, isSocialTask, isUnfollow, profileSampleLifetime } from '../../packages/core/model.ts'
 import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { sealEvidence } from './evidence.ts'
@@ -13,12 +13,12 @@ import { z } from 'zod'
 import type { ManualEvent } from '../../packages/core/domain.ts'
 import { monitoredKind, agentNames, handlesOnWork, isDyCommentTask, manualLabels, type AgentName, type ManualPhase, type Order, type Status } from '../../packages/core/model.ts'
 import { type TaskEvent, type TaskEventBody, taskEvent, type taskStatus, type WorkQuery } from '../../packages/core/task-protocol.ts'
-import { proofSchema, requireFact } from '../../packages/core/operations.ts'
+import { digestKey, proofSchema, requireFact } from '../../packages/core/operations.ts'
 import { ActionFailure, createTool, digest } from '../../packages/runtime/ego.ts'
 import { OperationJournal } from '../../packages/runtime/operation-journal.ts'
 import { actionCatalog, TaskTools } from '../../packages/runtime/task-tools.ts'
 import type { Agent } from './agent.ts'
-import { deliveryDirectory, manualFiles, saveDelivery, taskProject, cleanDelivery, type Delivery } from './delivery.ts'
+import { deliveryAccount, deliveryDirectory, manualFiles, saveDelivery, taskProject, cleanDelivery, type Delivery } from './delivery.ts'
 import { dshProjectFolder, prepareRun } from './workspace.ts'
 import { saveText } from './handbook.ts'
 import { localIdentity } from './liepin.ts'
@@ -66,7 +66,10 @@ export class ManualDesk {
   profileDelay=(ms:number)=>sleep(ms)
   constructor(private agent: Agent) {}
   get active() { return (this.agent.state.inbox || []).filter(ongoing) }
-  get busy() { return !!(this.active.length || this.pending.size || this.agent.state.outbox.length) }
+  get busy() { return !!(this.active.length || this.pending.size || this.agent.state.outbox.length || this.agent.state.receiptReview?.length) }
+  private account(item:Delivery) {
+    return this.sessions.get(item.workspace.attemptId)?.order.account.account ?? deliveryAccount(item)
+  }
   sync(ids?: string[], continuations: { previous: string; next: string; recovering?:boolean }[] = [], cleared?: string[],upgraded:{id:string;attempt:string;profile:string;start:number;deadline:number;write:boolean}[]=[],pollStarted?:number) {
     this.delivered = ids && new Set(ids)
     if (cleared?.length && this.agent.state.inbox?.length) {
@@ -75,7 +78,7 @@ export class ManualDesk {
       const protectedIds=new Set(rows.map(r=>r.binding.id))
       const keep=this.agent.state.inbox.filter(item=>{
         const id=item.workspace.orderId
-        if(faults.length || !ids.has(id) || protectedIds.has(id) || ongoing(item) || this.pending.has(item.workspace.attemptId) ||
+        if(faults.length && this.journal.blocked(id,item.profile,this.account(item),faults) || this.review(item) || !ids.has(id) || protectedIds.has(id) || ongoing(item) || this.pending.has(item.workspace.attemptId) ||
             this.agent.state.outbox.some(e=>e.id===id)) return true
         if(item.protocol===2 && !item.manual?.stats.unresolved && !item.manual?.stats.uncertain) {
           try { cleanDelivery(item) }
@@ -109,7 +112,7 @@ export class ManualDesk {
     }
   }
   available(item: Delivery) {
-    if(item.protocol!==2) return false
+    if(item.protocol!==2 || this.review(item)) return false
     if (item.manual) return !!item.nextAttempt && !this.agent.state.outbox.some(e => e.attempt === item.workspace.attemptId)
     return this.delivered?.has(item.workspace.attemptId)
   }
@@ -167,11 +170,53 @@ export class ManualDesk {
     this.agent.save()
     return ack
   }
+  private review(item:Delivery) {
+    return this.agent.state.receiptReview?.find(r=>r.packet.id===item.workspace.orderId)
+  }
+  private removePacket(event:TaskEvent) {
+    const queue=this.agent.state.outbox
+    const index=queue.indexOf(event)
+    if(index>=0) queue.splice(index,1)
+  }
+  private isolate(event:TaskEvent,reason:string) {
+    const reviews=this.agent.state.receiptReview??=[]
+    if(!reviews.some(r=>JSON.stringify(r.packet)===JSON.stringify(event)))
+      reviews.push({packet:event,reason})
+    this.removePacket(event)
+    this.agent.save()
+  }
+  private async reconcileReview(item:Bound) {
+    const entry=this.review(item)
+    if(!entry)return
+    const {packet}=entry
+    const {event}=packet
+    requireFact(event.type==='proof' && packet.attempt===item.workspace.attemptId && packet.owner===item.manual.owner,'请在拒收回执的原轮对账')
+    const {operationId,eventId}=event.proof
+    const lookup=await this.agent.request('device/task/lookup',{...binding(item),operationId,
+      receipt:{eventId,fingerprint:digestKey(JSON.stringify(event))}})
+    requireFact(lookup.status==='absent' || lookup.operationId===operationId &&
+      ['pending','unknown','requested','submitted','confirmed','failed','skipped','notSubmitted'].includes(lookup.status),'操作状态无法核实')
+    if(!lookup.accepted)return
+    requireFact(lookup.operationId===operationId && lookup.status!=='pending' && lookup.status!=='absent' &&
+      (lookup.accepted===lookup.status || lookup.accepted==='skipped' && lookup.status==='failed'),'无法匹配验收结果')
+    this.journal.acknowledge(operationId,lookup.accepted)
+    const reviews=this.agent.state.receiptReview!
+    const index=reviews.indexOf(entry)
+    if(index>=0)reviews.splice(index,1)
+    this.agent.save()
+  }
+  private async stopReview(item:Bound) {
+    await this.reconcileReview(item)
+    const state:Ack=await this.agent.request('device/task/status',binding(item))
+    requireFact(Number.isSafeInteger(state.seq) && state.seq>=0,'回执序号无法核实')
+    this.update(item,state)
+    if(state.status!=='running' || !ongoing(item))return state
+    return this.report(item,{type:'end',cause:'stop',message:'任务已停止'})
+  }
   private waiting(item:Bound) {
     return this.agent.state.outbox.find((e):e is TaskEvent=>'event' in e && e.attempt===item.workspace.attemptId)
   }
   private async send(item:Bound,event:TaskEvent):Promise<Ack> {
-    const queue=this.agent.state.outbox
     let ack:Ack
     try {
       const send=()=>this.agent.request('device/task/report',event)
@@ -185,19 +230,23 @@ export class ManualDesk {
       })
     } catch(error) {
       // 确定拒绝的普通回报可修正。网络失败保留原包和序号，提交证据永不静默丢弃。
-      if((error as {rejected?:boolean}).rejected && (event.event.type!=='proof' ||
-          !this.journal.blocked(item.workspace.orderId,item.profile) &&
-          !this.journal.pending().some(r=>event.event.type==='proof' && r.intent.operationId===event.event.proof.operationId))) {
-        queue.splice(queue.indexOf(event),1)
+      if(event.event.type==='proof') {
+        if((error as {proofRejected?:boolean}).proofRejected)this.isolate(event,(error as Error).message)
+      } else if((error as {rejected?:boolean}).rejected) {
+        this.removePacket(event)
         this.agent.save()
       }
       throw error
     }
-    if(event.event.type==='proof' && ack.accepted) this.journal.acknowledge(event.event.proof.operationId,ack.accepted)
-    queue.splice(queue.indexOf(event),1)
+    if(event.event.type==='proof') {
+      requireFact(ack.accepted && ack.accepted!=='pending','证据未确认，保留原包')
+      this.journal.acknowledge(event.event.proof.operationId,ack.accepted)
+    }
+    this.removePacket(event)
     return this.update(item,ack)
   }
   private report(item:Bound,body:TaskEventBody) {
+    requireFact(!this.review(item) || body.type==='end' && body.cause==='stop','回执被拒收，仅可查询状态或停止')
     requireFact(!this.waiting(item),'本轮仍有回执待传，请先对账')
     const event=taskEvent.parse({...binding(item),seq:item.manual.seq+1,event:body})
     this.agent.state.outbox.push(event)
@@ -207,17 +256,29 @@ export class ManualDesk {
   private async drain(item:Bound) {
     const event=this.waiting(item)
     if(event) await this.send(item,event)
+    if(this.review(item))return
     const b=binding(item)
     for(const row of this.journal.pending().filter(r=>r.binding.attempt===b.attempt)) {
       const {operationId,account,target}=row.intent
       requireFact(row.binding.owner===b.owner && row.binding.id===b.id,'待传意图归属异常')
       const lookup=await this.agent.request('device/task/lookup',{...b,operationId})
       if(lookup.status!=='pending') {
+        if(row.proof) {
+          // 崩溃后仅有 Journal 时，服务端状态本身不能证明原证据已经入账。
+          const state:Ack=await this.agent.request('device/task/status',b)
+          const packet=taskEvent.parse({...b,seq:state.seq+1,event:{type:'proof',proof:row.proof}})
+          this.isolate(packet,'待核实原操作证据是否已入账')
+          await this.reconcileReview(item)
+          if(this.review(item))return
+          continue
+        }
         requireFact(lookup.status!=='absent' || ['local','registering'].includes(row.stage),'提交后缺失中台意图，保留保护')
         this.journal.acknowledge(operationId,lookup.status)
         continue
       }
-      const proof=row.proof??{eventId:randomUUID(),operationId,account,target,at:Date.now(),
+      const at=lookup.serverAt??lookup.at
+      requireFact(row.proof || lookup.operationId===operationId && Number.isSafeInteger(at) && at>=lookup.at,'无法核实登记时间')
+      const proof=row.proof??{eventId:randomUUID(),operationId,account,target,at,
         result:row.stage==='armed'?'unknown' as const:'notSubmitted' as const,
         detail:row.stage==='armed'?'客户端在取得许可后中断，可能已提交，只允许补证':'未取得本机提交许可，确认没有提交'}
       await this.report(item,{type:'proof',proof})
@@ -225,6 +286,10 @@ export class ManualDesk {
   }
   private async closeIfRequested(item:Bound) {
     const action=this.ending.get(item.workspace.attemptId)
+    if(this.review(item)) {
+      if(action==='stop' && ongoing(item)) await this.stopReview(item)
+      return
+    }
     if(action && ongoing(item)) await this.report(item,{type:'end',cause:action,
       message:Date.now()>=item.deadline?'执行窗口结束':action==='pause'?'任务已暂停':'任务已停止'})
   }
@@ -235,7 +300,7 @@ export class ManualDesk {
     await Promise.all((this.agent.state.inbox??[]).map(async row=>{
       if(row.protocol!==2 || !row.manual) return
       const id=row.workspace.attemptId, item=row as Bound
-      if(this.pending.has(id) || (!pending.has(id) && !this.waiting(item) && !this.ending.has(id))) return
+      if(this.pending.has(id) || ((!pending.has(id) || this.review(item)) && !this.waiting(item) && !this.ending.has(id))) return
       this.pending.add(id)
       this.uploading.add(id)
       try {
@@ -244,7 +309,7 @@ export class ManualDesk {
       } catch(e) {problem=(e as Error).message}
       finally {this.uploading.delete(id);this.pending.delete(id)}
     }))
-    return problem
+    return problem || (this.agent.state.receiptReview?.length?'证据被拒收，请在原轮对账':'')
   }
   stop(id?:string,action='stop') {
     for(const item of this.active) if(!id || item.workspace.orderId===id) {
@@ -259,7 +324,7 @@ export class ManualDesk {
   }
   endRound(attempt:string) {
     const item=this.active.find(row=>row.workspace.attemptId===attempt)
-    requireFact(item && !this.pending.has(attempt),'当前轮次已结束或动作尚未返回')
+    requireFact(item && !this.review(item) && !this.pending.has(attempt),'当前轮次已结束或动作尚未返回')
     requireFact(!item.collection && !item.manual.stats.invitations,'需要先提交调查范围或处置本轮首信')
     this.pending.add(attempt)
     const dy=item.dyComment || item.xhsComment || handlesOnWork(this.sessions.get(attempt)?.order.task.kind)
@@ -283,11 +348,13 @@ export class ManualDesk {
   }
   private async claim(row:Delivery,owner:string,agent:AgentName,attempt:string,automatic=false,previous?:string) {
     const continuation=attempt!==row.workspace.attemptId
+    requireFact(!this.review(row),'回执待核实，禁止领取')
     requireFact(row.protocol===2 && !this.agent.manualUnavailable,'请核对设备及协议版本')
     if(continuation) requireFact(!ongoing(row) && row.nextAttempt===attempt && this.available(row),'请核对接续编号')
     else if(row.manual) {
       requireFact(ongoing(row) && row.manual.owner===owner && row.manual.agent===agent,'请在原会话中操作')
       await this.drain(row)
+      requireFact(!this.review(row),'回执待核实，禁止领取')
     }
     requireFact(!this.agent.state.outbox.some(e=>e.attempt===attempt),'请等待收单回执确认')
     const w=prepareRun(row.workspace,attempt)
@@ -319,7 +386,18 @@ export class ManualDesk {
     return item
   }
   private async check(item:Bound,work?:WorkQuery,wait=true) {
-    const query=():Promise<Ack>=>this.agent.request('device/task/status',work?{...binding(item),work}:binding(item))
+    const query=async():Promise<Ack>=>{
+      const ack:Ack=await this.agent.request('device/task/status',work?{...binding(item),work}:binding(item))
+      const env=this.agent.env
+      // 新探测到异常而心跳尚未送达时，本机也不能沿用中台的上一次成功目录。
+      if(!ack.control && ack.status==='running' && env?.profileProbe && ['抖音','小红书'].includes(item.platform) &&
+        (!completeDirectory(env) || !env.profiles.includes(item.profile) ||
+          env.sampledAt!==undefined && performance.now()-env.sampledAt>=profileSampleLifetime)) {
+        Object.assign(ack,{control:'pause',controlReason:'profileProbeUnavailable',profileProbe:env.profileProbe,allowed:[]})
+        if(ack.progress)Object.assign(ack.progress,{canWrite:false,newTargets:0})
+      }
+      return ack
+    }
     const read=()=>query().catch(async error=>{
       const transient=error?.status!=null ? [502,503,504].includes(error.status) :
         /ECONNRESET|ETIMEDOUT|fetch failed|network|timeout|timed out|网络中断|连接中断/i.test([error?.message,error?.code,error?.cause?.code,error?.name].join(' '))
@@ -340,7 +418,7 @@ export class ManualDesk {
       }
     }
     // 只重查授权，不重试动作。一次探测抖动可在原轮恢复，期间不使用旧 Profile 发放许可。
-    if(wait && live && mutualAgent(item.manual.agent) && temporaryControl(ack.controlReason)){
+    if(wait && live && isSocialTask(live.order.task.kind) && temporaryControl(ack.controlReason)){
       this.agent.log('临时冻结写入 · '+ack.controlReason+' · '+id)
       const polls=ack.controlReason==='profileProbeUnavailable' && ack.profileProbe==='ok'?10:3
       for(let n=0;n<polls && temporaryControl(ack.controlReason);n++){
@@ -354,10 +432,11 @@ export class ManualDesk {
       if(!ack.control && ack.status==='running')this.agent.log('原轮重新核实设备与账号授权 · '+id)
     }
     if(!this.waiting(item)) this.update(item,ack)
-    if(this.journal.blocked(item.workspace.orderId,item.profile,live?.order.account.account)){
+    if(this.review(item) || this.journal.blocked(item.workspace.orderId,item.profile,this.account(item))){
       ack.allowed=[]
       if(ack.progress)Object.assign(ack.progress,{canWrite:false,newTargets:0})
       delete ack.successorAttempt
+      delete ack.recoveryReady
       delete ack.nextAttempt
       Object.assign(ack,{receiptReview:true})
     }
@@ -365,7 +444,7 @@ export class ManualDesk {
   }
   private async continueRound(item:Bound,next:string,clock?:ToolTimes) {
     const {owner,agent}=item.manual
-    requireFact(agent && !this.pending.has(next) && !this.journal.blocked(item.workspace.orderId,item.profile),'正在恢复或回执待核实')
+    requireFact(agent && !this.pending.has(next) && !this.journal.blocked(item.workspace.orderId,item.profile,this.account(item)),'正在恢复或回执待核实')
     this.pending.add(next)
     try {
       if(mutualAgent(agent) && (item.mutual || item.goal?.metric==='followed')){
@@ -395,7 +474,7 @@ export class ManualDesk {
     const {owner,agent}=item.manual
     const previous=item.workspace.attemptId
     requireFact(agent && !this.pending.has(next) && !this.agent.manualUnavailable && !this.waiting(item) &&
-      !this.journal.blocked(item.workspace.orderId,item.profile),'接续轮次正在核实')
+      !this.journal.blocked(item.workspace.orderId,item.profile,this.account(item)),'接续轮次正在核实')
     this.pending.add(next)
     try {
       const saved=this.agent.state.inbox?.find(r=>r.workspace.attemptId===next)
@@ -442,7 +521,7 @@ export class ManualDesk {
   private async finishUnfollow(item:Bound,session:Session) {
     const tools=await this.tools(item,session)
     let ack=await this.check(item)
-    if(!ack.unfollowBatch) {
+    if(!ack.unfollowBatch || !tools.unfollowVerified) {
       await tools.execute('check',{})
       ack=await this.check(item)
     }
@@ -499,7 +578,7 @@ export class ManualDesk {
       const ack:Ack=await this.agent.request('device/task/status',binding(row as Bound))
       return {orderId,attemptId,status:ack.status,phase:ack.phase,stats:ack.stats,goal:ack.goal,control:ack.control,
         ...((row.mutual||row.goal?.metric==='followed') && mutualControl(ack,true)),
-        allowed:[],queued:true,uploading:true,advice:'本轮回执上传中，仅可稍后重查原编号，禁止重放动作。'}
+        allowed:[],receiptReview:!!this.review(row),queued:true,uploading:true,advice:'本轮回执上传中，仅可稍后重查原编号，禁止重放动作。'}
     }
     requireFact(!this.pending.has(attemptId),'本轮动作尚未返回，禁止重复提交')
     this.pending.add(attemptId)
@@ -507,6 +586,16 @@ export class ManualDesk {
     try {
       let item=action==='claim'?await this.claim(row,owner,agent,attemptId):row as Bound
       requireFact(item.manual?.owner===owner && item.manual.agent===agent,'请在原对话操作')
+      if(this.review(item)) {
+        const stop=action==='interrupt' && args.cause==='stop' || action==='record' && args.event?.type==='incident' && args.event.kind==='user'
+        requireFact(action==='status' || stop,'回执被拒收，仅可查询状态或停止')
+        if(stop) {
+          await this.drain(item)
+          await this.stopReview(item)
+        } else await this.reconcileReview(item).catch(()=>this.agent.log('回执对账暂不可用，保留原包和防重锁'))
+        const state=await this.check(item,undefined,false)
+        return {orderId,attemptId,...state,receiptReview:!!this.review(item),stopped:!ongoing(item),queued:!!this.waiting(item)}
+      }
       const current=this.sessions.get(attemptId)
       if(current && monitoredKind(current.order.task.kind) &&
         (action==='ego'||(isMutual(current.order.task.kind)&&mutualAgent(agent))||(item.collection && ['claim','status','progress','finish','interrupt'].includes(action)))){
@@ -523,12 +612,13 @@ export class ManualDesk {
       if(reconnect && this.waiting(item)?.event.type==='end') await this.drain(item)
       if(action!=='status' && action!=='claim' && !(reconnect && !ongoing(item))) {
         await this.drain(item)
+        requireFact(!this.review(item),'回执待核实，禁止执行')
         const safety=action==='record' && args.event?.type==='incident'
         const explicitEnd=action==='interrupt' && args.cause!=='temporary'
         const ack=await this.check(item,undefined,!safety && !explicitEnd)
         const live=this.sessions.get(attemptId)
-        const protectedReport=live && ack.controlReason && mutualAgent(agent) && (safety || explicitEnd)
-        if(live && ack.controlReason && mutualAgent(agent) && !protectedReport){
+        const protectedReport=live && ack.controlReason && (safety || explicitEnd)
+        if(live && ack.controlReason && !protectedReport){
           interrupted=ack
           skipped=true
         } else if(action==='evidence') {
@@ -552,7 +642,7 @@ export class ManualDesk {
             case 'ego':
               try {result=await (await this.tools(item,live)).execute(args.op,args.args??{})}
               catch(e){
-                if(!isMutual(live.order.task.kind) || !mutualAgent(agent) || !(e instanceof Error))throw e
+                if(!isSocialTask(live.order.task.kind) || !(e instanceof Error))throw e
                 checkInterrupted=args.op==='check' && live.tools?.technicalCheck===true && e instanceof ActionFailure
                 if(!checkInterrupted && e.message!=='本轮已暂停或结束')throw e
                 const latest=await this.check(item)
@@ -599,9 +689,10 @@ export class ManualDesk {
             case 'progress':
             case 'finish':
             case 'interrupt': {
-              const transport=live.tools?.technicalCheck && (action==='finish' || action==='interrupt' && args.cause==='temporary')
-              const identity=action!=='progress' && (!transport && live.tools?.needsIdentityReview || ack.identityReview)
-              if(identity && action==='interrupt' && args.cause==='temporary' && isMutual(live.order.task.kind) &&
+              const technical=live.tools?.technicalCheck
+              const transport=technical && (action==='finish' || action==='interrupt' && args.cause==='temporary')
+              const identity=action!=='progress' && (!technical && live.tools?.needsIdentityReview || ack.identityReview)
+              if(identity && action==='interrupt' && args.cause==='temporary' && isSocialTask(live.order.task.kind) &&
                 !ack.control && !this.ending.has(attemptId)){
                 result={identityReview:true,advice:'保留原轮，仅在本会话使用 check 只读核实身份，不重放中断动作。'}
                 break
@@ -623,7 +714,8 @@ export class ManualDesk {
               }
               if(action==='progress') await this.report(item,{type:'progress',message:args.message})
               else {
-                const cause=transport?'temporary':action==='finish'?(identity?'pause':'finish'):z.enum(['temporary','failure','pause','review','stop']).parse(args.cause)
+                const cause=transport && (action!=='finish' || isMutual(live.order.task.kind))?'temporary':
+                  transport?'pause':action==='finish'?(identity?'pause':'finish'):z.enum(['temporary','failure','pause','review','stop']).parse(args.cause)
                 const message=identity?('登录身份仍待核实，已保留现场 · '+args.message).slice(0,600):args.message
                 if(cause==='finish' && isUnfollow(live.order.task.kind)) await this.finishUnfollow(item,live)
                 const ended=await this.report(item,{type:'end',cause,message,coverage:args.coverage,
@@ -651,14 +743,16 @@ export class ManualDesk {
         state=await this.check(item)
       }
       const reason=state.controlReason??(checkInterrupted && !state.control?'checkTransport':undefined)
-      if(reason && ongoing(item) && current && mutualAgent(agent) && item.workspace.attemptId===attemptId &&
+      if(reason && ongoing(item) && current && isSocialTask(current.order.task.kind) && item.workspace.attemptId===attemptId &&
          !this.ending.has(attemptId) && !this.agent.manualUnavailable && !this.waiting(item)){
         fault=reason
         await this.drain(item)
-        if((reason==='checkTransport' || temporaryControl(reason)) && (!current.tools?.needsIdentityReview || current.tools.technicalCheck) && !state.identityReview){
+        if((temporaryControl(reason) || reason==='checkTransport') && !(isMutual(current.order.task.kind) && mutualAgent(agent))) {
+          result={paused:true,advice:'等待原轮设备与目录复查，禁止重放动作。'}
+        } else if((reason==='checkTransport' || temporaryControl(reason)) && (!current.tools?.needsIdentityReview || current.tools.technicalCheck) && !state.identityReview){
           const message=reason==='checkTransport'?'只读身份复核连续两次通信中断':reason==='heartbeatStale'?'设备心跳延迟':reason==='protocolUnavailable'?'设备协议暂不可用':'EGO Profile 探测暂不可用 · '+state.profileProbe
           const ended=await this.report(item,{type:'end',cause:'temporary',message:message+'，原单待核实，不重放动作'})
-          if(ended.status==='recovering' && ended.nextAttempt)
+          if(canRecoverSession(current.order,agent) && ended.status==='recovering' && ended.nextAttempt)
             item=await this.continueRound(item,ended.nextAttempt,timed?.clock)
           state=await this.check(item)
         } else if(temporaryControl(reason) && isMutual(current.order.task.kind)) {
@@ -671,6 +765,8 @@ export class ManualDesk {
       }
       const id=item.workspace.attemptId
       const order=this.sessions.get(id)?.order
+      const technical=this.sessions.get(id)?.tools?.technicalCheck
+      const paused=!!technical || state.control==='pause'||state.status==='paused'
       const reconnectRequired=reconnect && !order && ongoing(item) && state.status==='running' && !state.control
       if(item.collection && action==='interrupt') fault='tenderInterrupted'
       if(item.collection && args.tenders?.length && (state.stats.incomplete||0)>(priorIncomplete||0)) fault='tenderIncomplete'
@@ -679,16 +775,18 @@ export class ManualDesk {
         ...(state.successorWait && {allowed:[],advice:'已确认同单后继轮次，等待设备复核。仅原会话用旧编号重查状态，不重新领取或重放动作。'}),
         ...(reconnectRequired && {reconnectRequired:true,allowed:[],progress:{...state.progress,canWrite:false,newTargets:0},
           advice:'仅在原会话使用 claim 重连本轮原编号，先 check 核实身份，禁止重放动作。'}),
-        ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:true,allowed:[]}),
+        ...(this.sessions.get(id)?.tools?.needsIdentityReview && {identityReview:!!state.identityReview || !technical,
+          allowed:[],progress:{...state.progress,canWrite:false,newTargets:0}}),
         ...((action==='claim'||id!==attemptId) && order && {...manualFiles(item),policy:order.policy,
           ...(!item.collection && {account:order.account,tools:actionCatalog(order)})}),
         ...(id!==attemptId && {continued:true}),
         ...(reason && {interruption:reason,actionSkipped:!!interrupted,
-          advice:'禁止重做原动作。仅当 continued 为 true 时用新 attemptId 先 check 核实身份，再核对 pending、invitations 与剩余额度。'}),
-        ...((item.dyComment||item.xhsComment) && {paused:state.control==='pause'||state.status==='paused',
+          advice:paused && ongoing(item)?'保留原轮，连接恢复后只读 check，禁止重放动作。':'禁止重做原动作。仅当 continued 为 true 时用新 attemptId 先 check 核实身份，再核对 pending、invitations 与剩余额度。'}),
+        ...((item.dyComment||item.xhsComment) && {paused,
           continued:id!==attemptId}),
         stopped:item.dyComment||item.xhsComment?state.status==='stopped'||state.status==='expired'||(ongoing(item)&&state.control==='stop'):
-          !!state.control || !ongoing(item),
+          state.control==='stop' || !ongoing(item),
+        ...(paused && {paused:true}),
         ...((item.mutual||item.goal?.metric==='followed') && mutualControl(state)),queued:!!this.waiting(item)}
     } finally {
       if(timed?.clock) {

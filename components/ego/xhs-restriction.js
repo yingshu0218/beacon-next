@@ -1,6 +1,11 @@
 // 在页面内独立运行。双平台只依据当前视口中可见、未被遮挡的平台控件归类。
 // 站内正文只给出待核实线索。不会把正文、昵称、路径、私信或输入值写入摘要。
 export function xhsRestriction(input) {
+  if(input?.clean) {
+    if(location.href==='about:blank')return true
+    if(!['https://www.douyin.com','https://www.xiaohongshu.com'].includes(location.origin))return 'wrongSite'
+    input={...input,inspect:true,origin:location.origin}
+  }
   const dom=input==null || input.inspect
   if(dom && location.origin!==(input?.origin||'https://www.xiaohongshu.com')) return null
   const normalize=s=>String(s||'').replace(/\s/g,'').replaceAll('帐号','账号')
@@ -28,7 +33,7 @@ export function xhsRestriction(input) {
     const signal=other.replace(/(?:勿|不要|不可|不得|禁止)[^，,。！!；;|]{0,16}?(?:输入|填写|提交|获取|索取|发送|提供|透露|泄露|转发)(?:您的|你的)?(?:手机|短信|安全)?验证码/g,'')
     const verification=/安全验证(?!码)|滑块验证|滑动验证|拖动滑块|扫码验证|请(?:进行身份|完成)验证|验证后继续|(?:输入|填写|提交|获取|校验)(?:您的|你的)?(?:手机|短信|安全)?验证码|验证码(?:错误|已失效|已过期|不正确|已发送)|短信验证(?!码)|^验证码登录$/.test(signal)
     const notice=verification?'verification':/一天最多可以和\d+个未关注自己的人打招呼/.test(signal)?'greetingLimit':
-      /(?:操作|请求|访问)(?:过于|太)?频繁|操作过快/.test(signal)?'rate':/请先登录|登录后继续/.test(signal)?'login':undefined
+      /(?:操作|请求|访问)(?:过于|太)?频繁|操作过快|达到上限/.test(signal)?'rate':/请先登录|登录后继续|登录(?:状态)?(?:已)?(?:失效|过期)|请重新登录/.test(signal)?'login':undefined
     return {notice,target:other!==normalized,other}
   }
   if(!dom) return input.signals?signals(input.toast):classify(input.toast)||null
@@ -49,6 +54,8 @@ export function xhsRestriction(input) {
   const all=selector=>[...document.querySelectorAll(selector)]
   const selectors='[role="alert"],[role="alertdialog"],[role="dialog"],[aria-modal="true"],dialog[open],.ant-message-notice,.ant-notification-notice,.ant-im-message-notice,.reds-toast,[class*="toast" i],[class*="modal" i],[class*="dialog" i],[class*="punish" i],[class*="ban-notice"],[data-e2e*="toast"]'
   const content='.im-ui-message-item,.chat-item,.xhs-im-msg-list,[data-message-id],article,.comment-item,.note-item,[data-e2e="comment-item"],[contenteditable="true"]'
+  const business='#noteContainer,[data-e2e="video-detail"],[data-e2e="im-dialog"],.search-result-card,[data-e2e="user-info"]'
+  const independent='[role="alert"],[role="alertdialog"],[role="dialog"],[aria-modal="true"],dialog[open],.ant-message-notice,.ant-notification-notice,.ant-im-message-notice,.reds-toast,[data-e2e*="toast"]'
   let popup='none',restriction,notice='none',warning
   const boxes=new Set(all(selectors))
   // 无语义类名的申诉浮层必须同时具备申诉按钮、定位容器与可见告警，不能凭正文判断。
@@ -58,28 +65,48 @@ export function xhsRestriction(input) {
       if(getComputedStyle(p).position==='fixed'){boxes.add(p);break}
     }
   }
-  for(const box of boxes){
-    if(box.closest(content) || !shown(box)) continue
+  // 普通布局子节点属于同一浮层。独立告警单独取证，业务容器中的正文不向外层冒泡。
+  const roots=new Set()
+  for(const box of boxes) {
+    if(box.matches(business) || box.closest(content) || !shown(box))continue
+    const explicit=box.matches(independent) || /(?:^|\s)(?:[\w-]+-)?(?:toast|modal|dialog|punish|ban-notice)(?:\s|$)/i.test(box.className)
+    if(!explicit && (box.closest(business) || box.parentElement?.closest(selectors)))continue
+    roots.add(box)
+  }
+  const rank={verification:6,restrictedSelf:5,restrictedUnknown:4,greetingLimit:3,rate:2,login:2,restrictedTarget:1}
+  const choose=(value,kind)=>{
+    if(!value || warning && rank[warning]>=rank[value])return
+    warning=value
+    if(kind)popup=kind
+  }
+  const toasts=[]
+  for(const box of roots){
     const kind=box.matches('[role="alert"],[class*="toast" i]')?'toast':'dialog'
-    if(popup==='none') popup=kind
-    // 单独核对承载文案的子节点，避免显示的容器包含透明或折叠的旧提示。
-    const text=[box,...box.querySelectorAll('*')].filter(el=>!el.closest(content) &&
-      [...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()) && shown(el))
-      .map(el=>[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('')).join('\n')
+    if(popup==='none')popup=kind
+    const text=[box,...box.querySelectorAll('*')].filter(el=>{
+      for(let p=el;p && p!==box;p=p.parentElement)
+        if(roots.has(p) || p.matches(business) || p.matches(content))return false
+      return [...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()) && shown(el)
+    }).map(el=>[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('')).join('\n')
+    if(!text)continue
+    if(input?.probe)toasts.push(text)
     const signal=signals(text)
     const value=classify(text) || (signal.target?'restrictedTarget':undefined)
-    if(signal.notice==='verification' || !warning || (signal.notice==='greetingLimit' && warning!=='verification')) warning=signal.notice
-    if(value){
-      popup=kind
-      if(restriction && restriction!==value) restriction='restrictedUnknown'
-      else restriction=value
-      notice='restriction'
+    if(value==='restrictedTarget' && signal.notice)choose('restrictedUnknown',kind)
+    else {
+      choose(value,kind)
+      choose(signal.notice,kind)
     }
+    if(input?.clean && /禁止评论|已被禁言/.test(text))return 'blocked'
   }
-  if(all('input[autocomplete="one-time-code"],input[placeholder*="验证码"],iframe[src*="captcha"],#captcha,.captcha').some(el=>!el.closest(content)&&shown(el))) warning='verification'
-  if(warning && restriction==='restrictedTarget') restriction='restrictedUnknown'
-  if(warning && !restriction) notice=warning
-  if(!input?.inspect) return restriction||null
+  if(all('[data-e2e="login-mask"],.login-modal,.login-container').some(el=>!el.closest(content)&&shown(el)))choose('login')
+  if(all('input[autocomplete="one-time-code"],input[placeholder*="验证码"],iframe[src*="captcha"],[id*="captcha"],.captcha').some(el=>!el.closest(content)&&shown(el)))choose('verification')
+  if(input?.clean)return warning||null
+  if(warning?.startsWith('restricted')) {restriction=warning;notice='restriction'}
+  else if(warning)notice=warning
+  if(input?.probe)return {toasts,restriction,notice}
+  if(!input?.inspect) return restriction ||
+    ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin',greetingLimit:'greetingLimit'})[notice] || null
   const route=/^\/user\//.test(location.pathname)?'profile':/^\/(chat|im|message)/.test(location.pathname)?'chat':
     /^\/search/.test(location.pathname)?'search':/^\/(video|note|explore)\//.test(location.pathname)?'detail':'other'
   const buttons=all('[data-e2e="user-info-follow-btn"],.user-page-header button,.user-info button,.user-page .follow-button,.user-page .follow-btn').filter(shown)

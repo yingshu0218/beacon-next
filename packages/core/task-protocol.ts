@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isUnfollow, recoveryCount, recoveryLimit } from './model.ts'
+import { completeDirectory, directoryReady, profileSampleLifetime, isSocialTask, isUnfollow, recoveryCount, recoveryLimit } from './model.ts'
 import { availableUnfollows, summarizeUnfollows } from './unfollow.ts'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
@@ -68,22 +68,27 @@ export const taskEvent=taskBinding.extend({seq:z.int().positive(),event:eventBod
 export type TaskEvent=z.infer<typeof taskEvent>
 export const taskReserve=taskBinding.extend({intent:intentSchema})
 
-function session(s:State,deviceId:string,b:TaskBinding) {
+function session(s:State,deviceId:string,b:TaskBinding,now=Date.now()) {
   const o=s.orders.find(x=>x.id===b.id)
   const a=o?.attempts.find(x=>x.id===b.attempt)
   const d=s.devices.find(x=>x.id===deviceId)
   requireFact(d && o?.protocol===2 && a?.manual?.owner===b.owner && a.deviceId===deviceId &&
     a.receipts,'执行单、设备或会话归属不一致')
+  if(a===o.attempts.at(-1) && isSocialTask(o.task.kind) && (o.status==='running' || o.status==='recovering'))
+    d.lastTaskAt=now
   return {o,a,d}
 }
 // 只有实际独立读取的完整目录能证明缺失。心跳重传、重读 status 都不累计次数。
 type ProbeDevice=State['devices'][number]
-export function recordProfileSample(s:State,d:ProbeDevice,env:Pick<ProbeDevice,'profiles'|'profileProbe'> & {profileSample?:string}) {
+export function recordProfileSample(s:State,d:ProbeDevice,env:Pick<ProbeDevice,'profiles'|'profileProbe'> & {profileSample?:string;profileAgeMs?:number},now=Date.now()) {
   const {profiles,profileProbe,profileSample}=env
-  const reliable=profileProbe==='ok' && profiles.length>0 && profiles.length<100 && new Set(profiles).size===profiles.length
+  const sampled=now-(env.profileAgeMs??0)
+  d.profileSampleAt=profileSample && d.profileSample===profileSample ? Math.min(d.profileSampleAt??sampled,sampled) : sampled
+  d.profileSample=profileSample
+  const reliable=completeDirectory(env) && now-d.profileSampleAt<profileSampleLifetime
   const next=new Map<string,string[]>()
   for(const o of s.orders) {
-    if(o.deviceId!==d.id || !isMutual(o.task.kind) || !['running','recovering'].includes(o.status)) continue
+    if(o.deviceId!==d.id || !isSocialTask(o.task.kind) || !['running','recovering'].includes(o.status)) continue
     const profile=o.account.profile
     const visible=profiles.includes(profile)
     const prior=d.profileMisses?.find(m=>m.profile===profile)?.samples??[]
@@ -92,29 +97,30 @@ export function recordProfileSample(s:State,d:ProbeDevice,env:Pick<ProbeDevice,'
     const a=o.attempts.at(-1)
     if(a?.manual && a.status==='running' && (visible!==d.profiles.includes(profile) ||
        d.profileProbe!==profileProbe || prior.length!==samples.length))
-      a.logs.push({at:Date.now(),step:0,phase:'running',message:'EGO Profile 探测 · '+(profileProbe??'旧版')+
+      a.logs.push({at:now,step:0,phase:'running',message:'EGO Profile 探测 · '+(profileProbe??'旧版')+
         ' · '+profiles.length+' 个 · 本单'+(visible?'可见':'不可见，独立有效探测 '+samples.length+'/3')})
   }
   d.profileMisses=next.size?[...next].map(([profile,samples])=>({profile,samples})):undefined
 }
-function mutualDirectory(s:State,o:Order) {
-  if(!isMutual(o.task.kind)) return
+function socialDirectory(s:State,o:Order,now:number) {
+  if(!isSocialTask(o.task.kind)) return
   const d=s.devices.find(x=>x.id===o.deviceId)
   const project=s.projects.find(x=>x.id===o.project.id)
   if(!d || !project) return
   const account=taskAccounts(project,{kind:o.task.kind}).find(x=>x.account===o.account.account)
   if(!account || account.profile!==o.account.profile || account.deviceId && account.deviceId!==d.id) return 'bindingChanged'
+  if(!directoryReady(d,now))return 'profileProbeUnavailable'
   if(!d.profiles.includes(o.account.profile)) {
     if(!d.profileProbe || d.profileProbe==='ok' && d.profileMisses?.some(m=>m.profile===o.account.profile && m.samples.length>=3))
       return 'profileMissing'
     return 'profileProbeUnavailable'
   }
 }
-export function mutualIssue(s:State,o:Order,now:number) {
-  if(!isMutual(o.task.kind))return
+export function socialIssue(s:State,o:Order,now:number) {
+  if(!isSocialTask(o.task.kind))return
   const d=s.devices.find(x=>x.id===o.deviceId)
   if(!d || d.paused || d.diagnostics?.[0]?.status==='running' || o.group && d.group!==o.group)return
-  const directory=mutualDirectory(s,o)
+  const directory=socialDirectory(s,o,now)
   if(directory==='bindingChanged') return directory
   if(!online(d,now))return 'heartbeatStale'
   if(d.taskProtocol!==2)return 'protocolUnavailable'
@@ -125,13 +131,16 @@ export function currentPermit(s:State,o:Order,now:number) {
   const project=s.projects.find(x=>x.id===o.project.id)
   if(o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
   if(greetingBudget(s,o,now)?.reached) return 'stop'
-  if(!o.control && mutualIssue(s,o,now)==='bindingChanged') return 'stop'
-  if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) || d.paused ||
+  const issue=socialIssue(s,o,now)
+  if(!o.control && issue==='bindingChanged') return 'stop'
+  if(o.control==='pause' || now<o.start || !d || d.taskProtocol!==2 || !online(d,now) ||
+    (!isSocialTask(o.task.kind) && now-d.lastSeen>=45000) || d.paused ||
     d.diagnostics?.[0]?.status==='running' || (o.group && d.group!==o.group)) return 'pause'
   if(externalTender(o.task)) return d.canReportTenders?undefined:'stop'
   if(o.task.kind==='tender_research') return d.dshAgent && !o.write && !o.offline &&
     d.tenderAccess?.projects.includes(o.project.id) && o.attempts.at(-1)?.model===d.tenderAccess.model?undefined:'stop'
-  if(!d.profiles.includes(o.account.profile)) return mutualDirectory(s,o)==='profileProbeUnavailable'?'pause':'stop'
+  if(issue==='profileProbeUnavailable')return 'pause'
+  if(!d.profiles.includes(o.account.profile)) return 'stop'
   if(isUnfollow(o.task.kind) && !componentFor(s,d)?.files.includes('unfollow-flow.js')) return 'stop'
   if(o.task.kind==='dy_inbox' && (o.write || !componentFor(s,d)?.files.includes('dy-inbox.js'))) return 'stop'
   if(o.task.kind==='dy_inbox' && o.task.params.includeReplies && !componentFor(s,d)?.files.includes('dy-notices.js')) return 'stop'
@@ -188,14 +197,14 @@ export function unstartedSuccessor(s:State,o:Order,deviceId:string,previous:stri
 }
 export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now()) {
   const {work,...b}=statusQuery.parse(input)
-  const {o,a}=session(s,deviceId,b)
+  const {o,a}=session(s,deviceId,b,now)
   const live=a===o.attempts.at(-1) && o.status==='running' && a.status==='running'
   const dy=isDyCommentTask(o.task.kind), comment=dy || xhsCommentReview(o)
   // 已结算的轮次没有工具权限。续领、正常结束和暂停均不构成强停指令。
   const successor=!live && boundSuccessor(s,o,deviceId,a.id,b.owner)
   const permit=live || successor?currentPermit(s,o,now):undefined
   const successorWait=!!successor && permit==='pause' && !o.control && !o.hold &&
-    ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')
+    ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(socialIssue(s,o,now)??'')
   const control=live?permit:successorWait?'pause':a!==o.attempts.at(-1)?'stop':comment && o.status==='paused'?'pause':
     comment && !['stopped','expired'].includes(o.status) && now<o.deadline?undefined:'stop'
   const ops=(s.operations||[]).filter(x=>x.orderId===o.id)
@@ -214,8 +223,8 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const invitations=unfinishedInvitations(ops)
   if(greetings && o.task.kind==='xhs_comment_dm')
     progress.newTargets=Math.min(progress.newTargets,Math.max(0,greetings.remaining-invitations.length-(o.stats.pendingFollows||0)))
-  const reviewable=handlesOnWork(o.task.kind)||isMutual(o.task.kind)
-  const reviewing=reviewable && !!a.identityReview && live && (!control || isMutual(o.task.kind))
+  const reviewable=isSocialTask(o.task.kind)
+  const reviewing=reviewable && !!a.identityReview && live
   const allowed=!live || reviewing || control || !o.write || o.stats.uncertain || greetings?.remaining===0?[]:(o.policy?.allowed??[]).filter(action=>{
     if(!social) return true
     if(progress.faults.some(x=>faultBlocks(o,x,action))) return false
@@ -225,7 +234,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     return progress.available>0
   })
   const cleanup=isUnfollow(o.task.kind)
-  const targets=cleanup && live && !control && a.unfollowBatch?.after===undefined && !o.stats.uncertain &&
+  const targets=cleanup && live && !reviewing && !control && a.unfollowBatch?.after===undefined && !o.stats.uncertain &&
     (o.write?progress.available>0:orderGoal(o).remaining>0) ? availableUnfollows(s,o,now) : []
   if(cleanup && (!a.unfollowBatch || a.unfollowBatch.after!==undefined || !o.write)) {
     progress.canWrite=false
@@ -233,14 +242,14 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   }
   const device=s.devices.find(x=>x.id===deviceId)
   const directory=live && control && !o.control && !o.hold && now<o.deadline && now>=o.start &&
-    !greetings?.reached ? mutualIssue(s,o,now):undefined
+    !greetings?.reached ? socialIssue(s,o,now):undefined
   const recovering=isMutual(o.task.kind) && o.status==='recovering' && a===o.attempts.at(-1)
   const recoverable=recovering && now<(o.recoverUntil||0) && nextManualAttempt(o,now) && !a.identityReview &&
     !ops.some(op=>op.status==='pending')
-  return {status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+  return {serverAt:now,status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
     ...(successorWait && {successorWait:true}),...(successor && !permit && {successorAttempt:successor}),
     ...(recovering && {recoveryReady:!!recoverable && !currentPermit(s,o,now),
-      recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(mutualIssue(s,o,now)??'')}),
+      recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(socialIssue(s,o,now)??'')}),
     ...(directory && {controlReason:directory,profileProbe:device?.profileProbe}),
     ...(cleanup && {unfollowTargets:targets,unfollowBatch:a.unfollowBatch}),
     ...(work && live && !control && isCommentTask(o.task.kind) && {work:currentWork(s,o,work)}),
@@ -249,7 +258,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
     pending:ops.filter(openOperation).map(r=>({...summary(r),...(((mutualReview(o)||o.task.kind==='dy_comment_dm') && r.intent.action==='message' || xhsCommentReview(o)) &&
       r.status==='unknown' && {text:r.intent.text,keyword:r.intent.keyword,...(isXhsCommentTask(o.task.kind) &&
         {source:r.intent.context && {nickname:r.intent.context.nickname,commentText:r.intent.context.commentText,
-          parentCommentId:r.intent.context.parentCommentId},recipient:r.intent.recipient})})})),
+          parentCommentId:r.intent.context.parentCommentId,parentText:r.intent.context.parentText},recipient:r.intent.recipient})})})),
     remainingAfterPending:Math.max(0,orderGoal(o).remaining-(o.stats.pendingQuota||0)),
     invitations:invitations.map(r=>({...summary(r),source:r.intent.source,keyword:r.intent.keyword})),seq:a.receipts!.length,nextAttempt:a===o.attempts.at(-1)?nextManualAttempt(o,now):undefined,
     ...(comment && {roundEnded:!live,channel:{
@@ -263,7 +272,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
 
 export function taskIntent(s:State,deviceId:string,input:unknown,now=Date.now()) {
   const {intent,...b}=taskReserve.parse(input)
-  const {o,a}=session(s,deviceId,b)
+  const {o,a}=session(s,deviceId,b,now)
   requireFact(a===o.attempts.at(-1) && !currentPermit(s,o,now),'写入权限已失效或暂停')
   const op=reserveOperation(s,o,intent,now)
   // 老客户端在 arm 前逐项核对旧本机锁。中台仍按渠道保存新键，历史授权不重签。
@@ -274,13 +283,20 @@ export function taskIntent(s:State,deviceId:string,input:unknown,now=Date.now())
 }
 
 // 客户端掉线后，查询登记状态不再次发放执行许可。原机持有本地意图时可对账。
-export function lookupIntent(s:State,deviceId:string,input:unknown) {
-  const {operationId,...b}=taskBinding.extend({operationId:z.uuid()}).parse(input)
-  const {o,a}=session(s,deviceId,b)
+export function lookupIntent(s:State,deviceId:string,input:unknown,now=Date.now()) {
+  const {operationId,receipt,...b}=taskBinding.extend({operationId:z.uuid(),
+    receipt:z.strictObject({eventId:z.uuid(),fingerprint:hash}).optional()}).parse(input)
+  const {o,a}=session(s,deviceId,b,now)
   const row=s.operations?.find(r=>r.id===operationId)
-  if (!row) return {status:'absent'}
+  if (!row) return {status:'absent',serverAt:now}
+  if(receipt) {
+    // 跨轮补证只查本次回传。仅凭操作已终结，不能认定当前原包已验收。
+    requireFact(row.projectId===o.project.id && row.platform===o.account.platform && row.account===o.account.account,'非本账号操作')
+    const accepted=a.receipts!.includes(receipt.fingerprint) && row.evidence.some(e=>e.eventId===receipt.eventId)
+    return {status:row.status,operationId,serverAt:now,...(accepted && {accepted:businessOutcome(row)})}
+  }
   requireFact(row.orderId===o.id && row.attemptId===a.id && row.deviceId===deviceId,'非本轮操作')
-  return {status:row.status,operationId:row.id,at:row.at}
+  return {status:row.status,operationId:row.id,at:row.at,serverAt:now}
 }
 
 export function taskHistory(s:State,deviceId:string,input:unknown) {
@@ -400,7 +416,7 @@ function processed(s:State,o:Order,note:string) {
 
 export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now()) {
   const {event,seq,...b}=taskEvent.parse(input)
-  const {o,a}=session(s,deviceId,b)
+  const {o,a}=session(s,deviceId,b,now)
   const receipts=a.receipts!
   const fingerprint=digestKey(JSON.stringify(event))
   const reports:TenderReport[]=[]
@@ -526,7 +542,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'progress':
-      if(event.identityReview!==undefined && (handlesOnWork(o.task.kind)||isMutual(o.task.kind)))
+      if(event.identityReview!==undefined && isSocialTask(o.task.kind))
         a.identityReview=event.identityReview
       log(event.message)
       break
@@ -555,9 +571,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(live && op.status==='confirmed' && a.faults && op.orderId===o.id) {
         if(op.intent.action==='message' && (!(mutualReview(o)||isXhsCommentTask(o.task.kind)) || wasOpen)) {
           if((isMutual(o.task.kind)||isCommentTask(o.task.kind)) && !currentSubmission) {
-            if(!isMutual(o.task.kind) && a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
+            if(!isMutual(o.task.kind) && o.task.kind!=='xhs_comment_dm' && a.faults.receipt) a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
           } else {
-            a.faults.receipt=[]
+            if(o.task.kind!=='xhs_comment_dm') a.faults.receipt=[]
             a.faults.control=[]
             if(isMutual(o.task.kind)||isCommentOutreach(o.task.kind)) {
               if(a.faults.editor) a.faults.editor=[]
@@ -573,7 +589,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         }
       }
       if(live) {
-        if(wasOpen && op.orderId===o.id && isCommentTask(o.task.kind) && op.intent.action==='message' &&
+        if(wasOpen && op.orderId===o.id && isDyCommentTask(o.task.kind) && op.intent.action==='message' &&
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+businessOutcome(op)+' · '+event.proof.detail)
@@ -602,13 +618,14 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       break
     }
     case 'relation': {
-      requireFact(isMutual(o.task.kind) && event.at>=a.start-60000 && event.at<=now+60000,'无法核实关系采集时间')
+      requireFact(isMutual(o.task.kind) && now>=a.start && event.at>=a.start-60000 && event.at<=now+60000,'无法核实关系采集时间')
+      const observed=Math.min(now,Math.max(a.start,event.at))
       for(const row of s.mutualRecords??[]) {
         if(row.account!==o.account.account || row.platform!==o.account.platform || row.userId!==event.target ||
-          (row.checkedAt??row.followAt)>event.at) continue
-        if(event.state==='yes') row.firstReciprocalAt??=event.at
+          (row.checkedAt??row.followAt)>observed) continue
+        if(event.state==='yes') row.firstReciprocalAt??=observed
         row.reciprocal=event.state
-        row.checkedAt=event.at
+        row.checkedAt=observed
       }
       break
     }

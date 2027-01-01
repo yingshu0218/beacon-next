@@ -2,35 +2,15 @@
 const cfg = __BEACON_OP__
 const SCRIPTS = '__BEACON_SCRIPTS_URL__'
 const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js')
-const need = (x, code) => {
-  if (!x) throw Error(code)
-  return x
-}
 async function action() {
   const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
   let space
-  if(cfg.mutualPreview){
+  if(cfg.mutualPreview || cfg.dyBindingFile){
     if(cfg.op==='end' && !cfg.spaceId)return {ok:true,closed:false}
     try {space=await (await import(SCRIPTS+'/step-clock.js')).mutualSpace(api,cfg)}
     catch(error){return {ok:false,code:error.message==='technicalTimeout'?'spaceConnectionTimeout':
       ['stopped','spaceUnavailable'].includes(error.message)?error.message:'spaceUnverified',beforeSubmit:true}}
-  }else{
-    const spaces = (await api.list()).filter((s) => s.name === cfg.spaceName)
-    if (cfg.op === 'end' && !spaces.length) return { ok: true }
-    const existing = spaces[0]
-    if (['check','inspect_inbox','inspect_replies'].includes(cfg.op) && !cfg.spaceId) need(!existing, 'spaceBusy')
-    else
-      need(
-        spaces.length === 1 &&
-          existing.id === cfg.spaceId &&
-          existing.ownership === 'agent' &&
-          (!existing.profileId || existing.profileId === cfg.profileId),
-        'spaceUnavailable',
-      )
-    space = existing
-      ? await api.open(existing.id)
-      : await api.open(cfg.spaceName, { profileId: cfg.profileId })
-  }
+  }else throw Error('spaceUnverified')
 
   if (cfg.op === 'end') {
     await space.finish({ keep: [] })
@@ -40,13 +20,14 @@ async function action() {
     const issue=await evidence.beginEvidence(cfg,space)
     if(issue) return {ok:false,code:issue,beforeSubmit:true,...(cfg.reviewIdentity && {spaceId:space.spaceId})}
   }
-  if(cfg.inbox && ['inspect_inbox','inspect_replies'].includes(cfg.op)) {
-    const inspect=cfg.op==='inspect_inbox'?(await import(SCRIPTS+'/dy-inbox.js')).inspectInbox:
+  if(cfg.inbox && ['check','inspect_inbox','inspect_replies'].includes(cfg.op)) {
+    const inspect=cfg.op==='check'?(await import(SCRIPTS+'/dy-inbox.js')).checkInbox:cfg.op==='inspect_inbox'?(await import(SCRIPTS+'/dy-inbox.js')).inspectInbox:
       (await import(SCRIPTS+'/dy-notices.js')).inspectReplies
     try {
       return {...await inspect(space,cfg),spaceId:space.spaceId}
     } catch(error) {
-      return {ok:false,code:/^\w+$/.test(error.message)?error.message:'siteChanged',spaceId:space.spaceId}
+      const transport=cfg.op==='check' && (await import(SCRIPTS+'/platform-evidence.js')).checkTransportFailure(error)
+      return {ok:false,code:transport?'technicalTimeout':/^\w+$/.test(error.message)?error.message:'siteChanged',spaceId:space.spaceId}
     }
   }
   if (cfg.comments) {
@@ -58,6 +39,8 @@ async function action() {
       // 首次 check 也可能证据不足。保留原空间，否则下次会被误判为占用。
       const { pageFailure }=await import(SCRIPTS+'/comment-pages.js')
       const fault=error.detail?error:await pageFailure(space,cfg.op,error)
+      if(cfg.op==='check' && (await import(SCRIPTS+'/platform-evidence.js')).checkTransportFailure(error))
+        return {ok:false,code:'technicalTimeout',spaceId:space.spaceId}
       // 仅入口定位明确失败才能证明没有点发送。超时、进程退出和点击后异常仍按未决处理。
       const beforeSubmit=['reply_comment','dm_comment_user'].includes(cfg.op) &&
         ['detailUnavailable','notAuthorized'].includes(fault.code)

@@ -18,7 +18,9 @@ const cfg = __BEACON_OP__;
 const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js');
 const OP = cfg && cfg.op ? String(cfg.op) : '';
 
-const { ACTIONS, budgetGate, budgetSnapshot, classifyRisk, mutualLogin } = await import(`${SCRIPTS}/xhs-actions.js`);
+const { ACTIONS, budgetGate, budgetSnapshot, mutualLogin, readReplySnapshot, readMutualChat } = await import(`${SCRIPTS}/xhs-actions.js`);
+const { xhsRestriction } = await import(SCRIPTS+'/xhs-restriction.js');
+const { cleanPrimary } = await import(SCRIPTS+'/comment-pages.js');
 const { usageGate, bumpUsage } = await import(`${SCRIPTS}/xhs-ledger.js`);
 
 const SPACE_DIR = `${STATE}/xhs`;
@@ -127,6 +129,10 @@ if (cfg.mutual) {
 
 
 if (OP === 'end') {
+  if(state.closeOnly) {
+    emit({op:OP,ok:false,closed:false,code:'reviewRequired'});
+    process.exit(0);
+  }
   const spaces = await api.list().catch(() => []);
   const entry = spaces.find((row) => row.id === task.spaceId);
   let closed = false;
@@ -135,11 +141,7 @@ if (OP === 'end') {
     if (entry && entry.ownership === 'agent') {
       if(cfg.reviewIdentity) {
         for(const p of await task.pages()) {
-          if(p.openedBy==='unknown' || p.spaceId!==task.spaceId || !await p.evaluate(()=>{
-            const editors=document.querySelectorAll('.engage-bar #content-textarea,.xhs-im-input-bar-editor,textarea:not([placeholder*="搜索"])');
-            return ![...editors].some(el=>(el.value||el.innerText||'').replace(/\u200b/g,'').trim()) &&
-              ![...document.querySelectorAll('.login-modal,.captcha,#captcha,iframe[src*="captcha"]')].some(el=>el.getClientRects().length);
-          })) throw Error('reviewRequired');
+          if(p.openedBy==='unknown' || p.spaceId!==task.spaceId || !await cleanPrimary(p)) throw Error('reviewRequired');
         }
       }
       await task.finish({ keep: [] });
@@ -208,7 +210,7 @@ const ctx = {
   reviewIdentity: cfg.reviewIdentity === true,
   mutualNap,
   expectedAccount: ACCOUNT,
-  mutualLogin,
+  mutualLogin, readReplySnapshot, readMutualChat, saveState,
   mutualWrite: cfg.mutualWrite === true,
   state,
   stopped: async () => Date.now() >= cfg.deadline || fs.access(STOP_FILE).then(() => true, error => error.code !== 'ENOENT'),
@@ -236,38 +238,33 @@ let skip = null;
 if (!checkOp && state.selfUserId !== ACCOUNT) skip = {code:cfg.reviewIdentity && !state.selfUserId?'identityUncertain':'accountMismatch'};
 const restrictions=cfg.mutual || cfg.reviewIdentity || cfg.monitorKind==='xhs_leads' ? (await import(SCRIPTS+'/platform-evidence.js')).checkRestrictions : null;
 const prior=evidence && await evidence.beginEvidence(cfg,task);
-const restricted=prior || (restrictions && !checkOp && await restrictions(task));
+const restricted=prior && prior!=='restrictedTarget'?prior:
+  (restrictions && (!checkOp || prior) && await restrictions(task)) || prior;
 if(restricted && !skip) skip={code:restricted};
 if(!skip && cfg.mutual && !checkOp) {
   const {primaryNavigationIssue}=await import(SCRIPTS+'/platform-evidence.js');
   const issue=await primaryNavigationIssue(task,page);
   if(issue)skip={code:issue};
 }
-const pageSignal=!skip && !checkOp && await page.evaluate(() => {
-  const visible=el=>el.getClientRects().length && el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
-    !el.closest('article,.note-item,.comment-item,.chat-item,[contenteditable=true]');
-  const warnings=[...document.querySelectorAll('.reds-toast,[class*="toast"],[role="alert"],[role="alertdialog"]')]
-    .filter(visible).map(n=>n.innerText).join(' ');
-  if (location.origin !== 'https://www.xiaohongshu.com')
-    return ['about:blank','chrome-error://chromewebdata/'].includes(location.href)?'NETWORK_ERROR':'wrongSite';
-  if ([...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"],input[autocomplete="one-time-code"],input[placeholder*="验证码"]')].some(visible)) return 'captcha';
-  if ([...document.querySelectorAll('.login-modal')].some(visible)) return 'loginRequired';
-  return {toast:warnings,href:location.href};
-});
-const riskType=pageSignal && typeof pageSignal==='object' && classifyRisk({...pageSignal,visibleProbe:true});
-const pageRisk=typeof pageSignal==='string'?pageSignal:riskType==='rate'?'rateLimit':
-  ['restrictedTarget','greetingLimit','captcha','login'].includes(riskType)?riskType:null;
+const pageSignal=!skip && !checkOp && await page.evaluate(xhsRestriction,{inspect:true,probe:true});
+const pageRisk=!skip && !checkOp && (!pageSignal?
+  (['about:blank','chrome-error://chromewebdata/'].includes(await page.url())?'NETWORK_ERROR':'wrongSite'):
+  ({verification:'captcha',login:'loginRequired',rate:'rateLimit',greetingLimit:'greetingLimit'})[pageSignal.notice] ||
+  pageSignal.restriction);
 const unrelatedTarget=(cfg.mutual || cfg.reviewIdentity) && pageRisk==='restrictedTarget' && (cfg.chatLabel||cfg.label||'p1')!==page.label;
 if(pageRisk && !skip && !unrelatedTarget) skip={code:cfg.reviewIdentity || cfg.mutual && ['restrictedTarget','greetingLimit','NETWORK_ERROR'].includes(pageRisk)?pageRisk:'blocked'};
+if(!skip && state.closeOnly && !checkOp && !(OP==='close_note' && cfg.closeOnly &&
+    cfg.expectedNoteId===state.closeOnly.id && cfg.keyword===state.closeOnly.keyword && state.closeOnly.label==='p1'))
+  skip={code:'reviewRequired'};
 const existingChat=cfg.reviewIdentity && OP==='inspect_comment_user' && ['review','release','relation'].includes(cfg.view);
 const reuseNote=cfg.reviewIdentity && OP==='open_note' && cfg.reuseNote;
 if (!skip && !existingChat && (reuseNote || ['read_comments','scroll_comments','reply_comment','review_comment','inspect_comment_user','dm_comment_user','expand_replies','close_note'].includes(OP))) {
   const current = new URL(await page.url()).pathname.match(/^\/(?:search_result(?:_ai)?|explore)\/([a-f0-9]{24})\/?$/)?.[1];
-  if(cfg.mutual && OP==='close_note' && !current) cfg.confirmReturned=true;
-  else if (!current || state.opened?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
+  if((cfg.mutual || cfg.reviewIdentity) && OP==='close_note' && !current) cfg.confirmReturned=true;
+  else if (!current || (state.closeOnly || state.opened)?.id !== current || cfg.expectedNoteId !== current) skip = {code:'noteChanged'};
 }
 if (!skip && (OP === 'reply_comment' || OP === 'dm_comment_user') && (!cfg.armed || cfg.dryRun !== false || cfg.selfUserId !== ACCOUNT ||
-    !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
+    !state.opened?.author || !cfg.expectedUserId || cfg.expectedUserId === ACCOUNT || cfg.expectedUserId === state.opened?.author ||
     !(state.opened?.sent < cfg.perNoteLimit) || !((state.writes || 0) < cfg.maxReplies))) skip = {code:'notAllowed'};
 if (!skip && !reuseNote && (OP === 'search' || OP === 'open_note')) {
   const field = OP === 'search' ? 'searches' : 'noteOpens';
@@ -303,8 +300,11 @@ if (typeof action !== 'function') {
   }
 }
 
+if(OP==='open_note' && state.closeOnly?.id===cfg.note_id && !out.ok)
+  out.retainedNote={id:cfg.note_id,label:'p1'};
+
 // 共享的笔记、评论、滚动动作也可能触发平台提示。
-if(restrictions && !out?.code?.startsWith('restricted')) {
+if(restrictions && (!out?.code?.startsWith('restricted') || out.code==='restrictedTarget')) {
   const issue=await restrictions(task).catch(()=>null);
   if(issue) out=out.sent || out.posted || out.needs_check || out.after==='followed' ? {...out,platformAlert:issue}
     : {...out,ok:false,code:issue,risk:undefined,stop:undefined};
@@ -323,6 +323,7 @@ if ((OP === 'reply_comment' || OP === 'dm_comment_user') && cfg.armed === true &
   state.writes = (state.writes || 0) + 1;
   state.opened.sent++;
 }
+if(checkOp && out?.ok && cfg.reviewIdentity && state.closeOnly)out.closeOnly=state.closeOnly;
 if (checkOp && !((cfg.mutual || cfg.reviewIdentity) && out?.code==='identityUncertain')) state.selfUserId = out?.ok ? out.self_user_id || out?.identity || null : null;
 
 /* 成功的动作才记账；失败/跳过不占额度，避免一次网络抖动把当天额度吃掉 */

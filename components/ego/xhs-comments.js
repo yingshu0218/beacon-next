@@ -1,4 +1,5 @@
 // 只操作当前标签页。详情层和结果页共享页面，不能用 URL 导航模拟开关。
+import { cleanPrimary } from './comment-pages.js';
 import { humanClickLocator, humanMove } from './human.js';
 
 const fail = (code) => ({ ok: false, code });
@@ -10,7 +11,14 @@ export function readResults({ keyword, id, checkOnly = false, reportReason = fal
   // 只回传固定原因。评论私信需要区分结果页状态和单张卡片失效。
   const reject = (code) => id && !reportReason ? null : { ok: false, code };
   if (url.origin !== 'https://www.xiaohongshu.com') return reject('searchSiteChanged');
-  if (document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container'))
+  if ([...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container')].some(el=>{
+      const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+      return r.width>0 && r.height>0 && r.bottom>0 && r.right>0 && r.top<innerHeight && r.left<innerWidth &&
+        s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0' && !el.closest('[hidden],[aria-hidden="true"],[inert]') &&
+        el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+        el.contains(document.elementFromPoint((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+          (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2));
+    }))
     return reject('blocked');
   if (document.querySelector('#noteContainer')) return reject('searchDetailOpen');
   if (/^\/explore\/?$/.test(url.pathname)) return reject('searchStillOnExplore');
@@ -133,10 +141,19 @@ async function open_note(page, cfg, ctx) {
     await delay(1200);
     detail = await readDetail();
     if (!detail.author_id && detail.note_id === cfg.note_id) {
-      ctx.state.opened = {id:cfg.note_id,keyword:cfg.keyword,top:card.top,sent:0};
-      const closed=await close_note(page,{expectedNoteId:cfg.note_id,keyword:cfg.keyword},ctx);
-      if(ctx.mutual && !closed.ok && closed.code==='closeFailed')
-        return {...closed,retainedNote:{id:cfg.note_id,label:'p1'}};
+      const retainedNote={id:cfg.note_id,label:'p1'};
+      if(ctx.reviewIdentity) {
+        delete ctx.state.opened;
+        ctx.state.closeOnly={...retainedNote,keyword:cfg.keyword};
+        await ctx.saveState?.();
+      } else ctx.state.opened = {id:cfg.note_id,keyword:cfg.keyword,top:card.top,sent:0};
+      const closed=await close_note(page,{expectedNoteId:cfg.note_id,keyword:cfg.keyword,closeOnly:ctx.reviewIdentity},ctx)
+        .catch(error=>{
+          if(!ctx.reviewIdentity || !/timed? ?out|timeout/i.test(error.message)) throw error;
+          return fail('closeFailed');
+        });
+      if(!closed.ok && (ctx.reviewIdentity || closed.code==='closeFailed'))
+        return {...closed,retainedNote};
       return closed.ok ? fail('authorUnknown') : closed;
     }
   }
@@ -146,11 +163,14 @@ async function open_note(page, cfg, ctx) {
 }
 
 async function close_note(page, cfg, ctx) {
-  const confirming=ctx.mutual && cfg.confirmReturned;
-  const old = ctx.state.opened || (confirming && ctx.state.lastClosed);
+  const managed=ctx.mutual || ctx.reviewIdentity;
+  const confirming=managed && cfg.confirmReturned;
+  const old = ctx.state.closeOnly || ctx.state.opened || (confirming && ctx.state.lastClosed);
+  if(ctx.state.closeOnly && (!cfg.closeOnly || ctx.state.closeOnly.label!=='p1'))return fail('reviewRequired');
   if (!old || old.id !== cfg.expectedNoteId || old.keyword !== cfg.keyword) return fail('noteChanged');
   const finish=changed=>{
-    if(ctx.mutual)ctx.state.lastClosed={id:old.id,keyword:old.keyword};
+    if(managed)ctx.state.lastClosed={id:old.id,keyword:old.keyword};
+    delete ctx.state.closeOnly;
     delete ctx.state.opened;
     return changed?{ok:true,closed:true,rescanRequired:true}:{ok:true};
   };
@@ -162,9 +182,11 @@ async function close_note(page, cfg, ctx) {
     const search=await page.evaluate(readResults,{keyword:old.keyword,checkOnly:true});
     return search?.ok?finish(true):fail(search?.code||'searchPositionChanged');
   };
-  if(confirming)return returned();
-  if(cfg.closeOnly && (!ctx.mutual || old.author || page.label!=='p1' || page.spaceId!==ctx.task.spaceId ||
+  if(cfg.closeOnly && (!managed || old.author || page.label!=='p1' || page.spaceId!==ctx.task.spaceId ||
     page.openedBy==='unknown'))return fail('reviewRequired');
+  if(confirming)return returned();
+  if(ctx.reviewIdentity && (!cfg.closeOnly && (!old.author || old.author!==cfg.expectedAuthor) ||
+    page.label!=='p1' || page.spaceId!==ctx.task.spaceId || page.openedBy==='unknown'))return fail('reviewRequired');
   const activeEditor = await page.evaluate(() => {
     const bar = document.querySelector('.engage-bar.active');
     if (!bar) return null;
@@ -187,9 +209,43 @@ async function close_note(page, cfg, ctx) {
     if (still) return fail('draftPresent');
   }
   await ctx?.pace?.('note_close');
-  const safeToClose=async()=>!await ctx.stopped() && await page.evaluate(id=>
-    location.pathname.split('/').filter(Boolean).at(-1)===id && !!document.querySelector('#noteContainer') &&
-    ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el=>el.innerText.trim()),old.id);
+  const safeToClose=async()=>{
+    if(await ctx.stopped())return false;
+    if(ctx.reviewIdentity) {
+      if(!await cleanPrimary(page))return false;
+      if(cfg.closeOnly || cfg.origins?.length) {
+        const proof=await page.evaluate(ctx.mutualLogin,ctx.expectedAccount);
+        if(proof?.code || proof?.count!==1) throw Error(proof?.code||'identityUncertain');
+        const pages=cfg.origins?.length?await ctx.task.pages():[];
+        for(const source of cfg.origins||[]) {
+          const session=ctx.state.commentSessions?.[[old.id,source.commentId,source.target].join(':')];
+          if(session?.chat) {
+            const chat=pages.find(p=>p.label===session.chat);
+            if(chat) {
+              if(chat.spaceId!==ctx.task.spaceId || chat.openedBy==='unknown')throw Error('SPACE_UNAVAILABLE');
+              if(new URL(await chat.url()).origin!=='https://www.xiaohongshu.com')throw Error('wrongSite');
+              if(!await cleanPrimary(chat))return false;
+              const view=await chat.evaluate(ctx.readMutualChat,{target:source.target,action:'inspect'});
+              if(!view.matched || view.draft)return false;
+            }
+          }
+          const row=await page.evaluate(ctx.readReplySnapshot,{commentId:source.commentId,selfUserId:ctx.expectedAccount});
+          const c=row?.target;
+          if(row?.note_id!==old.id || !c || c.user_id!==source.target || c.comment_text!==source.commentText ||
+            c.nickname!==source.nickname || (c.parent_comment_id||null)!==(source.parentCommentId||null) ||
+            source.parentCommentId && c.parent_text?.slice(0,1500)!==source.parentText)return false;
+        }
+      }
+    }
+    return page.evaluate(({id,author})=>{
+      const root=document.querySelector('#noteContainer');
+      const a=root?.querySelector('.author-wrapper a.name');
+      const uid=a?.getAttribute('data-user-id') || a?.getAttribute('href')?.match(/^\/user\/profile\/([\w-]+)/)?.[1];
+      return location.origin==='https://www.xiaohongshu.com' && location.pathname.split('/').filter(Boolean).at(-1)===id &&
+        !!root && (!author || author===uid) &&
+        ![...document.querySelectorAll('.engage-bar #content-textarea')].some(el=>el.innerText.trim());
+    },{id:old.id,author:cfg.origins?.length?old.author:undefined});
+  };
   if((ctx.reviewIdentity || ctx.mutual) && !await safeToClose())return fail('reviewRequired');
   await page.keyboard.press('Escape');
   try {
@@ -204,14 +260,11 @@ async function close_note(page, cfg, ctx) {
       return x > 5 && document.elementFromPoint(x, y) === layer ? { x, y } : null;
     });
     if (!blank) return fail('closeFailed');
-    if(ctx.mutual && !await safeToClose())return fail('reviewRequired');
+    if(managed && !await safeToClose())return fail('reviewRequired');
     await page.mouse.click(blank.x, blank.y);
     await page.waitForSelector('#noteContainer', { state: 'hidden', timeout: 3000 });
   }
-  if(ctx.reviewIdentity) {
-    delete ctx.state.opened;
-    return {ok:true,closed:true};
-  }
+  if(ctx.reviewIdentity) return returned();
   for (let i = 0; i < 10; i++) {
     const card = await page.evaluate(readResults, { keyword: old.keyword, id: old.id });
     if (card && Math.abs(card.top - old.top) < 12) {
@@ -325,7 +378,14 @@ async function sort_notes(page, cfg, ctx) {
 function scrollRegion({ comments, expectedNoteId, reportScroll }) {
   if (reportScroll) {
     if (location.origin!=='https://www.xiaohongshu.com') return {code:'wrongSite'};
-    if (document.querySelector('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container')) return {code:'blocked'};
+    if ([...document.querySelectorAll('#captcha,.captcha,iframe[src*="captcha"],.login-modal,.login-container')].some(el=>{
+      const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+      return r.width>0 && r.height>0 && r.bottom>0 && r.right>0 && r.top<innerHeight && r.left<innerWidth &&
+        s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0' && !el.closest('[hidden],[aria-hidden="true"],[inert]') &&
+        el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false &&
+        el.contains(document.elementFromPoint((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+          (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2));
+    })) return {code:'blocked'};
   }
   if (comments && expectedNoteId && location.pathname.split('/')[2] !== expectedNoteId)
     return { code: 'noteChanged' };

@@ -1,18 +1,17 @@
 import { existsSync } from 'node:fs'
-import { douyinComments,readDouyin } from './dy-comments.js'
+import { checkInbox } from './dy-inbox.js'
+import { readDouyin } from './dy-comments.js'
 import { humanClick,humanMove } from './human.js'
 import { sleep } from './step-clock.js'
 
 // 只操作通知入口和筛选菜单。通知行、作品链接和回复控件均不点击。
 export async function inspectReplies(space,cfg) {
-  if(!cfg.dryRun || cfg.armed) throw Error('notAuthorized')
-  const checked=await douyinComments(space,{...cfg,op:'check',reviewIdentity:true})
-  if(!checked.ok || checked.identity!==cfg.accountId) throw Error('accountMismatch')
+  const checked=await checkInbox(space,cfg)
   const page=space.page('p1')
   const read=async point=>{
     if(Date.now()>=cfg.deadline || existsSync(cfg.stopFile)) throw Error('stopped')
     const state=await page.evaluate(readDouyin,{view:'notices',point,cfg:{
-      accountId:cfg.accountId,checkedAvatar:checked.profileProof?.avatar,
+      accountId:cfg.accountId,reviewIdentity:true,checkedAvatar:checked.profileProof?.avatar,
     }})
     if(state.code) throw Error(state.code)
     return state

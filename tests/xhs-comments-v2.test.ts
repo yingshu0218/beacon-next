@@ -5,7 +5,7 @@ import { mkdtempSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { emptyState, nextManualAttempt, monitoredKind, orderConflicts, type Order, type State } from '../packages/core/model.ts'
-import { command } from '../packages/core/domain.ts'
+import { command, manualClaim } from '../packages/core/domain.ts'
 import { composePolicy, policyHash } from '../packages/core/policy.ts'
 import { taskProject } from '../apps/client/delivery.ts'
 import { greetingBudget } from '../packages/core/mutual.ts'
@@ -362,6 +362,10 @@ test('留言用真实本机日志和中台许可，单条跳过可恢复，原�
       return p!.comment_id==='abc'?{code:'submitUnconfirmed',needs_check:true}:
         {beforeSubmit:true,code:'targetMismatch',skipTarget:true}
     }
+    if(op==='close_note'){
+      assert.equal((p!.origins as any[])[0].commentId,'abc')
+      return {ok:true,closed:true}
+    }
     if(op==='review_comment')return {matched:true,id:'new',account:self,noteId:note,commentId:'abc',target:user,text}
     return page(op)
   })
@@ -376,7 +380,12 @@ test('留言用真实本机日志和中台许可，单条跳过可恢复，原�
   const send=await tools.execute('comment',{commentId:'abc',text,review,reason:'明确需求'})
   assert.equal(send.result,'unknown')
   assert.ok(f.status().diagnostics?.includes('receipt'))
-  await assert.rejects(tools.execute('close_note',{}),/未决/)
+  assert.ok((await tools.execute('close_note',{})).closed)
+  assert.equal(f.status().pending[0].operationId,send.operationId)
+  await assert.rejects(tools.execute('review_comment',{operationId:send.operationId}),/原评论/)
+  await tools.execute('open_note',{noteId:note})
+  await tools.execute('read_comments',{})
+  await assert.rejects(tools.execute('processed',{state:'done',reason:'还有未决'}))
   assert.equal((await tools.execute('review_comment',{operationId:send.operationId})).result,'confirmed')
   assert.ok(!f.status().diagnostics?.includes('receipt'))
   assert.equal(f.o.stats.sent,1)
@@ -397,10 +406,12 @@ test('评论私信端到端经过关注未决、原对象复核、待办、临�
       if(p!.view==='inspect')return ++checked===1?{...base,after:'unfollowed',policy:'follow'}:base
       if(p!.view==='relation')return {...base,after:'followed'}
       if(p!.view==='prepare'||p!.view==='review') {
+        assert.equal(p!.view,'review')
         reviews++
         return {...base,matched:true,readOnly:true,chatLabel:'p3',messages:[{mine:true,bubble:true,text,id:messageId}]}
       }
     }
+    if(op==='close_note')return {ok:true,closed:true}
     if(op==='dm_comment_user') {
       writes.push(String(p!.mode))
       if(p!.mode==='follow')return {target:user,after:'unknown'}
@@ -419,6 +430,15 @@ test('评论私信端到端经过关注未决、原对象复核、待办、临�
   assert.equal(m.result,'unknown')
   assert.equal(f.o.stats.sent,0)
   assert.equal(f.s.contacts.length,0)
+  assert.equal(f.o.stats.uncertain,0)
+  assert.equal(f.o.stats.pendingQuota,1)
+  assert.equal(f.o.stats.unresolved,1)
+  assert.equal(f.status().progress?.available,0)
+  assert.equal(f.status().progress?.newTargets,0)
+  assert.equal(f.status().progress?.canWrite,false)
+  assert.deepEqual(f.status().allowed,[])
+  assert.ok((await tools.execute('close_note',{})).closed)
+  await assert.rejects(tools.execute('close_chat',{commentId:'abc'}),/未决/)
   assert.equal((await tools.execute('review_message',{operationId:m.operationId})).result,'confirmed')
   assert.equal(reviews,2)
   assert.deepEqual(writes,['follow','send'])
@@ -460,8 +480,12 @@ test('评论私信只允许原会话全量核实的系统提示，真实消息�
 
 test('身份暂缺仅暂停写入，核清恢复，明确不符强停；三个真实故障独立诊断',async t=>{
   const f=make(dm)
-  let identity=''
-  const tools=f.tools(t,async op=>{
+  let identity='', enterReady=false
+  const tools=f.tools(t,async(op,p)=>{
+    if(op==='inspect_comment_user') {
+      assert.equal(p!.view,'diagnostic')
+      return {ok:true,matched:true,target:user,label:'p2',chatLabel:'p3',editorVisible:true,enterReady}
+    }
     if(op==='check'&&!identity)throw new ActionFailure('identityUncertain')
     if(op==='check')return {ok:true,self_user_id:identity}
     return page(op)
@@ -472,12 +496,98 @@ test('身份暂缺仅暂停写入，核清恢复，明确不符强停；三个�
   identity=self
   await tools.execute('check',{})
   assert.ok(f.status().allowed.includes('follow'))
-  for(let n=0;n<3;n++)f.event({type:'diagnostic',kind:'chat',target:'person'+n,verified:false})
+  await enter(tools)
+  for(const kind of ['chat','editor','recipient','control'] as const)
+    for(let n=0;n<3;n++)f.event({type:'diagnostic',kind,target:'person'+n,verified:false})
   assert.equal(f.o.status,'running')
   assert.deepEqual(f.status().allowed,[])
-  f.event({type:'diagnostic',kind:'chat',target:user,verified:true})
+  assert.equal(f.status().invitations.length,0)
+  await assert.rejects(tools.execute('open_chat',{commentId:'abc'}),/首信/)
+  await tools.execute('inspect_comment_user',{commentId:'abc',diagnostic:true})
+  assert.deepEqual(f.status().progress?.faults,['control'])
+  assert.deepEqual(f.status().allowed,[])
+  enterReady=true
+  await tools.execute('inspect_comment_user',{commentId:'abc',diagnostic:true})
+  assert.equal(f.s.operations?.length??0,0)
   assert.ok(f.status().allowed.includes('follow'))
   identity=author
   await assert.rejects(tools.execute('check',{final:true}))
   assert.equal(f.o.status,'stopped')
+})
+
+for(const kind of channels) test(kind+' 小目标未决保留续领补证入口，显式收尾待核实，旧版占满仍冻结',()=>{
+  for(const legacy of [false,true]) {
+    const f=make(kind,1,undefined,self,true,legacy?'2.0.22':'2.0.28')
+    if(kind===dm) f.follow()
+    const i=f.intent(kind===dm?'message':'comment')
+    f.read(i)
+    f.reserve(i)
+    assert.equal(f.o.stats.uncertain,1)
+    f.prove(i,{result:'unknown',outgoing:undefined,receiptId:undefined})
+    assert.equal(f.o.stats.uncertain,Number(legacy))
+    assert.equal(f.status().progress?.canWrite,false)
+    assert.deepEqual(f.status().allowed,[])
+    f.end()
+    assert.equal(f.o.status,legacy?'review':'waiting')
+    assert.equal(!!nextManualAttempt(f.o,Date.now()),!legacy)
+  }
+  const f=make(kind,1)
+  if(kind===dm)f.follow()
+  const i=f.intent(kind===dm?'message':'comment')
+  f.read(i)
+  f.reserve(i)
+  f.prove(i,{result:'unknown',outgoing:undefined,receiptId:undefined})
+  f.end(false)
+  assert.equal(f.o.status,'review')
+})
+
+test('私信回执锁不能由普通诊断或其他目标的成功回执解除',()=>{
+  const f=make(dm)
+  f.follow()
+  const i=f.intent('message')
+  f.reserve(i)
+  f.prove(i,{result:'unknown',outgoing:undefined,receiptId:undefined})
+  const fault={type:'diagnostic' as const,kind:'receipt' as const,target:user}
+  f.event({...fault,verified:false})
+  f.follow({target:'buyer2',commentId:'c2',draft:'车队换购，'+text})
+  const other=f.intent('message',{target:'buyer2',commentId:'c2',text:'车队换购，'+text})
+  f.reserve(other)
+  f.prove(other)
+  f.event({...fault,verified:true})
+  assert.deepEqual(f.o.attempts[0].faults?.receipt,[user])
+  f.prove(i)
+  assert.deepEqual(f.o.attempts[0].faults?.receipt,[])
+})
+
+test('三个对象的未决私信续领继承回执锁，原轮补证只解除对应对象',()=>{
+  const f=make(dm,4,undefined,self,true,'2.0.28')
+  f.s.deliveryOnly=true
+  Object.assign(f.s.devices[0],{version:f.o.component,canDeliver:true,canWorkspace:true})
+  f.s.components.push({version:f.o.component,active:true,taskProtocol:2,taskWorkspace:true,published:Date.now(),files:['xhs-comments.js']})
+  f.o.attempts[0].deliveryOnly=true
+  f.o.carried={}
+  const pending:Intent[]=[]
+  for(let i=0;i<3;i++) {
+    const base={target:'buyer'+i,commentId:'c'+i,noteId:String(i+1).repeat(24)}
+    const draft='第'+i+'批，'+text
+    f.follow({...base,draft})
+    const message=f.intent('message',{...base,text:draft})
+    pending.push(message)
+    f.reserve(message)
+    f.prove(message,{result:'unknown',receiptId:undefined,outgoing:undefined})
+    f.event({type:'diagnostic',kind:'receipt',target:base.target,verified:false})
+  }
+  assert.deepEqual(f.status().allowed,[])
+  f.end()
+  const next={...f.b,attempt:nextManualAttempt(f.o,Date.now())!}
+  manualClaim(f.s,'pc',{...next,agent:'DSH'})
+  const status=()=>taskStatus(f.s,'pc',next)
+  assert.deepEqual(status().allowed,[])
+  assert.deepEqual(status().progress?.faults,['receipt'])
+  reportTask(f.s,'pc',{...next,seq:1,event:{type:'diagnostic',kind:'receipt',target:pending[0].target,verified:true}})
+  assert.deepEqual(status().allowed,[])
+  f.prove(pending[0])
+  assert.deepEqual(f.o.attempts[1].faults?.receipt,['buyer1','buyer2'])
+  assert.ok(status().allowed.includes('follow'))
+  assert.equal(status().pending.length,2)
 })

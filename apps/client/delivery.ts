@@ -102,6 +102,16 @@ export function saveDelivery(o: Order, workspace: Workspace, projectDir?: string
   }
 }
 
+// 重启后以收单时保存的摘要和轮次核对账号，不能凭 Profile 名猜测。
+export function deliveryAccount(item:Delivery):string|undefined {
+  try {
+    const task=JSON.parse(checkedText(deliveryDirectory(item),'task.json',item.digest))
+    if(task.orderId===item.workspace.orderId && task.attemptId===item.workspace.attemptId &&
+      task.account?.profile===item.profile && task.account.platform===item.platform &&
+      typeof task.account.account==='string') return task.account.account
+  } catch { /* 无可信来源时保留保护 */ }
+}
+
 function checkedManual(item: Delivery) {
   const dir = deliveryDirectory(item)
   if (!item.guides || !item.projectDir) throw Error('旧收件记录缺少执行手册，请保留原单并核对版本')

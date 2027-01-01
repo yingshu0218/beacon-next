@@ -326,3 +326,39 @@ test('断网重传加密包，按原轮次与设备核实，列表不含截图�
   assert.equal((await post('orders/incident-photos',{id,attempt,call},'',cookie)).json().sealed,packet.sealed)
   assert.equal((await post('orders/incident-photos',{id,attempt,call:crypto.randomUUID()},'',cookie)).statusCode,404)
 })
+
+test('业务容器正文不参与浮层归因，内部独立限制、验证、登录、限频优先于单人提示',async()=>{
+  const {page,space,cfg}=site(true)
+  for(const business of ['#noteContainer','[data-e2e="video-detail"]','[data-e2e="im-dialog"]','.search-result-card','[data-e2e="user-info"]']){
+    let nodes:any[]=[]
+    const box=(text:string,kind:string,parentElement?:any)=>{
+      const x=10+nodes.length*100
+      const el:any={parentElement,childNodes:[{nodeType:3,textContent:text}],getAttribute:()=>null,
+        matches:(q:string)=>q.includes(kind),closest:(q:string)=>el.matches(q)?el:parentElement?.closest(q),
+        contains:(other:any)=>other===el||other?.parentElement===el,
+        getBoundingClientRect:()=>({left:x,right:x+60,top:10,bottom:50}),
+        querySelectorAll:()=>nodes.filter(n=>n.parentElement===el)}
+      nodes.push(el)
+      return el
+    }
+    const doc={body:{innerText:'账号封禁说明'},querySelectorAll:(s:string)=>s.includes('alertdialog')?nodes:[],
+      elementFromPoint:(x:number)=>nodes.find(n=>n.getBoundingClientRect().left===x-30)}
+    page.evaluate=async(fn:Function,input:unknown)=>runInNewContext('('+fn+')(input)',{input,document:doc,innerWidth:800,innerHeight:600,
+      location:new URL('https://www.xiaohongshu.com/user/profile/private'),window:{},getComputedStyle:()=>({opacity:'1'})})
+    const root=box('请输入验证码',business)
+    const run=async()=>{
+      const result=await beginEvidence(cfg,space)
+      await finishEvidence({ok:false})
+      return result
+    }
+    assert.equal(await run(),undefined)
+    const target=box('对方账号已被封禁','[role="dialog"]',root)
+    assert.equal(await run(),'restrictedTarget')
+    for(const [message,code] of [['您的账号已被封禁','restrictedSelf'],['请先登录','platformLogin'],
+      ['操作频繁','rateLimit'],['请输入验证码','platformVerification']]){
+      nodes=[root,target]
+      box(message,'[role="alert"]',target)
+      assert.equal(await run(),code)
+    }
+  }
+})

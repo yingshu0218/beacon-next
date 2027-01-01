@@ -2,9 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {recordProfileSample,reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
 import {Agent,defaults,readProfiles} from '../apps/client/agent.ts'
-import {ActionFailure} from '../packages/runtime/ego.ts'
+import {ActionFailure,renderScreeningScript} from '../packages/runtime/ego.ts'
 import {claim,command,report,manualClaim,tick} from '../packages/core/domain.ts'
-import {emptyState,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
+import {emptyState,isSocialTask,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
 import {upgrade} from '../packages/core/migration.ts'
 import {ManualDesk} from '../apps/client/manual.ts'
@@ -68,7 +68,7 @@ test('抖音私信巡检只允许绑定账号在线读取，空列表也需明�
     const binding={id:d.id,attempt,owner:crypto.randomUUID().replaceAll('-','').repeat(2)}
     report(s,device.id,{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
     const order=manualClaim(s,device.id,{...binding,agent:'DSH'})
-    assert.deepEqual(Object.keys(actionCatalog(order)),['inspect_inbox','inspect_replies'])
+    assert.deepEqual(Object.keys(actionCatalog(order)),['check','inspect_inbox','inspect_replies'])
     const send=(event:unknown,seq=1)=>reportTask(s,device.id,{...binding,event,seq}).result
     const end={type:'end',cause:'finish',message:'完成'}
     assert.throws(()=>send(end),/inspect_inbox/)
@@ -86,11 +86,16 @@ test('抖音私信巡检只允许绑定账号在线读取，空列表也需明�
       ]}),
     })
     await assert.rejects(tools.execute('hover',{x:1,y:1}),/没有此工具/)
+    assert.deepEqual(await tools.execute('check',{}),{ok:true,identity:event.account})
+    assert.equal(taskStatus(s,device.id,binding).seq,0)
     assert.deepEqual(await tools.execute('inspect_inbox',{}),{ok:true,conversations:event.rows.length,unread:empty?0:1,unknownUnread:empty?0:1})
     assert.equal(send(event).stats.read,undefined)
     assert.throws(()=>send(event,2),/回执/)
     assert.throws(()=>send(end,2),/inspect_replies/)
     assert.deepEqual(await tools.execute('inspect_replies',{}),{ok:true,replyNotices:empty?0:1})
+    await tools.execute('check',{})
+    for(const op of ['inspect_inbox','inspect_replies'])await assert.rejects(tools.execute(op,{}))
+    assert.equal(taskStatus(s,device.id,binding).seq,2)
     assert.equal(send(end,3).status,'done')
     assert.deepEqual(s.orders.find(o=>o.id===d.id)?.inbox?.rows,event.rows)
   }
@@ -185,7 +190,12 @@ test('抖音同账号双渠道在暂停、续领和临时中断后保留额度�
   command(s,{op:'control',id:one.id,action:'resume'})
   round=start(one.id,round.status().nextAttempt!)
   assert.deepEqual(round.status().allowed,[])
+  const sample={profiles:device.profiles,profileProbe:'ok' as const,profileSample:crypto.randomUUID()}
+  recordProfileSample(s,device,sample)
+  Object.assign(device,sample)
+  device.lastSeen=Date.now()-46000
   assert.equal(round.send({type:'end',cause:'finish',message:'交接'}).status,'done')
+  assert.ok(s.devices[0].lastTaskAt!>device.lastSeen)
   round=start(two.id,deliver(two.id))
   assert.equal(round.status().channel?.available,2)
   assert.equal(round.submit('11','703').goal.remaining,1)
@@ -457,8 +467,29 @@ test('坏回执保留原件和防重锁，独立回执正常对账，失去归�
   assert.equal(journal.pending().length,0)
   assert.equal(journal.protection(a.o,'target').follow,'protected')
   assert.throws(()=>journal.begin(a.o,a.binding,{...a.intent,target:'other',operationId:crypto.randomUUID()}),/回执/)
-  assert.throws(()=>new OperationJournal(folder).begin(c.o,c.binding,c.intent),/回执/)
-  journal.begin(c.o,c.binding,c.intent)
+  const index=join(folder,'receipts','operations','owners',a.intent.operationId+'.json')
+  const owner=JSON.parse(readFileSync(index,'utf8'))
+  assert.deepEqual(owner,{operationId:a.intent.operationId,orderId:a.o.id,profile:a.intent.profile,account:a.intent.account})
+  const restarted=new OperationJournal(folder)
+  assert.ok(restarted.blocked(c.o.id,c.intent.profile,a.intent.account))
+  assert.ok(restarted.blocked(c.o.id,a.intent.profile,c.intent.account))
+  assert.ok(restarted.blocked(a.o.id,c.intent.profile,c.intent.account))
+  restarted.begin(c.o,c.binding,c.intent)
+  const cIndex=join(folder,'receipts','operations','owners',c.intent.operationId+'.json')
+  const original=readFileSync(cIndex,'utf8')
+  writeFileSync(cIndex,JSON.stringify({...JSON.parse(original),account:'other'}))
+  const global=()=>assert.ok(new OperationJournal(folder).blocked(b.o.id,b.intent.profile,b.intent.account))
+  global()
+  rmSync(cIndex)
+  assert.equal(new OperationJournal(folder).pending().length,1)
+  assert.equal(readFileSync(cIndex,'utf8'),original)
+  for(const bad of ['{',JSON.stringify({...owner,extra:true}),original]) {
+    writeFileSync(index,bad)
+    global()
+  }
+  rmSync(index)
+  global()
+  assert.ok(journal.protection(a.o,'target').follow)
   assert.equal(readFileSync(path,'utf8'),'{')
 })
 test('小红书只读身份探针明确的 CDP 超时可重查，普通异常不误判为网络故障',async()=>{
@@ -884,4 +915,139 @@ test('历史互关授权低于目标时保存与迁移均禁止直接扩大',()=
   old.tasks=[legacy]
   upgrade(old,{},s.now)
   assert.match(old.tasks[0].migrationHold!,/核对限额/)
+})
+
+test('十种社媒模板遇异常目录均冻结，缺失只计独立完整样本，任务通信不延长采样',()=>{
+  const kinds=(Object.keys(templates) as Kind[]).filter(isSocialTask)
+  assert.equal(kinds.length,10)
+  for(const kind of kinds){
+    const {s,run}=setup(kind,kind.endsWith('mutual')?direct:{},['词'])
+    s.components[0].files.push('dy-inbox.js','dy-notices.js','unfollow-flow.js')
+    run()
+    const d=s.devices[0],o=claim(s,d.id)!,attempt=o.attempts[0].id
+    const b={id:o.id,attempt,owner:'a'.repeat(64)}
+    report(s,d.id,{id:o.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    manualClaim(s,d.id,{...b,agent:'DSH'})
+    const now=Date.now(),status=(at=now)=>taskStatus(s,d.id,b,at)
+    const sample=(profiles:string[],profileProbe:typeof d.profileProbe,profileSample=crypto.randomUUID())=>{
+      const env={profiles,profileProbe,profileSample}
+      recordProfileSample(s,d,env,now)
+      Object.assign(d,env)
+    }
+    for(const fault of ['empty','invalid','timeout','unavailable'] as const){
+      sample(['A'],fault)
+      assert.equal(status().control,'pause',kind)
+      assert.equal(status().controlReason,'profileProbeUnavailable')
+      assert.deepEqual(status().allowed,[])
+    }
+    sample(['B','B'],'ok')
+    assert.equal(d.profileMisses,undefined)
+    const id=crypto.randomUUID()
+    for(let n=0;n<4;n++)sample(['B'],'ok',id)
+    assert.equal(status().control,'pause')
+    sample(['B'],'ok')
+    assert.equal(status().control,'pause')
+    sample(['B'],'ok')
+    assert.equal(status().control,'stop')
+    assert.equal(status().controlReason,'profileMissing')
+    sample(['A'],'ok')
+    d.lastSeen=now-46000
+    assert.equal(status().control,undefined)
+    assert.throws(()=>taskStatus(s,d.id,{...b,owner:'f'.repeat(64)},now+10000))
+    assert.equal(d.lastTaskAt,now)
+    assert.equal(status(now+90001).control,'pause')
+    assert.equal(d.profileSampleAt,now)
+    s.projects[0].accounts[0].profile='changed'
+    assert.equal(status().controlReason,'bindingChanged')
+  }
+})
+
+test('只有明确的业务拒收码才让 proof 退出自动重发',async t=>{
+  let status=400,code:string|undefined
+  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({error:'回执异常',code}),{status}))
+  const request=()=>Agent.prototype.request.call({config:{url:'https://test.invalid'}} as Agent,'device/task/report',{})
+  await assert.rejects(request(),{proofRejected:false})
+  code='PROOF_REJECTED'
+  await assert.rejects(request(),{proofRejected:true})
+  status=503
+  await assert.rejects(request(),{proofRejected:false})
+})
+
+for(const kind of ['dy_comment','dy_comment_dm','dy_leads','dy_inbox'])test(kind+' 严格按轮次绑定重连，丢创建响应拒绝再次创建',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'beacon-dy-bound-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const {mutualSpace}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const entry={id:'s',name:'Beacon r1',ownership:'agent',profileId:'P'}
+  for(const op of kind==='dy_inbox'?['check','inspect_inbox','inspect_replies']:['check']) {
+    const dyBindingFile=join(folder,op+'.json')
+    const cfg={op,inbox:kind==='dy_inbox',dyBindingFile,spaceName:entry.name,profileId:'P',attemptId:'r1',accountId:'a'}
+    let list=[entry],creates=0
+    const api={list:async()=>list,open:async(id:string)=>{if(id===entry.name)creates++;return {spaceId:'s'}}}
+    const run=(extra={})=>mutualSpace(api,{...cfg,...extra},{},async()=>{})
+    await assert.rejects(run(),/spaceUnverified/)
+    list=[]
+    await run()
+    const record=JSON.parse(readFileSync(dyBindingFile,'utf8'))
+    assert.deepEqual(record,{...entry,accountId:'a',attemptId:'r1'})
+    list=[entry]
+    assert.equal((await run()).spaceId,'s')
+    for(const extra of [{accountId:'other'},{attemptId:'r2'},{spaceId:'other'},{profileId:'other'}])
+      await assert.rejects(run(extra),/space/)
+    for(list of [[entry,entry],[{...entry,ownership:'user'}],[{...entry,profileId:''}],[{...entry,id:'different'}]])
+      await assert.rejects(run(),/spaceUnavailable/)
+    list=[entry]
+    writeFileSync(dyBindingFile,'{')
+    await assert.rejects(run(),/spaceUnverified/)
+    list=[]
+    const lost={...cfg,dyBindingFile:dyBindingFile+'.lost'}
+    const invoke=()=>mutualSpace({...api,open:async()=>{creates++;throw Error('CDP request timed out')}},lost)
+    await assert.rejects(invoke(),/spaceUnverified/)
+    await assert.rejects(invoke(),/spaceUnverified/)
+    assert.equal(creates,2)
+  }
+})
+
+test('抖音重连保留 p1 和输入现场，每次重新比对账号，错号或跨站拒绝继续',async()=>{
+  const {douyinComments}=await import(new URL('../components/ego/dy-comments.js',import.meta.url).href)
+  let mismatch=false, origin='https://www.douyin.com',checks=0
+  const page={label:'p1',spaceId:'s',openedBy:'agent',url:async()=>origin+'/search/test',
+    goto:()=>assert.fail('禁止重载'),waitForFunction:async()=>{},
+    evaluate:async(_fn:Function,args:any)=>{
+      assert.ok(!args.cfg.reuseIdentity)
+      checks++
+      return mismatch?{code:'accountMismatch'}:{self_user_id:'me'}
+    }}
+  const space={page:()=>page,spaceId:'s',pages:async()=>[page]}
+  const run=()=>douyinComments(space,{op:'check',reviewIdentity:true,reconnected:true,accountId:'me',stopFile:'',deadline:Date.now()+60000})
+  assert.equal((await run()).identity,'me')
+  assert.ok(checks>=2)
+  mismatch=true
+  await assert.rejects(run(),/accountMismatch/)
+  origin='https://example.org'
+  await assert.rejects(run(),/wrongSite/)
+})
+
+test('抖音通用观察同样检查持久绑定，不使用仅有的内存编号接管页面',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'beacon-basic-binding-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const dyBindingFile=join(folder,'dy-space.json')
+  const cfg={dyBindingFile,op:'observe',spaceId:'s',spaceName:'Beacon attempt',attemptId:'attempt',profileId:'P',accountId:'me',label:'p1'}
+  const entry={id:'s',name:cfg.spaceName,profileId:'P',ownership:'agent'}
+  const source=readFileSync('components/ego/basic-flow.js','utf8').replaceAll('await import(','await load(')
+  const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
+  const run=new AsyncFunction('listTaskSpaces','taskSpace','console','load',renderScreeningScript(source,'',cfg,'components/ego',''))
+  let result:any,opens=0
+  const invoke=()=>run(async()=>[entry],async()=>{opens++;return {spaceId:'s',pages:async()=>[]}},
+    {log:(s:string)=>{result=JSON.parse(s)}},async(path:string)=>path.endsWith('step-clock.js')?
+      import(new URL('../components/ego/step-clock.js',import.meta.url).href):{})
+  await invoke()
+  assert.equal(result.code,'spaceUnverified')
+  writeFileSync(dyBindingFile,'{')
+  await invoke()
+  assert.equal(result.code,'spaceUnverified')
+  assert.equal(opens,0)
+  writeFileSync(dyBindingFile,JSON.stringify({...entry,attemptId:'attempt',accountId:'me'}))
+  await invoke()
+  assert.ok(result.ok && result.missing)
+  assert.equal(opens,1)
 })

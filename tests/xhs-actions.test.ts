@@ -281,3 +281,26 @@ test('评论区私信先关注并回读确认，已关注则跳过，随后才�
   assert.match(fn, /if \(afterFollow !== 'send'\) return skip\(afterFollow, \{ followed: true \}\)/);
   assert.match(fn.slice(fn.indexOf('const chatPopup')), /followed: true/);
 });
+
+test('会话匹配不足以证明 Enter 可用，遮挡、禁用、已有草稿均不解除控件故障',async()=>{
+  const {readMutualChat}=await import(new URL('../components/ego/xhs-actions.js',import.meta.url).href)
+  const shown={getBoundingClientRect:()=>({width:80,height:30,left:10,top:10,right:90,bottom:40})}
+  let covered=false
+  const editor={...shown,innerText:'',disabled:false,getAttribute:()=> 'true',contains:(hit:unknown)=>hit===editor}
+  const list={...shown,querySelectorAll:()=>[]}
+  const root={...shown,querySelectorAll:()=>[editor],querySelector:(s:string)=>s.includes('editor')?editor:s.includes('msg-list')?list:{innerText:'用户'}}
+  const active={...shown,getAttribute:()=>'buyer'}
+  const document={querySelectorAll:(s:string)=>s.includes('conv-item')?[active]:[root],elementFromPoint:()=>covered?root:editor}
+  const read=()=>runInNewContext('('+readMutualChat+')({target:"buyer",action:"inspect"})',{
+    URL,location:new URL('https://www.xiaohongshu.com/chat/buyer'),document,innerWidth:800,innerHeight:600,getComputedStyle:()=>({})})
+  assert.ok(read().enterReady)
+  covered=true
+  assert.ok(read().matched && !read().enterReady)
+  covered=false
+  editor.disabled=true
+  assert.ok(!read().enterReady)
+  editor.disabled=false
+  editor.innerText='保留'
+  assert.ok(!read().enterReady)
+  assert.equal(editor.innerText,'保留')
+})

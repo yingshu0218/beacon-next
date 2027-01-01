@@ -1,6 +1,7 @@
 import { xhsIntentKeys } from '../core/xhs-work.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { commitFile } from './atomic.ts'
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { digestKey, intentSchema, proofSchema, protectionKeys, requireFact, type Intent, type Proof } from '../core/operations.ts'
@@ -14,8 +15,21 @@ const journalRow=z.strictObject({
   stage:z.enum(['local','registering','armed','result']),proof:proofSchema.optional(),
 })
 type Row=z.infer<typeof journalRow>
-function readRow(path:string) {
-  return journalRow.parse(JSON.parse(readFileSync(path,'utf8')))
+const ownerSchema=z.strictObject({
+  operationId:z.uuid(),orderId:taskBinding.shape.id,
+  profile:intentSchema.shape.profile.regex(/\S/),account:intentSchema.shape.account.regex(/\S/),
+})
+type Owner=z.infer<typeof ownerSchema>
+function ownership(row:Row):Owner {
+  const {operationId,profile,account}=row.intent
+  return {operationId,orderId:row.binding.id,profile,account}
+}
+function sameOwner(a:Owner,b:Owner) {
+  return a.operationId===b.operationId && a.orderId===b.orderId && a.profile===b.profile && a.account===b.account
+}
+function readJson(path:string) {
+  requireFact(lstatSync(path).isFile(),'回执文件异常')
+  return JSON.parse(readFileSync(path,'utf8'))
 }
 function replace(path:string,row:Row) {
   const tmp=path+'.'+crypto.randomUUID()+'.tmp'
@@ -25,12 +39,14 @@ function replace(path:string,row:Row) {
 
 /** 本机只允许从新建的独占意图开始写入。崩溃后只允许查询和补传，绝不重新执行。 */
 export class OperationJournal {
-  private owners=new Map<string,{id:string;profile:string;account:string}>()
+  private owners=new Map<string,Owner>()
+  private index:string
   private dir:string
   private locks:string
   constructor(private folder:string) {
     this.dir=join(folder,'receipts','operations')
     this.locks=join(this.dir,'locks')
+    this.index=join(this.dir,'owners')
     mkdirSync(this.locks,{recursive:true,mode:0o700})
   }
   private path(id:string) { return join(this.dir,z.uuid().parse(id)+'.json') }
@@ -71,10 +87,10 @@ export class OperationJournal {
     requireFact(o.id===binding.id && o.attempts.at(-1)?.id===binding.attempt &&
       o.account.account===intent.account && o.account.profile===intent.profile,'本机意图归属不一致')
     this.checkLegacy(o,intent)
-    const row:Row={intent,binding,keys:protectionKeys(o,intent),stage:'local'}
+    const row:Row={intent,binding:taskBinding.parse(binding),keys:protectionKeys(o,intent),stage:'local'}
     const path=this.path(id)
     writeFileSync(path,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
-    this.owners.set(id+'.json',{id:o.id,profile:intent.profile,account:intent.account})
+    this.register(id+'.json',ownership(row))
     try {
       for(const key of row.keys)
         writeFileSync(join(this.locks,key),id,{flag:'wx',mode:0o600,flush:true})
@@ -90,6 +106,7 @@ export class OperationJournal {
         requireFact(row.stage==='registering' && permit.operationId===id &&
           JSON.stringify(permit.keys)===JSON.stringify(row.keys) && permit.deadline===o.deadline &&
           Date.now()>=o.start && Date.now()<o.deadline,'本机与中台许可不一致或授权失效')
+        this.assertCurrent(row)
         row.stage='armed'
         replace(path,row)
       },
@@ -97,54 +114,107 @@ export class OperationJournal {
         const proof=proofSchema.parse(input)
         requireFact(proof.operationId===id && proof.target===intent.target && proof.account===intent.account &&
           (row.stage==='armed' || (row.stage==='registering' && proof.result==='notSubmitted')),'操作结果与本机意图不一致')
+        this.assertCurrent(row)
         row.stage='result'
         row.proof=proof
         replace(path,row)
       },
     }
   }
+  private register(file:string,owner:Owner) {
+    mkdirSync(this.index,{recursive:true,mode:0o700})
+    requireFact(lstatSync(this.index).isDirectory(),'回执归属目录异常')
+    writeFileSync(join(this.index,file),JSON.stringify(ownerSchema.parse(owner)),{flag:'wx',mode:0o600,flush:true})
+    this.owners.set(file,owner)
+  }
+  private assertCurrent(row:Row) {
+    const file=row.intent.operationId+'.json'
+    const raw=readJson(join(this.dir,file))
+    this.verified(file,this.readOwner(file),raw)
+    requireFact(isDeepStrictEqual(raw,JSON.parse(JSON.stringify(row))),'本机回执已变化')
+  }
+  private remove(id:string) {
+    unlinkSync(this.path(id))
+    unlinkSync(join(this.index,id+'.json'))
+    this.owners.delete(id+'.json')
+  }
   private release(row:Row) {
+    this.verified(row.intent.operationId+'.json')
     for(const key of row.keys) {
       const lock=join(this.locks,key)
       if(existsSync(lock) && readFileSync(lock,'utf8')===row.intent.operationId) unlinkSync(lock)
     }
-    unlinkSync(this.path(row.intent.operationId))
-    this.owners.delete(row.intent.operationId+'.json')
+    this.remove(row.intent.operationId)
   }
   acknowledge(operationId:string,accepted:string) {
     const path=this.path(operationId)
     if(!existsSync(path)) return
+    if(!this.owners.has(operationId+'.json'))this.scan()
     const row=this.verified(operationId+'.json')
     // 只有双方都能证明未提交才解除本机占用。已提交失败、待核实和已确认均永久保护。
     if((accepted==='absent' && ['local','registering'].includes(row.stage)) ||
       (accepted==='notSubmitted' && (row.stage==='registering' || row.proof?.result==='notSubmitted'))) this.release(row)
     else if(!['pending','absent'].includes(accepted)) {
-      unlinkSync(path)
-      this.owners.delete(operationId+'.json')
+      this.remove(operationId)
     }
   }
-  private verified(file:string) {
-    const row=readRow(join(this.dir,file))
-    const {intent,proof,binding}=row
-    const owner=this.owners.get(file)
+  private readOwner(file:string) {
+    requireFact(lstatSync(this.index).isDirectory(),'回执归属目录异常')
+    const owner=ownerSchema.parse(readJson(join(this.index,file)))
+    const cached=this.owners.get(file)
+    requireFact(owner.operationId+'.json'===file && (!cached || sameOwner(cached,owner)),'本机归属索引冲突')
+    this.owners.set(file,owner)
+    return owner
+  }
+  private verified(file:string,owner=this.readOwner(file),raw=readJson(join(this.dir,file))) {
+    const row=journalRow.parse(raw)
+    const {intent,proof}=row
     requireFact(file===intent.operationId+'.json' && (row.stage==='result')===!!proof &&
       (!proof || (proof.operationId===intent.operationId && proof.account===intent.account && proof.target===intent.target)) &&
-      (!owner || (owner.id===binding.id && owner.profile===intent.profile && owner.account===intent.account)),'本机回执归属异常')
-    this.owners.set(file,{id:binding.id,profile:intent.profile,account:intent.account})
+      sameOwner(owner,ownership(row)),'本机回执归属异常')
     return row
   }
   scan(){
-    const rows:Row[]=[],faults:({id:string;profile:string;account:string}|undefined)[]=[]
+    const rows:Row[]=[],faults:(Owner|undefined)[]=[]
     try {
-      for(const file of readdirSync(this.dir))if(file.endsWith('.json')){
-        try {rows.push(this.verified(file))}
-        catch {faults.push(this.owners.get(file))}
+      const files=readdirSync(this.dir)
+      const indexed=new Set<string>()
+      if(files.includes('owners')) {
+        requireFact(lstatSync(this.index).isDirectory(),'回执归属目录异常')
+        for(const file of readdirSync(this.index)) indexed.add(file)
       }
+      for(const file of files)if(/\.json$/i.test(file)){
+        try {
+          const owner=indexed.delete(file)?this.readOwner(file):undefined
+          let raw
+          try {raw=readJson(join(this.dir,file))}
+          catch {faults.push(owner);continue}
+          // 即使主记录其余部分已损坏，也不能忽略仍能读出的归属冲突。
+          if(owner) {
+            const {intent,binding,proof}=raw??{}
+            const agrees=(value:unknown,expected:string)=>value===undefined || value===expected
+            requireFact(agrees(intent?.operationId,owner.operationId) && agrees(binding?.id,owner.orderId) &&
+              agrees(intent?.profile,owner.profile) && agrees(intent?.account,owner.account) &&
+              agrees(proof?.operationId,owner.operationId) && agrees(proof?.account,owner.account) &&
+              (!intent?.target || agrees(proof?.target,intent.target)),'回执与索引冲突')
+          }
+          if(!owner) {
+            const legacy=this.verified(file,ownership(journalRow.parse(raw)),raw)
+            requireFact(!this.owners.has(file),'归属索引丢失')
+            this.register(file,ownership(legacy))
+            rows.push(legacy)
+          } else {
+            try {rows.push(this.verified(file,owner,raw))}
+            catch {faults.push(owner)}
+          }
+        } catch {faults.push(undefined)}
+      }
+      if(indexed.size) faults.push(undefined)
     } catch {faults.push(undefined)}
     return {rows,faults}
   }
-  blocked(id:string,profile:string,account?:string) {
-    return this.scan().faults.some(o=>!o || o.id===id || o.profile===profile || o.account===account)
+  blocked(id:string,profile:string,account?:string,faults=this.scan().faults) {
+    return faults.some(o=>!o || !account || o.orderId===id || o.profile===profile || o.account===account)
   }
   pending(){return this.scan().rows}
 }

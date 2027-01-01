@@ -70,7 +70,7 @@ export const post:Actions={
     if(operationId && previous && matches.length===1 && ['listed','rejected','postReview'].includes(matches[0].state)) {
       const {state,id}=matches[0]
       await ctx.report({type:'proof',proof:{account:ctx.order.account.account,operationId,eventId:crypto.randomUUID(),
-        target:j.id,at:Date.now(),receiptId:id,job:j.title,observed:state,detail:'职位列表已回读 · '+state,
+        target:j.id,at:ctx.evidenceAt(),receiptId:id,job:j.title,observed:state,detail:'职位列表已回读 · '+state,
         result:state==='listed'?'confirmed':state==='rejected'?'failed':'submitted'}})
     }
     return r

@@ -116,3 +116,58 @@ test('周期计划幂等，暂停须设备确认后才能恢复', () => {
   tick(s, now + 86400000)
   assert.equal(s.orders.length, 2)
 })
+
+for(const kind of ['dy_leads','dy_inbox','dy_comment','xhs_leads','dy_unfollow','xhs_unfollow'] as const)
+  test(kind+' 多账号排期保留完整窗口，目录异常不消耗 skip，资源互斥才跳过',()=>{
+    const {s,now,create}=fixture()
+    s.deliveryOnly=true
+    s.projects[0].purpose='acquisition'
+    s.components[0].files.push('dy-comments.js','dy-reply.js','dy-notices.js','dy-inbox.js','unfollow-flow.js')
+    const taskId=create(kind)
+    const d=s.devices[0],start=now+5000
+    const platform=kind.startsWith('dy_')?'抖音':'小红书'
+    const account=s.projects[0].accounts.find(a=>a.platform===platform)!
+    account.deviceId=d.id
+    s.projects[0].accounts.push({...account,profile:'B',account:'second'})
+    d.profiles.push('B')
+    const plan={taskId,accountIds:['abc','second'],start,minutes:15,repeat:'daily',conflict:'skip'}
+    command(s,{op:'plan',plan},now)
+    s.orders=[] // 模拟下个排期窗口首次 tick
+    d.profiles=[]
+    d.profileProbe='empty'
+    tick(s,start)
+    assert.equal(s.plans[0].enabled,true)
+    assert.equal(s.orders.length,2)
+    assert.equal(claim(s,d.id,start),undefined)
+    d.profiles=['A','B']
+    d.profileProbe='invalid'
+    assert.equal(claim(s,d.id,start),undefined)
+    assert.ok(s.orders.every(o=>o.status==='queued' && o.start===start && o.deadline===start+900000))
+    d.profiles=['A']
+    d.profileProbe='ok'
+    assert.equal(claim(s,d.id,start)?.account.profile,'A')
+    assert.equal(claim(s,d.id,start),undefined)
+    d.profiles.push('B')
+    assert.equal(claim(s,d.id,start)?.account.profile,'B')
+    const again=structuredClone(s.orders[0])
+    Object.assign(again,{id:'another',attempts:[],status:'queued'})
+    s.orders.push(again)
+    assert.equal(claim(s,d.id,start),undefined)
+    assert.equal(again.status,'skipped')
+  })
+test('设备组件暂不可用整批等待，不改变授权，硬迁移错误保持禁用',()=>{
+  const {s,now,create}=fixture()
+  const taskId=create('dy_leads'),start=now+6000
+  command(s,{op:'plan',plan:{taskId,start,repeat:'daily'}},now)
+  s.orders=[]
+  s.components[0].active=false
+  tick(s,start)
+  assert.ok(s.plans[0].enabled && !s.orders.length)
+  s.components[0].active=true
+  tick(s,start+500)
+  assert.equal(s.orders[0].start,start)
+  s.orders=[]
+  s.tasks[0].migrationHold='需要核对迁移'
+  tick(s,start+600)
+  assert.ok(!s.plans[0].enabled && s.plans[0].migrationHold)
+})

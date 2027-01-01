@@ -2,7 +2,7 @@ import { douyinWorkSnapshot } from './douyin-work.ts'
 import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
 import { unfollowCandidates, unfollowParams } from './unfollow.ts'
-import { isUnfollow } from './model.ts'
+import { directoryReady, isSocialTask, isUnfollow } from './model.ts'
 import { acceptMutual, canRecoverSession, greetingBudget, greetingStop, hasCurrentRecoveryResult, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
@@ -14,7 +14,7 @@ import { acceptAgentTenders, acceptTender, agentTenders, collectionBrief, tender
 import { runbookByRef } from './runbook.ts'
 import { z } from 'zod'
 import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contacts.ts'
-import { currentPermit, mutualIssue, unstartedSuccessor } from './task-protocol.ts'
+import { currentPermit, socialIssue, unstartedSuccessor } from './task-protocol.ts'
 import { bindPolicy, composePolicy, composeTaskPreview, channelTasks } from './policy.ts'
 import {
   agentNames,
@@ -169,6 +169,7 @@ function profileReady(a: Account, device?: Device) {
     link?.account === a.account && link.status === 'verified'
 }
 
+class ScheduleUnavailable extends Error {}
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
@@ -215,7 +216,11 @@ function snapshot(
   const deviceId = account.deviceId || p.deviceId
   const device = deviceId ? find(s.devices, deviceId) : undefined
   // 已授权计划按原账号和窗口生成快照。目录只在领取时决定可用性，不能因一次缺项禁用整个计划。
-  const plannedMutual=!!planId && isMutual(task.kind)
+  const plannedSocial=!!planId && isSocialTask(task.kind)
+  const profileMatches=(d:Device)=>plannedSocial || d.profiles.includes(account.profile)
+  // 未绑定设备时优先选当前可见账号的组件，其余设备仅用于确定快照版本。
+  const candidates=plannedSocial && !device ? [...s.devices].sort((a,b)=>
+    Number(b.profiles.includes(account.profile))-Number(a.profiles.includes(account.profile))) : s.devices
   const tender = task.kind === 'tender_research'
   if (tender) {
     need(!p.write && !p.offline && device, '公告研判仅支持指定电脑在线只读执行')
@@ -231,28 +236,31 @@ function snapshot(
   if (device && p.group) need(device.group === p.group, '所选设备不属于指定分组')
   if (p.dependsOn) find(s.orders, p.dependsOn)
   const matches = (d: Device) => (!p.group || d.group === p.group) && !profileTaken(s, account, d.id) &&
-    (plannedMutual || d.profiles.includes(account.profile)) && hasExecutor(d, task)
+    profileMatches(d) && hasExecutor(d, task)
   const testDevice = !device && isUnfollow(task.kind)
-    ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
-        d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
+    ? candidates.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
+        profileMatches(d) && !profileTaken(s,account,d.id) &&
         componentFor(s,d)?.files.includes('unfollow-flow.js'))
     : !device && task.kind==='dy_inbox'
-    ? s.devices.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
-        d.profiles.includes(account.profile) && !profileTaken(s,account,d.id) &&
+    ? candidates.find(d=>d.canDeliver && d.canWorkspace && (!p.group || d.group===p.group) &&
+        profileMatches(d) && !profileTaken(s,account,d.id) &&
         componentFor(s,d)?.files.includes('dy-notices.js'))
     : !device && isMutual(task.kind)
-    ? s.devices.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && d.profiles.includes(account.profile) && !profileTaken(s,account,d.id)) ??
-      (plannedMutual && !componentFor(s,undefined) ? s.devices.find(d=>d.windowsTest && d.canDeliver &&
-        (!p.group || d.group===p.group) && !profileTaken(s,account,d.id) && componentFor(s,d)) : undefined)
+    ? candidates.find(d=>d.windowsTest && d.canDeliver && (!p.group || d.group===p.group) && profileMatches(d) &&
+        !profileTaken(s,account,d.id) && componentFor(s,d))
     : !device && isDyCommentTask(task.kind)
-    ? s.devices.find(d => (!p.group || d.group === p.group) && d.profiles.includes(account.profile) &&
+    ? candidates.find(d => (!p.group || d.group === p.group) && profileMatches(d) &&
         !profileTaken(s, account, d.id) && componentFor(s, d)?.files.includes('dy-comments.js') &&
         (!unified || !p.write || componentFor(s,d)?.files.includes('dy-reply.js')) &&
         (s.deliveryOnly ? d.canDeliver : hasExecutor(d, task)))
     : !s.deliveryOnly && !device && task.dshModel
-    ? s.devices.find(d => d.windowsTest && d.autoUpdate && matches(d) && componentFor(s, d)?.dshAuto)
+    ? candidates.find(d => d.windowsTest && d.autoUpdate && matches(d) && componentFor(s, d)?.dshAuto)
     : undefined
-  const selected = need(componentFor(s, device || testDevice), '当前没有已发布的执行组件')
+  const fallback=plannedSocial && !device && !testDevice && !componentFor(s,undefined) ?
+    candidates.find(d=>(!p.group || d.group===p.group) && !profileTaken(s,account,d.id) && componentFor(s,d)?.taskProtocol===2) : undefined
+  const component=componentFor(s,device || testDevice || fallback)
+  if(plannedSocial && !component) throw new ScheduleUnavailable('等待执行设备上报可用组件')
+  const selected = need(component, '当前没有已发布的执行组件')
   const version = selected.version
   const supportsDirectory = s.deliveryOnly || selected.taskWorkspace
   need(!task.workDir || supportsDirectory, '执行组件不支持指定运行目录，请更新组件后再派单')
@@ -261,7 +269,9 @@ function snapshot(
     if (task.dshModel) {
       need(selected?.dshAuto, '执行组件不支持 DSH 自动调用，请更新组件或核对锁定版本')
       const candidates = device ? [device] : s.devices
-      need(candidates.some(d => componentFor(s, d)?.version === version && matches(d)),
+      const ready=candidates.some(d => componentFor(s, d)?.version === version && matches(d))
+      if(plannedSocial && !ready) throw new ScheduleUnavailable('等待设备恢复所选模型')
+      need(ready,
         '执行电脑未开放所选 DSH 模型，请检查客户端运行设置并重新检测')
     }
   }
@@ -277,7 +287,7 @@ function snapshot(
   need(!p.write || task.kind !== 'dy_leads', '抖音评论采集只允许读取')
   if(task.kind==='dy_inbox') {
     need(s.deliveryOnly && !p.write && !p.offline,'抖音私信巡检仅支持在线只读领取')
-    need(dyProfileId(account.account)===account.account && (!device || device.profiles.includes(account.profile)),'请核对抖音个人主页用户 ID 和 Profile')
+    need(dyProfileId(account.account)===account.account && (!device || profileMatches(device)),'请核对抖音个人主页用户 ID 和 Profile')
     need(selected.taskProtocol===2 && selected.files.includes('dy-inbox.js'),'请使用支持抖音私信巡检的客户端')
     need(selected.files.includes('dy-notices.js'),'请升级至支持抖音评论回复巡检的客户端')
     task={...task,params:{includeReplies:true}}
@@ -286,7 +296,7 @@ function snapshot(
     const dyDm = task.kind === 'dy_comment_dm'
     need(task.mode !== 'script', dyDm ? '评论区私信任务需要 Agent 判断意向并生成私信' : '抖音留言任务需要 Agent 根据项目资料和原评论生成回复')
     need(dyProfileId(account.account) === account.account, '请核对抖音个人主页用户 ID')
-    if (device) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的抖音 Profile')
+    if (device) need(profileMatches(device), '所选设备上找不到绑定的抖音 Profile')
     if(task.params.strictKeywords) need(task.params.keyword || project.keywords.length, '限定检索时请指定关键词')
     if(legacyPool) need(project.dyReplies?.length,'旧计划缺少原授权话术，请重新保存计划')
     if(unified && p.write && !planId) need(selected.files.includes('dy-reply.js'),'请升级至支持统一抖音评论区获客的客户端')
@@ -295,19 +305,19 @@ function snapshot(
   if (isUnfollow(task.kind)) {
     need(task.mode !== 'script' && !p.offline, '取消关注需要在线 Agent 和实时授权')
     need(selected.files.includes('unfollow-flow.js') && selected.taskProtocol===2, '请使用支持取消关注的客户端')
-    need(!device || device.profiles.includes(account.profile), '请核对执行设备和 Profile')
+    need(!device || profileMatches(device), '请核对执行设备和 Profile')
     const parseId=task.kind==='dy_unfollow'?dyProfileId:xhsProfileId
     need(parseId(account.account)===account.account, '请核对个人主页用户 ID')
   }
   if (isMutual(task.kind)) {
     paramsForMutual(task.params)
     task={...task,params:mutualParams(task.params,task.limit)}
-    need(task.mode !== 'script' && (plannedMutual || !device || device.profiles.includes(account.profile)), '请核对互关账号和执行模式')
+    need(task.mode !== 'script' && (!device || profileMatches(device)), '请核对互关账号和执行模式')
   }
   if (usesXhsFlow(task.kind)) {
     need(task.mode !== 'script', '请为小红书获客任务选择 Hermes、DSH、WorkBuddy 或本地 Agent')
     need(xhsProfileId(account.account) === account.account, '请在项目中核对小红书个人主页用户 ID')
-    if (device && !plannedMutual) need(device.profiles.includes(account.profile), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
+    if (device) need(profileMatches(device), '所选设备上找不到绑定的小红书 Profile，请核对账号配置')
     if (isXhsCommentTask(task.kind) && (task.params.strictKeywords || task.params.expandKeywords===false))
       need(task.params.keyword || project.keywords.length, '限定检索时请指定关键词')
     need(s.deliveryOnly || selected.files.includes('xhs-comments.js'),
@@ -703,6 +713,7 @@ export function tick(s: State, now = Date.now()) {
     try {
       s.orders.unshift(...snapshots(s, { ...p, start }, now, p.id))
     } catch (error) {
+      if(error instanceof ScheduleUnavailable) continue // 整批保留原授权窗口，下一次 tick 重查
       p.migrationHold=(error as Error).message
       p.enabled = false
     }
@@ -757,9 +768,15 @@ function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false)
   if(o.status==='queued' && greetingBudget(s,o,now)?.remaining===0)return false
   if (o.hold || o.protocol!==2 || d.taskProtocol!==2 || (s.schemaVersion===2 && componentFor(s,d)?.taskProtocol!==2)) return false
   if (d.diagnostics?.[0]?.status === 'running') return false
-  if (!online(d, now) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
+  if (!online(d, now) || (!isSocialTask(o.task.kind) && now-d.lastSeen>=45000) || d.paused || (o.deviceId && o.deviceId !== d.id) || (o.group && o.group !== d.group))
     return false
   if (!profileReady(o.account, d)) return false
+  if(isSocialTask(o.task.kind)) {
+    const project=s.projects.find(p=>p.id===o.project.id)
+    const account=project && taskAccounts(project,{kind:o.task.kind}).find(a=>a.account===o.account.account)
+    if(!account || account.profile!==o.account.profile || account.deviceId && account.deviceId!==d.id ||
+      !directoryReady(d,now) || !d.profiles.includes(o.account.profile)) return false
+  }
   const tender = o.task.kind === 'tender_research'
   if ((!tender || externalTender(o.task)) && (!d.canDeliver || !d.canWorkspace)) return false
   if (externalTender(o.task)) {
@@ -767,7 +784,7 @@ function eligible(o: Order, d: Device, s: State, now: number, ignoreLocks=false)
   } else if (tender) {
     if (!o.tenderNotices?.length || !d.tenderAccess?.projects.includes(o.project.id) ||
       componentFor(s, d)?.version !== d.version || !d.dshAgent) return false
-  } else if ((d.profiles.length || isCommentTask(o.task.kind) || isMutual(o.task.kind) || isUnfollow(o.task.kind) || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
+  } else if ((d.profiles.length || d.tenderAccess) && !d.profiles.includes(o.account.profile)) return false
   if (!o.deviceId && profileTaken(s, o.account, d.id)) return false
   if (o.workDir && !d.canWorkspace) return false
   if (!executionComponent(s, o, d)) return false
@@ -821,7 +838,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
     if (!eligible(o, device, s, now)) {
       // 只有可执行设备上的资源互斥才是排期冲突。离线、等待升级或暂不可用不消耗整单。
       if (o.conflict === 'skip' && o.start <= now && !s.devices.some((d) => eligible(o, d, s, now)) &&
-          (!(isMutual(o.task.kind)||isDyCommentTask(o.task.kind)||o.task.kind==='dy_inbox') || s.devices.some(d=>eligible(o,d,s,now,true)))) {
+          (!isSocialTask(o.task.kind) || s.devices.some(d=>eligible(o,d,s,now,true)))) {
         o.status = 'skipped'
         o.message = '执行资源冲突'
       }
@@ -957,7 +974,7 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
     (a.id === attempt || continuing), '非本机最新收单批次')
   need(!o.control && now >= o.start && now < o.deadline, '不在手动领取窗口')
   if(automatic && continuing && !o.hold && currentPermit(s,o,now)==='pause' &&
-    ['heartbeatStale','profileProbeUnavailable','protocolUnavailable'].includes(mutualIssue(s,o,now)??''))
+    ['heartbeatStale','profileProbeUnavailable','protocolUnavailable'].includes(socialIssue(s,o,now)??''))
     throw Error('同单续领等待设备复核')
   if(o.protocol===2) {
     need(agent && !currentPermit(s,o,now) && !o.dyPending,'接入能力、账号或授权状态不符合要求')
@@ -997,10 +1014,10 @@ export function manualClaim(s: State, deviceId: string, data: unknown, now = Dat
       a.manual.phase='running'
       a.manual.started=now
       a.executorVersion=d.version
-      if(continuing && mutualReview(o)) {
+      if(continuing && (mutualReview(o) || o.task.kind==='xhs_comment_dm')) {
         const prior=o.attempts.at(-2)?.faults?.receipt??[]
         const receipt=prior.filter(id=>s.operations?.some(r=>r.orderId===o.id && r.intent.action==='message' &&
-          r.status==='unknown' && r.intent.target===id))
+          (r.status==='unknown' || r.status==='submitted') && r.intent.target===id))
         if(receipt.length) a.faults={receipt}
       }
       bindPolicy(s,o)
@@ -1246,7 +1263,7 @@ function applyReport(s: State, deviceId: string, r: Report & Pick<ManualEvent, '
     a.end = now
     o.status = a.status = r.status
     // 收单确认可能晚于操作员的暂停或停止。保留真实送达记录，恢复时不重复下发。
-    if(isDyCommentTask(o.task.kind) && a.deliveryOnly && !a.manual && o.control) {
+    if(a.deliveryOnly && !a.manual && o.control) {
       o.status=o.control==='pause'?'paused':'stopped'
       o.message=o.control==='pause'?'已暂停，保留收单进度':'已停止'
     }

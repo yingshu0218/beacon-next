@@ -176,3 +176,77 @@ for(const kind of ['dy_unfollow','xhs_unfollow'] as const) {
     assert.equal(lookup(),null)
   })
 }
+
+for(const kind of ['dy_unfollow','xhs_unfollow'] as const)
+  test(kind+' 断线重连先核验，保留整批记录，重新 check 后旧目标不可用',async t=>{
+    const {s,b,o,status,send,now}=setup(kind)
+    const folder=mkdtempSync(join(tmpdir(),'beacon-unfollow-check-'))
+    t.after(()=>rmSync(folder,{recursive:true,force:true}))
+    let count=51,checks=0
+    const connect=()=>new TaskTools({order:o,binding:b,signal:new AbortController().signal,
+      journal:new OperationJournal(folder),local(){},check:async()=>status(),report:async e=>send(e),
+      reserve:async intent=>taskIntent(s,'pc',{...b,intent},now),
+      tool:async(op,args)=>{
+        if(op==='check'){
+          if(++checks===2)throw new (await import('../packages/runtime/ego.ts')).ActionFailure('identityUncertain')
+          return {ok:true,identity:'owner',count:count--}
+        }
+        if(op==='inspect_home')return {ok:true,label:'p2',target:args?.target,followLabel:'已关注'}
+        assert.equal(op,'reconcile')
+        return {ok:true,identity:'owner',count:47}
+      }})
+    let tools=connect()
+    await tools.execute('check',{})
+    await tools.execute('inspect_home',{target:'a'})
+    await assert.rejects(tools.execute('check',{}))
+    assert.ok(tools.needsIdentityReview && status().identityReview)
+    assert.deepEqual(status().allowed,[])
+    const batch=structuredClone(status().unfollowBatch)
+    tools=connect()
+    await assert.rejects(tools.execute('reconcile',{}))
+    const restored=await tools.execute('check',{})
+    assert.equal(restored.identity,'owner')
+    assert.ok(restored.ok && !tools.needsIdentityReview && !status().identityReview)
+    assert.deepEqual(restored.batch,batch)
+    assert.equal(batch?.before,51)
+    await tools.execute('inspect_home',{target:'b'})
+    await tools.execute('check',{})
+    await assert.rejects(tools.execute('unfollow',{target:'b'}),/先核实/)
+    await tools.execute('reconcile',{})
+    const after=structuredClone(status().unfollowBatch)
+    await connect().execute('check',{})
+    assert.equal(checks,5)
+    assert.equal(after?.after,47)
+    assert.equal(after?.checked.length,2)
+    assert.deepEqual(status().unfollowBatch,after)
+  })
+
+test('取关空间仅凭原轮持久化绑定重连，同名、接管、资料冲突和不明创建均拒绝',async t=>{
+  const {mutualSpace}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const folder=mkdtempSync(join(tmpdir(),'beacon-unfollow-bind-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const cfg={attemptId:'round',spaceName:'Beacon round',profileId:'p',accountId:'a',op:'check',
+    unfollowBindingFile:join(folder,'binding.json'),deadline:Date.now()+60000}
+  const existing={id:'bound',profileId:'p',ownership:'agent',name:cfg.spaceName}
+  let rows=[existing],creates=0
+  const api={list:async()=>rows,open:async(id:string)=>{
+    if(id!=='bound')creates++
+    return {spaceId:'bound'}
+  }}
+  const connect=(changes={})=>mutualSpace(api,{...cfg,...changes},{},async()=>{})
+  await assert.rejects(connect(),/spaceUnverified/)
+  rows=[]
+  await connect()
+  rows=[existing]
+  assert.equal((await connect()).spaceId,'bound')
+  for(const changes of [{attemptId:'new'},{accountId:'b'},{profileId:'other'},{spaceId:'other'}])
+    await assert.rejects(connect(changes))
+  for(const changes of [{ownership:'user'},{profileId:''},{id:'other'}]){
+    rows=[{...existing,...changes}]
+    await assert.rejects(connect())
+  }
+  rows=[]
+  api.open=async()=>{creates++;throw Error('ETIMEDOUT')}
+  for(let i=0;i<2;i++)await assert.rejects(connect({unfollowBindingFile:join(folder,'other.json')}))
+  assert.equal(creates,2)
+})

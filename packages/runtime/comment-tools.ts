@@ -10,7 +10,7 @@ import {isCommentOutreach,isXhsCommentTask} from '../core/model.ts'
 import {xhsReadKey,xhsSource} from '../core/xhs-work.ts'
 import {xhsMessageId} from '../core/mutual.ts'
 import { firstDraft, outreachReview, outreachError, type OutreachReview } from '../core/xhs-outreach.ts'
-import {reviewComment,reviewMessages} from './xhs-review.ts'
+import {reviewComment,reviewMessages,forgetSession,matchesSource} from './xhs-review.ts'
 import {followProof,reviewedNotices} from './mutual-tools.ts'
 
 function current(ctx:ActionContext) {
@@ -69,6 +69,9 @@ function target(ctx:ActionContext,commentId:string,existing=false) {
   verified(ctx)
   const binding=ctx.memory.get('session:'+commentId)
   const n=existing && binding ? binding.note : current(ctx),o=ctx.order
+  const lost=ctx.memory.get('lostSession:'+commentId)
+  if(lost)requireFact(lost.noteId===n.note_id && matchesSource(n,commentId,lost.user,lost.source),
+    '会话标签已失效，请重读原笔记及同一用户、原文和上级评论')
   if(binding) requireFact(binding.note.note_id===n.note_id && binding.user===n.comments.get(commentId)?.user_id,'会话来源不符')
   const r=n.comments.get(commentId)
   const id=ref.parse(r?.user_id)
@@ -150,6 +153,13 @@ const common:Actions={
       requireFact(n.note_id===noteId,'作品归属不符')
       if(!ref.safeParse(n.author_id).success) throw new ActionFailure('authorUnknown')
     } catch(e) {
+      if(isXhsCommentTask(ctx.order.task.kind) && e instanceof ActionFailure &&
+        e.retainedNote?.id===noteId && e.retainedNote.label==='p1') {
+        ctx.memory.delete('current')
+        works(ctx).clear()
+        ctx.memory.set('closeOnly',{noteId,keyword,label:'p1'})
+        return {skipped:true,code:e.code,closeOnly:true,noteId,advice:'作者未核实，仅可用 close_note 确认返回原搜索页'}
+      }
       if(!(e instanceof ActionFailure) || e.code!=='authorUnknown') throw e
       if(isDyCommentTask(ctx.order.task.kind)) {
         await ctx.report({type:'incident',kind:'author',key:noteId,message:'当前未能核实作品作者'})
@@ -293,7 +303,7 @@ const sort=action('选择笔记排序',{sort:z.enum(['综合','最多评论','�
   return ctx.read('sort_notes',{sort,keyword:term(ctx)})
 })
 const tags=z.array(z.string().trim().min(1).max(32)).max(12).optional()
-async function session(ctx:ActionContext,commentId:string,view:'prepare'|'review'|'release'|'inspect'|'dismiss'|'revisit') {
+async function session(ctx:ActionContext,commentId:string,view:'prepare'|'review'|'release'|'inspect'|'dismiss'|'revisit'|'diagnostic') {
   const {params,intent}=target(ctx,commentId,view==='review'||view==='release'||view==='dismiss'||view==='revisit')
   const status=await ctx.status()
   if(view==='release'||view==='dismiss') requireFact(!status.pending.some(p=>p.target===intent.target),'保留未决现场')
@@ -313,6 +323,8 @@ async function session(ctx:ActionContext,commentId:string,view:'prepare'|'review
     }
     throw e
   })
+  if(forgetSession(ctx,commentId,intent.target,r)) return r
+  if(r.label && r.target===intent.target && !r.skip)ctx.memory.delete('lostSession:'+commentId)
   if(r.closed) {
     if(prior?.note?.changed?.delete(commentId)) prior.note.comments.delete(commentId)
     ctx.memory.delete(key)
@@ -330,14 +342,37 @@ const managedWorks:Actions={
     const notes=[...works(ctx).values()].map(n=>({noteId:n.note_id,label:n.detailLabel||'p1',current:n===ctx.memory.get('current')}))
     const chats=[...ctx.memory].filter(([key])=>key.startsWith('session:')).map(([key,s])=>
       ({commentId:key.slice(8),noteId:s.note.note_id,label:s.label,chatLabel:s.chatLabel}))
-    return {pages,notes,chats}
+    const closeOnly=ctx.memory.get('closeOnly')
+    return {pages,notes,chats,...(closeOnly && {closeOnly})}
   }),
   close_note:action('关闭本轮指定作品，省略编号则关闭当前作品。不会关闭会话',{noteId:ref.optional()},async(ctx,{noteId})=>{
     verified(ctx)
+    const xhs=isXhsCommentTask(ctx.order.task.kind)
+    const status=await ctx.status()
+    const only=ctx.memory.get('closeOnly')
+    if(xhs) requireFact(!status.identityReview && !status.pending.some(p=>p.status!=='unknown' || !p.noteId),
+      '身份存疑、提交在途或未决来源缺失，保留现场')
+    if(xhs && only) {
+      requireFact((!noteId || noteId===only.noteId) && only.label==='p1' &&
+        !status.pending.some(p=>p.noteId===only.noteId),'仅允许关闭原保留页，无从复核未决时保留现场')
+      const result=await ctx.read('close_note',{expectedNoteId:only.noteId,keyword:only.keyword,detailLabel:'p1',closeOnly:true})
+      requireFact(result.ok && result.closed,'未确认已返回搜索页')
+      ctx.memory.delete('closeOnly')
+      ctx.memory.set('unavailable:'+only.noteId,true)
+      return result
+    }
     const n=noteId?works(ctx).get(noteId):current(ctx)
     requireFact(n,'本轮没有此已打开作品')
-    requireFact(!(await ctx.status()).pending.some(p=>p.noteId===n.note_id),'保留未决现场')
-    const result=await ctx.read('close_note',detail(n))
+    const pending=status.pending.filter(p=>p.noteId===n.note_id)
+    if(!xhs)requireFact(!pending.length,'保留未决现场')
+    const origins=pending.map(p=>{
+      requireFact(xhs && 'source' in p && p.source && p.keyword===n.keyword && p.commentId &&
+        matchesSource(n,p.commentId,p.target,p.source) && (p.action==='follow'?p.targetHold:!!p.text),
+        '未决操作无法重新定位，保留现场')
+      return {commentId:p.commentId,target:p.target,...p.source}
+    })
+    const result=await ctx.read('close_note',{...detail(n),...(origins.length && {origins})})
+    if(xhs)requireFact(result.ok && !result.skipped && !result.draft && (!origins.length || result.closed),'未确认关闭，保留现场')
     works(ctx).delete(n.note_id)
     if(ctx.memory.get('current')===n) ctx.memory.delete('current')
     return result
@@ -429,6 +464,13 @@ const checkLogin=action('首次完整核实登录。身份存疑时只读复核�
     const prior=ctx.memory.get('identity')===account
     const r=await ctx.read('check',{recheck:prior,reviewLabel:prior?label:undefined,finalCheck:!!final})
     requireFact(r.ok && (r.self_user_id||r.identity)===account,'未核实登录账号')
+    if(isXhsCommentTask(ctx.order.task.kind) && r.closeOnly) {
+      const {id,keyword,label}=r.closeOnly
+      requireFact(ref.safeParse(id).success && label==='p1' && typeof keyword==='string' && keyword,'保留页归属异常')
+      ctx.memory.delete('current')
+      works(ctx).clear()
+      ctx.memory.set('closeOnly',{noteId:id,keyword,label})
+    }
     ctx.memory.set('identity',account)
     return r
   })
@@ -456,7 +498,7 @@ const reviewCommentMessage=action('凭本单未决操作编号只读复核原私
     const stable=await read()
     if(!stable || first.id!==stable.id || first.rejected!==stable.rejected) return result
     const ack=await ctx.report({type:'proof',proof:{operationId,eventId:crypto.randomUUID(),account:ctx.order.account.account,
-      target:user,noteId,commentId,text,at:Date.now(),outgoing:true,...(stable.rejected?
+      target:user,noteId,commentId,text,at:ctx.evidenceAt(),outgoing:true,...(stable.rejected?
         {result:'failed' as const,observed:'rejected' as const,detail:'复核原会话，唯一本方同文消息明确被收件人拒收'}:
         {result:'confirmed' as const,receiptId:stable.id,detail:'两次只读核实原会话、唯一本方同文消息和正式编号'})}})
     return {operationId,target:user,result:ack.accepted,reviewOnly:true}
@@ -486,8 +528,8 @@ export const dyCommentMessages:Actions={...dyWork,...conversation,message,review
     (ctx,r)=>session(ctx,r.commentId,'dismiss')),
 }
 export const xhsCommentMessages:Actions={...common,check:checkLogin,...xhsWorks,...conversation,...reviewMessages,sort,search:commentSearch,message:xhsMessage,
-  inspect_comment_user:action('只读核实对象与关注状态，不复筛意向。可直接用 follow，工具会核实关系',{commentId:ref},(ctx,{commentId})=>
-    session(ctx,commentId,'inspect')),
+  inspect_comment_user:action('只读核实对象与关注状态。diagnostic=true 从原评核实会话、编辑器和 Enter 路径，无需待发首信，不输入、不发送',{commentId:ref,diagnostic:z.boolean().optional()},(ctx,{commentId,diagnostic})=>
+    session(ctx,commentId,diagnostic?'diagnostic':'inspect')),
   follow:action('核实原评论用户与关系，仅关注未关注者。确认后立即处理首信，本动作不发信',{commentId:ref,reason},async(ctx,{commentId,reason,draft,review}:Result)=>{
     const {intent,params,comment}=target(ctx,commentId)
     const issue=outreachError(ctx.order,{action:'follow',context:comment,draft,review})

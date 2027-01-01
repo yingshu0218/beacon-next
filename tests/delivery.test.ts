@@ -50,6 +50,20 @@ test('仅下发保留旧单、定时、授权及绑定，旧客户端不领取�
   const event = { id: received.id, attempt: received.attempts[0].id, seq: 1, step: 0, message: '收单' }
   assert.throws(() => report(s, 'pc', { ...event, status: 'done' }), /只能确认收单/)
   assert.throws(() => report(s, 'pc', { ...event, status: 'waiting', stats: { sent: 1 } }), /只能确认收单/)
+  for(const action of ['pause','stop']) {
+    const copy=structuredClone(s)
+    command(copy,{op:'control',id:event.id,action},start)
+    report(copy,'pc',{...event,status:'waiting'},start)
+    const o=copy.orders[0]
+    assert.equal(o.status,action==='pause'?'paused':'stopped')
+    assert.equal(o.attempts[0].status,'waiting')
+    if(action==='pause'){
+      command(copy,{op:'control',id:event.id,action:'resume'},start)
+      assert.equal(o.status,'waiting')
+      assert.equal(claim(copy,'pc',start),undefined)
+      assert.equal(o.attempts.length,1)
+    }
+  }
   report(s, 'pc', { ...event, status: 'waiting' })
   assert.equal(s.orders[0].status, 'waiting')
   assert.equal(s.orders[0].attempts.length, 1)

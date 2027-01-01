@@ -15,6 +15,7 @@ export function achieved(o:Order) {
 
 function expired(o:Order):Status {
   const mutual=o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'
+  if(isXhsCommentTask(o.task.kind) && o.stats.unresolved) return 'review'
   if(o.stats.uncertain || (o.task.kind==='xhs_comment_dm' && o.stats.pendingFollows) || (!mutual && o.stats.pendingQuota) || o.dyPending) return 'review'
   if(achieved(o)) return 'done'
   return orderGoal(o).completed ? 'partial' : 'expired'
@@ -103,7 +104,8 @@ export function settleWindow(o:Order,now:number) {
 // 纠正只重新核算已有事实。不得因补证恢复写入、自动派发或延长窗口。
 export function afterEvidence(o:Order,now:number) {
   if (o.status==='running' || o.status==='stopped' || o.status==='paused') return
-  if(o.stats.uncertain || o.dyPending || xhsFollowExhausted(o) && o.stats.unresolved) o.status='review'
+  if(o.stats.uncertain || o.dyPending || isXhsCommentTask(o.task.kind) && o.stats.unresolved &&
+    (now>=o.deadline || achieved(o) || !['waiting','recovering'].includes(o.status))) o.status='review'
   else if(xhsFollowExhausted(o)) o.status='partial'
   else if(achieved(o) && pendingDyHandoff(o) && now<o.deadline) {
     // 补证不能充当交接。已有续领保留原入口，否则由操作员显式恢复。

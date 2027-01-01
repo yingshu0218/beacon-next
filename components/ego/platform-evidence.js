@@ -49,8 +49,8 @@ async function capture(page,view) {
 }
 
 function alertOf(view) {
-  if(view?.restriction) return view.restriction
-  if(active?.extended) return ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin',greetingLimit:'greetingLimit'})[view?.notice]
+  const notice=active?.extended && ({verification:'platformVerification',rate:'rateLimit',login:'platformLogin',greetingLimit:'greetingLimit'})[view?.notice]
+  return notice || view?.restriction
 }
 // 用户入口按子步骤分发，综合搜索和作品入口则直接按 op 分发。不能用 step 覆盖写操作。
 function xhsMutualRead(cfg) {

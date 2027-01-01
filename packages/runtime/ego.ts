@@ -163,7 +163,7 @@ const ops: Record<string, string[]> = {
   dy_comment_dm: ['check', 'search', 'list_notes', 'scroll_results', 'open_note', 'read_comments',
     'expand_replies', 'scroll_comments', 'inspect_comment_user','dm_comment_user', 'close_note', 'end'],
   dy_leads: ['check','search','list_notes','scroll_results','open_note','read_comments','scroll_comments','expand_replies','close_note','end'],
-  dy_inbox: ['inspect_inbox','inspect_replies','end'],
+  dy_inbox: ['check','inspect_inbox','inspect_replies','end'],
   dy_mutual: ['check', 'search', 'scan', 'scroll_results', 'open_home', 'open_note', 'open_comment_home',
     'close_note', 'leave_home', 'follow', 'verify_follow','open_chat','read_chat','dismiss_inbox', 'message', 'end'],
   post: ['open_form','fill','verify_form','company','publish','listing','end'],
@@ -233,14 +233,20 @@ export async function createTool(
       armed: false,
     }
     if(kind==='dy_mutual'||kind==='xhs_mutual')cfg.mutualBindingFile=join(work,'mutual-space.json')
+    if(isDyCommentTask(kind)||kind==='dy_leads'||kind==='dy_inbox') {
+      cfg.dyBindingFile=join(work,'dy-space.json')
+      cfg.attemptId=attempt
+    }
     if(cleanup) {
+      cfg.unfollowBindingFile=join(work,'unfollow-space.json')
+      cfg.attemptId=attempt
       cfg.isDy=kind==='dy_unfollow'
       cfg.pacingStateFile=join(work,'unfollow-pacing.json')
       cfg.armed=op==='unfollow' && o.write && o.policy?.allowed.includes('unfollow')
     }
     if (isCommentTask(kind) || kind==='xhs_mutual' || kind==='dy_leads') {
       cfg.comments = true
-      cfg.reviewIdentity = handlesOnWork(kind)
+      cfg.reviewIdentity = handlesOnWork(kind) || kind==='dy_leads' && op==='check'
       cfg.commentMessage = kind==='dy_comment_dm' && o.write
       cfg.deadline = o.deadline
       cfg.maxReplies = o.task.limit - (o.attempts.at(-1)?.manual?.base ?? o.stats?.sent ?? 0)
@@ -438,7 +444,7 @@ export async function createTool(
         home?.target && home.target===params.target && /^p\d+$/.test(home.label) && home.label!=='p1')
         failure.retainedHome={target:home.target,label:home.label}
       if(op==='open_note' && ref?.id && ref.id===params.note_id &&
-        (kind==='dy_mutual' && /^p\d+$/.test(ref.label) && ref.label!=='p1' || kind==='xhs_mutual' && ref.label==='p1'))
+        (kind==='dy_mutual' && /^p\d+$/.test(ref.label) && ref.label!=='p1' || usesXhsFlow(kind) && ref.label==='p1'))
         failure.retainedNote={id:ref.id,label:ref.label}
       throw failure
     }

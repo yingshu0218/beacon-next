@@ -176,3 +176,132 @@ test('小红书关注和发送各一次，检查、准备、回读和关闭不�
   assert.equal((await run('release')).skip,'reviewRequired')
   assert.deepEqual(events,['follow','login:p2','followed','message_focus','message_input','login:p3','message_send','login:p3','Enter','message_close'])
 })
+
+test('临时页和主标签忽略正文和搜索值，保留真正的回复、私信和可见登录现场',async()=>{
+  const {cleanPage,cleanPrimary}=await import(ego('comment-pages'))
+  let login=false,visible=true,selector=''
+  const node={value:'请先登录，操作频繁',getClientRects:()=>visible?[{}]:[],getAttribute:()=>null,
+    closest:(q:string)=>q.includes(selector)?node:null,matches:(q:string)=>q.includes(selector),
+    getBoundingClientRect:()=>({left:0,right:20,top:0,bottom:20})}
+  const document={body:{innerText:'操作频繁，请完成验证'},elementFromPoint:()=>node,
+    querySelectorAll:(s:string)=>s.startsWith('textarea')||login && s.includes('login-mask')?[node]:[]}
+  const page={...base,label:'p2',evaluate:async(fn:Function,arg:any)=>runInNewContext('('+fn+')(arg)',{
+    document,arg,innerWidth:800,innerHeight:600,location:new URL('https://www.xiaohongshu.com/'),getComputedStyle:()=>({opacity:'1'})})}
+  for(selector of ['#search-input','#search-input-ai','#search-input-in-feeds','[role="searchbox"]','.search-bar']){
+    assert.ok(await cleanPage(page,base))
+    assert.ok(await cleanPrimary(page))
+  }
+  login=true
+  assert.equal(await cleanPrimary(page),false)
+  login=false
+  visible=false
+  for(selector of ['.engage-bar','.xhs-im-chat-window']) assert.equal(await cleanPrimary(page),false)
+})
+
+test('小红书原会话仅在成功枚举且主标签和剩余标签归属可信时解除失效引用',async()=>{
+  const url='https://www.xiaohongshu.com'
+  const page={...base,label:'p1',url:async()=>url}
+  const home={...base,label:'p2',url:async()=>url+'/user/profile/buyer'}
+  const session={home:'p2',chat:'p3'}
+  const state={spaceId:'s',commentSessions:{'work:123:buyer':session}}
+  let mode='timeout'
+  const task={spaceId:'s',pages:async()=>{
+    if(mode==='timeout')throw Error('CDP timed out')
+    return [{...page,openedBy:mode==='takeover'?'unknown':'agent'},mode==='other'?{...home,url:async()=>url+'/user/profile/other'}:home]
+  }}
+  const inspect=()=>ACTIONS.inspect_comment_user(page,{...cfg,view:'review',homeLabel:'p2',chatLabel:'p3'},
+    {task,state,reviewIdentity:true,expectedAccount:'self',selfUserId:'self',stopped:async()=>false})
+  for(mode of ['timeout','takeover','other']){
+    assert.ok(!(await inspect()).sessionGone)
+    assert.equal(session.chat,'p3')
+  }
+  mode='gone'
+  assert.ok((await inspect()).sessionGone)
+  assert.deepEqual(session,{home:'p2'})
+})
+
+test('纯诊断从未关注主页的唯一私信入口进入，读取后不关注、不输入、不发信',async()=>{
+  const url='https://www.xiaohongshu.com'
+  const state={spaceId:'s',opened:{author:'owner'},commentSessions:{'work:123:buyer':{home:'p2'}}}
+  const events:string[]=[]
+  const page={...base,label:'p1',url:async()=>url,evaluate:async()=>({note_id:'work',target:{
+    user_id:'buyer',comment_text:'需求',nickname:'用户'}})}
+  const chat={...base,label:'p3',url:async()=>url+'/chat/buyer',title:async()=>'',
+    evaluate:async(fn:Function,arg:Row)=>{
+      if(fn.name==='readMutualChat'){
+        events.push(arg.action)
+        return {matched:true,peer:'用户',editorVisible:true,enterReady:true}
+      }
+      return fn.name==='xhsRestriction'?null:{readyState:'complete'}
+    }}
+  const home={...base,label:'p2',url:async()=>url+'/user/profile/buyer',title:async()=>'',
+    waitForEvent:async()=>chat,press:(p:Row)=>events.push(p.value),
+    evaluate:async(fn:Function,arg:Row)=>{
+      if(fn.name==='readMutualHome')return {ok:true,entrance:true,relation:'unfollowed',loc:{value:arg.action,nth:0}}
+      return fn.name==='xhsRestriction'?null:{readyState:'complete'}
+    }}
+  const ctx={state,expectedAccount:'self',selfUserId:'self',task:{spaceId:'s',pages:async()=>[page,home]},
+    human:{},reviewIdentity:true,stopped:async()=>false}
+  const result=await ACTIONS.inspect_comment_user(page,{...cfg,view:'diagnostic'},ctx)
+  assert.ok(result.matched && result.enterReady,JSON.stringify(result))
+  assert.deepEqual(events,['comment_dm','inspect'])
+})
+
+test('评论单作者未知时独立保留 closeOnly，丢回包只确认返回原搜索页',async()=>{
+  const id='a'.repeat(24),keyword='测试'
+  const state:Row={}
+  let esc=0
+  const ctx={state,reviewIdentity:true,task:{spaceId:'s'},human:{profiles:{}},stopped:async()=>false,
+    expectedAccount:'self',mutualLogin:function login(){}}
+  const page={...base,label:'p1',keyboard:{press:async()=>{esc++;throw Error('CDP timed out')}},
+    evaluate:async(fn:Function,arg:Row)=>{
+      if(fn.name==='readResults')return arg.checkOnly?{ok:true}:{nth:0,top:10}
+      if(fn.name==='login')return {count:1}
+      if(fn.name==='xhsRestriction')return null
+      if(String(fn).includes('author_id:'))return {note_id:id}
+      if(String(fn).includes('const bar ='))return null
+      return true
+    }}
+  const result=await ACTIONS.open_note(page,{note_id:id,keyword},ctx)
+  assert.deepEqual(result.retainedNote,{id,label:'p1'})
+  assert.deepEqual(state.closeOnly,{id,label:'p1',keyword})
+  assert.equal(state.opened,undefined)
+  const verify=(word:string)=>ACTIONS.close_note(page,{expectedNoteId:id,keyword:word,closeOnly:true,confirmReturned:true},ctx)
+  assert.equal((await verify('其他')).code,'noteChanged')
+  assert.ok((await verify(keyword)).closed)
+  assert.ok((await verify(keyword)).closed)
+  assert.equal(esc,1)
+  assert.equal(state.closeOnly,undefined)
+})
+
+test('未知结果关页前回读原评和上级评论，聊天草稿或身份变化时保留两页',async()=>{
+  const id='a'.repeat(24),keyword='业务'
+  let draft=true,esc=0,parent='变化',user='buyer'
+  const state:Row={opened:{id,keyword,author:'author'},commentSessions:{[id+':c:buyer']:{chat:'p2'}}}
+  const chat={...base,label:'p2',url:async()=>'https://www.xiaohongshu.com/chat/buyer',
+    evaluate:async(fn:Function)=>fn.name==='xhsRestriction'?null:fn.name==='readChat'?{matched:true,draft}:true}
+  const page={...base,label:'p1',keyboard:{press:async()=>{esc++}},
+    evaluate:async(fn:Function)=>{
+      if(fn.name==='xhsRestriction'||String(fn).includes('const bar ='))return null
+      if(fn.name==='login')return {count:1}
+      if(fn.name==='readResults')return {ok:true}
+      if(fn.name==='snapshot')return {note_id:id,target:{user_id:user,comment_text:'原文',nickname:'用户',parent_comment_id:'p',parent_text:parent}}
+      return true
+    }}
+  const ctx={state,reviewIdentity:true,expectedAccount:'self',stopped:async()=>false,
+    task:{spaceId:'s',pages:async()=>[page,chat]},mutualLogin:function login(){},
+    readReplySnapshot:function snapshot(){},readMutualChat:function readChat(){}}
+  const run=()=>ACTIONS.close_note(page,{expectedNoteId:id,keyword,expectedAuthor:'author',
+    origins:[{commentId:'c',target:'buyer',nickname:'用户',commentText:'原文',parentCommentId:'p',parentText:'上文'}]},ctx)
+  assert.equal((await run()).code,'reviewRequired')
+  draft=false
+  assert.equal((await run()).code,'reviewRequired')
+  parent='上文'
+  user='other'
+  assert.equal((await run()).code,'reviewRequired')
+  assert.equal(esc,0)
+  user='buyer'
+  assert.ok((await run()).closed)
+  assert.equal(esc,1)
+  assert.equal(state.commentSessions[id+':c:buyer'].chat,'p2')
+})

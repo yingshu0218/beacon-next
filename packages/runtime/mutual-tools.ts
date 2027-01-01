@@ -426,7 +426,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       m.delete('deferredHome')
       await ctx.report({type:'verified',kind:'home'})
       const state=relationLabel(profile)
-      if(state && o.mutualHistory?.follow.includes(target)) await ctx.report({type:'relation',target,state,at:Date.now()})
+      if(state && o.mutualHistory?.follow.includes(target)) await ctx.report({type:'relation',target,state,at:ctx.evidenceAt()})
       await ctx.report({type:'read',key:target,summary:'已核实目标主页'})
       const c=comment?n.comments.find((v:Result)=>v.comment_id===commentId):undefined
       const context=c?.text?{commentText:clean(c.text,4000),nickname:clean(c.nickname||profile.nickname),
@@ -497,7 +497,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       // 后续未关注不能证明原点击失败，不凭关系变化释放历史名额。
       if(check.after!=='followed') return {operationId,target,result:'unknown',skipTarget:true,detail:'保留原未决，禁止补点和私信'}
       const ack=await ctx.report({type:'proof',proof:{operationId,account:ctx.order.account.account,target,
-        at:Date.now(),eventId:crypto.randomUUID(),result:'confirmed',relation:'followed',detail:'只读复核原目标主页已关注'}})
+        at:ctx.evidenceAt(),eventId:crypto.randomUUID(),result:'confirmed',relation:'followed',detail:'只读复核原目标主页已关注'}})
       if(ack.accepted==='confirmed' && h===p) h.relation='followed'
       return {operationId,target,result:ack.accepted,...(ack.accepted==='confirmed' && h!==p && {resumeHome:true,
         detail:'原操作已确认，处理首信前须用 resume_home 重新核实主页'})}
@@ -569,7 +569,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       }
       const account=ctx.order.account.account
       if(msg && refused(msg)) {
-        const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
+        const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:ctx.evidenceAt(),eventId:crypto.randomUUID(),
           result:'failed',observed:'rejected',outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
           ...(!xhs && {code:'recipientRejected'}),
           detail:xhs?'原会话唯一本方同文消息明确遭收件人或会话拒收，保留关注，不重发':'对方不接收陌生人私信，已跳过 · '+msg.rejected}})
@@ -580,7 +580,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       const [a,b,key,...rest]=String(msg?.id||'').split('.')
       const valid=xhs?key && !rest.length && ((a===account && b===target)||(b===account && a===target)):/^[1-9]\d*$/.test(msg?.id)
       if(!msg || msg.rejected || !valid) return {operationId,target,result:'unknown',detail:'原会话未取得唯一本方同文正式回执，保留未决，禁止重发'}
-      const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:Date.now(),eventId:crypto.randomUUID(),
+      const ack=await ctx.report({type:'proof',proof:{operationId,account,target,at:ctx.evidenceAt(),eventId:crypto.randomUUID(),
         result:'confirmed',receiptId:msg.id,outgoing:true,text,noteId:pending.noteId,commentId:pending.commentId,
         detail:'只读复核原会话、本方方向、原文及消息编号'}})
       if(ack.accepted==='confirmed')markResolved()
@@ -658,7 +658,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
           h.relation=checked.after
           result.relation=checked.after
           if(checked.after!=='followed') {
-            if(checked.after==='unfollowed') await ctx.report({type:'relation',target,state:'lost',at:Date.now()})
+            if(checked.after==='unfollowed') await ctx.report({type:'relation',target,state:'lost',at:ctx.evidenceAt()})
             await ctx.report({type:'skip',followId:pending.operationId,reason:'首信提交前无法确认仍在关注，保留原关注记录，不补点'})
             result.skipTarget=true
           }

@@ -6,11 +6,20 @@ const {scroll}=await import(scripts+'/ops.js')
 const evidence=cfg.evidence && await import(scripts+'/platform-evidence.js')
 async function basic() {
   const api=cfg.trace ? (await import(scripts+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
-  const matches=(await api.list()).filter(s=>s.name===cfg.spaceName)
-  const entry=matches[0]
-  if(matches.length!==1 || entry.ownership!=='agent' || entry.id!==cfg.spaceId ||
-    (entry.profileId && entry.profileId!==cfg.profileId)) return {ok:false,code:'spaceUnavailable'}
-  let space=await api.open(entry.id)
+  let space
+  if(cfg.dyBindingFile) {
+    try {space=await (await import(scripts+'/step-clock.js')).mutualSpace(api,cfg)}
+    catch(error) {
+      return {ok:false,code:error.message==='technicalTimeout'?'spaceConnectionTimeout':
+        ['spaceUnavailable','stopped'].includes(error.message)?error.message:'spaceUnverified'}
+    }
+  } else {
+    const matches=(await api.list()).filter(s=>s.name===cfg.spaceName)
+    const entry=matches[0]
+    if(matches.length!==1 || entry.ownership!=='agent' || entry.id!==cfg.spaceId ||
+      (entry.profileId && entry.profileId!==cfg.profileId)) return {ok:false,code:'spaceUnavailable'}
+    space=await api.open(entry.id)
+  }
 
   const pages=await space.pages()
   const page=pages.find(p=>p.label===cfg.label)

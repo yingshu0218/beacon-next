@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { unfollowActions } from './unfollow-tools.ts'
-import { isUnfollow } from '../core/model.ts'
+import { isSocialTask, isUnfollow } from '../core/model.ts'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
@@ -15,7 +15,7 @@ import type { OperationJournal } from './operation-journal.ts'
 import { ActionFailure, notSubmitted, type Result, type Tool } from './ego.ts'
 
 type Status=ReturnType<typeof taskStatus> & {accepted?:string}
-type Permission={operationId:string;keys:string[];deadline:number}
+type Permission={operationId:string;keys:string[];deadline:number;at?:number}
 type Spec=Omit<Intent,'operationId'|'account'|'profile'>
 export type Observation=Omit<Proof,'eventId'|'operationId'|'account'|'target'|'at'>
 export type Port={
@@ -32,6 +32,7 @@ export type Port={
 }
 export type ActionContext={
   order:Order
+  evidenceAt:()=>number
   memory:Map<string,any>
   onWait?:Port['onWait']
   read:Tool
@@ -62,7 +63,10 @@ function adapters(order?:Order):Partial<Record<Order['task']['kind'],Actions>> {
   const cleanup=unfollowActions()
   const project=!order || order.policy?.xhsOutreach
   return {dy_unfollow:cleanup,xhs_unfollow:cleanup,dy_mutual:dyMutualActions,xhs_mutual:xhsMutualActions,dy_leads:leads,dy_comment:order?.task.kind==='dy_comment' && order.policy?.content==='pool'?legacyDyComments:dyComments,xhs_leads:project?projectComments:xhsComments,
-    dy_inbox:{inspect_inbox:action('核对登录账号，读取可见私信列表并回传巡检结果',{},async({order,read,report})=>{
+    dy_inbox:{check:action('只读核实抖音登录身份，不进入巡检',{},async({read})=>{
+      const result=await read('check')
+      return {ok:result.ok,identity:result.identity||result.self_user_id}
+    }),inspect_inbox:action('核对登录账号，读取可见私信列表并回传巡检结果',{},async({order,read,report})=>{
       requireFact(!order.write && order.stats.conversations===undefined,'本单只读且每个账号只巡检一次')
       const result=await read('inspect_inbox')
       requireFact(result.ok && result.identity===order.account.account,'巡检账号未核实')
@@ -89,7 +93,7 @@ export function actionCatalog(order:Order) {
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
 }
 function permitted(order:Order,name:string) {
-  if(order.task.kind==='dy_inbox') return !order.write && (name==='inspect_inbox' || name==='inspect_replies' && order.task.params.includeReplies===true)
+  if(order.task.kind==='dy_inbox') return !order.write && (name==='check' || name==='inspect_inbox' || name==='inspect_replies' && order.task.params.includeReplies===true)
   if(isUnfollow(order.task.kind)) return name==='check'||name==='inspect_home'||
     (order.write && order.policy?.allowed.includes('unfollow') && ['unfollow','reconcile'].includes(name))
   if(name==='processed') return order.write
@@ -133,6 +137,7 @@ export class TaskTools {
   private identityPending=false
   get technicalCheck(){return this.checkTransport && !!this.identityIssue && !this.identityPending}
   private mismatchDetail=''
+  get unfollowVerified(){return this.memory.get('owner')===this.port.order.account.account && !this.identityIssue}
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
   updateWorkQuota({noteId,confirmed,pending}:{noteId:string;confirmed:number;pending:number}) {
@@ -147,26 +152,39 @@ export class TaskTools {
     return (kind==='dy_mutual'||kind==='xhs_mutual') &&
       ['followReverted','followUnverified','restrictedTarget','targetPageMissing','targetHomeChanged'].includes(code)
   }
+  // 从响应到达时开始计时，不把网络往返或本机时钟跳变计入现场经过时间。
+  private evidenceAt=Date.now
   private async guard(work?:WorkQuery) {
     const {check,local,signal,order}=this.port
     signal.throwIfAborted()
     const status=await check(work)
     requireFact(!status.control && status.status==='running' && !this.stopping && !this.budgetStop && !this.closed,'本轮已暂停或结束')
+    if(Number.isSafeInteger(status.serverAt)) {
+      const start=performance.now()
+      this.evidenceAt=()=>status.serverAt+Math.floor(performance.now()-start)
+    }
     order.stats=status.stats
     if(status.channel) this.memory.set('channelAvailable',status.channel.available)
     local()
     return status
   }
   private async invoke(op:string,args:Result={}) {
-    const checking=(op==='check'||args.step==='check') &&
-      (isUnfollow(this.port.order.task.kind) || handlesOnWork(this.port.order.task.kind) || ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))
+    const social=isSocialTask(this.port.order.task.kind)
+    const checking=social && (op==='check'||op==='mutual_user' && args.step==='check')
+    if(checking)this.checkTransport=false
     try {
       const result=await this.port.tool(op,args)
+      if(checking && (result.stop || result.risk || Object.hasOwn(platformStops,result.platformAlert))) {
+        this.stopping=stopKind(result)??'platform'
+        throw new ActionFailure(result.platformAlert||result.code||'platformBlocked')
+      }
       if(result.code==='primaryNavigationPending' && !result.stop && !result.risk && !result.platformAlert)
         throw new ActionFailure(result.code,'主标签加载中，请先只读 check 核实原账号',notSubmitted(result))
       if((this.port.order.task.kind==='xhs_mutual'||isXhsCommentTask(this.port.order.task.kind)) && ['opsLimit','writesLimit','budgetExceeded'].includes(result.code) &&
         !result.stop && !result.risk) throw new ActionFailure(result.code,result.code,true)
-      if(result.code==='identityUncertain') throw new ActionFailure('identityUncertain',result.identityDetail||'登录身份待核实',notSubmitted(result))
+      if(checking && !result.ok && result.code && !result.risk && !result.stop && !result.platformAlert)
+        throw new ActionFailure(result.code,result.identityDetail||result.code,notSubmitted(result))
+      if(result.code==='identityUncertain' && !result.stop && !result.risk && !result.platformAlert) throw new ActionFailure('identityUncertain',result.identityDetail||'登录身份待核实',notSubmitted(result))
       if(!stopKind(result) && checking){
         const self=result.self_user_id||result.identity
         if(!result.ok || !self || (result.self_user_id && result.identity && result.self_user_id!==result.identity))
@@ -205,11 +223,10 @@ export class TaskTools {
         }
         const primaryPending=e.code==='primaryNavigationPending'
         if(!this.stopping && (primaryPending||e.code==='identityUncertain'||checking)){
-          this.checkTransport=(checking || primaryPending) &&
-            ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind) &&
-            /^(primaryNavigationPending|executorError|technicalTimeout|spaceConnectionTimeout|NETWORK_ERROR|network|timeout|ECONNRESET|ETIMEDOUT)$/i.test(e.code)
-          if(!this.checkTransport && ['dy_mutual','xhs_mutual'].includes(this.port.order.task.kind))this.identityPending=true
-          this.identityIssue=e.message
+          this.checkTransport=social && (checking || primaryPending) &&
+            /^(primaryNavigationPending|executorError|technicalTimeout|spaceConnectionTimeout|network_?error|network|timeout|ECONNRESET|ETIMEDOUT|ECONNREFUSED|pageNotReady|pageLoadTimeout|pageAccessFailed|pageOpenFailed|identityNotReady)$/i.test(e.code)
+          if(social && !this.checkTransport)this.identityPending=true
+          if(!this.checkTransport || !this.identityIssue)this.identityIssue=e.message
           if(args.finalCheck && !this.checkTransport && (!handlesOnWork(this.port.order.task.kind) || e.code==='identityUncertain')) this.stopping='identity'
         }
       }
@@ -221,8 +238,8 @@ export class TaskTools {
     await this.guard()
     try {return await this.invoke(op,args)}
     catch(error) {
-      // 仅自动重读通信失败的互关身份检查。再次请求授权，绝不重放写动作或普通业务工具。
-      if(!this.checkTransport || !(error instanceof ActionFailure) || error.code==='followProbeCapacity' ||
+      // 仅自动重读通信失败的身份检查。再次请求授权，绝不重放写动作或普通业务工具。
+      if(this.stopping || !this.checkTransport || !(error instanceof ActionFailure) || error.code==='followProbeCapacity' ||
         !(op==='check' || op==='mutual_user' && args.step==='check')) throw error
       await this.guard()
       return this.invoke(op,args)
@@ -266,6 +283,7 @@ export class TaskTools {
       }
       throw e
     }
+    const registered=performance.now()
     const base={operationId:intent.operationId,target:intent.target,account:intent.account,eventId:crypto.randomUUID()}
     let observation:Observation={result:'unknown',detail:'提交后未能取得足够证据'}
     let invoked=false, observing=false, raw:Result={}
@@ -311,7 +329,7 @@ export class TaskTools {
     if(spec.action==='follow' && observation.result==='unknown' && !observation.code &&
         (order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual'||order.task.kind==='xhs_comment_dm')) {
       const home=this.memory.get('home:'+intent.target)
-      if(issue==='identityUncertain' && this.identityPending && !this.stopping && observing && !this.port.signal.aborted &&
+      if(issue==='identityUncertain' && this.identityPending && ['dy_mutual','xhs_mutual'].includes(order.task.kind) && !this.stopping && observing && !this.port.signal.aborted &&
         this.memory.get('self')===intent.account && home?.target===intent.target && home.label && home.label===args.label){
         observation.code='followIdentityPending'
         observation.detail+=' · 登录资料待核实，冻结写入。只读 check 后复核原关注，禁止补点'
@@ -321,7 +339,7 @@ export class TaskTools {
         observation.detail+=' · 该目标关注未决占一格，禁止补点和发私信，继续其他目标'
       }
     }
-    const at=Date.now()
+    const at=permit.at===undefined?this.evidenceAt():permit.at+Math.floor(performance.now()-registered)
     const parsed=proofSchema.safeParse({...observation,...base,at})
     const proof:Proof=parsed.success?parsed.data:{...base,at,result:'unknown',detail:'现场证据格式异常，保留未决保护'}
     row.result(proof)
@@ -340,10 +358,15 @@ export class TaskTools {
     requireFact(Object.hasOwn(actions,name) && permitted(order,name),'本单没有此工具')
     if(this.identityIssue) requireFact(['check','observe','wait','read_chat','list_pages'].includes(name),
       '身份暂未确认，已冻结写入。只读复核后使用 check，一致才可继续，最终无法核实使用 check({final:true}) 或停止')
+    if(isXhsCommentTask(order.task.kind) && this.memory.has('closeOnly'))
+      requireFact(['check','observe','wait','list_pages','close_note'].includes(name),'作者未核实，仅允许确认关闭原笔记')
     const tool=actions[name]
     const data=tool.schema.parse(input)
     const status=await this.guard()
-    if(status.identityReview && ['dy_mutual','xhs_mutual'].includes(order.task.kind))this.identityPending=true
+    if(status.identityReview && isSocialTask(order.task.kind)) {
+      this.identityPending=true
+      requireFact(['check','observe','wait','read_chat','list_pages'].includes(name),'身份待复核，已冻结写入')
+    }
     const args=data as Result
     const review=name==='review_follow'||name==='review_message'||name==='review_comment'
     const target=review?status.pending.find(p=>p.operationId===args.operationId)?.target:
@@ -359,7 +382,7 @@ export class TaskTools {
         if(order.task.kind==='dy_comment' && !/^(?:editorMissing|controlUnavailable|clickFailed|replyControlMissing|sendButtonMissing)$/i.test(issue)) return
         return diagnostic('reply',false)
       }
-      if(!['open_chat','read_chat','message'].includes(name)) return
+      if(!['open_chat','read_chat','message'].includes(name) && !(name==='inspect_comment_user' && args.diagnostic)) return
       if(isCommentOutreach(order.task.kind) && (name==='read_chat'||issue==='inboxOnly'||issue==='targetMismatch')) return
       if(order.task.kind==='dy_mutual'||order.task.kind==='xhs_mutual'||isCommentOutreach(order.task.kind)) {
         if(name==='read_chat' && issue==='chatUnavailable') return
@@ -373,10 +396,12 @@ export class TaskTools {
           await diagnostic('recipient',true)
           if(send || issue==='sendButtonOutsideViewport') await diagnostic('editor',true)
           if(send) return diagnostic('control',false)
-          if(editor) return diagnostic('editor',false)
+          if(editor || order.task.kind==='xhs_comment_dm' && /^(editorChanged|editorFocusFailed)$/.test(issue))
+            return diagnostic('editor',false)
           return
         }
-        if(/^(chatUnavailable|chatTimeout|technicalTimeout|timeout|SITE_CHANGED)$/i.test(issue) ||
+        if(order.task.kind==='xhs_comment_dm' && issue==='chatOpenFailed' ||
+          /^(chatUnavailable|chatTimeout|technicalTimeout|timeout|SITE_CHANGED)$/i.test(issue) ||
           (issue==='inboxOnly' && order.task.kind!=='dy_mutual')) return diagnostic('chat',false)
         return
       }
@@ -385,11 +410,11 @@ export class TaskTools {
       else if(/chatUnavailable|inboxOnly|timeout|SITE_CHANGED/i.test(issue)) await diagnostic('chat',false)
     }
     try {
-      const r=await tool.run({order,onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      const r=await tool.run({order,evidenceAt:()=>this.evidenceAt(),onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
       if(reviewable && (r.draft || r.skip==='draft' || r.skip==='draftMismatch' || r.receipt?.entered && !r.receipt?.canceled ||
         ['draft','draftMismatch','historyAfterInput'].includes(r.receipt?.skip))) this.preserve()
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
-        if((reviewable && (this.identityIssue || status.identityReview)) || this.identityPending) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
+        if(this.identityPending || status.identityReview) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})
         this.identityPending=false
         this.identityIssue=''
         this.checkTransport=false
@@ -408,12 +433,20 @@ export class TaskTools {
       if(r.result==='unknown' && !r.skipTarget && ['message','comment'].includes(name))
         await diagnostic('receipt',false)
       else if(name==='dismiss_inbox' && r.dismissed) await diagnostic('chat',true)
-      else if(['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
+      else if(order.task.kind==='xhs_comment_dm' && (['open_chat','read_chat'].includes(name) ||
+        name==='inspect_comment_user' && args.diagnostic) && r.target===target && r.matched && r.chatLabel) {
+        await diagnostic('chat',true)
+        await diagnostic('recipient',true)
+        if(!r.readOnly && r.editorVisible) {
+          await diagnostic('editor',true)
+          if(r.enterReady && !r.draft) await diagnostic('control',true)
+        }
+      } else if(order.task.kind!=='xhs_comment_dm' && ['open_chat','read_chat'].includes(name) && (r.opened||r.matched||r.identityVerified)) {
         await diagnostic('chat',true)
         await diagnostic('recipient',true)
         if(!r.readOnly && (r.editorVisible || r.sendVisible || r.opened && order.task.kind==='dy_mutual'))
           await diagnostic('editor',true)
-        if(!r.readOnly && (r.sendVisible||r.matched && order.task.kind!=='dy_comment_dm')) await diagnostic('control',true)
+        if(!r.readOnly && (r.sendVisible||r.enterReady)) await diagnostic('control',true)
       } else if(name==='read_comments' && r.comments?.some((x:Result)=>x.user_id && x.replyable===true)) {
         const c=r.comments.find((x:Result)=>x.user_id && x.replyable===true)
         if(status.diagnostics?.includes('reply')) await report({type:'diagnostic',target:c.user_id,kind:'reply',verified:true})
@@ -446,7 +479,9 @@ export class TaskTools {
           ['open_note','read_comments','scroll_comments','scroll_results','expand_replies','list_notes','search','open_chat','read_chat','list_pages','observe'].includes(name)) {
           const page=e.code==='pageLimit'
           return {ok:false,code:e.code,scope:page?'workspace':target?'target':'page',continueNext:true,
-            detail:e.message,advice:e.code==='searchDetailOpen'?'先核对当前详情。无未决、草稿时可用 close_note 收起，重读结果后换词':page?'用 list_pages 查看现场，自主释放已处理且无草稿和未决的页面':
+            detail:e.message,advice:e.code==='searchDetailOpen'?isXhsCommentTask(order.task.kind)?
+              '在途、草稿、风险、身份存疑或无法定位原评时保留。来源可复核的未知结果可 close_note 后重读，未决不重发':
+              '先核对当前详情。无未决、草稿时可用 close_note 收起，重读结果后换词':page?'用 list_pages 查看现场，自主释放已处理且无草稿和未决的页面':
               '本次读取未完成，可重新观察、切换作品或更换方向，不据此登记空作品'}
         }
       }
@@ -459,7 +494,7 @@ export class TaskTools {
           '确认登录身份不符'+(this.mismatchDetail?' · '+this.mismatchDetail:'')):this.stopping))})
       else if(this.budgetStop && !this.closed) await report({type:'end',cause:'limit',message:'执行技术预算已用尽，保留现场 · '+this.budgetStop})
       else if(this.identityIssue && !this.closed && !['wait','observe'].includes(name))
-        await report({type:'progress',...((reviewable || this.identityPending) && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
+        await report({type:'progress',...(this.identityPending && {identityReview:true}),message:'暂停写入，等待只读复核 · '+this.identityIssue})
     }
   }
   async close() {

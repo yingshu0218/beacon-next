@@ -7,7 +7,7 @@ import { humanClick, humanMove } from './human.js'
 import { searchDouyinKeyword } from './dy-search.js'
 
 const base = 'https://www.douyin.com'
-import { beforeWrite, trackPage } from './platform-evidence.js'
+import { beforeWrite, trackPage, checkTransportFailure } from './platform-evidence.js'
 import { sleep, interval, setPhase } from './step-clock.js'
 const need = (value, code) => {
   if (!value) throw Error(code)
@@ -545,9 +545,11 @@ export async function douyinComments(space, cfg) {
         expectedUserId, expectedText, nickname, expectedParent, text }, view, control, point,
     })).catch(error=>{
       if(!cfg.reviewIdentity || view!=='identity' || /stopped|accountMismatch|spaceUnavailable|wrongSite|loginOrVerification|takeover|blocked/i.test(error.message)) throw error
+      if(cfg.op==='check' && checkTransportFailure(error)) throw Error('technicalTimeout')
       throw Object.assign(Error('identityUncertain'),{identityDetail:'导航身份未能读取'})
     })
     if (state.code) {
+      if(cfg.reviewIdentity && cfg.op==='check' && state.code==='identityNotReady')throw Error('primaryNavigationPending')
       if(cfg.reviewIdentity && state.code==='identityNotReady')
         throw Object.assign(Error('identityUncertain'),{identityDetail:view+' · 导航未就绪'})
       if((cfg.mutualPreview || cfg.reviewIdentity) && state.evidence) throw Object.assign(Error(state.code),
@@ -670,7 +672,16 @@ export async function douyinComments(space, cfg) {
       return withPage('identityOpen',p=>douyinComments(space,{...cfg,recheck:false,checkPage:p,
         commentMessage:false,profileProof:undefined}),true)
     }
-    await open(home, '/')
+    // 恢复绑定只证明空间归属。原页仍须核实账号，头像路径不足时另开临时页比对主页。
+    let navigate=true
+    if(cfg.reconnected && !cfg.checkPage) {
+      const primary=(await space.pages()).filter(p=>p.label==='p1')
+      need(primary.length===1 && primary[0].spaceId===space.spaceId && primary[0].openedBy!=='unknown','spaceUnavailable')
+      const url=await home.url()
+      navigate=url==='about:blank'
+      if(!navigate) need(new URL(url).origin===base,'wrongSite')
+    }
+    if(navigate) await open(home, '/')
     if(cfg.inbox) await home.waitForFunction(() => !!document.querySelector('header a[href*="/user/self"] img')?.naturalWidth ||
       !!document.querySelector('header a[href*="/user/"]:not([href*="/user/self"]),nav a[href*="/user/"]:not([href*="/user/self"]),[data-e2e="login-mask"]'),
       undefined,{timeout:15000}).catch(()=>{})
@@ -679,12 +690,15 @@ export async function douyinComments(space, cfg) {
     // 空导航栏没有提供可核实的身份，等待渲染。已出现的身份仍走原有严格比对。
     if (cfg.op === 'check') {
       const end = Date.now() + 6000
+      let loading=false
       while (Date.now() < end) {
         limits()
         const ready = await home.evaluate(readDouyin, { cfg: { accountId: cfg.accountId }, view: 'identity' })
-        if (ready.code !== 'identityNotReady') break
+        loading=ready.code==='identityNotReady'
+        if (!loading) break
         await sleep(250)
       }
+      if(loading && cfg.reviewIdentity)throw Error('primaryNavigationPending')
     }
     const state = await read(home, 'account')
     if (state.needsProfile) {

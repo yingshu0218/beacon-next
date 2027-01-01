@@ -187,3 +187,21 @@ test('结果页只接受原词和一至两次编码，拒绝错词、错误站�
   document.blocked = true
   assert.equal(await valid(path), false)
 })
+
+test('结果页只拦截可见且未遮挡的登录和验证控件',async()=>{
+  const {readResults}=await import(new URL('../components/ego/xhs-comments.js',import.meta.url).href)
+  const {document,evaluate,location,feed}=fixture()
+  location.href=origin+'/search_result?keyword='+encoded
+  feed.value=keyword
+  let visible=false
+  const node={...feed,closest:()=>null,contains:(el:unknown)=>el===feed,checkVisibility:()=>visible,
+    getBoundingClientRect:()=>({width:80,height:20,left:300,top:79,right:380,bottom:99})}
+  const all=document.querySelectorAll.bind(document)
+  document.querySelectorAll=(s:string)=>s.includes('captcha')?[node]:all(s)
+  const read=()=>evaluate(readResults,{keyword,checkOnly:true})
+  assert.ok(read().ok)
+  visible=true
+  assert.equal(read().code,'blocked')
+  document.covered=true
+  assert.ok(read().ok)
+})

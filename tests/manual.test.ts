@@ -6,12 +6,17 @@ import { actionCatalog,TaskTools,type Port } from '../packages/runtime/task-tool
 import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {endRound,handleIncident} from '../packages/core/settlement.ts'
-import {taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
+import {lookupIntent,taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
 import {protectionKeys,type Intent,digestKey,reserveOperation} from '../packages/core/operations.ts'
 import {greetingBudget,greetingDay} from '../packages/core/mutual.ts'
 import {reconcileXhs} from '../packages/core/xhs-reconcile.ts'
 import {openStore} from '../apps/server/store.ts'
-import {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync} from 'node:fs'
+import {OperationJournal} from '../packages/runtime/operation-journal.ts'
+import {ManualDesk} from '../apps/client/manual.ts'
+import {saveDelivery} from '../apps/client/delivery.ts'
+import {prepareRun} from '../apps/client/workspace.ts'
+import {claim,command,manualClaim,report} from '../packages/core/domain.ts'
+import {realpathSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 
@@ -831,4 +836,243 @@ for (const finish of ['skip','message']) test('小红书评论私信待办阻止
   assert.throws(()=>process(6,'technical'),/不能降为未完成/)
   assert.deepEqual(s.xhsDmHistory?.p,[noteId])
   assert.equal(taskStatus(s,'pc',b,10).invitations.length,0)
+})
+
+test('短时钟偏差只校正业务时间，原包和指纹可重放，越界时间留在待核实',()=>{
+  for(const offset of [-5000,5000,60001,-60001]){
+    const {s,b,intent}=prepare()
+    const now=100000
+    s.devices[0].lastSeen=now
+    taskIntent(s,'pc',{...b,intent},now)
+    const proof={eventId:crypto.randomUUID(),operationId:intent.operationId,account:'self',target:'u',
+      result:'confirmed',relation:'followed',detail:'现场核实',at:now+offset}
+    const packet={...b,seq:1,event:{type:'proof',proof}}
+    const op=s.operations![0]
+    if(Math.abs(offset)>60000){
+      assert.throws(()=>reportTask(s,'pc',packet,now),/证据时间/)
+      assert.equal(op.status,'pending')
+      assert.equal(taskStatus(s,'pc',b,now).seq,0)
+      continue
+    }
+    reportTask(s,'pc',packet,now)
+    reportTask(s,'pc',packet,now+10000)
+    assert.equal(op.evidence.length,1)
+    assert.equal(op.evidence[0].at,now+offset)
+    assert.equal(op.evidence[0].effectiveAt,now)
+    assert.equal(s.mutualRecords![0].followAt,now)
+    const relation={type:'relation',target:'u',state:'yes',at:now+800}
+    reportTask(s,'pc',{...b,seq:2,event:relation},now+200)
+    assert.equal(s.mutualRecords![0].checkedAt,now+200)
+    assert.throws(()=>reportTask(s,'pc',{...b,seq:3,event:{...relation,at:now+70000}},now+200),/采集时间/)
+    assert.throws(()=>reportTask(s,'pc',{...packet,event:{type:'proof',proof:{...proof,at:now}}},now),/序号/)
+  }
+})
+
+for(const mode of ['跨轮复核','跨单补证','纠正'])test(mode+'保留原始证据时间，只在 60 秒内夹紧业务时间',()=>{
+  for(const offset of [-60001,-60000,-500,500,60000,60001]){
+    const {s,o,b,intent}=prepare()
+    const start=100000,now=start+1000
+    s.devices[0].lastSeen=start
+    taskIntent(s,'pc',{...b,intent},start)
+    const base={operationId:intent.operationId,account:'self',target:'u'}
+    reportTask(s,'pc',{...b,seq:1,event:{type:'proof',proof:{...base,eventId:crypto.randomUUID(),
+      at:start,result:'unknown',detail:'关注待核实'}}},start)
+    const op=s.operations![0]
+    const binding={...b,seq:2}
+    if(mode!=='纠正'){
+      const next=prepare().o
+      binding.attempt=next.attempts[0].id=crypto.randomUUID()
+      binding.seq=1
+      o.attempts[0].status='failed'
+      if(mode==='跨轮复核')o.attempts.push(next.attempts[0])
+      else {
+        binding.id=next.id='other'
+        s.orders.push(next)
+      }
+    }
+    const rawAt=(offset<0?start:now)+offset
+    const event={type:'proof',correction:mode==='纠正'?'核实原关注结果':undefined,proof:{...base,
+      eventId:crypto.randomUUID(),at:rawAt,result:'confirmed',relation:'followed',detail:'已确认关注'}}
+    const packet={...binding,event}
+    if(Math.abs(offset)>60000){
+      assert.throws(()=>reportTask(s,'pc',packet,now),/证据时间异常/)
+      assert.equal(op.evidence.length,1)
+      assert.equal(op.status,'unknown')
+      continue
+    }
+    assert.throws(()=>reportTask(s,'pc',packet,start-1),/证据时间异常/)
+    assert.equal(reportTask(s,'pc',packet,now).result.accepted,'confirmed')
+    assert.equal(op.evidence.length,2)
+    assert.equal(op.evidence[1].at,rawAt)
+    assert.equal(op.evidence[1].effectiveAt,offset<0?start:now)
+  }
+})
+
+for(const mode of ['stop','accepted','retry','crash','splice','rejectSplice'])
+  test('回执对账保留原包与防重锁 · '+mode,async t=>{
+    const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-review-')))
+    t.after(()=>rmSync(folder,{recursive:true,force:true}))
+    const {s,b,intent,o}=prepare()
+    const now=Date.now(),ctx={agent:'DSH',session:'original',cwd:folder}
+    b.owner=o.attempts[0].manual!.owner=digestKey(JSON.stringify(['DSH','original',null,null,null]))
+    o.deadline=now+600000
+    s.devices[0].lastSeen=now
+    const journal=new OperationJournal(folder)
+    const row=journal.begin(o,b,intent)
+    row.arm(taskIntent(s,'pc',{...b,intent},now))
+    const proof={operationId:intent.operationId,eventId:crypto.randomUUID(),account:'self',target:'u',
+      result:'confirmed' as const,relation:'followed' as const,at:now,detail:'目标已关注'}
+    const packet=taskEvent.parse({...b,seq:1,event:{type:'proof',proof}})
+    if(mode!=='crash')row.result(proof)
+    const other={id:'other',attempt:'other'}
+    const state:any={inbox:[{protocol:2,manual:{owner:b.owner,agent:'DSH',phase:'running',seq:0,stats:{}},
+      workspace:{orderId:b.id,attemptId:b.attempt},profile:'P',projectDir:folder,mutual:true,deadline:o.deadline}],
+      outbox:mode==='crash'?[]:[packet,other]}
+    let saved='',lookups=0
+    const reports:any[]=[]
+    const agent:any={folder,state,log(){},save(){saved=JSON.stringify(agent.state)},
+      request:async(path:string,input:any)=>{
+        if(path.endsWith('/lookup')){lookups++;return lookupIntent(s,'pc',input,now+20)}
+        if(path.endsWith('/status'))return taskStatus(s,'pc',input,now+30)
+        assert.ok(path.endsWith('/report'),path)
+        reports.push(structuredClone(input))
+        if(mode==='splice'||mode==='rejectSplice')agent.state.outbox.shift()
+        if(mode==='retry' && reports.length<4){
+          if(reports.length===1)throw Error('网络超时')
+          if(reports.length===2)throw Object.assign(Error('未知错误'),{status:400,rejected:true})
+          reportTask(s,'pc',input,now+40)
+          throw Object.assign(Error('响应丢失'),{status:503})
+        }
+        if(['stop','accepted','rejectSplice'].includes(mode) && input.event.type==='proof')
+          throw Object.assign(Error('确定拒收'),{status:400,rejected:true,proofRejected:true})
+        return reportTask(s,'pc',input,now+40).result
+      }}
+    let desk=new ManualDesk(agent)
+    desk.recover()
+    await desk.flush()
+    if(mode==='crash'){
+      assert.equal(reports[0].event.proof.at,now+20)
+      assert.equal(reports[0].event.proof.result,'unknown')
+      assert.equal(journal.pending().length,0)
+      return
+    }
+    if(mode==='retry'){
+      for(let n=0;n<3;n++)await desk.flush()
+      assert.deepEqual(reports,[packet,packet,packet,packet])
+      assert.equal(s.operations![0].evidence.length,1)
+      assert.equal(journal.pending().length,0)
+    }
+    assert.deepEqual(agent.state.outbox,[other])
+    if(['splice','retry'].includes(mode))return
+    assert.deepEqual(agent.state.receiptReview[0].packet,packet)
+    agent.state=JSON.parse(saved)
+    desk=new ManualDesk(agent)
+    desk.recover()
+    await desk.flush()
+    await desk.flush()
+    assert.equal(reports.length,1)
+    assert.equal(lookups,0)
+    assert.equal(journal.pending().length,1)
+    const ref={orderId:b.id,attemptId:b.attempt}
+    const status=()=>desk.call('beacon_task_status',ref,ctx) as Promise<any>
+    const frozen=await status()
+    assert.ok(frozen.receiptReview && !frozen.allowed.length && !frozen.continued)
+    await assert.rejects(desk.call('beacon_task_ego',{...ref,op:'follow'},ctx),/拒收/)
+    await assert.rejects(desk.call('beacon_task_interrupt',{...ref,cause:'temporary'},ctx),/拒收/)
+    if(mode==='stop'){
+      desk.stop(b.id,'pause')
+      await new Promise(resolve=>setImmediate(resolve))
+      for(let i=0;i<2;i++)assert.equal(await desk.flush(),'证据被拒收，请在原轮对账')
+      assert.deepEqual(reports,[packet])
+      assert.deepEqual(agent.state.outbox,[other])
+    }
+    if(mode==='accepted'){
+      reportTask(s,'pc',packet,now+40)
+      assert.equal((await status()).receiptReview,false)
+      assert.equal(journal.pending().length,0)
+      assert.equal(agent.state.receiptReview.length,0)
+    }else{
+      reportTask(s,'pc',{...b,seq:1,event:{type:'progress',message:'原轮有新状态'}},now+41)
+      agent.state.inbox[0].manual.seq=99
+      await desk.call('beacon_task_interrupt',{...ref,cause:'stop'},ctx)
+      assert.equal(reports.at(-1).seq,2)
+      assert.equal(reports.at(-1).event.cause,'stop')
+      assert.equal(o.status,'stopped')
+      assert.equal(s.operations![0].status,'pending')
+      assert.deepEqual(agent.state.receiptReview[0].packet,packet)
+      assert.equal(journal.pending().length,1)
+    }
+    assert.equal(journal.protection(o,intent.target).follow,'protected')
+  })
+
+test('非互关原轮快速复查残留 Profile，纯通信超时收尾不产生身份事故',async t=>{
+  const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-probe-')))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const s=emptyState()
+  s.deliveryOnly=true
+  const version='test'
+  s.components.push({version,active:true,taskProtocol:2,taskWorkspace:true,published:s.now,files:['dy-inbox.js','dy-notices.js']})
+  s.devices.push({id:'pc',version,component:version,canDeliver:true,canWorkspace:true,taskProtocol:2,lastSeen:s.now,
+    profiles:['A'],profileProbe:'ok',paused:false,autoUpdate:true,bots:[],env:{},name:'pc',os:'Windows',group:''})
+  command(s,{op:'project',project:{name:'客户',purpose:'acquisition',accounts:[{platform:'抖音',profile:'A',account:'selfA',deviceId:'pc'}]}})
+  command(s,{op:'task',task:{kind:'dy_inbox',name:'只读',projectId:s.projects[0].id,params:{}}})
+  command(s,{op:'run',taskId:s.tasks[0].id})
+  const d=claim(s,'pc')!,attempt=d.attempts[0].id
+  report(s,'pc',{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+  const cwd=join(folder,d.workDir!)
+  mkdirSync(cwd,{recursive:true})
+  const item=saveDelivery(d,prepareRun({cwd,orderId:d.id,taskId:d.task.id},attempt),cwd,version)
+  const agent:any={folder,version,config:{},state:{inbox:[item],outbox:[]},save(){},log(){},ensure:async()=>'',
+    request:async(path:string,input:any)=>{
+      if(path.endsWith('/claim'))return structuredClone(manualClaim(s,'pc',input))
+      if(path.endsWith('/status'))return taskStatus(s,'pc',input)
+      if(path.endsWith('/report'))return reportTask(s,'pc',input).result
+      return {}
+    }}
+  const desk=new ManualDesk(agent)
+  desk.recover()
+  let calls=0,waits=0
+  desk.makeTool=async()=>async op=>{
+    assert.equal(op,'check')
+    calls++
+    throw new ActionFailure('technicalTimeout')
+  }
+  const call=(action:string,args={})=>desk.call('beacon_task_'+action,{orderId:d.id,attemptId:attempt,...args},
+    {agent:'Hermes',session:'session',cwd}) as Promise<any>
+  await call('claim')
+  // 本机的失败探测先于中台收到的心跳，同样应冻结。
+  agent.env={profiles:['A'],profileProbe:'invalid'}
+  desk.profileDelay=async()=>{waits++;assert.equal(agent.lastProbe,0);agent.env.profileProbe='ok'}
+  const failed=await call('ego',{op:'check'})
+  assert.equal(failed.interruption,'checkTransport')
+  assert.equal(waits,1)
+  assert.equal(calls,2)
+  assert.ok(!failed.identityReview && !failed.allowed.length)
+  await call('finish',{message:'通信失败'})
+  assert.ok(!s.orders[0].hold && !s.orders[0].attempts[0].identityReview)
+  assert.equal(s.orders[0].attempts.length,1)
+  assert.equal(s.orders[0].status,'paused')
+  await desk.timings.flush()
+})
+
+test('重启后清理按有摘要的收单账号隔离坏回执，摘要异常保留原目录',t=>{
+  const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-owner-')))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const {o,b,intent}=prepare()
+  new OperationJournal(folder).begin(o,b,intent)
+  const path=join(folder,'receipts','operations',intent.operationId+'.json')
+  writeFileSync(path,'{')
+  const inbox=['same','different','tampered'].map(id=>{
+    const w=prepareRun({taskId:o.task.id,orderId:id,cwd:folder},id)
+    const order={...o,id,policy:undefined,account:{...o.account,profile:'Q',account:id==='same'?intent.account:id}}
+    const item=saveDelivery(order,w,folder,'test')
+    if(id==='tampered')writeFileSync(join(w.runDir,'task.json'),'{}')
+    return item
+  })
+  const state={inbox,outbox:[]}
+  const desk=new ManualDesk({folder,state,save(){},log(){}} as any)
+  desk.recover()
+  desk.sync([],[],inbox.map(item=>item.workspace.orderId))
+  assert.deepEqual(state.inbox.map(item=>item.workspace.orderId),['same','tampered'])
+  assert.equal(readFileSync(path,'utf8'),'{')
 })

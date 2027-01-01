@@ -9,13 +9,17 @@ const label = z.enum(['已关注','互相关注','相互关注','朋友','关注
 export function unfollowActions(): Actions {
   return {
     check: action('核对本轮账号、主页和关注总数，返回到期名单。', {}, async ctx => {
-      const status = await ctx.status()
-      if (status.unfollowBatch) return { batch:status.unfollowBatch, targets:status.unfollowTargets }
-      const result = await ctx.read('check')
-      const count = z.int().nonnegative().parse(result.count)
-      const ack = await ctx.report({type:'unfollowCount',stage:'before',count})
-      ctx.memory.set('owner',ctx.order.account.account)
-      return {count,targets:ack.unfollowTargets,limit:ctx.order.task.limit,write:ctx.order.write}
+      ctx.memory.delete('owner')
+      ctx.memory.delete('target')
+      const result=await ctx.read('check')
+      requireFact(result.ok && result.identity===ctx.order.account.account,'未核实取关账号')
+      const count=z.int().nonnegative().parse(result.count)
+      const status=await ctx.status()
+      requireFact(!status.control && status.status==='running','本轮已暂停或结束')
+      const ack=status.unfollowBatch?status:await ctx.report({type:'unfollowCount',stage:'before',count})
+      ctx.memory.set('owner',result.identity)
+      return {ok:true,identity:result.identity,count,batch:ack.unfollowBatch,targets:ack.unfollowTargets,
+        limit:ctx.order.task.limit,write:ctx.order.write}
     }),
     inspect_home: action('从本单到期名单选择一个用户 ID，核实主页关系。', {target}, async (ctx,args) => {
       const status = await ctx.status()
@@ -57,7 +61,7 @@ export function unfollowActions(): Actions {
     reconcile: action('结束本轮操作，重新读取本人关注总数。finish 时自动执行一次。', {}, async ctx => {
       const status=await ctx.status()
       const batch=status.unfollowBatch
-      requireFact(batch && !status.stats.uncertain,'请先核对账号和在途操作')
+      requireFact(ctx.memory.get('owner')===ctx.order.account.account && batch && !status.stats.uncertain,'请先核对账号和在途操作')
       if(batch.after!==undefined) return {before:batch.before,after:batch.after,stats:status.stats}
       ctx.memory.delete('target')
       const result=await ctx.read('reconcile')

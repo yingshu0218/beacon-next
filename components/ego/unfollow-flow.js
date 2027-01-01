@@ -1,7 +1,7 @@
 const cfg = __BEACON_OP__
 const scripts = '__BEACON_SCRIPTS_URL__'
 const { runUnfollow } = await import(scripts+'/unfollow.js')
-const { clockApi } = await import(scripts+'/step-clock.js')
+const { clockApi, mutualSpace } = await import(scripts+'/step-clock.js')
 const { mutualWait } = await import(scripts+'/mutual-wait.js')
 const { createDyPacer } = await import(scripts+'/dy-pacing.js')
 const { createXhsPacer } = await import(scripts+'/xhs-pacing.js')
@@ -15,14 +15,9 @@ const pacer=(cfg.isDy?createDyPacer:createXhsPacer)({
 })
 
 async function action() {
-  const spaces=(await api.list()).filter(s=>s.name===cfg.spaceName)
-  if(cfg.op==='end' && !spaces.length) return {ok:true}
-  const existing=spaces[0]
-  if(existing) {
-    if(spaces.length!==1 || existing.id!==cfg.spaceId || existing.ownership!=='agent' ||
-      existing.profileId!==cfg.profileId) throw Error('spaceUnavailable')
-  } else if(cfg.spaceId || cfg.op!=='check') throw Error('spaceUnavailable')
-  const space=existing?await api.open(existing.id):await api.open(cfg.spaceName,{profileId:cfg.profileId})
+  if(!cfg.unfollowBindingFile) throw Error('spaceUnverified')
+  if(cfg.op==='end' && !cfg.spaceId)return {ok:true,closed:false}
+  const space=await mutualSpace(api,cfg)
   if(cfg.op==='end') {
     await space.finish({keep:[]})
     return {ok:true}
@@ -33,7 +28,8 @@ async function action() {
   try {
     return {...await runUnfollow(space,cfg,key=>pacer.wait(key==='unfollow'?'follow':key)),spaceId:space.spaceId}
   } catch(error) {
-    const code=/^[\w]+$/.test(error.message)?error.message:'siteChanged'
+    const code=cfg.op==='check' && evidence.checkTransportFailure(error)?'technicalTimeout':
+      /^[\w]+$/.test(error.message)?error.message:'siteChanged'
     return {ok:false,code,spaceId:space.spaceId}
   }
 }

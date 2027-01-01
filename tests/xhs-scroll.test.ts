@@ -9,7 +9,7 @@ const browse = { minDuration: 1, maxDuration: 2, steps: [3, 3], overshoot: 0, mi
 function fixture(op = 'scroll_comments') {
   const comments = op === 'scroll_comments'
   const location = new URL('https://www.xiaohongshu.com/search_result' + (comments ? '/' + note : '?keyword=test'))
-  const state = { covered: false, blocked: false, onHover() {} }
+  const state = { covered: false, blocked: false,login:false, onHover() {} }
   const scroller = {
     scrollTop: 0, clientHeight: 600, scrollHeight: 1600,
     getBoundingClientRect: () => ({ left: 900, top: 40, width: 400, height: 600 }),
@@ -20,7 +20,10 @@ function fixture(op = 'scroll_comments') {
     body: {},
     querySelector: (sel: string) =>
       sel === (comments ? '#noteContainer .comments-container' : 'section.note-item') ? root : null,
-    querySelectorAll: () => [],
+    querySelectorAll: (sel:string) => sel.includes('captcha')?[{
+      getBoundingClientRect:()=>({left:1080,top:390,right:1120,bottom:410,width:40,height:20}),
+      closest:()=>null,checkVisibility:()=>state.login,contains:(el:unknown)=>el===root,
+    }]:[],
     elementFromPoint: (x: number, y: number) => !state.covered && x === 1100 && y === 400 ? root : null,
   }
   const getComputedStyle = (el: unknown) => ({ overflowY: el === scroller ? 'auto' : 'visible' })
@@ -30,7 +33,7 @@ function fixture(op = 'scroll_comments') {
   const cdp: number[][] = []
   const page = {
     evaluate: (fn: Function, arg: unknown) =>
-      runInNewContext('(' + fn + ')(arg)', { URL, document, location, getComputedStyle, arg }),
+      runInNewContext('(' + fn + ')(arg)', { URL, document, location, getComputedStyle, arg,innerWidth:1280,innerHeight:800 }),
     cdp: (_: string, p: { x: number; y: number }) => { cdp.push([p.x, p.y]) },
     mouse: {
       move(x: number, y: number) {
@@ -97,4 +100,11 @@ test('a hover overlay or a change of note stops the wheel before dispatch', asyn
   assert.deepEqual(await changed.run(), { ok: false, code: 'noteChanged' })
   assert.deepEqual(covered.wheels, [])
   assert.deepEqual(changed.wheels, [])
+})
+
+test('评论滚动忽略隐藏登录容器，可见验证时不移动滚轮',async()=>{
+  const f=fixture()
+  f.state.login=true
+  assert.equal((await f.run(true)).code,'blocked')
+  assert.equal(f.wheels.length,0)
 })

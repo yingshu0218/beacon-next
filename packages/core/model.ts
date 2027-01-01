@@ -80,6 +80,7 @@ export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (node
   !!nodes[0] && typeof nodes[0] === 'object' && 'type' in nodes[0] && nodes[0].type === 'run' &&
   Object.keys(nodes[0]).every(k => k === 'type' || k === 'label'))
 export type Kind = keyof typeof templates
+export const isSocialTask=(kind?:Kind)=>!!kind && (kind.startsWith('dy_') || kind.startsWith('xhs_')) && Object.hasOwn(templates,kind)
 // 小红书两个评论渠道共用异常取证和分步计时。
 export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!=='dy_comment_dm'
 export const isUnfollow = (kind?: Kind) => kind === 'dy_unfollow' || kind === 'xhs_unfollow'
@@ -179,6 +180,9 @@ export type Project = {
 }
 export type Device = {
   profileProbe?: 'ok'|'empty'|'timeout'|'unavailable'|'invalid'
+  profileSample?:string
+  profileSampleAt?:number
+  lastTaskAt?:number
   profileMisses?:{profile:string;samples:string[]}[]
   taskProtocol?: 2
   id: string
@@ -427,7 +431,7 @@ export function xhsCommentReview(o:Order,attempt=o.attempts.at(-1)) {
 }
 export function xhsFollowExhausted(o:Order) {
   return o.write && o.task.kind==='xhs_comment_dm' && o.stats.followSlots===0 && !o.stats.invitations &&
-    !!orderGoal(o).remaining
+    !(xhsCommentReview(o) && o.stats.unresolved) && !!orderGoal(o).remaining
 }
 export function faultBlocks(o:Order,kind:string,action:string) {
   // 抖音评论任务的对象故障只作诊断。真实平台风险、身份和未决额度有独立的授权判断。
@@ -447,16 +451,18 @@ export function socialProgress(o:Order,control?:string) {
   const repeated=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
   const dy=isDyCommentTask(o.task.kind)
   const faults=dy?[]:repeated
-  const reviewing=(handlesOnWork(o.task.kind)||o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') && !!o.attempts.at(-1)?.identityReview
-  const reason=cleanup && o.write && o.status==='running' && !control && !o.control && !o.hold && !o.stats.uncertain ?
+  const reviewing=isSocialTask(o.task.kind) && !!o.attempts.at(-1)?.identityReview
+  const reason=cleanup && !reviewing && o.write && o.status==='running' && !control && !o.control && !o.hold && !o.stats.uncertain ?
     o.attempts.at(-1)?.unfollowBatch?.after!==undefined?'本轮已核对总数':!available?'已达取消上限，请核对总数':'':o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
     (o.stats.unresolved?'前置关注额度已满，仅可复核原操作':'前置关注已用完，首信已处置，按实际人数收尾'):control||o.control||o.status!=='running'?'当前执行单不可写':
     reviewing?'登录身份待复核，暂停写入':!o.write?'只读调查':o.stats.uncertain?(held&&held>=remaining?'未决操作占满额度':'需先核实业务结果'):
     faults.length?'同类技术异常，暂停受影响操作并只读诊断':!available && held?
-      dy?'待核实的联系已占满本单额度，只读复核':(o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
+      dy || xhsCommentReview(o)?'待核实的联系已占满本单额度，只读复核':(o.stats.invitations?'未决关注占用剩余额度，仍可处理已确认关注的首信':'未决关注占用剩余额度，仅可只读核对'):
     !available?(o.stats.invitations?'关注已达标，仍需处理首信':'已达目标'):
-    pre&&!followRemaining?'前置关注已达上限，可处置本单已关注对象':''
-  const canWrite=(!cleanup || available>0 && o.attempts.at(-1)?.unfollowBatch?.after===undefined) && (!dy || available>0) && !xhsFollowExhausted(o) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
+    pre&&!followRemaining?(o.stats.invitations?'前置关注已达上限，可处置本单已关注对象':'前置关注额度已满，仅可复核原操作'):''
+  const canWrite=(!cleanup || available>0 && o.attempts.at(-1)?.unfollowBatch?.after===undefined) &&
+    (!(dy || xhsCommentReview(o)) || available>0) && !(pre && (faults.length || !followRemaining && !o.stats.invitations)) &&
+    !xhsFollowExhausted(o) && !reviewing && !control && !o.control && !o.hold && o.write && o.status==='running' && !o.stats.uncertain &&
     !(held && !available && !o.stats.invitations)
   const open=canWrite && (!faults.length || (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual') &&
     !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
@@ -473,6 +479,7 @@ export function pendingDyHandoff(o:Order) {
 export function hasRoundWork(o:Order) {
   const batch=o.attempts.at(-1)?.unfollowBatch
   if (isUnfollow(o.task.kind) && o.write && batch && batch.after===undefined) return true
+  if(xhsCommentReview(o) && o.stats.unresolved) return true
   return !xhsFollowExhausted(o) && !!(orderGoal(o).remaining || o.stats.invitations || pendingDyHandoff(o))
 }
 export function nextManualAttempt(o: Order, now: number) {
@@ -554,7 +561,17 @@ export function emptyState(): State {
     now: Date.now(),
   }
 }
-export const online = (d: Device, now = Date.now()) => now - d.lastSeen < 45000
+export const online = (d: Device, now = Date.now()) => now - Math.max(d.lastSeen,d.lastTaskAt??0) < 45000
+export function completeDirectory(d:Pick<Device,'profiles'|'profileProbe'>) {
+  return d.profileProbe==='ok' && d.profiles.length>0 && d.profiles.length<100 &&
+    new Set(d.profiles).size===d.profiles.length && d.profiles.every(id=>id.length>0 && id.length<=100 && id.trim()===id)
+}
+// 客户端约每分钟探测一次。相同采样的心跳和任务通信均不能延长目录授权。
+export const profileSampleLifetime=90000
+export function directoryReady(d:Device,now:number) {
+  if(!d.profileProbe) return now-d.lastSeen<45000
+  return completeDirectory(d) && now-(d.profileSampleAt??d.lastSeen)<profileSampleLifetime
+}
 // 新单只下发生成式授权。历史实发单按冻结规范或原单自带的编号库识别。
 export function legacyDyReply(o:Order) {
   return o.task.kind==='dy_comment' && o.write &&
