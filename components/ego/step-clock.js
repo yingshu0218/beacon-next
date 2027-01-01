@@ -80,7 +80,10 @@ export async function mutualSpace(api,cfg,state={},delay=sleep) {
       if(transport(error))communicationFailures++
     }
     checkLive()
-    if(Array.isArray(list) && list.every(x=>x && x.id && x.name)){
+    // EGO 的默认用户空间可为 {id:0,name:''}。仅接受明确由用户创建、归用户所有的
+    // 无名目录项，仍参与下方原 ID 冲突检查，绝不作为可接管的空间。
+    if(Array.isArray(list) && list.every(x=>x && (x.id && x.name ||
+      x.createdBy==='user' && x.ownership==='user' && x.name==='' && Number.isSafeInteger(x.id) && x.id>=0))){
       const entries=list.filter(x=>x.id===id || x.name===name)
       if(!id){
         if(entries.length)unverified()

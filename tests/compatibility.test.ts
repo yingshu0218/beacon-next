@@ -506,6 +506,26 @@ test('小红书只读身份探针明确的 CDP 超时可重查，普通异常不
   assert.equal((await probe('CDP request timed out')).code,'technicalTimeout')
   assert.equal((await probe('unknown structure')).code,'EXECUTOR_ERROR')
 })
+for(const op of ['check','mutual_user'])test(op+' 允许无关的无名用户空间，原编号接管和不明目录仍拦截',async t=>{
+  const {mutualSpace}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const cfg={op,step:'check',accountId:'a',spaceName:'Beacon abc',profileId:'p'}
+  const users=[0,2].map(id=>({id,name:'',ownership:'user',createdBy:'user'}))
+  const owned={id:3,name:cfg.spaceName,ownership:'agent',profileId:'p'}
+  let rows:unknown[]=users
+  const opens:(string|number)[]=[]
+  const api={list:async()=>rows,open:async(ref:string|number)=>{opens.push(ref);return {spaceId:3}}}
+  const run=(spaceId?:number)=>mutualSpace(api,{...cfg,spaceId},{},async()=>{})
+  await run()
+  rows=[...users,owned]
+  await run(3)
+  await assert.rejects(run(2),/spaceUnavailable/)
+  await assert.rejects(run(),/spaceUnverified/)
+  for(const bad of [{ownership:'agent'},{createdBy:'unknown'},{id:undefined},{id:-1},{name:undefined}]){
+    rows=[{...users[0],...bad}]
+    await assert.rejects(run(),/spaceUnverified/)
+  }
+  assert.deepEqual(opens,[cfg.spaceName,3])
+})
 for(const op of ['check','mutual_user'])test(op+' 只重查空间目录，丢首次回包依绑定恢复，禁止按同名接管',async t=>{
   const folder=mkdtempSync(join(tmpdir(),'beacon-space-'))
   t.after(()=>rmSync(folder,{recursive:true,force:true}))
