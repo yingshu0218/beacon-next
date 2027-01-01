@@ -157,7 +157,20 @@ if (OP === 'end') {
   process.exit(0);
 }
 
-const page = task.page('p1');
+let page;
+if(cfg.mutual){
+  const {managedPrimary,transientPageRead}=await import(SCRIPTS+'/platform-evidence.js');
+  try{page=await managedPrimary(task)}
+  catch(error){
+    if(!transientPageRead(error))throw error;
+    emit({op:OP,ok:false,code:'spaceConnectionTimeout',beforeSubmit:true});
+    process.exit(0);
+  }
+  if(!page){
+    emit({op:OP,ok:false,code:'spaceUnavailable',beforeSubmit:true});
+    process.exit(0);
+  }
+}else page=task.page('p1');
 if (!cfg.comments || !Number.isFinite(cfg.deadline) || Date.now() >= cfg.deadline) {
   emit({op:OP,ok:false,code:'expired'});
   process.exit(0);

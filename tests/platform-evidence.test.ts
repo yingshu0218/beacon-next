@@ -95,6 +95,19 @@ function site(xhs:boolean) {
   return {page,state,location,space:{spaceId:'s',pages:async()=>[page]},cfg:{mutual:xhs,op:'follow',label:'p2',evidence:true},
     inspect:()=>evaluate(xhsRestriction,{inspect:true,origin})}
 }
+test('小红书互关从页面目录获取有归属的主标签，快捷引用缺字段不代替目录核验',async()=>{
+  const {managedPrimary,primaryNavigationIssue}=await import(ego('platform-evidence'))
+  const shortcut={label:'p1',spaceId:82},owned={...shortcut,openedBy:'agent',url:async()=>'https://www.xiaohongshu.com/'}
+  let pages=[owned]
+  const task={spaceId:82,page:()=>shortcut,pages:async()=>pages}
+  const page=await managedPrimary(task)
+  assert.equal(page,owned)
+  assert.equal(await primaryNavigationIssue(task,page),undefined)
+  for(pages of [[],[owned,owned],[{...owned,spaceId:83}],[{...owned,openedBy:'unknown'}],[{...owned,openedBy:'user'}]]){
+    assert.equal(await managedPrimary(task),undefined)
+    assert.equal(await primaryNavigationIssue(task,page),'spaceUnavailable')
+  }
+})
 test('小红书旧标签读失败有限复查，保留只读补证、写入保护及后续标签验证',async()=>{
   const {primaryNavigationIssue}=await import(ego('platform-evidence'))
   const cur=site(true),risk=site(true),p1={...cur.page,label:'p1'}

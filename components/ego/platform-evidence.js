@@ -190,10 +190,16 @@ export async function interruptedHome(task,label,target,origin,live,guard,cleanu
   }
 }
 
+// EGO 的 task.page('p1') 只是快捷引用，可能没有 openedBy。仅采用同空间唯一的受管主标签。
+export async function managedPrimary(task) {
+  const rows=(await task.pages()).filter(p=>p.label==='p1')
+  if(rows.length===1 && rows[0].spaceId===task.spaceId && rows[0].openedBy==='agent')return rows[0]
+}
+
 export async function primaryNavigationIssue(task,page) {
-  const primary=(await task.pages()).find(p=>p.label==='p1')
-  if(!primary || page.label!=='p1' || primary.spaceId!==task.spaceId ||
-    primary.openedBy==='unknown' || primary.openedBy!==page.openedBy)return 'spaceUnavailable'
+  const primary=await managedPrimary(task)
+  if(!primary || page.label!=='p1' || page.spaceId!==task.spaceId ||
+    primary.openedBy!==page.openedBy)return 'spaceUnavailable'
   const url=await primary.url()
   if(['about:blank','chrome-error://chromewebdata/'].includes(url))return 'NETWORK_ERROR'
   if(new URL(url).origin!=='https://www.xiaohongshu.com')return 'wrongSite'
