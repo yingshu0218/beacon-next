@@ -1,8 +1,87 @@
-.policy-center .tabs {flex-wrap:wrap; row-gap:.5rem}
-.policy-center .box, .policy-details {min-width:0; overflow-wrap:anywhere}
-.policy-center summary {cursor:pointer; padding:.45rem 0}
-.policy-center pre {white-space:pre-wrap; max-height:24rem; overflow:auto}
-.policy-details {display:grid;gap:.7rem;line-height:1.65;white-space:pre-wrap;background:var(--soft);padding:1rem;border-radius:8px}
-.policy-details p, .policy-center p {margin:.3rem 0}
-.policy-details small {white-space:normal}
-.policy-details > div {border-top:1px solid var(--line);padding-top:.65rem}
+/* 规范中心 — Master-Detail 左树右内容 */
+.policy-center .box,
+.policy-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.policy-layout {
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.policy-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.policy-rail button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  box-shadow: var(--shadow-xs);
+}
+.policy-rail button:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.policy-rail button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+.policy-center summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.policy-center pre {
+  white-space: pre-wrap;
+  max-height: 360px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.policy-details {
+  display: grid;
+  gap: 8px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  padding: 14px;
+  border-radius: var(--radius-md);
+}
+.policy-details p,
+.policy-center p {
+  margin: 4px 0;
+}
+.policy-details small {
+  white-space: normal;
+}
+.policy-details > div {
+  border-top: 1px solid var(--border-default);
+  padding-top: 8px;
+}
+@media (max-width: 900px) {
+  .policy-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .policy-rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .policy-rail button {
+    width: auto;
+  }
+}

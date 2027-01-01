@@ -6,6 +6,7 @@ import { PlatformTimes } from './platform-times'
 import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
+import { AttainmentBar, CompletionReadout, orderAttainment } from './attainment'
 import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
@@ -57,7 +58,7 @@ export function Orders() {
       (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
-      (!state || state === o.status || (state==='waiting' && o.status==='review') || (state === 'other' && orderGroup(o.status) === 'other') ||
+      (!state || (state === 'unmet' ? !orderAttainment(o).met : state === o.status) || (state==='waiting' && o.status==='review') || (state === 'other' && orderGroup(o.status) === 'other') ||
         (state === 'resume' && nextManualAttempt(o, s.now))) &&
       [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
@@ -68,7 +69,7 @@ export function Orders() {
   if (order) return <OrderDetail key={order.id} o={order} />
   return (
     <>
-      <Heading title="执行中心" sub={'共 ' + list.length + ' 张执行单'}>
+      <Heading title="执行单" sub={'共 ' + list.length + ' 张执行单 · 按账号指标达成率实时追踪'}>
         <button onClick={()=>{setManage(!manage);choose([])}}>{manage?'退出管理':'清理记录'}</button>
         <button className="primary" onClick={() => edit({ type: 'order' })}>
           <Plus />
@@ -103,7 +104,8 @@ export function Orders() {
             <a href="#orders">查看全部执行单</a>
           </div>
         )}
-        <div className="tools">
+        <div className="box" style={{ overflow: 'hidden' }}>
+        <div className="filter-bar">
           <select aria-label="执行单范围" value={today?'today':'all'} onChange={e=>{showToday(e.target.value==='today'); setDate('')}}>
             <option value="today">今天及仍需处理</option><option value="all">全部日期</option>
           </select>
@@ -114,6 +116,11 @@ export function Orders() {
             onChange={(e) => search(e.target.value)}
             placeholder="任务、项目、账号或单号"
           />
+          <div className="chip-filters" role="group" aria-label="快捷状态筛选">
+            {([['','全部'],['unmet','未达标'],['running','执行中'],['waiting','待人工'],['done','已完成'],['failed','失败'],['resume','待续领']] as const).map(([k,label])=>(
+              <button type="button" key={k||'all'} className="filter-chip" aria-pressed={state===k} onClick={()=>setState(k)}>{label}</button>
+            ))}
+          </div>
           <select aria-label="设备" value={device} onChange={(e) => setDevice(e.target.value)}>
             <option value="">全部设备</option>
             {s.devices.map((d) => (
@@ -121,16 +128,6 @@ export function Orders() {
                 {d.name}
               </option>
             ))}
-          </select>
-          <select aria-label="执行状态" value={state} onChange={(e) => setState(e.target.value)}>
-            <option value="">全部状态</option>
-            <option value="resume">待续领</option>
-            {Object.entries(statuses).map(([id, [name]]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-            {state === 'other' && <option value="other">其他（已安排、排队、暂停、停止、跳过）</option>}
           </select>
           <input type="date" aria-label="执行日期" value={date} onChange={(e) => {setDate(e.target.value);showToday(false)}} />
           <button
@@ -144,7 +141,7 @@ export function Orders() {
               go('orders')
             }}
           >
-            清除筛选
+            清除
           </button>
         </div>
         <div className="table-wrap">
@@ -152,43 +149,39 @@ export function Orders() {
             <thead>
               <tr>
                 {manage && <th>选择</th>}
-                <th>任务 / 项目 / 账号</th>
+                <th>账号 / 任务 / 项目</th>
                 <th>设备</th>
                 <th>计划时间</th>
-                <th>执行进度</th>
-                <th>业务进度</th>
+                <th>完成情况</th>
+                <th style={{ minWidth: '170px' }}>达成率</th>
                 <th>状态</th>
-                <th>操作</th>
+                <th className="col-num">操作</th>
               </tr>
             </thead>
             <tbody>
               {list.map((o) => (
-                <tr key={o.id}>
+                <tr key={o.id} className={o.status==='failed'?'row-fail':(o.status==='waiting'||o.status==='review')?'row-alert':''}>
                   {manage && <td><input type="checkbox" aria-label={'选择 '+o.task.name} disabled={!removable.includes(o.id)}
                     checked={selected.includes(o.id)} onChange={e=>choose(e.target.checked?[...chosen,o.id]:chosen.filter(id=>id!==o.id))}/></td>}
                   <td>
-                    <a href={'#orders/' + o.id}>{o.task.name}</a>
+                    <a href={'#orders/' + o.id}><strong>{o.task.name}</strong></a>
                     <small>{o.project.name} · {o.account.platform}{!externalTender(o.task) && ' · ' + accountLabel(s.devices, o.account)}</small>
+                    {o.message && <small className="order-message">{o.message}</small>}
                     {o.batchId && !batch && <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a>}
                   </td>
                   <td>{s.devices.find((d) => d.id === o.deviceId)?.name || o.group || '自动分配'}</td>
-                  <td>{dateTime(o.start)}</td>
+                  <td className="mono">{dateTime(o.start)}</td>
                   <td>
-                    {o.protocol===2?(nextManualAttempt(o,s.now)?'待续领':!o.attempts.at(-1)?.manual?'尚未领取':externalTender(o.task)?'核对覆盖范围':'已核实 '+orderGoal(o).completed+' · 剩余 '+orderGoal(o).remaining):externalTender(o.task) ? '外部 Agent 采集' : o.task.kind === 'tender_research' && !o.attempts.length ? '中台搜索公告' : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual ? '仅下发' : o.attempts.length ? templates[o.task.kind].steps[o.step] || '等待回报' : '未开始'}
-                    {o.message && <small className="order-message">{o.message}</small>}
-                    {o.attempts.some(a => a.status === 'failed') &&
-                      <a href={'#orders/' + o.id}>查看中断记录</a>}
+                    <CompletionReadout o={o} />
+                    {!externalTender(o.task) && o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮</small>}
                   </td>
                   <td>
-                    {externalTender(o.task) ? <>回传 {o.stats.read || 0} 份公告</> :
-                      <>{quantity(o) ?? '—'} / {o.tenderNotices?.length ?? o.task.limit}</>}
-                    {o.task.kind === 'tender_research' && <small>新增 {o.stats.leads || 0} 条线索</small>}
-                    {!externalTender(o.task) && o.attempts.at(-1)?.manual?.number && <small>第 {o.attempts.at(-1)?.manual?.number} 轮 · 剩余 {orderGoal(o).remaining}</small>}
+                    <AttainmentBar o={o} />
                   </td>
                   <td>
                     <StatusTag order={o} />
                   </td>
-                  <td>
+                  <td className="col-num">
                     <a href={'#orders/' + o.id}>
                       详情
                       <ChevronRight />
@@ -199,6 +192,7 @@ export function Orders() {
             </tbody>
           </table>
           {!list.length && <Empty>没有符合条件的执行单</Empty>}
+        </div>
         </div>
       </div>
     </>

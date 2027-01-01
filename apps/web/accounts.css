@@ -2,8 +2,8 @@
   min-width: 0;
   padding: 0.7rem 1rem 0.85rem;
   margin: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
 }
 .account-picker legend {
   font-weight: 600;
@@ -30,7 +30,7 @@
   cursor: pointer;
 }
 .account-options label:has(:checked) {
-  background: #f2f3ff;
+  background: var(--accent-soft);
 }
 .account-options label + label {
   margin-top: 0.22rem;

@@ -1,7 +1,7 @@
 import {useEffect,useState,type FormEvent} from 'react'
 import {Plus} from 'lucide-react'
 import {api} from './api'
-import {dateTime,Field,Heading,Sheet,Tabs,useApp} from './ui'
+import {dateTime,Field,Heading,Sheet,useApp} from './ui'
 import {templates,type Kind} from '../../packages/core/model'
 import type {Policy,Experience,policyCatalog} from '../../packages/core/policy'
 import {actions,limitNames,natureNames} from './policy-preview'
@@ -77,11 +77,19 @@ export function Runbooks(){
     return [layers[a.layer],a.platform,a.kind&&templates[a.kind].name,s.projects.find(p=>p.id===a.projectId)?.name,a.orderId].filter(Boolean).join(' · ')
   }
   const refs=s.orders.filter(o=>o.policy?.sources.some(x=>x.id===inspect))
+  const pendingExp=(s.experiences||[]).filter(x=>x.status==='pending').length
   return <div className="stack policy-center">
-    <Heading title="规范中心" sub="任务继承已发布规范，首次领取时固定版本。">
+    <Heading title="运行规范" sub="分层管理内置基线、补充规范与经验审核，首次领取时固定版本。">
       <button className="primary" onClick={()=>open({})}><Plus/>新建规范</button>
     </Heading>
-    <Tabs items={tabs} value={tab} change={select}/>
+    <div className="policy-layout">
+      <aside className="policy-rail" aria-label="规范分层目录">
+        {(Object.entries(tabs) as [Tab,string][]).map(([k,label])=><button key={k} type="button" aria-pressed={tab===k} onClick={()=>select(k)}>
+          <span>{label}</span>
+          {k==='experience'&&pendingExp>0&&<span className="pill-count pill-waiting">{pendingExp}</span>}
+        </button>)}
+      </aside>
+      <div className="stack">
     {catalog&&tab!=='versions'&&tab!=='experience'&&<section className="box pad stack">
       <h3>{tabs[tab]} · 内置基线</h3>
       {tab==='global'&&<p>{catalog.general}</p>}
@@ -120,6 +128,8 @@ export function Runbooks(){
     {tab==='versions'&&!!s.runbooks?.length&&<section className="box pad stack"><h3>历史手册 · 只读</h3>
       {s.runbooks.map(b=><details key={b.id}><summary>{b.title} · v{b.version} · {b.sha256.slice(0,10)}</summary>
       <pre>{JSON.stringify(b.content,null,2)}</pre></details>)}</section>}
+      </div>
+    </div>
     {v&&<Sheet title={scope(v)} close={()=>view('')}>
       <div className="pad stack"><Definition v={v}/>
         {base&&<><Field label="对照版本"><select value={base.id} onChange={e=>compare(e.target.value)}>

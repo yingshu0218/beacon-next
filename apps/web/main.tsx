@@ -19,8 +19,10 @@ import {
   Menu,
   Download,
   ChevronDown,
+  Plus,
   X,
 } from 'lucide-react'
+import { online } from '../../packages/core/model'
 import {
   Context,
   type AppContext,
@@ -39,6 +41,7 @@ import { Orders, Data } from './results'
 import { Tasks, Projects, ProjectForm, TaskForm } from './business'
 import { Devices, Components, Knowledge, Downloads, Preferences } from './resources'
 import { Runbooks } from './runbooks'
+import './tokens.css'
 import './styles.css'
 import './calendar.css'
 import './pages.css'
@@ -48,20 +51,108 @@ import './operation-guide.css'
 import './runbooks.css'
 
 const pages = {
-  overview: ['运行', '总览', LayoutDashboard, Overview],
-  today: ['运行', '今日', Calendar, Today],
-  schedule: ['运行', '日程', CalendarDays, Schedule],
-  orders: ['运行', '执行中心', Play, Orders],
-  projects: ['业务', '项目', Folder, Projects],
-  tasks: ['业务', '任务与模板', Layers, Tasks],
-  runbooks: ['业务', '规范中心', NotebookPen, Runbooks],
-  data: ['业务', '数据中心', ChartNoAxesColumn, Data],
-  devices: ['资源', '设备', Monitor, Devices],
-  components: ['资源', '组件库', LayoutGrid, Components],
-  knowledge: ['资源', '知识库', BookOpen, Knowledge],
-  downloads: ['资源', '下载中心', Download, Downloads],
-  settings: ['系统', '设置', Settings, Preferences],
+  overview: ['调度运行', '工作台', LayoutDashboard, Overview],
+  today: ['调度运行', '工作台', Calendar, Today],
+  schedule: ['调度运行', '排期与执行', CalendarDays, Schedule],
+  orders: ['调度运行', '排期与执行', Play, Orders],
+  projects: ['业务与成果', '项目', Folder, Projects],
+  data: ['业务与成果', '成果中心', ChartNoAxesColumn, Data],
+  tasks: ['策略与规范', '策略与规范', Layers, Tasks],
+  runbooks: ['策略与规范', '策略与规范', NotebookPen, Runbooks],
+  knowledge: ['策略与规范', '策略与规范', BookOpen, Knowledge],
+  devices: ['策略与资源', '设备与部署', Monitor, Devices],
+  components: ['策略与资源', '设备与部署', LayoutGrid, Components],
+  downloads: ['策略与资源', '设备与部署', Download, Downloads],
+  settings: ['系统', '系统设置', Settings, Preferences],
 } as const
+
+type NavItem = {
+  key: string
+  group: '调度运行' | '业务与成果' | '策略与资源' | '系统'
+  label: string
+  href: string
+  icon: typeof LayoutDashboard
+  match: Page[]
+}
+
+const navItems: NavItem[] = [
+  { key: 'workspace', group: '调度运行', label: '工作台', href: '#today', icon: LayoutDashboard, match: ['today', 'overview'] },
+  { key: 'execution', group: '调度运行', label: '排期与执行', href: '#orders', icon: Play, match: ['orders', 'schedule'] },
+  { key: 'projects', group: '业务与成果', label: '项目', href: '#projects', icon: Folder, match: ['projects'] },
+  { key: 'outcomes', group: '业务与成果', label: '成果中心', href: '#data', icon: ChartNoAxesColumn, match: ['data'] },
+  { key: 'strategy', group: '策略与资源', label: '策略与规范', href: '#tasks', icon: NotebookPen, match: ['tasks', 'runbooks', 'knowledge'] },
+  { key: 'fleet', group: '策略与资源', label: '设备与部署', href: '#devices', icon: Monitor, match: ['devices', 'components', 'downloads'] },
+  { key: 'settings', group: '系统', label: '系统设置', href: '#settings', icon: Settings, match: ['settings'] },
+]
+
+type SubTab = { label: string; href: string; active: (route: Route) => boolean; badge?: 'waiting' }
+const domainSubTabs: Partial<Record<Page, SubTab[]>> = {
+  today: [
+    { label: '今日现场', href: '#today', active: (r) => r.page === 'today' },
+    { label: '全局总览', href: '#overview', active: (r) => r.page === 'overview' },
+  ],
+  overview: [
+    { label: '今日现场', href: '#today', active: (r) => r.page === 'today' },
+    { label: '全局总览', href: '#overview', active: (r) => r.page === 'overview' },
+  ],
+  orders: [
+    { label: '执行单', href: '#orders', active: (r) => r.page === 'orders', badge: 'waiting' },
+    { label: '排期时间轴', href: '#schedule', active: (r) => r.page === 'schedule' && r.tab !== 'plans' },
+    { label: '周期计划', href: '#schedule//plans', active: (r) => r.page === 'schedule' && r.tab === 'plans' },
+  ],
+  schedule: [
+    { label: '执行单', href: '#orders', active: (r) => r.page === 'orders', badge: 'waiting' },
+    { label: '排期时间轴', href: '#schedule', active: (r) => r.page === 'schedule' && r.tab !== 'plans' },
+    { label: '周期计划', href: '#schedule//plans', active: (r) => r.page === 'schedule' && r.tab === 'plans' },
+  ],
+  tasks: [
+    { label: '任务与模板', href: '#tasks', active: (r) => r.page === 'tasks' },
+    { label: '运行规范', href: '#runbooks', active: (r) => r.page === 'runbooks' },
+    { label: '知识文档', href: '#knowledge', active: (r) => r.page === 'knowledge' },
+  ],
+  runbooks: [
+    { label: '任务与模板', href: '#tasks', active: (r) => r.page === 'tasks' },
+    { label: '运行规范', href: '#runbooks', active: (r) => r.page === 'runbooks' },
+    { label: '知识文档', href: '#knowledge', active: (r) => r.page === 'knowledge' },
+  ],
+  knowledge: [
+    { label: '任务与模板', href: '#tasks', active: (r) => r.page === 'tasks' },
+    { label: '运行规范', href: '#runbooks', active: (r) => r.page === 'runbooks' },
+    { label: '知识文档', href: '#knowledge', active: (r) => r.page === 'knowledge' },
+  ],
+  devices: [
+    { label: '执行设备', href: '#devices', active: (r) => r.page === 'devices' },
+    { label: '组件版本', href: '#components', active: (r) => r.page === 'components' },
+    { label: '接入与下载', href: '#downloads', active: (r) => r.page === 'downloads' },
+  ],
+  components: [
+    { label: '执行设备', href: '#devices', active: (r) => r.page === 'devices' },
+    { label: '组件版本', href: '#components', active: (r) => r.page === 'components' },
+    { label: '接入与下载', href: '#downloads', active: (r) => r.page === 'downloads' },
+  ],
+  downloads: [
+    { label: '执行设备', href: '#devices', active: (r) => r.page === 'devices' },
+    { label: '组件版本', href: '#components', active: (r) => r.page === 'components' },
+    { label: '接入与下载', href: '#downloads', active: (r) => r.page === 'downloads' },
+  ],
+}
+
+const pageTitles: Record<Page, string> = {
+  today: '今日现场',
+  overview: '全局总览',
+  orders: '执行单',
+  schedule: '排期与计划',
+  projects: '项目',
+  data: '成果中心',
+  tasks: '任务与模板',
+  runbooks: '运行规范',
+  knowledge: '知识文档',
+  devices: '执行设备',
+  components: '组件版本',
+  downloads: '接入与下载',
+  settings: '系统设置',
+}
+
 function readRoute(): Route {
   const [page, id, tab] = location.hash
     .slice(1)
@@ -73,8 +164,9 @@ function readRoute(): Route {
         return ''
       }
     })
-  return { page: Object.hasOwn(pages, page) ? (page as Page) : 'overview', id, tab }
+  return { page: Object.hasOwn(pages, page) ? (page as Page) : 'today', id, tab }
 }
+
 function Notice({ message }: { message: string }) {
   const [parent, setParent] = useState<Element>(document.body)
   useLayoutEffect(() => {
@@ -87,6 +179,7 @@ function Notice({ message }: { message: string }) {
     parent,
   )
 }
+
 function App() {
   const [s, setState] = useState<WebState | null>(null),
     [problem, setProblem] = useState('')
@@ -103,9 +196,12 @@ function App() {
     timer = useRef<number>(0),
     lock = useRef(false)
   const lastRun = useRef<{ body: string; key: string } | null>(null)
-  const [group, title, , View] = pages[route.page]
-  const guide = (route.page === 'tasks' && route.id === 'dy_comment' && route.tab === 'guide') ||
+  const [group, domainTitle, , View] = pages[route.page]
+  const guide =
+    (route.page === 'tasks' && route.id === 'dy_comment' && route.tab === 'guide') ||
     (route.page === 'projects' && route.tab === 'guide-dy')
+  const inOrderDetail = route.page === 'orders' && !!route.id
+
   function notify(text: string) {
     window.clearTimeout(timer.current)
     flash(text)
@@ -153,8 +249,8 @@ function App() {
     return () => window.removeEventListener('hashchange', routeChanged)
   }, [])
   useEffect(() => {
-    document.title = (guide ? '抖音评论区留言获客操作规范' : title) + ' · Beacon'
-  }, [guide, title])
+    document.title = (guide ? '抖音评论区留言获客操作规范' : pageTitles[route.page]) + ' · Beacon'
+  }, [guide, route.page])
   useEffect(() => {
     function sync() {
       if (!document.hidden) void refresh(true)
@@ -222,6 +318,12 @@ function App() {
       </div>
     )
   }
+
+  const waitingCount = s.orders.filter((o) => ['waiting', 'review', 'failed'].includes(o.status)).length
+  const onlineCount = s.devices.filter((d) => online(d, s.now)).length
+  const hideScope = ['overview', 'projects', 'settings', 'downloads', 'components'].includes(route.page)
+  const subTabs = !guide && !inOrderDetail ? domainSubTabs[route.page] : undefined
+
   const ctx: AppContext = {
     s,
     problem,
@@ -234,19 +336,32 @@ function App() {
     command,
     refresh: () => refresh(),
   }
-  const nav = (k: Page) => {
-    const [, name, Icon] = pages[k]
+
+  const renderNavItem = (item: NavItem) => {
+    const Icon = item.icon
+    const isActive = item.match.includes(route.page)
     return (
       <a
-        key={k}
-        href={'#' + k}
-        title={name}
-        aria-label={name}
-        aria-current={k === route.page ? 'page' : undefined}
+        key={item.key}
+        href={item.href}
+        title={item.label}
+        aria-label={item.label}
+        aria-current={isActive ? 'page' : undefined}
         onClick={() => openMenu(false)}
       >
         <Icon />
-        <span>{name}</span>
+        <span>{item.label}</span>
+        {item.key === 'execution' && waitingCount > 0 && (
+          <b className="pill-count pill-waiting" title={waitingCount + ' 项受阻待处理'}>
+            {waitingCount}
+          </b>
+        )}
+        {item.key === 'projects' && s.projects.length > 0 && <em className="nav-meta" style={{ fontStyle: 'normal' }}>{s.projects.length}</em>}
+        {item.key === 'fleet' && s.devices.length > 0 && (
+          <em className="nav-meta" style={{ fontStyle: 'normal' }}>
+            {onlineCount}/{s.devices.length}
+          </em>
+        )}
       </a>
     )
   }
@@ -256,53 +371,74 @@ function App() {
     <Context.Provider value={ctx}>
       <div className={'shell' + (collapsed ? ' collapsed' : '') + (menu ? ' expanded' : '')}>
         {menu && <button className="veil" aria-label="关闭导航" onClick={() => openMenu(false)} />}
-        <aside className="sidebar">
-          <a className="brand" href="#overview">
+        <aside className="sidebar" aria-label="主导航">
+          <a className="brand" href="#today">
             <img src="/mark.svg" alt="" />
             <b>Beacon</b>
+            <em className="brand-ver" style={{ fontStyle: 'normal' }}>2.0</em>
           </a>
           <nav>
-            {['运行', '业务', '资源'].map((g) => (
+            {(['调度运行', '业务与成果', '策略与资源'] as const).map((g) => (
               <div className="nav-group" key={g}>
                 <small>{g}</small>
-                {(Object.keys(pages) as Page[]).filter((k) => pages[k][0] === g).map(nav)}
+                {navItems.filter((item) => item.group === g).map(renderNavItem)}
               </div>
             ))}
           </nav>
-          <nav className="settings">{nav('settings')}</nav>
+          <nav className="settings">
+            {navItems.filter((item) => item.group === '系统').map(renderNavItem)}
+          </nav>
         </aside>
         <main>
           <div className="topbar">
             <button
               className="icon"
               aria-label="切换导航"
-              onClick={() => (matchMedia('(max-width: 820px)').matches ? openMenu(!menu) : toggle(!collapsed))}
+              onClick={() => (matchMedia('(max-width: 900px)').matches ? openMenu(!menu) : toggle(!collapsed))}
             >
               {menu ? <X /> : <Menu />}
             </button>
             <div className="crumb">
               <span>{group}</span>
               <i>/</i>
-              {title}
+              <strong>{domainTitle}</strong>
             </div>
-            {guide ? <span className="guide-crumb">操作规范</span> : route.page !== 'overview' && (
-              <div className="scope">
-                <Folder />
-                <ProjectSelect
-                  value={projectId}
-                  set={(id) => {
-                    scope(id)
-                    const dataTab = route.tab?.startsWith('tenders') ? 'tenders' : route.tab?.startsWith('contacts') ? 'contacts' : route.tab === 'mutual' ? 'mutual' : ''
-                    go(route.page, '', route.page === 'data' ? dataTab : '')
-                  }}
-                />
-                <ChevronDown />
-              </div>
+            {guide ? (
+              <span className="guide-crumb">操作规范</span>
+            ) : (
+              !hideScope && (
+                <div className="scope">
+                  <Folder />
+                  <ProjectSelect
+                    value={projectId}
+                    set={(id) => {
+                      scope(id)
+                      const dataTab = route.tab?.startsWith('tenders')
+                        ? 'tenders'
+                        : route.tab?.startsWith('contacts')
+                          ? 'contacts'
+                          : route.tab === 'mutual'
+                            ? 'mutual'
+                            : ''
+                      go(route.page, '', route.page === 'data' ? dataTab : '')
+                    }}
+                  />
+                  <ChevronDown />
+                </div>
+              )
             )}
             <div className="connection">
-              <span className={problem ? 'red' : 'online'} role="status">
+              <span className={'conn-pill ' + (problem ? 'red' : 'online')} role="status">
                 <i />
-                {problem ? '刷新失败' : s.deliveryOnly ? (s.publicDebug ? '公开测试 · 常规仅下发' : '中台已连接 · 常规仅下发') : s.publicDebug ? '公开测试 · 已连接' : '中台已连接'}
+                {problem
+                  ? '刷新失败'
+                  : s.deliveryOnly
+                    ? s.publicDebug
+                      ? '公开测试 · 仅下发'
+                      : '已连接 · 仅下发'
+                    : s.publicDebug
+                      ? '公开测试 · 已连接'
+                      : '中台已连接'}
               </span>
               <span className="updated">{time(s.now)} 更新</span>
               <button
@@ -314,9 +450,28 @@ function App() {
               >
                 <RefreshCw className={fetching ? 'spin' : ''} />
               </button>
+              <span className="topbar-sep" />
+              <button className="primary btn-sm" onClick={() => edit({ type: 'order' })}>
+                <Plus />
+                新建执行单
+              </button>
             </div>
           </div>
-          <section className="page">
+          {subTabs && (
+            <div className="domain-header">
+              <nav className="domain-tabs" aria-label="二级导航">
+                {subTabs.map((t) => (
+                  <a key={t.href} href={t.href} aria-current={t.active(route) ? 'page' : undefined}>
+                    {t.label}
+                    {t.badge === 'waiting' && waitingCount > 0 && (
+                      <span className="pill-count pill-waiting">{waitingCount}</span>
+                    )}
+                  </a>
+                ))}
+              </nav>
+            </div>
+          )}
+          <section className={'page' + (route.page === 'settings' ? ' settings-wrap' : '')}>
             <View key={route.page + ':' + projectId + (route.page === 'orders' ? ':' + (route.tab || '') : '')} />
           </section>
         </main>

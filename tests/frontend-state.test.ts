@@ -86,3 +86,82 @@ test('客户端区分授权窗口、执行阶段、待核实与历史，进度�
   assert.doesNotMatch(progress,/sent|invitations|pendingQuota|undefined|NaN/)
   assert.equal(state({manual:{phase:'finished',orderStatus:'waiting'},nextAttempt:'next'}).claimable,true)
 })
+
+test('达成率计算区分已确认与待核占位，无定额外部招投标单不产生 NaN', async (t) => {
+  const css = registerHooks({ load: (url, ctx, next) => (url.endsWith('.css') ? { format: 'module', shortCircuit: true, source: '' } : next(url, ctx)) })
+  t.after(() => css.deregister())
+  const { orderAttainment, summarizeAttainment } = await import('../apps/web/attainment.tsx')
+  const { Today } = await import('../apps/web/calendar.tsx')
+  const { Overview } = await import('../apps/web/overview.tsx')
+
+  const base = emptyState()
+  const o1 = {
+    id: 'o1', protocol: 2, project: { id: 'p1', name: '木兰设计', accounts: [] },
+    task: { id: 't1', kind: 'dy_mutual', name: '抖音私信互关', mode: 'dsh', params: {}, version: 1, limit: 50 },
+    account: { platform: '抖音', account: 'mulan', profile: 'P-05' },
+    start: base.now, deadline: base.now + 3600000, minutes: 60, deviceId: 'd1',
+    status: 'running', write: true, step: 1, attempts: [], stats: { followed: 38, pendingQuota: 2 },
+  } as unknown as Order
+  const o2 = {
+    ...o1, id: 'o2', status: 'done', stats: { followed: 50 },
+  } as unknown as Order
+  const ext = {
+    id: 'o3', protocol: 2, project: { id: 'p2', name: '智联智造', accounts: [] },
+    task: { id: 't2', kind: 'tender_research', name: '招投标线索收集', mode: 'external', params: {}, version: 1, limit: 0 },
+    account: { platform: '公开公告', account: 'ext', profile: '' },
+    start: base.now, deadline: base.now + 3600000, minutes: 60, deviceId: 'd1',
+    status: 'running', write: false, step: 0, attempts: [], stats: { read: 6 },
+  } as unknown as Order
+
+  const a1 = orderAttainment(o1)
+  assert.equal(a1.completed, 38)
+  assert.equal(a1.held, 2)
+  assert.equal(a1.remaining, 12)
+  assert.equal(a1.pct, 76)
+  assert.equal(a1.heldPct, 4)
+  assert.equal(a1.met, false)
+  assert.equal(a1.tier, 'running')
+
+  const a2 = orderAttainment(o2)
+  assert.equal(a2.pct, 100)
+  assert.equal(a2.met, true)
+  assert.equal(a2.tier, 'done')
+
+  const a3 = orderAttainment(ext)
+  assert.equal(a3.unlimited, true)
+  assert.equal(Number.isNaN(a3.pct), false)
+
+  const sum = summarizeAttainment([o1, o2, ext])
+  assert.equal(sum.totalMetrics, 3)
+  assert.equal(sum.metCount, 1)
+  assert.equal(sum.sumDone, 88)
+  assert.equal(sum.sumTarget, 100)
+  assert.equal(sum.sumHeld, 2)
+  assert.equal(sum.weightedPct, 88)
+
+  base.projects.push(o1.project, ext.project)
+  base.orders.push(o1, o2, ext)
+  const ctx = {
+    s: { ...base, publicDebug: true },
+    problem: '',
+    busy: false,
+    projectId: '',
+    route: { page: 'today' as const },
+    scope: () => {},
+    edit: () => {},
+    notify: () => {},
+    command: async () => null,
+    refresh: () => {},
+  } as unknown as AppContext
+  const todayHtml = renderToStaticMarkup(createElement(Context.Provider, { value: ctx }, createElement(Today)))
+  assert.match(todayHtml, /今日账号指标达成看板/)
+  assert.match(todayHtml, /抖音私信互关/)
+  assert.match(todayHtml, /76%/)
+  assert.match(todayHtml, /待核 2/)
+
+  const ovHtml = renderToStaticMarkup(createElement(Context.Provider, { value: ctx }, createElement(Overview)))
+  assert.match(ovHtml, /今日综合达成率/)
+  assert.match(ovHtml, /88%/)
+  assert.match(ovHtml, /今日指标达成分布/)
+  assert.match(ovHtml, /项目指标达成一览/)
+})

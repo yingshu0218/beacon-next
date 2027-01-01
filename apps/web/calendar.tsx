@@ -1,5 +1,6 @@
 import { orderGoal } from '../../packages/core/model'
 import { useState, type FormEvent } from 'react'
+import { AccountGoalBoard, orderAccountShort, orderAttainment, summarizeAttainment } from './attainment'
 import {
   AlertTriangle,
   Calendar,
@@ -49,7 +50,8 @@ function blockName(o: Order) {
   const { platform } = o.account
   const account = isLocal(o.account) ? o.account.profile : o.account.account
   const short = account.length > 12 ? account.slice(0, 4) + '…' + account.slice(-4) : account
-  return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim()
+  const att = orderAttainment(o)
+  return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim() + (att.unlimited ? '' : ' · ' + att.pct + '%')
 }
 const pct = (o: Order) => o.task.kind === 'tender_research' && o.status === 'done' ? 100 :
   Math.min(100, Math.round((progress(o) / Math.max(o.tenderNotices?.length ?? o.task.limit, 1)) * 100))
@@ -334,7 +336,8 @@ export function Today() {
   const { s, projectId, edit } = useApp()
   const today = day(s.now)
   const [chosen, setDate] = useState(''),
-    [selected, select] = useState('')
+    [selected, select] = useState(''),
+    [goalFilter, setGoalFilter] = useState<'all' | 'unmet' | 'blocked' | 'met'>('all')
   const date = chosen || today
   const orders = s.orders.filter(
     (o) =>
@@ -344,57 +347,144 @@ export function Today() {
   const leads = s.leads
     .filter((l) => (!projectId || projectId === l.projectId) && day(l.found) === date)
     .sort((a, b) => b.found - a.found)
-  const tenders = (s.tenders || []).filter(t => (!projectId || projectId === t.projectId) && day(t.found ?? t.updated) === date)
+  const tenders = (s.tenders || []).filter((t) => (!projectId || projectId === t.projectId) && day(t.found ?? t.updated) === date)
   const tenderTab = 'tenders-' + date
-  const waiting = orders.filter((o) => o.status === 'waiting')
+  const waiting = orders.filter((o) => o.status === 'waiting' || o.status === 'review' || o.status === 'failed')
   const running = orders.filter((o) => o.status === 'running')
   const current = orders.find((o) => o.id === selected) || running[0] || waiting[0] || orders[0]
+  const currentAtt = current ? orderAttainment(current) : null
+  const sum = summarizeAttainment(orders)
   const onlineCount = s.devices.filter((d) => online(d, s.now)).length
   const toOrder = () => edit({ type: 'order', date })
   const wait = waiting[0]
   return (
     <div className="today">
       <header className="today-head">
-        <h1>
-          {date === today ? '今日' : '日程'}
-          <span>
-            {dateLabel(date)}&nbsp; {weekday(date)}
-          </span>
-        </h1>
-        <div className="summary">
-          {onlineCount} 台在线 <i /> {running.length} 单执行中 <i /> {waiting.length} 单待人工 <i /> 新增 {leads.length + tenders.length}{' '}
-          条线索
+        <div className="today-head-left">
+          <h1>
+            {date === today ? '今日现场' : '日程视图'}
+            <span>
+              {dateLabel(date)} · {weekday(date)} · 北京时间
+            </span>
+          </h1>
+          <div className="summary">
+            {onlineCount} 台在线 <i /> {running.length} 项推进中 <i /> {waiting.length} 项受阻 <i /> 新增{' '}
+            {leads.length + tenders.length} 条线索
+          </div>
         </div>
         <button className="primary" onClick={toOrder}>
           <Plus />
           新建执行单
         </button>
       </header>
+
+      <div className="kpi-strip kpi-4">
+        <button type="button" className="kpi-card hero" onClick={() => setGoalFilter('all')}>
+          <div className="kpi-top">
+            <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>今日综合达成率</span>
+            <span className="kpi-dot ok" />
+          </div>
+          <div className="kpi-val">{sum.sumTarget > 0 ? sum.weightedPct + '%' : '—'}</div>
+          <div className="att-bar sm">
+            <span className="att-seg-done" style={{ width: sum.weightedPct + '%', background: 'var(--accent)' }} />
+          </div>
+          <div className="kpi-foot">
+            达标 {sum.metCount} / {sum.totalMetrics} 项
+            {sum.sumTarget > 0 ? ` · ${sum.sumDone} / ${sum.sumTarget}` : ''}
+          </div>
+        </button>
+
+        <button type="button" className="kpi-card attention" onClick={() => setGoalFilter('blocked')}>
+          <div className="kpi-top">
+            <span style={{ color: 'var(--status-waiting-fg)', fontWeight: 600 }}>受阻 / 未达标预警</span>
+            <span className="kpi-dot warn" />
+          </div>
+          <div className="kpi-val">
+            {sum.blockedCount}
+            <span className="denom">项</span>
+          </div>
+          <div className="kpi-foot">
+            {wait ? `${orderAccountShort(s.devices, wait)} ${orderAttainment(wait).pct}%` : '当前无受阻指标'}
+            <span className="kpi-cta">筛出 →</span>
+          </div>
+        </button>
+
+        <button type="button" className="kpi-card" onClick={() => setGoalFilter('unmet')}>
+          <div className="kpi-top">
+            <span>推进中指标</span>
+            <span className="kpi-dot run" />
+          </div>
+          <div className="kpi-val">
+            {sum.runningCount}
+            <span className="denom">项</span>
+          </div>
+          <div className="kpi-foot">
+            {running[0]
+              ? `${orderAccountShort(s.devices, running[0])} ${orderAttainment(running[0]).pct}%`
+              : '暂无进行中任务'}
+          </div>
+        </button>
+
+        <a className="kpi-card" href="#devices">
+          <div className="kpi-top">
+            <span>在线设备 · 今日线索</span>
+            <span className={'kpi-dot ' + (s.devices.length && onlineCount === s.devices.length ? 'ok' : 'warn')} />
+          </div>
+          <div className="kpi-val">
+            {onlineCount}
+            <span className="denom">/ {s.devices.length} 台</span>
+          </div>
+          <div className="kpi-foot">新增线索 {leads.length + tenders.length} 条</div>
+        </a>
+      </div>
+
+      <AccountGoalBoard
+        orders={orders}
+        selectedId={current?.id}
+        onSelect={select}
+        filter={goalFilter}
+        onFilterChange={setGoalFilter}
+      />
+
       <Timeline date={date} setDate={setDate} orders={orders} selected={current?.id} select={(o) => select(o.id)} />
+
       <div className="dashboard">
         <div className="box focus-panel">
           <div className="panel-title">
-            <h2>当前执行单</h2>
+            <h2>选中指标详情</h2>
             {current && (
               <a href={'#orders/' + current.id}>
-                查看执行详情 <ChevronRight />
+                查看完整回执 <ChevronRight />
               </a>
             )}
           </div>
-          {current ? (
+          {current && currentAtt ? (
             <>
-              <h2 className="job-title">
-                {current.project.name} · {current.task.name}{!externalTender(current.task) && ' · ' + accountLabel(s.devices, current.account)}
-              </h2>
-              <div className="job-meta">
-                <StatusTag order={current} />
-                <span>
-                  ID {current.id} <span>·</span>{' '}
-                  {s.devices.find((d) => d.id === current.deviceId)?.name || '待分配设备'}
-                </span>
+              <div className="focus-head-row">
+                <div>
+                  <h2 className="job-title">
+                    {current.project.name} · {current.task.name}
+                    {!externalTender(current.task) && ' · ' + accountLabel(s.devices, current.account)}
+                  </h2>
+                  <div className="job-meta">
+                    <StatusTag order={current} />
+                    <span>
+                      ID {current.id.slice(0, 8)} · {s.devices.find((d) => d.id === current.deviceId)?.name || '待分配设备'}
+                    </span>
+                  </div>
+                </div>
+                {!currentAtt.unlimited && (
+                  <span className={'att-big-badge t-' + currentAtt.tier}>
+                    {currentAtt.pct}%<small>达成率</small>
+                  </span>
+                )}
               </div>
               <Metrics o={current} />
-              {externalTender(current.task) || current.tenderNotices?.length === 0 ? <p>{current.message}</p> : <Steps o={current} />}
+              {externalTender(current.task) || current.tenderNotices?.length === 0 ? (
+                <p>{current.message}</p>
+              ) : (
+                <Steps o={current} />
+              )}
             </>
           ) : (
             <Empty
@@ -426,10 +516,10 @@ export function Today() {
               <>
                 <div className="bar">
                   <h3>
-                    {wait.project.name} · {wait.task.name} · {accountLabel(s.devices, wait.account)}
+                    {wait.project.name} · {wait.task.name} · {orderAccountShort(s.devices, wait)}
                   </h3>
                   <a href={'#orders/' + wait.id}>
-                    查看执行单
+                    处理执行单
                     <ChevronRight />
                   </a>
                 </div>
@@ -443,7 +533,8 @@ export function Today() {
             <div className="panel-title">
               <h2>最新线索</h2>
               <a href={'#data//' + (tenders.length && !leads.length ? tenderTab : date)}>
-                查看全部 {leads.length + tenders.length} 条<ChevronRight />
+                查看全部 {leads.length + tenders.length} 条
+                <ChevronRight />
               </a>
             </div>
             {leads.slice(0, 2).map((l) => (
@@ -452,9 +543,12 @@ export function Today() {
                 <time>{time(l.found)}</time>
               </button>
             ))}
-            {!!tenders.length && <button className="lead-line" onClick={() => go('data', '', tenderTab)}>
-              <span>招投标 · {tenders[0].title}</span><time>{tenders.length} 条</time>
-            </button>}
+            {!!tenders.length && (
+              <button className="lead-line" onClick={() => go('data', '', tenderTab)}>
+                <span>招投标 · {tenders[0].title}</span>
+                <time>{tenders.length} 条</time>
+              </button>
+            )}
             {!leads.length && !tenders.length && <p>当天还没有新增线索</p>}
           </div>
         </div>
@@ -478,7 +572,7 @@ export function Schedule() {
   const tab = route.tab === 'plans' ? 'plans' : 'timeline'
   return (
     <>
-      <Heading title="日程" sub="按北京时间安排工作 · UTC+8">
+      <Heading title={tab === 'plans' ? '周期计划' : '排期时间轴'} sub="按北京时间安排工作 · UTC+8">
         <button className="btn" onClick={() => edit({ type: 'order', date })}>
           新建执行单
         </button>
@@ -487,7 +581,6 @@ export function Schedule() {
           新建计划
         </button>
       </Heading>
-      <Tabs items={{ timeline: '当天安排', plans: '执行计划' }} value={tab} change={(v) => go('schedule', '', v)} />
       {tab === 'timeline' ? (
         <div className="stack">
           <Timeline

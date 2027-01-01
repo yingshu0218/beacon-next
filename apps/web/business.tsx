@@ -1,3 +1,4 @@
+import { ProjectGoalCards, summarizeAttainment } from './attainment'
 import { isMutual } from '../../packages/core/mutual'
 import { normalizeWorkDir } from '../../packages/core/workspace'
 import { dyProfileId, xhsProfileId } from '../../packages/core/acquisition'
@@ -88,18 +89,25 @@ export function Projects() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          {list.map((x) => (
-            <button key={x.id} aria-pressed={x.id === p?.id} onClick={() => go('projects', x.id)}>
-              <Folder />
-              <div>
-                <b>{x.name}</b>
-                <small>
-                  {x.purpose ? projectPurposes[x.purpose] + ' · ' : ''}
-                  {x.accounts.length} 个账号 · {s.tasks.filter((t) => t.projectId === x.id).length} 项任务
-                </small>
-              </div>
-            </button>
-          ))}
+          {list.map((x) => {
+            const xs = summarizeAttainment(s.orders.filter((o) => o.project.id === x.id))
+            const tier = xs.metCount === xs.totalMetrics && xs.totalMetrics > 0 ? 'done' : xs.blockedCount ? 'waiting' : 'running'
+            return (
+              <button key={x.id} aria-pressed={x.id === p?.id} onClick={() => go('projects', x.id)}>
+                <Folder />
+                <div>
+                  <b>
+                    {x.name}
+                    {xs.sumTarget > 0 && <span className={'proj-rail-pct t-' + tier}>{xs.weightedPct}%</span>}
+                  </b>
+                  <small>
+                    {x.purpose ? projectPurposes[x.purpose] + ' · ' : ''}
+                    {x.accounts.length} 个账号 · {s.tasks.filter((t) => t.projectId === x.id).length} 项任务
+                  </small>
+                </div>
+              </button>
+            )
+          })}
         </section>
         {!p ? (
           <Empty>{query ? '没有匹配的项目' : '创建项目后可绑定平台账号。'}</Empty>
@@ -131,6 +139,7 @@ export function Projects() {
             )}
             {tab === 'overview' && (
               <>
+                <ProjectGoalCards orders={orders} />
                 <div className="bar">
                   <h3>项目任务</h3>
                   <button className="link" onClick={() => edit({ type: 'task', projectId: p.id })}>
@@ -619,7 +628,11 @@ export function Tasks() {
                         {k === 'dy_comment' && <small><GuideLinks /></small>}
                       </td>
                       <td>{k==='dy_inbox'?'每账号回传私信列表和评论回复':isUnfollow(k) ? '逐人回读，整批核对关注总数' : k === 'tender_research' ? '领取后自主采集，按表单回传线索' : '按已核实的' + unit(k) + '数计算'}</td>
-                      <td>{k === 'tender_research' ? '外部 Agent 只读采集' : k==='dy_inbox'?'只读巡检':isLeads(k) ? '只读采集' : '提交需授权'}</td>
+                      <td>
+                        <span className={'plat-chip ' + (k === 'tender_research' || k === 'dy_inbox' || isLeads(k) ? 'done' : 'waiting')}>
+                          {k === 'tender_research' ? '外部 Agent 只读采集' : k === 'dy_inbox' ? '只读巡检' : isLeads(k) ? '只读采集' : '提交需授权'}
+                        </span>
+                      </td>
                       <td>
                         <button className="link" onClick={() => edit({ type: 'task', kind: k })}>
                           用此模板创建任务

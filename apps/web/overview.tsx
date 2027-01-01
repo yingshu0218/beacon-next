@@ -1,20 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown,
-  ArrowUp,
-  Calendar,
   ChevronDown,
   ChevronRight,
-  CodeXml,
-  Folder,
-  Layers,
   Maximize,
   Minimize,
-  Monitor,
-  Plug,
-  RefreshCw,
-  Target,
-  TriangleAlert,
 } from 'lucide-react'
 import { dateLabel, day, Empty, go, statuses, time, useApp, weekday } from './ui'
 import { summarize, type Summary } from './overview-data'
@@ -22,58 +11,87 @@ import { Trend } from './trend'
 
 const count = (value: number) => value.toLocaleString('zh-CN')
 const groups = ['done', 'running', 'waiting', 'failed', 'other'] as const
-const groupColors = { done: '#5154f4', running: '#2dc68e', waiting: '#ffb83e', failed: '#f6605e', other: '#c7cdda' }
+// 100% 统一五态语义色（修复原版 done=靛蓝、running=青绿 的语义倒置）
+const groupColors = { done: '#10B981', running: '#2563EB', waiting: '#F59E0B', failed: '#EF4444', other: '#94A3B8' }
+const groupLabels = { done: '已达标', running: '推进中', waiting: '受阻待核', failed: '中断失败', other: '其他' }
 
 function Totals({ data }: { data: Summary }) {
   const { s } = useApp()
-  const { current, distribution, history, accounts, onlineCount, waiting } = data
-  const change = current.leads - history.at(-2)!.leads
+  const { current, history, onlineCount, waiting } = data
+  const yesterday = history.at(-2)!
+  const rateDelta = current.rate - yesterday.rate
+  const leadDelta = current.leads - yesterday.leads
+  const todayMet = data.rows.reduce((acc, r) => acc + r.today.met, 0)
+  const todayMetrics = data.rows.reduce((acc, r) => acc + r.today.metrics, 0)
   return (
-    <div className="overview-totals box">
-      <a href="#projects">
-        <Folder />
-        项目总数
-        <strong>{count(s.projects.length)}</strong>
-        <small>
-          {count(accounts)} 个账号 · {count(s.tasks.length)} 项任务
-        </small>
-      </a>
-      <a href={'#orders//' + current.date} title="按执行单计划开始日期统计">
-        <Calendar />
-        今日执行单
-        <strong>{count(current.orders)}</strong>
-        <small>
-          {count(distribution.done)} 已完成 · {count(distribution.running)} 执行中
-        </small>
-      </a>
-      <a href={'#data//' + current.date}>
-        <Target />
-        今日新增线索
-        <strong>{count(current.leads)}</strong>
-        <small>
-          较昨日{' '}
-          {change === 0 ? (
-            '持平'
-          ) : (
-            <span className={change > 0 ? 'good' : 'muted'}>
-              {change > 0 ? <ArrowUp aria-label="增加" /> : <ArrowDown aria-label="减少" />} {count(Math.abs(change))}
+    <div className="overview-totals kpi-strip kpi-5">
+      <a className="kpi-card hero overview-total-link" href="#today">
+        <div className="kpi-top">
+          <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>今日综合达成率</span>
+          {current.target > 0 && rateDelta !== 0 && (
+            <span className={rateDelta > 0 ? 'gap-pill gap-ok' : 'gap-pill gap-remain'}>
+              {rateDelta > 0 ? '↑' : '↓'} {Math.abs(rateDelta)}%
             </span>
           )}
-        </small>
+        </div>
+        <div className="kpi-val">{current.target > 0 ? current.rate + '%' : '—'}</div>
+        <div className="att-bar sm">
+          <span className="att-seg-done" style={{ width: current.rate + '%', background: 'var(--accent)' }} />
+        </div>
+        <div className="kpi-foot">
+          {current.target > 0 ? `已确认 ${count(current.done)} / ${count(current.target)}` : '今日暂无定额指标'}
+        </div>
       </a>
-      <a href="#orders//waiting" title="查看所有待人工处理的执行单，含往日未处理项">
-        <TriangleAlert />
-        待人工
-        <strong>{count(waiting)}</strong>
-        <small>今日 {count(distribution.failed)} 单执行失败</small>
+
+      <a className="kpi-card overview-total-link" href={'#orders//' + current.date} title="按执行单计划开始日期统计">
+        <div className="kpi-top">
+          <span>已达标指标</span>
+          <span className="kpi-dot ok" />
+        </div>
+        <div className="kpi-val">
+          {count(todayMet)}
+          <span className="denom">/ {count(todayMetrics)}</span>
+        </div>
+        <div className="kpi-foot">今日 {count(current.orders)} 张执行单</div>
       </a>
-      <a href="#devices">
-        <Monitor />
-        在线设备
-        <strong>
-          {onlineCount} <span>/ {s.devices.length}</span>
-        </strong>
-        <small>{s.devices.length ? s.devices.length - onlineCount + ' 台离线' : '暂无接入设备'}</small>
+
+      <a className="kpi-card attention overview-total-link" href="#orders//waiting" title="查看所有待人工处理的执行单，含往日未处理项">
+        <div className="kpi-top">
+          <span style={{ color: 'var(--status-waiting-fg)', fontWeight: 600 }}>待人工</span>
+          <span className="kpi-dot warn" />
+        </div>
+        <div className="kpi-val">{count(waiting)}</div>
+        <div className="kpi-foot">
+          今日 {count(data.distribution.failed)} 单失败
+          <span className="kpi-cta">处理 →</span>
+        </div>
+      </a>
+
+      <a className="kpi-card overview-total-link" href={'#data//' + current.date}>
+        <div className="kpi-top">
+          <span>今日新增线索</span>
+          {leadDelta !== 0 && (
+            <span className={leadDelta > 0 ? 'gap-pill gap-ok' : 'gap-pill gap-remain'}>
+              {leadDelta > 0 ? '↑' : '↓'} {count(Math.abs(leadDelta))}
+            </span>
+          )}
+        </div>
+        <div className="kpi-val">{count(current.leads)}</div>
+        <div className="kpi-foot">含评论与招投标线索</div>
+      </a>
+
+      <a className="kpi-card overview-total-link" href="#devices">
+        <div className="kpi-top">
+          <span>在线设备</span>
+          <span className={'kpi-dot ' + (s.devices.length && onlineCount === s.devices.length ? 'ok' : onlineCount ? 'warn' : '')} />
+        </div>
+        <div className="kpi-val">
+          {onlineCount}
+          <span className="denom">/ {s.devices.length}</span>
+        </div>
+        <div className="kpi-foot">
+          {s.devices.length ? s.devices.length - onlineCount + ' 台离线' : '暂无接入设备'}
+        </div>
       </a>
     </div>
   )
@@ -83,27 +101,26 @@ function Distribution({ data }: { data: Summary }) {
   const { distribution, current } = data
   const total = current.orders
   const visible = groups.filter((key) => distribution[key])
-  // A short separator between nonempty slices keeps small groups visible.
   let angle = 0
   const slices = visible.map((key) => {
     const start = angle
     const arc = (distribution[key] / total) * 360
     angle += arc
-    const end = angle - (visible.length > 1 ? Math.min(0.8, arc / 5) : 0)
+    const end = angle - (visible.length > 1 ? Math.min(1.2, arc / 5) : 0)
     return groupColors[key] + ' ' + start + 'deg ' + end + 'deg, white ' + end + 'deg ' + angle + 'deg'
   })
   return (
     <section className="box overview-distribution">
       <header>
-        <h2>今日执行分布</h2>
+        <h2>今日指标达成分布</h2>
         <a href={'#orders//' + current.date}>
-          执行中心 <ChevronRight />
+          执行单 <ChevronRight />
         </a>
       </header>
       <div className="distribution-body">
         <div
           className="distribution-ring"
-          style={{ background: total ? 'conic-gradient(' + slices.join(', ') + ')' : 'var(--rule)' }}
+          style={{ background: total ? 'conic-gradient(' + slices.join(', ') + ')' : 'var(--border-default)' }}
         >
           <div>
             <strong>{count(total)}</strong>
@@ -115,10 +132,11 @@ function Distribution({ data }: { data: Summary }) {
             <a
               key={key}
               href={'#orders//' + current.date + '~' + key}
-              title={key === 'other' ? '已安排、排队中、已暂停、已停止、已跳过' : undefined}
+              title={key === 'other' ? '已安排、排队中、已暂停、已停止、已跳过' : statuses[key]?.[0]}
             >
               <i style={{ background: groupColors[key] }} />
-              {key === 'other' ? '其他' : statuses[key][0]}
+              <span>{groupLabels[key]}</span>
+              <span className="dist-pct">{total ? Math.round((distribution[key] / total) * 100) + '%' : '0%'}</span>
               <b>{count(distribution[key])}</b>
             </a>
           ))}
@@ -128,21 +146,13 @@ function Distribution({ data }: { data: Summary }) {
   )
 }
 
-function Meter({ value, total }: { value: number; total: number }) {
-  return (
-    <span className="overview-meter" aria-hidden="true">
-      <i style={{ width: (total ? Math.min(100, (value * 100) / total) : 0) + '%' }} />
-    </span>
-  )
-}
-
 function ProjectTable({ data }: { data: Summary }) {
   const { s, scope, edit } = useApp()
   const [all, setAll] = useState(false)
   const [query, search] = useState('')
   const period = all ? 'all' : 'today'
   const date = all ? '' : data.current.date
-  const withComments = new Set(s.leads.filter(l => !date || day(l.found) === date).map(l => l.projectId))
+  const withComments = new Set(s.leads.filter((l) => !date || day(l.found) === date).map((l) => l.projectId))
   const label = all ? '全部' : '今日'
   const rows = data.rows
     .filter(({ project }) => project.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -154,15 +164,14 @@ function ProjectTable({ data }: { data: Summary }) {
   return (
     <section className="box overview-projects">
       <header>
-        <h2>项目一览</h2>
+        <h2>项目指标达成一览</h2>
         <label className="overview-period">
           <select aria-label="项目统计范围" value={period} onChange={(e) => setAll(e.target.value === 'all')}>
             <option value="today">今日</option>
             <option value="all">全部日期</option>
           </select>
-          <ChevronDown />
         </label>
-        {(data.rows.length > 6 || query) && (
+        {(data.rows.length > 5 || query) && (
           <input
             type="search"
             aria-label="搜索总览项目"
@@ -181,54 +190,74 @@ function ProjectTable({ data }: { data: Summary }) {
             <thead>
               <tr>
                 <th>项目</th>
-                <th>账号</th>
-                <th>任务</th>
-                <th>{all ? '执行单' : '今日执行'}</th>
-                <th>完成进度</th>
-                <th>{all ? '线索总数' : '今日线索'}</th>
-                <th title="含往日尚未处理的执行单">待人工</th>
+                <th className="col-num">达标项</th>
+                <th className="col-num">完成 / 目标</th>
+                <th style={{ minWidth: '150px' }}>综合达成率</th>
+                <th className="col-num">{all ? '线索总数' : '今日线索'}</th>
+                <th className="col-num" title="含往日尚未处理的执行单">
+                  待人工
+                </th>
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ project, tasks, waiting, [period]: { orders, done, leads } }) => {
+              {rows.map(({ project, waiting, [period]: { leads, sumDone, sumTarget, met, metrics } }) => {
                 const { id, name, accounts } = project
                 const href = '#projects/' + encodeURIComponent(id)
+                const rate = sumTarget > 0 ? Math.round((sumDone / sumTarget) * 100) : 0
+                const tier = sumTarget > 0 && rate >= 100 ? 'done' : waiting > 0 ? 'waiting' : 'running'
                 return (
                   <tr key={id}>
                     <td>
-                      <a href={href} title={name}>
-                        <Folder />
-                        <span>{name}</span>
+                      <a href={href} title={name} className="proj-mono-cell">
+                        <span className="proj-avatar">{name.slice(0, 1)}</span>
+                        <span>
+                          {name}
+                          <small>{accounts.length} 个账号</small>
+                        </span>
                       </a>
                     </td>
-                    <td data-label="账号">
-                      <a href={href + '/accounts'} aria-label={name + '的账号'}>
-                        {accounts.length}
-                      </a>
-                    </td>
-                    <td data-label="任务">
-                      <button onClick={() => inspect(id, 'tasks')} aria-label={name + '的任务'}>
-                        {tasks}
-                      </button>
-                    </td>
-                    <td data-label={all ? '执行单' : '今日执行'}>
+                    <td className="col-num mono">
                       <button onClick={() => inspect(id, 'orders', date)} aria-label={name + label + '执行单'}>
-                        {count(orders)}
+                        <strong>{met}</strong> / {metrics}
                       </button>
                     </td>
-                    <td title={'已完成 ' + done + ' / ' + orders}>
-                      <Meter value={done} total={orders} />
-                      {orders ? Math.round((done * 100) / orders) + '%' : '—'}
+                    <td className="col-num mono">
+                      {sumTarget > 0 ? `${count(sumDone)} / ${count(sumTarget)}` : '—'}
                     </td>
-                    <td data-label={all ? '线索总数' : '今日线索'}>
-                      <button onClick={() => inspect(id, 'data', leads && !withComments.has(id) ?
-                        'tenders' + (date ? '-' + date : '') : date)} aria-label={name + label + '线索'}>
-                        {count(leads)}
-                      </button>
+                    <td>
+                      {sumTarget > 0 ? (
+                        <div className="att-cell is-compact">
+                          <div className="att-top">
+                            <span className={'att-pct t-' + tier}>{rate}%</span>
+                            <span className="att-sub">
+                              {sumTarget - sumDone === 0 ? '全部达标' : `差 ${count(sumTarget - sumDone)}`}
+                            </span>
+                          </div>
+                          <div className="att-bar sm">
+                            <span className={'att-seg-done t-' + tier} style={{ width: rate + '%' }} />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
                     </td>
-                    <td data-label="待人工">
+                    <td className="col-num mono">
                       <button
-                        className={waiting ? 'attention' : ''}
+                        onClick={() =>
+                          inspect(
+                            id,
+                            'data',
+                            leads && !withComments.has(id) ? 'tenders' + (date ? '-' + date : '') : date,
+                          )
+                        }
+                        aria-label={name + label + '线索'}
+                      >
+                        <strong>{count(leads)}</strong>
+                      </button>
+                    </td>
+                    <td className="col-num">
+                      <button
+                        className={waiting ? 'pill-count pill-waiting' : 'muted'}
                         onClick={() => inspect(id, 'orders', 'waiting')}
                         aria-label={name + '待人工'}
                       >
@@ -259,7 +288,7 @@ function ProjectTable({ data }: { data: Summary }) {
             </button>
           }
         >
-          创建项目后可在这里比较每日执行和线索数据
+          创建项目后可在这里比较各项目指标达成情况
         </Empty>
       )}
     </section>
@@ -271,15 +300,12 @@ function SystemStatus({ data }: { data: Summary }) {
   const { occupied, onlineCount, paused, approvals, pending, failed, version } = data
   const devices = s.devices.length
   const sync = !s.syncTarget ? '未开启' : failed ? failed + ' 条失败' : pending ? pending + ' 条待同步' : '已同步'
-  function item(icon: typeof Monitor, name: string, href: string, tone: string, value: ReactNode, title?: string) {
-    const Icon = icon
+  function item(name: string, href: string, tone: string, value: ReactNode, title?: string) {
     return (
-      <a href={href} title={title}>
-        <Icon />
+      <a className="sys-row" href={href} title={title}>
         <i className={problem ? '' : tone} />
-        {name}
-        <span>{value}</span>
-        <ChevronRight />
+        <span>{name}</span>
+        <span className="sys-val">{value}</span>
       </a>
     )
   }
@@ -287,41 +313,29 @@ function SystemStatus({ data }: { data: Summary }) {
     <section className="box overview-system">
       <header>
         <h2>系统状态</h2>
+        <span className={'status ' + (problem ? 'failed' : onlineCount ? 'done' : 'scheduled')}>
+          {problem ? '连接中断' : onlineCount ? '运行正常' : '无在线设备'}
+        </span>
       </header>
       {item(
-        Monitor,
         '设备在线',
         '#devices',
         !devices ? '' : onlineCount === devices && !paused ? 'ok' : onlineCount ? 'notice' : 'bad',
         <>
-          {onlineCount} / {devices} 台{paused > 0 && ' · 暂停 ' + paused + ' 台'}
+          {onlineCount} / {devices} 台{paused > 0 && ' · 暂停 ' + paused}
         </>,
         '在线设备中有 ' + paused + ' 台暂停接单',
       )}
+      {item('正在执行', '#today', onlineCount ? 'ok' : '', occupied + ' 单', '在线设备当前执行中的单数')}
+      {item('待接入设备', '#devices', approvals ? 'notice' : 'ok', approvals + ' 台')}
       {item(
-        Layers,
-        '正在执行',
-        '#today',
-        onlineCount ? 'ok' : '',
-        occupied + ' 单',
-        '在线设备当前执行中的单数',
-      )}
-      {item(Plug, '待接入设备', '#devices', approvals ? 'notice' : 'ok', approvals + ' 台')}
-      {item(
-        RefreshCw,
         '线索同步',
         '#settings',
         !s.syncTarget ? '' : failed ? 'bad' : pending ? 'notice' : 'ok',
         sync,
         (s.syncTarget || '未开启') + ' · ' + pending + ' 条待同步 · ' + failed + ' 条失败',
       )}
-      {item(
-        CodeXml,
-        '默认组件',
-        '#components',
-        version ? 'ok' : '',
-        version ? 'v' + version.replace(/^v/i, '') : '未配置',
-      )}
+      {item('默认组件', '#components', version ? 'ok' : '', version ? 'v' + version.replace(/^v/i, '') : '未配置')}
     </section>
   )
 }
@@ -351,7 +365,6 @@ export function Overview() {
       if (document.fullscreenElement === board.current) void document.exitFullscreen()
       setFull(false)
     } else {
-      // Keep a full-window layout when native fullscreen is unavailable in an embedded browser.
       setFull(true)
       board.current?.requestFullscreen?.().catch(() => {})
     }
@@ -361,7 +374,7 @@ export function Overview() {
       <header className="overview-header">
         <h1>全局总览</h1>
         <span>
-          {dateLabel(today)} {weekday(today)}
+          {dateLabel(today)} {weekday(today)} · 北京时间
         </span>
         {full && (
           <small>
@@ -369,7 +382,7 @@ export function Overview() {
             {time(s.now)} 更新
           </small>
         )}
-        <button className="btn" onClick={toggleFull}>
+        <button className="btn btn-sm" onClick={toggleFull}>
           {full ? <Minimize /> : <Maximize />}
           {full ? '退出大屏' : '大屏模式'}
         </button>

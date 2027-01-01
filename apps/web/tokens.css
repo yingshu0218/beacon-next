@@ -1,0 +1,89 @@
+/* Beacon 2.0 — 静谧精密控制台（Quiet Precision Workbench）统一设计令牌 */
+:root {
+  /* 四层中性色表面体系 */
+  --bg-canvas: #F4F5F8;
+  --bg-sidebar: #FAFBFD;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F8F9FB;
+  --bg-hover: #F1F4F9;
+
+  /* 统一边框与克制层级阴影 */
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-default: #E2E6EF;
+  --border-strong: #CBD3E1;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02);
+  --shadow-float: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+  --shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.03);
+
+  /* 四级文字层级 */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-tertiary: #64748B;
+  --text-muted: #94A3B8;
+
+  /* 品牌强调色（严格克制：主操作、选中态、当前时刻线、焦点框） */
+  --accent: #4F46E5;
+  --accent-hover: #4338CA;
+  --accent-soft: #EEF2FF;
+  --accent-border: #C7D2FE;
+
+  /* 100% 统一五态语义色 */
+  --status-running-fg: #1D4ED8;
+  --status-running-dot: #2563EB;
+  --status-running-bg: #EFF6FF;
+  --status-running-border: #BFDBFE;
+
+  --status-waiting-fg: #B45309;
+  --status-waiting-dot: #F59E0B;
+  --status-waiting-bg: #FFFBEB;
+  --status-waiting-border: #FDE68A;
+
+  --status-done-fg: #047857;
+  --status-done-dot: #10B981;
+  --status-done-bg: #ECFDF5;
+  --status-done-border: #A7F3D0;
+
+  --status-failed-fg: #B91C1C;
+  --status-failed-dot: #EF4444;
+  --status-failed-bg: #FEF2F2;
+  --status-failed-border: #FECACA;
+
+  --status-neutral-fg: #475569;
+  --status-neutral-dot: #94A3B8;
+  --status-neutral-bg: #F8FAFC;
+  --status-neutral-border: #E2E8F0;
+
+  /* 字体与圆角 */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  /* 布局与动效 */
+  --nav-w: 220px;
+  --bar-h: 52px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --t-fast: 120ms;
+  --t-panel: 180ms;
+
+  /* 兼容旧变量别名（让全部历史子模块无缝继承新体系） */
+  --primary: var(--accent);
+  --ink: var(--text-primary);
+  --muted: var(--text-tertiary);
+  --rule: var(--border-subtle);
+  --border: var(--border-default);
+  --line: var(--border-default);
+  --rail: var(--bg-sidebar);
+  --soft: var(--bg-subtle);
+  --selection: var(--accent-soft);
+  --good: var(--status-done-fg);
+  --warning: var(--status-waiting-fg);
+  --bad: var(--status-failed-fg);
+  --radius: var(--radius-lg);
+  --pad: 16px;
+  --nav: var(--nav-w);
+  --bar: var(--bar-h);
+}
