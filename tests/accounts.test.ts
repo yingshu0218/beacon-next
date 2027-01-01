@@ -41,7 +41,7 @@ function fixture(accounts = [binding(8), binding(4)], accountIds?: AccountSelect
     task: { projectId: project.id, name: '筛选', kind: 'screen', accountIds, limit: 20, params: { criteria: '研发' } },
   }, now)
   const task = s.tasks[0]
-  const run = (options = {}) => command(s, { op: 'run', taskId: task.id, start: now, ...options }, now)
+  const run = (options = {}) => command(s, { op: 'run', taskId: task.id, start: now, write: true, ...options }, now)
   return { s, project, task, run }
 }
 
@@ -113,7 +113,7 @@ test('多选可缩小范围，跨设备按绑定路由，任一账号不满足�
   for (const options of [{ deviceId: 'pc' }, { group: 'pc' }, { accountIds: ['user3'] }])
     assert.throws(() => run(options))
   assert.equal(s.orders.length, 0)
-  assert.deepEqual(run({ offline: true }).map((o) => o.deviceId), ['pc', 'mac'])
+  assert.deepEqual(run({ offline: true, accountIds: names }).map((o) => o.deviceId), ['pc', 'mac'])
   assert.equal(claim(s, 'mac', now)?.account.account, 'user4')
   assert.equal(claim(s, 'pc', now)?.account.account, 'user8')
   assert.equal(run({ accountIds: ['user8'] }).length, 1)
@@ -136,7 +136,7 @@ test('多台设备有相同 Profile 编号时，自动分配跳过已绑定其�
 test('指定岗位必须对每个目标账号都有效，修改模板不能转移已有提交授权', () => {
   const { s, task, run } = fixture(undefined, 'all')
   command(s, { op: 'task', task: { ...task, params: { criteria: '研发', jobTitle: '岗位 20·重庆' } } }, now)
-  assert.throws(() => run(), /指定岗位/)
+  assert.throws(() => run({ accountIds: names }), /指定岗位/)
   assert.equal(s.orders.length, 0)
   command(s, { op: 'plan', plan: {
     taskId: task.id, start: now, accountIds: ['user8'], write: true, repeat: 'daily',
@@ -168,7 +168,7 @@ test('旧版单账号计划从 SQLite 恢复后固定原账号，任务映射可
   const { s, project, task } = fixture([{ ...binding(8), companies: undefined }])
   task.params.companies = { '研发·重庆': '企业8' }
   const future = Date.now() + day
-  command(s, { op: 'plan', plan: { taskId: task.id, start: future, repeat: 'daily' } }, future - day)
+  command(s, { op: 'plan', plan: { taskId: task.id, start: future, repeat: 'daily', write: true } }, future - day)
   assert.equal(s.orders.length, 0)
   delete s.plans[0].accountIds
   const folder = mkdtempSync(join(tmpdir(), 'beacon-old-plan-'))
@@ -250,7 +250,20 @@ test('管理 MCP 与 Web 按批次返回全部单号，重放仍是同一批。�
   const task = (await command({ op: 'task', task: {
     name: '筛选', kind: 'screen', projectId: project.id, accountIds: 'all', params: { criteria: '运营' },
   } })).tasks[0]
-  const taskId = task.id
+  assert.deepEqual(await send('/api/device/tasks', undefined, pc.token), [])
+  await send('/api/device/request', { taskId: task.id, accountIds: 'all' }, pc.token, '', 403)
+  const denied = await send('/mcp', { method: 'tools/call', id: 1, params: {
+    name: 'beacon_dispatch', arguments: { taskId: task.id, accountIds: names, write: true },
+  } }, '', 'denied')
+  assert.equal(denied.result.isError, true)
+  assert.match(denied.result.content[0].text, /授权真实提交/)
+  assert.equal((await send('/api/state')).orders.length, 0)
+  await command({ op: 'project', project: { ...project, accounts: project.accounts.map((a: Account) => ({
+    ...a, platform: '抖音', companies: undefined,
+  })) } })
+  const taskId = (await command({ op: 'task', task: {
+    name: '采集', kind: 'dy_leads', projectId: project.id, accountIds: 'all',
+  } })).tasks[0].id
   assert.deepEqual((await send('/api/device/tasks', undefined, pc.token))[0].accountIds, names)
   assert.deepEqual((await send('/api/device/tasks', undefined, remote.token))[0].accountIds, ['user3'])
   const request = (accountIds?: AccountSelection, status = 200) =>
@@ -283,15 +296,15 @@ test('管理 MCP 与 Web 按批次返回全部单号，重放仍是同一批。�
 
 test('筛选下发前逐个校验账号映射和条件，缺一项都不生成部分执行单', () => {
   const { s, task, run } = fixture([binding(8), { ...binding(4), companies: {} }], 'all')
-  assert.throws(() => run(), /companies/)
+  assert.throws(() => run({ accountIds: names }), /companies/)
   task.params.companies = { 运营: '乙' }
   for (const criteria of ['', '  ，, ', null]) {
     task.params.criteria = criteria
-    assert.throws(() => run(), /criteria/)
+    assert.throws(() => run({ accountIds: names }), /criteria/)
   }
   assert.equal(s.orders.length, 0)
   task.params.criteria = '研发'
-  const [a, b] = run()
+  const [a, b] = run({ accountIds: names })
   assert.deepEqual(a.task.params.companies, a.account.companies)
   assert.deepEqual(b.task.params.companies, { 运营:'乙' })
 })

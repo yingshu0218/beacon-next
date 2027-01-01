@@ -87,5 +87,5 @@ export function summarizeUnfollows(s: State, order: Order) {
     stats.unfollowed += settled
   }
   const current = order.attempts.at(-1)
-  if (current?.manual) current.manual.total = order.write ? stats.unfollowed : stats.read
+  if (current?.manual) current.manual.total = stats.unfollowed
 }

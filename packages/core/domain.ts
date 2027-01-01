@@ -17,7 +17,7 @@ import { contactFor, contactReceipt, dyContactReceipt, dyWorkId } from './contac
 import { currentPermit, socialIssue, unstartedSuccessor } from './task-protocol.ts'
 import { bindPolicy, composePolicy, composeTaskPreview, channelTasks } from './policy.ts'
 import {
-  agentNames,
+  agentNames, requiresWrite, missingWrite,
   mutualReview,
   externalTender,
   isLegacyDm, legacyDyReply,
@@ -170,12 +170,13 @@ function profileReady(a: Account, device?: Device) {
 }
 
 class ScheduleUnavailable extends Error {}
+const authorizationRequired = '此任务须在中台明确授权真实提交后才能执行'
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
+  need(!requiresWrite(task.kind) || p.write === true, authorizationRequired)
   need(!task.migrationHold,task.migrationHold||'请先核对任务迁移条件')
   if (isCommentTask(task.kind)) {
-    // write:false 是合法的只读预演（不输入、不提交，只做筛选）；真实写入仍只由 write:true 授权。
     need(project.purpose === 'acquisition' || (!project.purpose && task.kind === 'xhs_leads'), '请确认该项目属于获客类')
   }
   const accounts = resolveAccounts(project, task, p.accountIds)
@@ -589,6 +590,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
     }
     case 'move': {
       const o = find(s.orders, ref)
+      need(!missingWrite(o), authorizationRequired)
       need(['scheduled', 'queued'].includes(o.status), '已领取，不能移动')
       const start = z.int().positive().parse(input.start)
       need(start + o.minutes * 60_000 > now, '这个时段已经结束')
@@ -622,6 +624,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           o.message = action === 'stop' ? '已停止' : '已暂停'
         }
       } else {
+        need(!missingWrite(o), authorizationRequired)
         need(o.protocol===2 && !o.hold && now<o.deadline,'旧单、已过期或待核实的执行单不能重派')
         if (o.attempts.length) {
           need(now<o.deadline && !o.control && !o.hold && !o.stats.uncertain && !o.dyPending,
@@ -695,6 +698,12 @@ export function tick(s: State, now = Date.now()) {
   }
   s.pending = s.pending.filter((p) => p.expires > now)
   for (const p of s.plans.filter((p) => p.enabled && !p.migrationHold)) {
+    const task = s.tasks.find(t => t.id === p.taskId)
+    if (task && requiresWrite(task.kind) && p.write !== true) {
+      p.enabled = false
+      p.migrationHold = authorizationRequired
+      continue
+    }
     const day = dateKey(now)
     const weekday = new Date(day).getUTCDay()
     if (p.repeat === 'weekdays' && [0, 6].includes(weekday)) continue
@@ -719,6 +728,13 @@ export function tick(s: State, now = Date.now()) {
     }
   }
   for (const o of s.orders) {
+    // 旧单保留已结束的记录。未结单不再派发，运行中的客户端仍可回传收尾回执。
+    if (missingWrite(o) && (active(o) || o.status === 'waiting')) {
+      if (o.status === 'running') o.control = 'stop'
+      else o.status = 'stopped'
+      o.message = authorizationRequired
+      continue
+    }
     if(hasCurrentRecoveryResult(s,o,now))o.recoveryStreak=0
     if (o.status === 'running' && now >= o.deadline && !o.control) {
       o.control = 'stop'
@@ -873,6 +889,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
   }
 }
 export function forDevice(s: State, o: Order, device: Device) {
+  if (missingWrite(o)) return
   if (o.protocol===2 && device.taskProtocol!==2) return
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
   const deliveryOnly = (s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))) || o.attempts.at(-1)?.deliveryOnly
@@ -959,6 +976,7 @@ function manualTarget(s: State, deviceId: string, data: unknown) {
 export function manualClaim(s: State, deviceId: string, data: unknown, now = Date.now()) {
   const { id, attempt, owner, agent, automatic,previous:priorId } = manualBinding.extend({ agent: z.enum(agentNames).optional(),automatic:z.literal(true).optional(),previous:ident.optional() }).parse(data)
   const o = find(s.orders, id), d = find(s.devices, deviceId)
+  need(!missingWrite(o), authorizationRequired)
   need(o.protocol===2,'旧单已停止领取，请先迁移或核实')
   let a = need(o.attempts.at(-1), '尚未收单')
   const continuing = !!agent && attempt === nextManualAttempt(o, now)

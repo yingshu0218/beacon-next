@@ -18,7 +18,7 @@ const tools = [
   tool('beacon_emergency_stop', '停止本机任务并暂停接单'),
   tool('beacon_sync', '请求中台同步已授权的执行单与签名更新'),
   tool('beacon_tasks', '列出明确绑定本机的业务任务'),
-  tool('beacon_request', '申请本机已绑定的只读执行单，多账号时请指定范围', {
+  tool('beacon_request', '申请本机已绑定的只读采集任务，多账号时请指定范围', {
     taskId: { type: 'string' }, accountIds: mcpAccountIds,
   }, ['taskId']),
 ]

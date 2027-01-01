@@ -65,9 +65,14 @@ for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 原作品内下翻
   await run('scroll_comments',{direction:'up'})
   assert.deepEqual(calls.filter(c=>c.op==='scroll_comments').map(c=>[c.detailLabel,c.direction]),[['p2','down'],['p2','up']])
 })
-for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 只读余额为零，单篇剩余额度不能放大整单权限',async()=>{
+for(const kind of ['dy_comment','dy_comment_dm']) test(kind+' 未授权时拒绝浏览，单篇剩余额度不能放大整单权限',async()=>{
   for(const [write,available] of [[false,0],[true,1],[true,0]] as const){
     const {run}=fixture(kind,write,available)
+    if (!write) {
+      await assert.rejects(run('check'),/没有此工具/)
+      await assert.rejects(run('search',{keyword:'测试'}),/没有此工具/)
+      continue
+    }
     await run('check')
     const result=await run('search',{keyword:'测试'})
     assert.equal(result.notes[0].progress.available,available)
@@ -159,7 +164,7 @@ for(const kind of ['dy_comment_dm','xhs_comment_dm']){
 
 for(const kind of ['dy_comment','dy_comment_dm','xhs_leads','xhs_comment_dm','dy_leads','dy_inbox','dy_unfollow','xhs_unfollow']){
   test(kind+' 只读 check 通信中断只重查一次，超时不清除真实身份疑点',async()=>{
-    const {mock,tools,run,calls,events}=fixture(kind,false)
+    const {mock,tools,run,calls,events}=fixture(kind,kind!=='dy_inbox' && kind!=='dy_leads')
     mock.fault='technicalTimeout'
     await assert.rejects(run('check'))
     assert.equal(calls.length,2)

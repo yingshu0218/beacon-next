@@ -55,7 +55,7 @@ test('快照和领取均检查本机绑定，Profile 改名不影响，失效或
   assert.throws(()=>bind({...a,profile:'Profile 4'}))
   bind(a)
   command(s,{op:'task',task:{kind:'screen',mode:'script',projectId:s.projects[0].id,name:'筛选',params:{criteria:'技术'}}})
-  const run=()=>command(s,{op:'run',taskId:s.tasks[0].id,start:now},now)
+  const run=()=>command(s,{op:'run',write:true,taskId:s.tasks[0].id,start:now},now)
   run()
   s.devices[0].liepinProfiles![0].status='changed'
   assert.throws(run,/核验/)

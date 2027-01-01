@@ -109,11 +109,11 @@ test('诊断等待设备空闲，不与业务并发，过期可恢复派单，�
   s.projects[0].accounts.push({ deviceId: 'pc', account: 'a'.repeat(24), platform: '抖音', profile: 'A' })
   command(
     s,
-    { op: 'task', task: { name: '只读', kind: 'dy_mutual', mode: 'hybrid', projectId: s.projects[0].id,
+    { op: 'task', task: { name: '互关', kind: 'dy_mutual', mode: 'hybrid', projectId: s.projects[0].id,
       params: { target: 'target-user', criteria:'相关行业', message: '诊断用测试' } } },
     s.now,
   )
-  command(s, { op: 'run', taskId: s.tasks[0].id }, s.now)
+  command(s, { op: 'run', write: true, taskId: s.tasks[0].id }, s.now)
   diagnose(s, env, false)
   assert.equal(diagnosticPoll(s, device, false, false, false), undefined)
   const check = diagnosticPoll(s, device, false, false, true)!

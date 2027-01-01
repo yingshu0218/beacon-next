@@ -92,14 +92,14 @@ test('仅核对配置和任务范围，不生成执行单，不需要历史单�
   assert.equal(acquisitionSetup(s, p).issue, 'Hermes 实例未连接')
 })
 
-test('小红书留言允许只读预演，write:true 才授权实发', () => {
+test('小红书留言的未授权计划只能停用保存，不能执行', () => {
   const { s, t } = setup()
-  const preview = command(s, { op: 'run', taskId: t.id, write: false })
-  assert.equal(preview.length, 1)
-  assert.equal(preview[0].write, false)
-  command(s, { op: 'plan', plan: { taskId: t.id, write: false, repeat: 'daily', start: s.now } })
-  assert.equal(s.plans.length, 1)
-  assert.equal(s.plans[0].write, false)
+  assert.throws(() => command(s, { op: 'run', taskId: t.id, write: false }), /授权真实提交/)
+  const plan = { taskId: t.id, write: false, repeat: 'daily', start: s.now }
+  command(s, { op: 'plan', plan: { ...plan, enabled: false } })
+  assert.throws(() => command(s, { op: 'plan', plan: { ...s.plans[0], enabled: true } }), /授权真实提交/)
+  assert.equal(s.plans[0].enabled, false)
+  assert.equal(s.orders.length, 0)
   assert.equal(command(s, { op: 'run', taskId: t.id, write: true })[0].write, true)
 })
 

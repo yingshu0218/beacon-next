@@ -1,4 +1,4 @@
-import { online, type State, type Status } from '../../packages/core/model'
+import { missingWrite, online, type State, type Status } from '../../packages/core/model'
 import { orderAttainment } from './attainment'
 import { day, occupying, offsetDay, stamp } from './ui'
 
@@ -34,6 +34,7 @@ export function summarize(s: State) {
   let occupied = 0
   let waiting = 0
   for (const o of s.orders) {
+    if (missingWrite(o)) continue
     const row = byId.get(o.project.id)
     const att = orderAttainment(o)
     // Outstanding handoffs can predate midnight. Pre-downloaded orders can start tomorrow.

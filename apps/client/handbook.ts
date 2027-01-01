@@ -4,7 +4,7 @@ import { canonicalJson } from '../../packages/core/runbook.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { externalTender, isDyCommentTask, orderGoal, templates, type Order } from '../../packages/core/model.ts'
+import { missingWrite, externalTender, isDyCommentTask, orderGoal, templates, type Order } from '../../packages/core/model.ts'
 
 // 生产版随 client.cjs 一起校验。开发和测试直接读取仓库中同一份规范。
 declare const BEACON_GUIDES: Record<string, string>
@@ -34,6 +34,7 @@ function section(file:string,from:string,to:string) {
 }
 
 export function writeHandbook(dir:string, order:Order, version:string) {
+  if (missingWrite(order)) throw Error('此任务未授权真实提交，无法生成执行手册')
   const {task,account,policy}=order
   const a=order.attempts.at(-1)!
   const files:Record<string,string>={}
@@ -58,24 +59,22 @@ export function writeHandbook(dir:string, order:Order, version:string) {
       ...(task.kind==='xhs_leads'||task.kind==='xhs_comment_dm'?[
         '## 小红书评论区获客 v2.0',
         ...(policy.xhsOutreach ? ['从 task.json 或 beacon_task_context 核对本方业务资料与 xhsReplies。参考话术不作事实凭证。'+
-          (!order.write?'仅预演，不实发。':(task.kind==='xhs_leads'?'comment 传 text 和 review。':'follow 先传 draft 和 review，message 再传最终 text 和 review。')+
-          'review 包含 need（原评片段）、offer（项目业务资料和正文共有的业务短语）、next（正文中的站内邀请）。不适合就跳过。')] : []),
+          (task.kind==='xhs_leads'?'comment 传 text 和 review。':'follow 先传 draft 和 review，message 再传最终 text 和 review。')+
+          'review 包含 need（原评片段）、offer（项目业务资料和正文共有的业务短语）、next（正文中的站内邀请）。不适合就跳过。'] : []),
         '以冻结规范与明确筛选要求为准。区分具有采购、使用需求的企业买家与同行招揽。搜索词未限定时自主选择，按上下文判断意向和调查深度，不暂存候选。页面变化可重读或调整方向。详情未关时返回 searchDetailOpen，安全时 close_note 后重读卡片。',
-        !order.write?'只读预演。按实际阅读笔记计量，不输入、不提交、不登记实发处理状态。':
           (task.kind==='xhs_leads'?'仅在原评论下现场生成回复。保护同项目原评及同篇同一用户。review_comment 按原操作只读核实。':
             '只向本单确认新增关注的同一评论作者发送首信。未决用 review_follow 或 review_message 按原 operationId 核实，不再提交。已有历史或草稿时跳过并说明理由。')+
           '单篇上限 '+(policy.limits.maxPerWork??3)+'。仅按确认联系计入人数。按需用 processed 明确 done、empty、partial 或 technical，可用 excluded 填本篇累计分类数。保留未决、草稿和风险现场。用 progress 汇报，未达标 finish 默认只交班，主动按实结束用 roundOnly=false。'
       ]:[]),
       ...(isDyCommentTask(task.kind)?[
         '## 抖音评论区获客 v2.0',
-        !order.write?'只读预演。阅读作品计量，不登记实发作品或保存联系对象。':
           (task.kind==='dy_comment'?(policy.content==='pool'?'仅本历史单沿用原授权编号。':'定向留言。结合项目资料、作品和评论上下文现场生成，comment 传 text，禁止私信。'):'评论私信。按原评论上下文生成首信，禁止公开回复。')+
           '不关注。每个作品本渠道最多 '+(policy.limits.maxPerWork??task.params.perNoteLimit??(task.kind==='dy_comment_dm'?10:3))+' 条，待核实占用额度。',
         'Agent 决定检索方向、调查深度、客户匹配与何时收尾。重复页面异常只提示排查，不按次数终止。对方账号限制只跳过对象。本方或归属不明的风险、验证、接管、停单指令和授权过期须停写。',
         '有可用额度时自主调整策略继续，过程用 progress。达标后 finish。未达标结束本轮用 roundOnly=true，明确提前结束渠道才用 roundOnly=false。仅正常收尾、无未决且原授权仍有效时才交接下一渠道。临时技术中断用 interrupt 的 temporary，恢复后核对身份、未决和余量。',
         '当前单只执行本渠道。同一项目跨账号和作品每人可留言、私信各一次。企业买方身份可作为潜在需求依据，按项目资料及获准范围自主沟通。不要编造事实或作未授权承诺。',
         'search 或 list_notes 查看作品进度。read_comments 核实评论上下文和保护标记。用 list_pages 查看现场，open_note 切回原作品。'+
-          (order.write?'按需用 processed 报告 done、empty、partial 或 technical。可用 excluded 报告作品累计排除分类人数，不暂存候选。未决保留现场，不重发。':'不使用 processed。')
+          '按需用 processed 报告 done、empty、partial 或 technical。可用 excluded 报告作品累计排除分类人数，不暂存候选。未决保留现场，不重发。'
       ]:[]),
       '授权窗口 '+new Date(order.start).toISOString()+' 至 '+new Date(order.deadline).toISOString(),
       '组件 '+version+'　快照 '+policy.hash,

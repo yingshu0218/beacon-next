@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyState,templates,type Kind,type Order,orderGoal,nextManualAttempt } from '../packages/core/model.ts'
+import { emptyState,templates,requiresWrite,type Kind,type Order,orderGoal,nextManualAttempt } from '../packages/core/model.ts'
 import { composePolicy,editPolicy } from '../packages/core/policy.ts'
 import { actionCatalog,TaskTools,type Port } from '../packages/runtime/task-tools.ts'
 import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
@@ -328,7 +328,7 @@ for(const kind of Object.keys(templates) as Kind[])test(kind+' 只读工具禁�
   assert.doesNotThrow(()=>JSON.stringify(entries))
   for(const op of ['follow','message','comment','publish','company','send','greet','followUp','processed'])
     assert.equal(Object.hasOwn(entries,op),false)
-  if(kind==='tender_research')assert.deepEqual(entries,{})
+  if(requiresWrite(kind)||kind==='tender_research')assert.deepEqual(entries,{})
   else assert.ok(Object.keys(entries).length)
 })
 for(const kind of ['dy_comment_dm','xhs_comment_dm'] as const)test(kind+' 身份待复核与恢复同步更新实际权限和当前状态',()=>{

@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { waitReplyEditor } from '../components/ego/xhs-actions.js';
+import { ACTIONS, waitReplyEditor } from '../components/ego/xhs-actions.js';
+
+test('小红书未授权的留言在打开编辑器前拒绝', async () => {
+  for (const flags of [{}, {armed:false}, {armed:true,dryRun:true}]) {
+    const result = await ACTIONS.reply_comment(null,{...flags,comment_id:'c1',text:'测试'},{});
+    assert.equal(result.code, 'notAuthorized');
+  }
+});
 
 test('只读当前回复框，等正文连续匹配两次，拒绝焦点丢失、草稿与换人', async () => {
   const expected = { label: '回复对象', quoted: '问课', text: '预设' };

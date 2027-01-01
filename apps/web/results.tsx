@@ -7,7 +7,7 @@ import { MutualRecords } from './mutual-records'
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Plus, RefreshCw } from 'lucide-react'
 import { AttainmentBar, CompletionReadout, orderAttainment } from './attainment'
-import { monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
+import { missingWrite, monitoredKind, externalTender, isCommentOutreach, isCommentTask, isDyCommentTask, manualLabels, nextManualAttempt, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, socialProgress, templates, online, type Order, type Lead } from '../../packages/core/model'
 import {
   Confirm,
   dateTime,
@@ -58,7 +58,7 @@ export function Orders() {
       (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
       (!device || o.deviceId === device) &&
-      (!state || (state === 'unmet' ? !orderAttainment(o).met : state === o.status) || (state==='waiting' && o.status==='review') || (state === 'other' && orderGroup(o.status) === 'other') ||
+      (!state || (state === 'unmet' ? !missingWrite(o) && !orderAttainment(o).met : state === o.status) || (state==='waiting' && o.status==='review') || (state === 'other' && orderGroup(o.status) === 'other') ||
         (state === 'resume' && nextManualAttempt(o, s.now))) &&
       [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
@@ -307,7 +307,7 @@ function OrderDetail({ o }: { o: Order }) {
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
   const handoff=pendingDyHandoff(o) && !o.hold && o.deadline>s.now
-  const retry = o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && (!!goal.remaining || handoff) && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
+  const retry = !missingWrite(o) && o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && (!!goal.remaining || handoff) && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
   const rounds = o.attempts.filter(a => a.manual?.number)
   const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
     ...entry, attemptId: a.id, round: a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次',
@@ -402,7 +402,7 @@ function OrderDetail({ o }: { o: Order }) {
                 {dateTime(o.start)} – {time(o.deadline)} · 北京时间
               </span>
             </div>
-            {o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
+            {missingWrite(o) ? <p>历史只读记录，未授权对外提交。阅读量不计入业务达成率。</p> : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
               ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : external ?
                 '首次接入时，在客户端收件箱复制本任务 MCP 配置。外部 Agent 通过 beacon_task_list 查单后领取。' :
                 '在客户端收件箱复制领取指令，交给对应项目的 Agent。'}</p>

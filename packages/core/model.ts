@@ -80,6 +80,16 @@ export const compatibleNodes = (nodes: unknown[]) => nodes.length === 0 || (node
   !!nodes[0] && typeof nodes[0] === 'object' && 'type' in nodes[0] && nodes[0].type === 'run' &&
   Object.keys(nodes[0]).every(k => k === 'type' || k === 'label'))
 export type Kind = keyof typeof templates
+export const writes = {
+  dy_unfollow: ['unfollow'], xhs_unfollow: ['unfollow'],
+  dy_mutual: ['follow','message'], xhs_mutual: ['follow','message'],
+  dy_comment: ['comment'], xhs_leads: ['comment'],
+  dy_comment_dm: ['message'], xhs_comment_dm: ['follow','message'],
+  dy_leads: [], dy_inbox: [], tender_research: [],
+  screen: ['greet','followUp'], chat: ['send'], post: ['publish','company'],
+} as const satisfies Record<Kind,readonly string[]>
+export const requiresWrite = (kind:Kind) => writes[kind]?.length !== 0
+export const missingWrite = (o:Pick<Order,'task'|'write'>) => requiresWrite(o.task.kind) && o.write !== true
 export const isSocialTask=(kind?:Kind)=>!!kind && (kind.startsWith('dy_') || kind.startsWith('xhs_')) && Object.hasOwn(templates,kind)
 // 小红书两个评论渠道共用异常取证和分步计时。
 export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!=='dy_comment_dm'
@@ -489,6 +499,7 @@ export function pendingDyHandoff(o:Order) {
     !o.dyStage.completed && !orderGoal(o).remaining
 }
 export function hasRoundWork(o:Order) {
+  if (missingWrite(o)) return false
   const batch=o.attempts.at(-1)?.unfollowBatch
   if (isUnfollow(o.task.kind) && o.write && batch && batch.after===undefined) return true
   if(xhsCommentReview(o) && o.stats.unresolved) return true

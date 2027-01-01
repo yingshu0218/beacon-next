@@ -23,6 +23,7 @@ const report=result=>{throw Object.assign(Error('report'),{output:{op:OP,...resu
 async function execute() {
 const CONTENT = `${STATE}/content`;
 const inspectProfile = OP === "profile";
+if (OP === 'preview' || (OP === 'scan' && cfg.dryRun)) report({ ok: false, code: 'notAuthorized' });
 const COMPANIES = OP === "end" || inspectProfile ? {} : await fs.readFile(`${CONTENT}/screening.job-companies.json`, "utf8")
   .then((raw) => JSON.parse(raw).jobs ?? {})
   .catch(() => report({ ok: false, code: "contentUnavailable" }));
@@ -46,7 +47,7 @@ if (cfg.profileId && cfg.spaceName) {
       if (entry) await (await api.open(entry.id)).finish({ keep: [] });
       report({ ok: true, closed: true, spaceId: entry?.id });
     }
-    if (!entry && !["scan", "quota", "preview", "profile"].includes(OP)) report({ ok: false, code: "spaceUnavailable" });
+    if (!entry && !["scan", "quota", "profile"].includes(OP)) report({ ok: false, code: "spaceUnavailable" });
     task = entry ? await api.open(entry.id) : await api.open(cfg.spaceName, { profileId: cfg.profileId });
     if (cfg.projectSpace && !entry) {
       await fs.mkdir(`${ROOT}/data/screening`, { recursive: true });
@@ -57,7 +58,7 @@ if (cfg.profileId && cfg.spaceName) {
     report({ ok: false, code: "spaceUnavailable" });
   }
 } else {
-  if (inspectProfile || cfg.guarded || OP === "preview") report({ ok: false, code: "spaceUnavailable" });
+  if (inspectProfile || cfg.guarded) report({ ok: false, code: "spaceUnavailable" });
   let spaceId;
   try { spaceId = JSON.parse(await fs.readFile(spaceFile, "utf8")).spaceId; } catch {}
   if (OP === "end" && !spaceId) report({ ok: true, closed: false, error: "noSpace" });
@@ -134,7 +135,7 @@ async function gotoHome(force = false) {
   if (!force && onHome && cards > 0) return;
   await home.goto("https://h.liepin.com/", { timeout: 60000 });
   await home.waitForSelector("div.tlog-common-resume-card", { state: "visible", timeout: 30000 }).catch(error => {
-    if (!cfg.guarded && OP !== "preview") throw error;
+    if (!cfg.guarded) throw error;
   });
   await settle(home,1200,'screen.load');
 }
@@ -253,8 +254,8 @@ async function scannedToday() {
   if (cfg.guarded) start.setTime(Date.parse(businessDay(start) + "T00:00:00+08:00"));
   else start.setHours(0, 0, 0, 0);
   const since = start.toISOString().replace(/\D/g, "").slice(0, 12);
-  const seen = new Set(cfg.dryRun ? cfg.previewJobs : []);
-  const excluded = new Set(cfg.dryRun ? cfg.previewIds : []);
+  const seen = new Set();
+  const excluded = new Set();
   for (const name of await fs.readdir(dir)) {
     if (!/^scan-\d{12,17}\.json$/.test(name) || name.slice(5, 17) < since) continue;
     const row = JSON.parse(await fs.readFile(`${dir}/${name}`, "utf8"));
@@ -670,17 +671,6 @@ if (inspectProfile) {
     await task.finish({ keep: [] });
   } catch { result = { error: "close" }; }
   report(result);
-} else if (OP === "preview") {
-  await gotoHome();
-  if (cfg.accountId) await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId).catch(()=>report({ok:false,code:"accountMismatch"}));
-  const issue = await pageIssue();
-  if (issue) report({ ok: false, code: issue });
-  const quota = await quotaOf();
-  if (!Number.isInteger(quota)) report({ ok: false, code: "quotaUnavailable" });
-  const sw = await selectJob(undefined, new Set());
-  if (!sw.ok) report({ ok: false, code: sw.code, quota });
-  const cards = await readCards(1, []);
-  report({ ok: true, quota, discoveredJobs: sw.discoveredJobs, mappedJobs: sw.mappedJobs, cardsObserved: cards.length });
 } else if (OP === "scan") {
   await gotoHome();
   if (cfg.accountId) await (await import(`${SCRIPTS}/liepin-account.js`)).verifyAccount(home,cfg.accountId).catch(()=>report({ok:false,code:"accountMismatch"}));
@@ -706,7 +696,7 @@ if (inspectProfile) {
   const file = `${cfg.scanDir || ROOT + "/data/screening"}/scan-${stamp}.json`;
   const batch = { job: sw.job, scannedAt: new Date().toISOString(), quota, filter: sw.filter, count: cards.length, cards };
   if (cfg.onlyNew) batch.onlyNew = true;
-  if (!cfg.dryRun) await fs.writeFile(file, JSON.stringify({...batch,cards:cards.map(({resId})=>({resId}))}), "utf8");
+  await fs.writeFile(file, JSON.stringify({...batch,cards:cards.map(({resId})=>({resId}))}), "utf8");
   out = { ...out, ok: true, ...batch,
     discoveredJobs: sw.discoveredJobs, mappedJobs: sw.mappedJobs, remaining_jobs: sw.jobs.filter(j => j !== sw.job) };
 } else if (OP === "open") {

@@ -1,5 +1,5 @@
 import { unfollowCandidates, summarizeUnfollows } from './unfollow.ts'
-import { isSocialTask, isUnfollow } from './model.ts'
+import { writes, isSocialTask, isUnfollow } from './model.ts'
 import { z } from 'zod'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
@@ -11,14 +11,6 @@ import { greetingBudget, greetingStop, isMutual, mutualHistory, mutualReceipt } 
 import { dyPerWorkDefault, handlesOnWork, faultBlocks, goalMetric, isCommentTask, isDyCommentTask, orderGoal, replyPool,
   type AgentName, type Kind, type Order, type Platform, type State } from './model.ts'
 
-export const writes = {
-  dy_unfollow: ['unfollow'], xhs_unfollow: ['unfollow'],
-  dy_mutual: ['follow','message'], xhs_mutual: ['follow','message'],
-  dy_comment: ['comment'], xhs_leads: ['comment'],
-  dy_comment_dm: ['message'], xhs_comment_dm: ['follow','message'],
-  dy_leads: [], dy_inbox: [], tender_research: [],
-  screen: ['greet','followUp'], chat: ['send'], post: ['publish','company'],
-} as const satisfies Record<Kind,readonly string[]>
 export type Action = (typeof writes)[Kind][number]
 const ref = z.string().trim().min(1).max(256).regex(/^[\w.:-]+$/)
 const plain = z.string().trim().min(1).max(400).refine(s => !/data:image\//i.test(s))

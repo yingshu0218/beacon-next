@@ -3,7 +3,7 @@ import { reportTask } from '../packages/core/task-protocol.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { claim, command, report, tick } from '../packages/core/domain.ts'
-import { emptyState, type Kind } from '../packages/core/model.ts'
+import { emptyState, requiresWrite, type Kind } from '../packages/core/model.ts'
 
 export function fixture() {
   const s = emptyState(),
@@ -31,7 +31,7 @@ export function fixture() {
     return s.tasks[0].id
   }
   const run = (kind: Kind = 'xhs_leads', opts = {}) => {
-    command(s, { op: 'run', start: now, taskId: create(kind), write: kind === 'xhs_leads', ...opts }, now)
+    command(s, { op: 'run', start: now, taskId: create(kind), write: requiresWrite(kind), ...opts }, now)
     return s.orders[0]
   }
   return { s, now, run, create }
@@ -130,7 +130,7 @@ for(const kind of ['dy_leads','dy_inbox','dy_comment','xhs_leads','dy_unfollow',
     account.deviceId=d.id
     s.projects[0].accounts.push({...account,profile:'B',account:'second'})
     d.profiles.push('B')
-    const plan={taskId,accountIds:['abc','second'],start,minutes:15,repeat:'daily',conflict:'skip'}
+    const plan={taskId,write:requiresWrite(kind),accountIds:['abc','second'],start,minutes:15,repeat:'daily',conflict:'skip'}
     command(s,{op:'plan',plan},now)
     s.orders=[] // 模拟下个排期窗口首次 tick
     d.profiles=[]
@@ -148,7 +148,11 @@ for(const kind of ['dy_leads','dy_inbox','dy_comment','xhs_leads','dy_unfollow',
     assert.equal(claim(s,d.id,start)?.account.profile,'A')
     assert.equal(claim(s,d.id,start),undefined)
     d.profiles.push('B')
-    assert.equal(claim(s,d.id,start)?.account.profile,'B')
+    if (kind === 'xhs_leads') {
+      // 同项目小红书实发串行，资源冲突时按计划跳过。
+      assert.equal(claim(s,d.id,start),undefined)
+      assert.equal(s.orders.find(o=>o.account.profile==='B')?.status,'skipped')
+    } else assert.equal(claim(s,d.id,start)?.account.profile,'B')
     const again=structuredClone(s.orders[0])
     Object.assign(again,{id:'another',attempts:[],status:'queued'})
     s.orders.push(again)

@@ -1,4 +1,4 @@
-import { orderGoal } from '../../packages/core/model'
+import { missingWrite, orderGoal, requiresWrite } from '../../packages/core/model'
 import { useState, type FormEvent } from 'react'
 import { AccountGoalBoard, orderAccountShort, orderAttainment, summarizeAttainment } from './attainment'
 import {
@@ -341,7 +341,7 @@ export function Today() {
   const date = chosen || today
   const orders = s.orders.filter(
     (o) =>
-      (!projectId || projectId === o.project.id) &&
+      !missingWrite(o) && (!projectId || projectId === o.project.id) &&
       ((o.start < stamp(date) + 86400000 && end(o) > stamp(date)) || (date === today && active(o))),
   )
   const leads = s.leads
@@ -656,7 +656,7 @@ export function Schedule() {
                   <td>{dateTime(p.start)}</td>
                   <td>{repeats[p.repeat]}</td>
                   <td>{s.devices.find((d) => d.id === p.deviceId)?.name || p.group || '按账号分配'}</td>
-                  <td>{p.write ? '允许对外提交' : '只读'}</td>
+                  <td>{p.write ? '允许对外提交' : s.tasks.some(t => t.id === p.taskId && requiresWrite(t.kind)) ? '未授权' : '只读'}</td>
                   <td>{p.migrationHold?<span className="warn">待核实 · {p.migrationHold}</span>:p.enabled ? '已启用' : '已停用'}</td>
                   <td>
                     <div className="row">
@@ -833,24 +833,26 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   }
   const start = asap ? s.now : stamp(date, clock)
   const current = s.devices.find((d) => d.id === deviceId)
-  const commentProject = write && isCommentTask(task?.kind) ? projectId : undefined
+  const readonly = !task || !requiresWrite(task.kind)
+  const needsAuthorization = enabled && !readonly && !write
+  const commentProject = isCommentTask(task?.kind) ? projectId : undefined
   const conflict = s.orders
     .filter((o) => o.planId !== existing?.id || !existing)
     .filter(
       (o) => !ended(o) && o.start < start + minutes * minute && end(o) > start &&
         accounts.some(a => orderConflicts(o, a, a.deviceId || deviceId, commentProject)),
     )
-  const readonly = !task || inbox || isLeads(task.kind) || tender
   const needSetup = !project || !task || !accounts.length || ids.length !== accounts.length ||
     (enabled && (blocked || (tender && !authorized.some(d => d.id === deviceId))))
-  const button = plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
-    !readonly && !write ? '下发只读预演' :
+  const button = needsAuthorization && !needSetup ? '请先勾选授权' :
+    plan ? (enabled ? '保存并启用计划' : '保存停用的计划') :
     accounts.length*orderCount > 1 ? '下发 ' + (accounts.length*orderCount) + ' 张执行单' : '下发执行单'
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
+    if (needsAuthorization) return notify('请先确认真实提交授权')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写私信语义参考')
     if (write && task.kind.endsWith('mutual') && !task.params.criteria)
@@ -957,21 +959,20 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       <select value={channels} onChange={event=>selectChannels(event.target.value as DyChannels)}>
                         {dyChoices(task).map(k=><option key={k} value={k}>{dyChannelNames[k]}</option>)}
                       </select>
-                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号{inbox?'巡检':cleanup?'上限':'目标'} {task.limit} {metricDisplay({task,write}).unit}</b>}
-                    {cleanup && <div>关注超过 {Number(task.params.days??14)} 天，现场核实仍为单向关注。{write?'每人点击一次并回读，结束时核对关注总数。':'只读预演，核实候选主页。'} 需在线使用支持取消关注的客户端。</div>}
+                    </Field><b>每账号 · {dySummary(task,channels)}</b></>:<b>{templates[task.kind].platform} · 每个账号{inbox?'巡检':cleanup?'上限':'目标'} {task.limit} {metricDisplay({task,write:!readonly}).unit}</b>}
+                    {cleanup && <div>关注超过 {Number(task.params.days??14)} 天，现场核实仍为单向关注。每人点击一次并回读，结束时核对关注总数。需在线使用支持取消关注的客户端。</div>}
                     <div>每个账号生成 {orderCount} 张执行单。{orderCount===2 && '同一账号按顺序执行，共用本次时间窗口。'}{plan && '计划只使用此次选中的账号，新绑定的账号不会自动加入。'}</div>
                     <div className="work-path">任务子目录　{task.workDir || task.autoWorkDir || '按任务 ID 自动创建'}</div>
-                    {!write && (task.kind.endsWith('_mutual') || isCommentTask(task.kind)) && <div>只读预演按核实的{task.kind.endsWith('_mutual') ? '主页' : '作品'}计量，不对外提交。</div>}
-                    {write && task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
+                    {task.kind.endsWith('_mutual') && <div>只按回读确认的新增关注人数计量。AI 结合用户资料和语义参考生成互关邀请，私信失败或结果不明都会记录原因并继续。</div>}
                     {isDyCommentTask(task.kind) && <>
-                      {write && <div>按确认发送人数累计。未达标时结束本轮会保留余量，临时中断可在原窗口续领。{orderCount===2 && '上一渠道达标收尾或主动提前结束且没有未决，下一渠道才可领取。'}</div>}
+                      <div>按确认发送人数累计。未达标时结束本轮会保留余量，临时中断可在原窗口续领。{orderCount===2 && '上一渠道达标收尾或主动提前结束且没有未决，下一渠道才可领取。'}</div>
                       <div>检索范围　{task.params.strictKeywords?'仅限定词':'允许结合项目自主选词'}</div>
                       {!!task.params.criteria && <div>筛选要求　{String(task.params.criteria)}</div>}
                       {channels!=='dm' && !!task.params.replyHint && <div>留言参考　{String(task.params.replyHint)}</div>}
                       <div>不同账号使用独立 Profile 并行，按渠道共享单作品额度。每人跨作品可留言一次、私信一次，正文由 Agent 根据项目资料和评论上下文生成。</div>
                       {channels!=='comment' && !!task.params.message && <div>私信参考　{String(task.params.message)}</div>}
                     </>}
-                    {write && isCommentTask(task.kind) && !channels && <div>
+                    {isCommentTask(task.kind) && !channels && <div>
                       每篇最多 {Math.min(3, Number(task.params.perNoteLimit ?? 3))} 条。区分企业买家和同行推广。
                       {!!task.params.criteria && <div>筛选要求　{String(task.params.criteria)}</div>}
                       {!!(dm?task.params.message:task.params.replyHint) && <div>语义参考　{String(dm?task.params.message:task.params.replyHint)}</div>}
@@ -1136,7 +1137,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   </details>
                   {plan && (
                     <label className="check">
-                      <input type="checkbox" checked={enabled} onChange={(e) => enable(e.target.checked)} />
+                      <input type="checkbox" checked={enabled} onChange={(e) => { enable(e.target.checked); authorize('') }} />
                       启用计划，按排程自动生成执行单。已下发的单据不受影响。
                     </label>
                   )}
@@ -1155,14 +1156,16 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                     <div className="banner info">选择执行账号后可确认权限。</div>
                   ) : readonly ? (
                     <div className="banner info">{inbox?'只读巡检私信列表和评论回复，需在线领取。':s.deliveryOnly ? '任务只读，不授权对外提交。' : '只读取评论并初筛，不发送消息。'}</div>
+                  ) : !enabled ? (
+                    <div className="banner info">计划已停用。启用前须确认真实提交授权。</div>
                   ) : (
                     <div className="banner warn">
                       <label className="check">
-                        <input type="checkbox" checked={write} onChange={(e) => authorize(e.target.checked ? signature : '')} />
+                        <input type="checkbox" required checked={write} onChange={(e) => authorize(e.target.checked ? signature : '')} />
                         我确认授权{plan ? '本计划每次执行' : '本次执行'}使用「{accounts.map(a => accountLabel(s.devices, a)).join('、')}」真实提交「{templates[task.kind].name}{channels && ' · '+dyChannelNames[channels]}」
                       </label>
                       <small>
-                        {existing?.write ? '原计划已授权。保存时需重新确认。' : ''}未勾选时仅只读预演，不对外提交。
+                        {existing?.write ? '修改计划后，须重新授权才能启用。' : plan ? '勾选授权后才能启用计划。' : '勾选授权后才能下发执行单。'}
                       </small>
                     </div>
                   )}
@@ -1171,7 +1174,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
             </>
           )}
         </div>
-        <Submit cancel={close} disabled={needSetup}>{button}</Submit>
+        <Submit cancel={close} disabled={needSetup || needsAuthorization}>{button}</Submit>
       </form>
     </Sheet>
   )

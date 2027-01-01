@@ -715,6 +715,7 @@ export function newReply(before, after, text) {
 }
 
 async function reply_comment(page, params, ctx) {
+  if (params.armed !== true || params.dryRun) return fail('reply_comment', 'notAuthorized');
   const commentId = String(params.comment_id || '').replace(/^comment-/, '');
   const text = String(params.text || '').trim();
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(commentId) || !text || /[\r\n]/.test(text))
@@ -723,7 +724,7 @@ async function reply_comment(page, params, ctx) {
   const loc = buildReplyLocators(commentId);
   const target = await resolve(page, { kind: 'css', value: loc.comment });
   if (target.code !== 'ok') return fail('reply_comment', 'notFound', { detail: target.code });
-  if (params.armed && ctx.comments) {
+  if (ctx.comments) {
     const proof=await page.evaluate(mutualLogin,params.selfUserId);
     if(proof.code) return fail('reply_comment',proof.code);
   }
@@ -731,16 +732,14 @@ async function reply_comment(page, params, ctx) {
   const before = await snapshot();
   const mismatch = detail => fail('reply_comment', 'targetMismatch', { detail });
   if (!before) return mismatch('打开编辑器前无法读取原评论');
-  if (params.armed) {
-    if (!params.selfUserId || before.note_id !== params.expectedNoteId) return mismatch('当前账号标识缺失或笔记已变化');
-    if (!before.target.user_id || before.target.user_id === params.selfUserId) return mismatch('评论用户缺失或为本人');
-    if (before.target.user_id !== params.expectedUserId) return mismatch('评论用户与选定用户不一致');
-    if (before.target.parent_comment_id !== params.expectedParent ||
-        params.expectedParent && norm(before.target.parent_text).slice(0,1500)!==norm(params.expectedParentText)) return mismatch('原评论的上级评论已变化');
-    if (norm(before.target.comment_text) !== norm(params.expectedText)) return mismatch('原评论文字已变化');
-    if (before.target.user_id === ctx.state?.opened?.author) return mismatch('评论用户为笔记作者');
-    if (before.replies.some(r=>!before.target.parent_comment_id || r.reply_to===commentId)) return mismatch('该主评论下已有本账号的回复');
-  }
+  if (!params.selfUserId || before.note_id !== params.expectedNoteId) return mismatch('当前账号标识缺失或笔记已变化');
+  if (!before.target.user_id || before.target.user_id === params.selfUserId) return mismatch('评论用户缺失或为本人');
+  if (before.target.user_id !== params.expectedUserId) return mismatch('评论用户与选定用户不一致');
+  if (before.target.parent_comment_id !== params.expectedParent ||
+      params.expectedParent && norm(before.target.parent_text).slice(0,1500)!==norm(params.expectedParentText)) return mismatch('原评论的上级评论已变化');
+  if (norm(before.target.comment_text) !== norm(params.expectedText)) return mismatch('原评论文字已变化');
+  if (before.target.user_id === ctx.state?.opened?.author) return mismatch('评论用户为笔记作者');
+  if (before.replies.some(r=>!before.target.parent_comment_id || r.reply_to===commentId)) return mismatch('该主评论下已有本账号的回复');
   const targetText = before.target.comment_text;
   if (!targetText.trim()) return fail('reply_comment', 'notFound', { reason: 'emptyComment' });
 
@@ -787,16 +786,8 @@ async function reply_comment(page, params, ctx) {
   if (text.length > 120) await page.keyboard.insertText(text);
   else await page.keyboard.type(text, { delay: rint(50, 110) });
 
-  const typed = await waitReplyEditor(page, { ...bar, text },params.armed===true?{ms:rint(1000,3000),phase:'comment.input'}:undefined);
+  const typed = await waitReplyEditor(page, { ...bar, text },{ms:rint(1000,3000),phase:'comment.input'});
   if (typed !== 'match') return inputFailure(page, ctx, params, bar, typed, true);
-
-  if (params.armed !== true) {
-    const canceled = await cancelReply(page, ctx);
-    return {
-      op: 'reply_comment', ok: true, code: 'dryRun', prepared: true, canceled,
-      armed: false, target: { comment_id: commentId, nickname, text: targetText }, reply_text: text,
-    };
-  }
 
   const baseline = await snapshot();
   if (!baseline || baseline.note_id !== before.note_id || baseline.target.user_id !== before.target.user_id

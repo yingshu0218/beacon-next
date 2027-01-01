@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { unfollowActions } from './unfollow-tools.ts'
-import { isSocialTask, mutualSkip, isUnfollow } from '../core/model.ts'
+import { missingWrite, isSocialTask, mutualSkip, isUnfollow } from '../core/model.ts'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
@@ -95,6 +95,7 @@ export function actionCatalog(order:Order) {
     [key,{description:value.description,input:z.toJSONSchema(value.schema,{io:'input'})}]))
 }
 function permitted(order:Order,name:string) {
+  if(missingWrite(order)) return false
   if(order.task.kind==='dy_inbox') return !order.write && (name==='check' || name==='inspect_inbox' || name==='inspect_replies' && order.task.params.includeReplies===true)
   if(isUnfollow(order.task.kind)) return name==='check'||name==='inspect_home'||
     (order.write && order.policy?.allowed.includes('unfollow') && ['unfollow','reconcile'].includes(name))

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { completeDirectory, directoryReady, profileSampleLifetime, isSocialTask, isUnfollow, recoveryCount, recoveryLimit } from './model.ts'
+import { missingWrite, completeDirectory, directoryReady, profileSampleLifetime, isSocialTask, isUnfollow, recoveryCount, recoveryLimit } from './model.ts'
 import { availableUnfollows, summarizeUnfollows } from './unfollow.ts'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
@@ -130,7 +130,7 @@ export function socialIssue(s:State,o:Order,now:number) {
 export function currentPermit(s:State,o:Order,now:number) {
   const d=s.devices.find(x=>x.id===o.deviceId)
   const project=s.projects.find(x=>x.id===o.project.id)
-  if(o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
+  if(missingWrite(o) || o.hold || o.control==='stop' || now>=o.deadline || !project) return 'stop'
   if(greetingBudget(s,o,now)?.reached) return 'stop'
   const issue=socialIssue(s,o,now)
   if(!o.control && issue==='bindingChanged') return 'stop'
@@ -236,7 +236,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   })
   const cleanup=isUnfollow(o.task.kind)
   const targets=cleanup && live && !reviewing && !control && a.unfollowBatch?.after===undefined && !o.stats.uncertain &&
-    (o.write?progress.available>0:orderGoal(o).remaining>0) ? availableUnfollows(s,o,now) : []
+    o.write && progress.available>0 ? availableUnfollows(s,o,now) : []
   if(cleanup && (!a.unfollowBatch || a.unfollowBatch.after!==undefined || !o.write)) {
     progress.canWrite=false
     progress.newTargets=0
@@ -439,6 +439,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     o.message=message
     a.logs.push({at:now,step:0,message,phase:'running'})
   }
+  if(missingWrite(o)) requireFact(['proof','summary','incident','end'].includes(event.type),'未授权的历史单仅可收尾或补证')
   if(externalTender(o.task)) requireFact(['progress','tenders','end','incident'].includes(event.type),'外部连接器只允许公告回传')
   else if(o.task.kind==='tender_research') requireFact(['progress','notice','end'].includes(event.type),'公告研判仅允许指定清单回传')
   else if(o.task.kind==='dy_inbox') requireFact(['progress','inbox','replyNotices','incident','end'].includes(event.type),'巡检仅允许回传列表和执行状态')
@@ -484,12 +485,12 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
     case 'unfollowRead': {
       const batch=a.unfollowBatch
       requireFact(isUnfollow(o.task.kind) && !currentPermit(s,o,now) && batch && batch.after===undefined &&
-        !o.stats.uncertain && (o.write ? (o.stats.unfollowAttempts??0)<o.task.limit : (o.stats.read??0)<o.task.limit),
+        !o.stats.uncertain && o.write && (o.stats.unfollowAttempts??0)<o.task.limit,
         '本轮核对已结束或达到上限')
       const candidate=availableUnfollows(s,o,now).find(r=>r.target===event.target)
       requireFact(candidate,'目标不在本单名单或已经核实')
       batch.checked.push({target:event.target,label:event.label})
-      if(o.write && event.label!=='未知') {
+      if(event.label!=='未知') {
         const follow=s.operations?.find(r=>r.id===candidate.followId)
         const row=s.mutualRecords?.find(r=>r.id===(follow?.legacyRecord??follow?.id))
         if(row) {
@@ -731,7 +732,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(o.task.kind==='dy_inbox' && event.cause==='finish' && !o.control && now<o.deadline)
         requireFact(o.inbox && (!o.task.params.includeReplies || o.replyNotices),'请先调用 inspect_inbox 和本单授权的 inspect_replies 取得巡检回执')
       if(isUnfollow(o.task.kind) && event.cause==='finish' && !o.control && now<o.deadline) {
-        requireFact(a.unfollowBatch && (!o.write || a.unfollowBatch.after!==undefined),'请先 check，正式执行结束时用 reconcile 核对关注总数')
+        requireFact(a.unfollowBatch && a.unfollowBatch.after!==undefined,'请先 check，正式执行结束时用 reconcile 核对关注总数')
       }
       // 本机急停也走 end/stop，不能用智能体收尾限制挡住操作员急停。
       if(isMutual(o.task.kind) && mutualAgent(a.manual!.agent) && !o.control && now<o.deadline &&
@@ -747,7 +748,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         o.coverage='服务端指定清单已逐份核实 · '+o.tenderNotices.length
       }
       // 已失去执行条件时不借结束回报解锁下一阶段。
-      const control=isCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
+      const control=missingWrite(o)?'stop':isCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
       endRound(o,control??event.cause,event.message,now,event.roundOnly)
       break
   }

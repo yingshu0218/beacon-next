@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './paths.ts'
 import type { Workspace } from '../core/workspace.ts'
-import { monitoredKind, handlesOnWork, isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
+import { missingWrite, monitoredKind, handlesOnWork, isCommentOutreach, isCommentTask, isDyCommentTask, usesXhsFlow, replyPool, dyPerWorkDefault, type Order } from '../core/model.ts'
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // 只有明确标记为提交前且无相反证据，才解除未决保护。
@@ -182,6 +182,7 @@ export async function createTool(
   timings?: (batch:TimingBatch)=>void,
   evidence?: (info:Pick<Incident,'id'|'attempt'|'call'|'op'|'at'>,event:LocalEvidence)=>void,
 ): Promise<Tool> {
+  if (missingWrite(o)) throw Error('未授权真实提交，不能启动本单浏览器')
   const attempt = o.attempts.at(-1)!.id
   // 浏览器中间文件按尝试隔离。所有 Agent 的工作目录和共享路径保持一致。
   const work = workspace?.runDir ?? join(base, 'work', attempt),
@@ -379,10 +380,6 @@ export async function createTool(
     if (kind==='dy_mutual' && Object.hasOwn(result,'relationProbe')) {
       session.relationProbe=result.relationProbe
       delete result.relationProbe
-    }
-    if (kind === 'screen' && op === 'scan' && !o.write && result.ok) {
-      session.previewJobs = [...(session.previewJobs || []), result.job]
-      session.previewIds = [...(session.previewIds || []), ...result.cards.map((card: Result) => card.resId)]
     }
     if (result.spaceId) session.spaceId = result.spaceId
     if (result.identity) session.identity = result.identity

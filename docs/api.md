@@ -24,7 +24,8 @@
 - 诚猎通账号可配置 companies，键为完整岗位名，值为企业名。生成筛选单时逐账号核对映射、筛选条件及指定岗位。已确认开聊但无法读取剩余额度时保留成功明细并停止新增开聊。
 - 选择多个账号会生成多张单，整批验证后一次入队。每张单的 `task.limit` 都是该账号的目标量，设备、Profile、组件、回执和重试相互独立。多单共享 `batchId`，快照的 `project.accounts` 和 `task.accountIds` 只含本单账号。跨设备下发时不要指定统一的 deviceId。run 响应在 State 上附加 `orderIds: string[]`，重放同一幂等键仍返回原单号。
 - 启用计划时将账号选择固定为数组。新增绑定不扩展已启用计划。账号移除或移出任务范围后，下次无法生成完整批次时计划停用。变更任务所属项目或模板也会停用关联计划。已生成的单保留原快照。
-- 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。默认仅下发模式不开放 `beacon_request`。启用设备申请时，多账号必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口均只允许申请只读任务。
+- 管理 MCP 的 `beacon_dispatch` 支持 accountIds，返回首个 id 和完整 orderIds。设备端 `beacon_tasks` 仅列出任务中本机可用的账号。默认仅下发模式不开放 `beacon_request`。启用设备申请时，多账号必须提供 accountIds，all 仅表示本机范围，返回首单 id、status 和完整 orders。两个入口仅支持各自适用的只读业务。管理 MCP 不能授权写入，设备申请不提供需提交的任务。
+- `run` 和启用的 `plan` 仅在抖音评论线索采集、私信与评论回复巡检、招投标任务中接受 `write:false`。其他任务必须明确传 `write:true`，省略或传 `false` 均拒绝。停用计划可保存配置，重新启用须确认授权。
 
 ## 任务运行目录
 
@@ -73,7 +74,7 @@
 
 ## 抖音和小红书取消关注
 
-任务类型 `dy_unfollow`、`xhs_unfollow`。在线协议 2，默认 `params.days=14`、`params.protectedUsers=[]`、`limit=10`。正式执行仅授权 `unfollow`，只读预演按已核实主页计量。
+任务类型 `dy_unfollow`、`xhs_unfollow`。在线协议 2，默认 `params.days=14`、`params.protectedUsers=[]`、`limit=10`。执行仅授权 `unfollow`，核实主页不计入取消人数。
 
 通过 `beacon_task_ego` 调用 `check` 获取本人关注总数与到期名单。status 返回 `unfollowTargets`，含 target、followId 和 followedAt。用 `inspect_home` 传 target 核实主页，只有单向关注且获准写入时才调用 `unfollow` 传同一 target。工具在本机与中台登记原关注操作引用并执行一次点击。回读不明继续下一人，未决保留。
 
@@ -133,7 +134,7 @@
 - 同项目不同账号可使用独立 Profile 并行执行。任务状态请求可附 work，含 noteId 和至多 100 个 users。活动会话返回该作品的实时额度、受保护用户和调查进度。最终提交仍在中台事务内按项目去重，按渠道核算已确认和未决占用。
 - dy_comment_dm 的 dismiss_inbox 接受原 commentId，仅可收起已打开主页上的消息列表。review_message 接受本单未决私信的 operationId，仅回读原对象、原文与回执。跨轮先核实原作品和原评论。无法确认时保留未决，不产生第二次提交。
 
-- dy_comment 仅允许 comment，dy_comment_dm 仅允许 message。两者均在原作品处理，不接受 candidate。新客户端用 check、list_pages、open_note、read_comments 复核现场。只读预演不开放 processed 或提交工具。
+- dy_comment 仅允许 comment，dy_comment_dm 仅允许 message。两者均在原作品处理，不接受 candidate。新客户端用 check、list_pages、open_note、read_comments 复核现场。未授权真实提交时不能创建执行单。
 - 领取时 dyWorkProgress 提供按作品汇总的未完成进度。search 和 list_notes 的作品行及 read_comments 的 progress 包含 state、processed、comments、confirmed、pending、limit、available。后四项按项目、渠道和作品计算。原评论 protected 是跳过提示，最终许可由中台和本机共同核对。
 - read.key 为数字作品编号。阅读只记录已读作品，不附 survey，不修改作品处理状态。processed 明确提交 state、noteId、reason 和 comments，done 与 empty 才计入已处理历史。状态查询 work 和作品 progress 分开返回 processed 与 locked。抖音新单的 processed 表示本渠道有完成历史，locked 表示作品受保护。Agent 可回看已调查作品，核实原评论后，在剩余额度内联系本渠道尚未联系且未受保护的对象。旧单按冻结授权执行。重复回传使用原序号。read、processed 和对应 proof 的响应附 workQuota，含 noteId、confirmed 和 pending。
 - 仍沿用协议 2 和原渠道执行 ID。无须改写历史单或重建数据库，保留原阅读回执格式。只在新客户端使用新增工具字段。只读采集仍用 dy_leads。

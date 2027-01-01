@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
-import { externalTender, type Order } from '../../packages/core/model'
+import { missingWrite, externalTender, type Order } from '../../packages/core/model'
 import { accountLabel, isLocal } from './bindings'
 import { metricDisplay, quantity, StatusTag, time, useApp } from './ui'
 
@@ -72,6 +72,7 @@ export function orderAttainment(o: Order): OrderAttainment {
 }
 
 export function summarizeAttainment(orders: Order[]): AttainmentSummary {
+  let totalMetrics = 0
   let metCount = 0
   let blockedCount = 0
   let runningCount = 0
@@ -79,6 +80,8 @@ export function summarizeAttainment(orders: Order[]): AttainmentSummary {
   let sumTarget = 0
   let sumHeld = 0
   for (const o of orders) {
+    if (missingWrite(o)) continue
+    totalMetrics++
     const a = orderAttainment(o)
     if (a.met) metCount++
     if (a.blocked) blockedCount++
@@ -90,7 +93,7 @@ export function summarizeAttainment(orders: Order[]): AttainmentSummary {
     }
   }
   return {
-    totalMetrics: orders.length,
+    totalMetrics,
     metCount,
     blockedCount,
     runningCount,
@@ -109,6 +112,7 @@ export function orderAccountShort(devices: Parameters<typeof accountLabel>[0], o
 }
 
 export function CompletionReadout({ o }: { o: Order }) {
+  if (missingWrite(o)) return <span className="muted">历史只读 · 未授权提交</span>
   const a = orderAttainment(o)
   if (a.unlimited) {
     return (
@@ -149,6 +153,7 @@ export function CompletionReadout({ o }: { o: Order }) {
 }
 
 export function AttainmentBar({ o, compact = false }: { o: Order; compact?: boolean }) {
+  if (missingWrite(o)) return <span className="muted">不计入达成率</span>
   const a = orderAttainment(o)
   const sub = a.unlimited
     ? a.met
@@ -359,8 +364,9 @@ export function AccountGoalBoard({
   )
 }
 
-export function ProjectGoalCards({ orders }: { orders: Order[] }) {
+export function ProjectGoalCards({ orders: all }: { orders: Order[] }) {
   const { s } = useApp()
+  const orders = all.filter(o => !missingWrite(o))
   if (!orders.length) return null
   const sum = summarizeAttainment(orders)
   return (

@@ -78,30 +78,27 @@ for (const count of [21, 11]) test('猎聘每屏 6 项，完整读取 ' + count 
   const names = Array.from({ length: count }, (_, i) => '研发 ' + (i + 1) + '·重庆');
   const keys = names.map(name => name.replace(/\s/g, ''));
   const { run, scans } = await fixture(t, names, Object.fromEntries(keys.map(name => [name, '企业'])));
-  const preview = await run({ op:'preview', spaceName:'preview-space', profileId:'account-profile' }, 'scrolled');
-  assert.equal(preview.discoveredJobs, count);
-  assert.equal(preview.mappedJobs, count);
-  const args = { op:'scan', limit:1, dryRun:true, guarded:true, profileId:'account-profile', spaceName:'claim-space' };
+  const args = { op:'scan', limit:1, dryRun:false, guarded:true, profileId:'account-profile', spaceName:'claim-space' };
+  const scanned = new Set<string>();
   for (const pos of [0, 6, count - 1]) {
     const result = await run({ ...args, job:names[pos] }, 'scrolled');
     assert.equal(result.job, keys[pos]);
     assert.equal(result.file, undefined);
-    assert.deepEqual(result.remaining_jobs, keys.filter(k => k !== keys[pos]));
+    assert.equal(result.discoveredJobs, count);
+    assert.equal(result.mappedJobs, count);
+    scanned.add(keys[pos]);
+    assert.deepEqual(result.remaining_jobs, keys.filter(k => !scanned.has(k)));
   }
-  assert.deepEqual(await readdir(scans), []);
-  const formal = await run({ ...args, dryRun:false, job:names[0] });
-  assert.equal(formal.job, keys[0]);
-  assert.equal(formal.file,undefined);
-  assert.ok((await readdir(scans)).length>0);
-  const next = await run({ ...args, previewJobs:[keys[1]] });
-  assert.equal(next.job, keys[2]);
-  assert.equal(next.remaining_jobs.length, count - 3);
+  assert.equal((await readdir(scans)).length,3);
+  const next = await run(args);
+  assert.equal(next.job, keys[1]);
+  assert.equal(next.remaining_jobs.length, count - 4);
 });
 
 test('虚拟菜单区分页面岗位与映射岗位，缺岗、错城市、滚动卡住或跳页时不换岗', async t => {
   const names = Array.from({ length: 21 }, (_, i) => '岗' + i + '·重庆');
   const { run, scans } = await fixture(t, names, { [names[17]]:'甲', [names[20]]:'乙', '岗17·上海':'丙' });
-  const args = { op:'scan', limit:1, dryRun:true, guarded:true, profileId:'account-profile', spaceName:'claim-space' };
+  const args = { op:'scan', limit:1, dryRun:false, guarded:true, profileId:'account-profile', spaceName:'claim-space' };
   const scan = await run(args);
   assert.equal(scan.job, names[17]);
   assert.equal(scan.discoveredJobs, 21);
@@ -110,7 +107,7 @@ test('虚拟菜单区分页面岗位与映射岗位，缺岗、错城市、滚�
   assert.equal((await run({ ...args, job:'岗17·上海' })).code, 'unknownJob');
   assert.equal((await run({ ...args, job:names[0] })).code, 'unknownJob');
   for (const variant of ['stuck', 'jump', 'short']) assert.equal((await run(args, variant)).code, 'jobListIncomplete');
-  assert.deepEqual(await readdir(scans), []);
+  assert.equal((await readdir(scans)).length,1);
 });
 
 test('本机核验读取岗位而不选岗，不写扫描文件，换号时停止', async t => {
@@ -162,10 +159,11 @@ test('首句点按后页面没有确认时保留待核对标记，第二次领�
   assert.equal((await run(claimed)).code, 'unknownSubmission');
 });
 
-test('只读验收只回传岗位、卡片数和额度，流程不写入扫描或开聊台账', async t => {
+test('未授权筛选和旧版入口均不启动工作空间或写入台账', async t => {
   const { scans, run } = await fixture(t);
   assert.deepEqual(await run({ op: 'preview', spaceName: 'preview-space', profileId: 'account-profile' }),
-    { op: 'preview', ok: true, quota: 41, discoveredJobs: 3, mappedJobs: 3, cardsObserved: 1 });
+    { op: 'preview', ok: false, code: 'notAuthorized' });
+  assert.equal((await run({ op: 'scan', dryRun: true })).code, 'notAuthorized');
   await assert.rejects(readFile(join(scans, 'space.json')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(scans, '../../ledger/liepin_screening.json')), { code: 'ENOENT' });
 });

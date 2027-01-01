@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import {recordProfileSample,reportTask,taskIntent,taskStatus} from '../packages/core/task-protocol.ts'
 import {Agent,defaults,readProfiles} from '../apps/client/agent.ts'
 import {ActionFailure,renderScreeningScript} from '../packages/runtime/ego.ts'
-import {claim,command,report,manualClaim,tick} from '../packages/core/domain.ts'
-import {emptyState,isSocialTask,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
+import {claim,command,forDevice,report,manualClaim,tick} from '../packages/core/domain.ts'
+import {emptyState,isSocialTask,requiresWrite,templates,orderConflicts,type Kind,type Task} from '../packages/core/model.ts'
 import {composePolicy} from '../packages/core/policy.ts'
 import {upgrade} from '../packages/core/migration.ts'
 import {ManualDesk} from '../apps/client/manual.ts'
@@ -30,7 +30,7 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
     accounts:device.profiles.map(profile=>({platform,account:'user'+profile,profile,deviceId:device.id}))}})
   command(s,{op:'task',task:{name:'任务',kind,projectId:s.projects[0].id,accountIds:['userA','userB'],params}})
   const task=s.tasks[0]
-  return {s,task,device,run:(write=false,accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
+  return {s,task,device,run:(write=requiresWrite(kind),accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
 }
 test('抖音私信巡检按计划每账号只下发一次，旧版客户端等待升级',()=>{
   const {s,task,device}=setup('dy_inbox')
@@ -944,12 +944,42 @@ for(const kind of ['xhs_mutual','dy_mutual'] as const) test(kind+' 指定名单�
   assert.ok(orderConflicts(a,{...b.account,profile:a.account.profile},'pc'))
 })
 for (const kind of ['xhs_leads','xhs_comment_dm','dy_comment','dy_comment_dm','xhs_mutual','dy_mutual'] as const)
-  test(kind+' 只读预演无写权限',()=>{
+  test(kind+' 单次下发和启用计划都要求明确授权',()=>{
     const {s,task,run}=setup(kind,kind.endsWith('mutual')?direct:{},['关键词'])
-    run()
-    assert.equal(claim(s,'pc')!.write,false)
+    assert.throws(()=>run(false),/授权真实提交/)
+    const request={taskId:task.id,accountIds:['userA']}
+    assert.throws(()=>command(s,{op:'run',...request}),/授权真实提交/)
+    assert.throws(()=>command(s,{op:'plan',plan:{...request,repeat:'daily'}}),/授权真实提交/)
+    assert.equal(s.orders.length+s.plans.length,0)
     assert.deepEqual(composePolicy(s,task,false).allowed,[])
   })
+test('未授权旧计划停用，旧单不交付、不续领、不自动授权，已完成单据保留原记录',()=>{
+  const {s,task,device,run}=setup('xhs_leads',{},['词'])
+  const [order]=run(true)
+  const delivery=claim(s,device.id)!
+  const attempt=delivery.attempts[0].id
+  report(s,device.id,{id:order.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+  order.write=false
+  const history={...structuredClone(order),id:'past',status:'done' as const,stats:{read:5}}
+  const original=structuredClone(history)
+  const queued={...structuredClone(order),id:'queued',status:'queued' as const,attempts:[]}
+  s.orders.push(history,queued)
+  command(s,{op:'plan',plan:{taskId:task.id,start:s.now+86400000,enabled:false}})
+  const plan=s.plans[0]
+  plan.enabled=true
+  assert.throws(()=>manualClaim(s,device.id,{id:order.id,attempt,owner:'a'.repeat(64),agent:'DSH'}),/授权真实提交/)
+  assert.equal(forDevice(s,order,device),undefined)
+  assert.equal(claim(s,device.id),undefined)
+  assert.equal(plan.enabled,false)
+  assert.match(plan.migrationHold!,/授权真实提交/)
+  assert.ok(!plan.write && !order.write && !queued.write)
+  assert.equal(order.status,'stopped')
+  assert.equal(queued.status,'stopped')
+  assert.throws(()=>command(s,{op:'control',id:queued.id,action:'retry'}),/授权真实提交/)
+  tick(s,plan.start)
+  assert.equal(s.orders.length,3)
+  assert.deepEqual(history,original)
+})
 test('旧自动配置下交付能力不足不消耗轮次，补齐后仅下发',()=>{
   const {s,device,run}=setup('xhs_leads',{},['词'])
   s.deliveryOnly=false

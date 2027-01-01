@@ -34,7 +34,7 @@ test('执行详情分别显示互关连续次数、授权上限和历史累计',
   }
 })
 
-test('评论预演计量已读作品，实发按确认发送，互关按主页与关注分别计量', () => {
+test('历史只读单保留已读作品计数，实发按确认发送，互关按主页与关注分别计量', () => {
   for (const kind of ['dy_comment','xhs_leads','dy_comment_dm','xhs_comment_dm','xhs_mutual','dy_mutual']) {
     const o={task:{kind},write:false,stats:{read:5,sent:2,followed:3}} as unknown as Order
     const mutual=kind.endsWith('_mutual')
@@ -131,6 +131,8 @@ test('达成率计算区分已确认与待核占位，无定额外部招投标�
   assert.equal(a3.unlimited, true)
   assert.equal(Number.isNaN(a3.pct), false)
 
+  const historical = { ...o2, write:false, stats:{read:50} }
+  assert.deepEqual(summarizeAttainment([o1, historical]), summarizeAttainment([o1]))
   const sum = summarizeAttainment([o1, o2, ext])
   assert.equal(sum.totalMetrics, 3)
   assert.equal(sum.metCount, 1)

@@ -26,7 +26,7 @@ export function unfollowActions(): Actions {
       const candidate = status.unfollowTargets?.find(r=>r.target===args.target)
       requireFact(ctx.memory.get('owner')===ctx.order.account.account && candidate && status.unfollowBatch &&
         status.unfollowBatch.after===undefined,'请先 check 并按本轮到期名单核实')
-      requireFact(ctx.order.write ? status.allowed.includes('unfollow') : status.goal.remaining>0,'已达本轮上限')
+      requireFact(ctx.order.write && status.allowed.includes('unfollow'),'已达本轮上限')
       ctx.memory.delete('target')
       let value:z.infer<typeof label>='未知'
       let page:string|undefined

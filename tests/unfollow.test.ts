@@ -46,7 +46,7 @@ function setup(kind:'dy_unfollow'|'xhs_unfollow',write=true) {
   }
   const run=()=>command(s,{op:'run',taskId:task.id,write},now)[0]
   s.components[0].files=[]
-  assert.throws(run,/支持取消关注/)
+  if (write) assert.throws(run,/支持取消关注/)
   s.components[0].files=['unfollow-flow.js']
   const o=run()
   assert.equal(claim(s,'pc',now)?.id,o.id)
@@ -145,13 +145,8 @@ for(const kind of ['dy_unfollow','xhs_unfollow'] as const) {
     }
   })
 
-  test(kind+' 只读预演仅开放主页核实',()=>{
-    const {o,send,status}=setup(kind,false)
-    assert.deepEqual(Object.keys(actionCatalog(o)),['check','inspect_home'])
-    send({type:'unfollowCount',stage:'before',count:2})
-    send({type:'unfollowRead',target:'a',label:'已关注'})
-    assert.equal(status().goal.completed,1)
-    assert.deepEqual(status().allowed,[])
+  test(kind+' 取消关注未授权时拒绝下发',()=>{
+    assert.throws(()=>setup(kind,false),/授权真实提交/)
   })
 
   test(kind+' 识别精确总数和唯一按钮，拦截关系变化与遮挡',()=>{
