@@ -90,6 +90,8 @@ export const writes = {
 } as const satisfies Record<Kind,readonly string[]>
 export const requiresWrite = (kind:Kind) => writes[kind]?.length !== 0
 export const missingWrite = (o:Pick<Order,'task'|'write'>) => requiresWrite(o.task.kind) && o.write !== true
+export const openOperation = (op:Pick<import('./operations.ts').Operation,'status'>) =>
+  ['pending','unknown','submitted'].includes(op.status)
 export const isSocialTask=(kind?:Kind)=>!!kind && (kind.startsWith('dy_') || kind.startsWith('xhs_')) && Object.hasOwn(templates,kind)
 // 小红书两个评论渠道共用异常取证和分步计时。
 export const monitoredKind=(kind:Kind)=>Object.hasOwn(templates,kind) && kind!=='dy_comment_dm'
@@ -243,7 +245,33 @@ export type NodeSpec = {
   condition?: 'empty' | 'results'
   children?: NodeSpec[]
 }
+export type DailyChannel = 'primary' | 'comment' | 'dm'
+export type DailyAccountTarget = { account: string; channel: DailyChannel; target: number }
+export type TaskDaily = {
+  enabled: boolean
+  schedule: 'daily' | 'weekdays'
+  accountTargets: DailyAccountTarget[]
+}
+export type DailyGoal = DailyAccountTarget & {
+  id: string
+  day: string
+  projectId: string
+  taskId: string
+  canonicalTaskId: string
+  taskVersion: number
+  kind: Kind
+  platform: Platform
+  created: number
+  updated: number
+  revision: number
+  /** 仅用于识别确认期间的余量变化，授权始终重新汇总执行单。 */
+  allocatableAtRevision?: number
+}
 export type Task = {
+  daily?: TaskDaily
+  archived?: boolean
+  archivedAt?: number
+  canonicalTaskId?: string
   migrationHold?:string
   policyIds?: string[]
   workDir?: string
@@ -258,6 +286,7 @@ export type Task = {
   mode: Mode
   bot: string
   dshModel?: string
+  /** 单账号单批上限，日指标独立保存在 daily。 */
   limit: number
   params: Record<string, unknown>
   nodes: NodeSpec[]
@@ -324,6 +353,11 @@ export type Attempt = {
   runbook?: RunbookRef
 }
 export type Order = {
+  dailyLimited?: true
+  dailyGoalId?: string
+  dailyChannel?: DailyChannel
+  businessDay?: string
+  stopReason?: string
   unfollowTargets?: import('./unfollow.ts').UnfollowCandidate[]
   dyStage?:{mode:DyChannels;index:number;completed?:boolean}
   dyContacted?:string[]
@@ -419,7 +453,7 @@ export function recoveryCount(o:Pick<Order,'task'|'recoveries'|'recoveryStreak'>
   const total=o.recoveries??0
   return o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual' ? o.recoveryStreak??total : total
 }
-export function goalMetric(o: Pick<Order, 'task' | 'write'>) {
+export function goalMetric(o: {task: Pick<Task,'kind'>; write: boolean}) {
   if (!o.write || o.task.kind === 'dy_leads') return 'read'
   if (isUnfollow(o.task.kind)) return 'unfollowed'
   if (o.task.kind === 'xhs_mutual' || o.task.kind === 'dy_mutual') return 'followed'
@@ -529,6 +563,12 @@ type OperationView=Pick<import('./operations.ts').Operation,'id'|'orderId'|'atte
   Pick<import('./operations.ts').Intent,'target'|'action'|'reason'|'noteId'> & {
     evidence:Pick<import('./operations.ts').Operation['evidence'][number],'eventId'|'accepted'|'detail'|'agent'|'attemptId'|'orderId'|'recorded'|'correction'|'receiptId'>[]
   }
+export type ArchivedResult = {
+  id: string; projectId: string; account: string; platform: Platform
+  taskId: string; taskName: string; kind: Kind; stats: Record<string,number>; created: number; write: boolean
+  start?: number; limit?: number; status?: Status; channel?: DailyChannel
+  dailyGoalId?: string; canonicalTaskId?: string; businessDay?: string
+}
 export type State = {
   schemaVersion?:2
   migratedAt?:number
@@ -546,6 +586,7 @@ export type State = {
   /** 员工操作手册：草稿可改，发布后不可变；每个版本一条。 */
   runbooks?: Runbook[]
   tasks: Task[]
+  dailyGoals?: DailyGoal[]
   plans: Plan[]
   orders: Order[]
   devices: Device[]
@@ -559,7 +600,7 @@ export type State = {
   clearedDeliveries?: Record<string,string[]>
   archivedPlans?: Record<string,string>
   protectedOrders?: {id:string; platform:string; account:string; kind:Kind; projectId:string; noteId?:string; at:number}[]
-  archivedResults?: {id:string;projectId:string;account:string;platform:Platform;taskId:string;taskName:string;kind:Kind;stats:Record<string,number>;created:number;write:boolean}[]
+  archivedResults?: ArchivedResult[]
   contacts: Contact[]
   documents: Doc[]
   components: Component[]

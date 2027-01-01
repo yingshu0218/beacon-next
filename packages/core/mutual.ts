@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { dayKey } from './daily-goals.ts'
 import type { Order, State } from './model.ts'
 
 export const isMutual = (kind: string) => kind === 'xhs_mutual' || kind === 'dy_mutual'
@@ -24,7 +25,7 @@ export function inferredMutualStop(message:string) {
   return /followReverted|followUnverified|复核仍未关注|关注[^，。；\n]{0,14}(回退|不明|无效|不成功|未生效|未确认|受限|限制|频繁)|关注(?:操作|结果|回读|复核|验证|点击|连续|多次|一直|均|仍|都|已|了|\s|\d+次){0,6}(失败|异常)|掉关|账号.{0,10}(限制|受限|被封|风控)|限频|rate.?limit|restrictedSelf/i.test(message)
 }
 export const greetingLimit=10
-export const greetingDay=(ms:number)=>new Date(ms+28800000).toISOString().slice(0,10)
+export const greetingDay=dayKey
 export function xhsMessageId(id:string,account:string,target:string) {
   const [a,b,key,...rest]=id.split('.')
   return !!key && !/^(?:-|0+$|\d{13}-)/.test(key) && !/\s/.test(key) && !rest.length && account!==target && ((a===account && b===target)||(b===account && a===target))
@@ -32,7 +33,10 @@ export function xhsMessageId(id:string,account:string,target:string) {
 // 按原操作日统计，不因补证、换项目、换设备或清理执行单重置。仅执行组件在发送时核实的互关关系可豁免。
 export function greetingBudget(s:State,o:Order,now:number) {
   if(!['xhs_mutual','xhs_comment_dm'].includes(o.task.kind) || !o.write) return
-  const account=o.account.account,day=greetingDay(now)
+  return greetingBudgetForAccount(s,o.account.account,now)
+}
+export function greetingBudgetForAccount(s:State,account:string,now:number) {
+  const day=greetingDay(now)
   const used=new Set<string>(),held=new Set<string>(),pending=new Set<string>()
   for(const r of s.operations??[]) {
     if(!['xhs_mutual','xhs_comment_dm'].includes(r.kind) || r.account!==account || r.intent.action!=='message' || greetingDay(r.at)!==day)continue

@@ -274,7 +274,7 @@ function App() {
     const token = ++seq.current
     try {
       let key: string | undefined
-      if (cmd.op === 'run' || cmd.op === 'diagnose') {
+      if (['run','runLimited','organizeTasks','setCanonicalTask','setTaskDaily','archiveTask','restoreTask','diagnose'].includes(cmd.op)) {
         const body = JSON.stringify(cmd)
         if (lastRun.current?.body !== body) lastRun.current = { body, key: localKey() }
         key = lastRun.current.key
@@ -451,9 +451,14 @@ function App() {
                 <RefreshCw className={fetching ? 'spin' : ''} />
               </button>
               <span className="topbar-sep" />
-              <button className="primary btn-sm" onClick={() => edit({ type: 'order' })}>
+              <button
+                className="primary btn-sm"
+                aria-label="新建执行单"
+                title="新建执行单"
+                onClick={() => edit({ type: 'order' })}
+              >
                 <Plus />
-                新建执行单
+                <span>新建执行单</span>
               </button>
             </div>
           </div>

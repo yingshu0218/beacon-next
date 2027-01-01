@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { dayKey } from '../../packages/core/daily-goals'
 import {
   CalendarDays,
   Check,
@@ -30,7 +31,8 @@ export type Page =
   | 'downloads'
 export type Route = { page: Page; id?: string; tab?: string }
 export type Command = { op: string; [key: string]: unknown }
-export type WebState = State & { publicDebug: boolean; orderIds?: string[] }
+export type WebState = State & { publicDebug: boolean; orderIds?: string[]
+  greetingBudgets?: Record<string,ReturnType<typeof import('../../packages/core/mutual').greetingBudgetForAccount>> }
 export type Editor = {
   prepare?: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'dyReplies' | 'accounts' | 'task'
   type: 'order' | 'plan' | 'task' | 'project'
@@ -65,7 +67,7 @@ export function go(page: Page, id = '', tab = '') {
   location.hash = [page, id, tab].map(encodeURIComponent).join('/').replace(/\/+$/, '')
 }
 const dayMs = 86400000
-export const day = (n: number) => new Date(n + 8 * 3600000).toISOString().slice(0, 10)
+export const day = dayKey
 export const time = (n: number) => new Date(n + 8 * 3600000).toISOString().slice(11, 16)
 export const stamp = (date: string, clock = '00:00') => Date.parse(date + 'T' + clock + ':00+08:00')
 export const offsetDay = (date: string, days: number) => day(stamp(date) + days * dayMs)

@@ -21,8 +21,7 @@ function Totals({ data }: { data: Summary }) {
   const yesterday = history.at(-2)!
   const rateDelta = current.rate - yesterday.rate
   const leadDelta = current.leads - yesterday.leads
-  const todayMet = data.rows.reduce((acc, r) => acc + r.today.met, 0)
-  const todayMetrics = data.rows.reduce((acc, r) => acc + r.today.metrics, 0)
+  const {metCount:todayMet,totalMetrics:todayMetrics}=current
   return (
     <div className="overview-totals kpi-strip kpi-5">
       <a className="kpi-card hero overview-total-link" href="#today">
@@ -36,14 +35,14 @@ function Totals({ data }: { data: Summary }) {
         </div>
         <div className="kpi-val">{current.target > 0 ? current.rate + '%' : '—'}</div>
         <div className="att-bar sm">
-          <span className="att-seg-done" style={{ width: current.rate + '%', background: 'var(--accent)' }} />
+          <span className="att-seg-done" style={{ width: Math.min(100,current.rate) + '%', background: 'var(--accent)' }} />
         </div>
         <div className="kpi-foot">
           {current.target > 0 ? `已确认 ${count(current.done)} / ${count(current.target)}` : '今日暂无定额指标'}
         </div>
       </a>
 
-      <a className="kpi-card overview-total-link" href={'#orders//' + current.date} title="按执行单计划开始日期统计">
+      <a className="kpi-card overview-total-link" href="#today" title="查看今日账号日指标">
         <div className="kpi-top">
           <span>已达标指标</span>
           <span className="kpi-dot ok" />
@@ -52,7 +51,10 @@ function Totals({ data }: { data: Summary }) {
           {count(todayMet)}
           <span className="denom">/ {count(todayMetrics)}</span>
         </div>
-        <div className="kpi-foot">今日 {count(current.orders)} 张执行单</div>
+        <div className="kpi-foot">
+          {!todayMetrics?'暂无定额指标':current.sumGap?'缺口 '+count(current.sumGap):'无缺口'}
+          {!!current.sumExcess && <span className="gap-pill gap-excess">超 +{current.sumExcess}</span>}
+        </div>
       </a>
 
       <a className="kpi-card attention overview-total-link" href="#orders//waiting" title="查看所有待人工处理的执行单，含往日未处理项">
@@ -99,7 +101,7 @@ function Totals({ data }: { data: Summary }) {
 
 function Distribution({ data }: { data: Summary }) {
   const { distribution, current } = data
-  const total = current.orders
+  const total = current.totalMetrics
   const visible = groups.filter((key) => distribution[key])
   let angle = 0
   const slices = visible.map((key) => {
@@ -124,14 +126,14 @@ function Distribution({ data }: { data: Summary }) {
         >
           <div>
             <strong>{count(total)}</strong>
-            <small>总单数</small>
+            <small>定额指标</small>
           </div>
         </div>
         <div className="distribution-key">
           {groups.map((key) => (
             <a
               key={key}
-              href={'#orders//' + current.date + '~' + key}
+              href="#today"
               title={key === 'other' ? '已安排、排队中、已暂停、已停止、已跳过' : statuses[key]?.[0]}
             >
               <i style={{ background: groupColors[key] }} />
@@ -157,7 +159,7 @@ function ProjectTable({ data }: { data: Summary }) {
   const rows = data.rows
     .filter(({ project }) => project.name.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => b[period].orders - a[period].orders || b[period].leads - a[period].leads)
-  function inspect(id: string, page: 'orders' | 'data' | 'tasks', tab = '') {
+  function inspect(id: string, page: 'orders' | 'data' | 'tasks' | 'today', tab = '') {
     scope(id)
     go(page, '', tab)
   }
@@ -200,11 +202,10 @@ function ProjectTable({ data }: { data: Summary }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ project, waiting, [period]: { leads, sumDone, sumTarget, met, metrics } }) => {
+              {rows.map(({ project, waiting, [period]: { leads, sumDone, sumTarget, met, metrics, rate, sumGap, sumExcess } }) => {
                 const { id, name, accounts } = project
                 const href = '#projects/' + encodeURIComponent(id)
-                const rate = sumTarget > 0 ? Math.round((sumDone / sumTarget) * 100) : 0
-                const tier = sumTarget > 0 && rate >= 100 ? 'done' : waiting > 0 ? 'waiting' : 'running'
+                const tier = metrics > 0 && !sumGap ? 'done' : waiting > 0 ? 'waiting' : 'running'
                 return (
                   <tr key={id}>
                     <td>
@@ -217,7 +218,7 @@ function ProjectTable({ data }: { data: Summary }) {
                       </a>
                     </td>
                     <td className="col-num mono">
-                      <button onClick={() => inspect(id, 'orders', date)} aria-label={name + label + '执行单'}>
+                      <button onClick={() => inspect(id, all?'orders':'today')} aria-label={name + label + '指标'}>
                         <strong>{met}</strong> / {metrics}
                       </button>
                     </td>
@@ -230,11 +231,12 @@ function ProjectTable({ data }: { data: Summary }) {
                           <div className="att-top">
                             <span className={'att-pct t-' + tier}>{rate}%</span>
                             <span className="att-sub">
-                              {sumTarget - sumDone === 0 ? '全部达标' : `差 ${count(sumTarget - sumDone)}`}
+                              {metrics>0 && !sumGap ? '全部达标' : `差 ${count(sumGap)}`}
+                              {!!sumExcess && <span className="gap-pill gap-excess">超 +{count(sumExcess)}</span>}
                             </span>
                           </div>
                           <div className="att-bar sm">
-                            <span className={'att-seg-done t-' + tier} style={{ width: rate + '%' }} />
+                            <span className={'att-seg-done t-' + tier} style={{ width: Math.min(100,rate) + '%' }} />
                           </div>
                         </div>
                       ) : (

@@ -1,6 +1,8 @@
-import { missingWrite, orderGoal, requiresWrite } from '../../packages/core/model'
+import { dyStages, missingWrite, orderGoal, requiresWrite } from '../../packages/core/model'
+import { dailyChannel } from '../../packages/core/daily-goals'
 import { useState, type FormEvent } from 'react'
-import { AccountGoalBoard, orderAccountShort, orderAttainment, summarizeAttainment } from './attainment'
+import { AccountGoalBoard, orderAccountShort, orderAttainment, type GoalFilter } from './attainment'
+import { channelNames, metricRows, summarizeMetrics } from './goal-data'
 import {
   AlertTriangle,
   Calendar,
@@ -53,8 +55,7 @@ function blockName(o: Order) {
   const att = orderAttainment(o)
   return short + ' · ' + platform + ' · ' + o.task.name.replace(platform, '').trim() + (att.unlimited ? '' : ' · ' + att.pct + '%')
 }
-const pct = (o: Order) => o.task.kind === 'tender_research' && o.status === 'done' ? 100 :
-  Math.min(100, Math.round((progress(o) / Math.max(o.tenderNotices?.length ?? o.task.limit, 1)) * 100))
+const pct = (o: Order) => orderAttainment(o).pct
 const canMove = (o: Order) => ['scheduled', 'queued'].includes(o.status) && !o.attempts.length
 const repeats = { once: '仅一次', daily: '每天', weekdays: '工作日' }
 
@@ -258,7 +259,7 @@ function Timeline({
                           <span className="percent">
                             {pct(o)}%
                             <i>
-                              <b style={{ width: pct(o) + '%' }} />
+                        <b style={{ width: Math.min(100, pct(o)) + '%' }} />
                             </i>
                           </span>
                         )}
@@ -337,7 +338,7 @@ export function Today() {
   const today = day(s.now)
   const [chosen, setDate] = useState(''),
     [selected, select] = useState(''),
-    [goalFilter, setGoalFilter] = useState<'all' | 'unmet' | 'blocked' | 'met'>('all')
+    [goalFilter, setGoalFilter] = useState<GoalFilter>('all')
   const date = chosen || today
   const orders = s.orders.filter(
     (o) =>
@@ -353,10 +354,13 @@ export function Today() {
   const running = orders.filter((o) => o.status === 'running')
   const current = orders.find((o) => o.id === selected) || running[0] || waiting[0] || orders[0]
   const currentAtt = current ? orderAttainment(current) : null
-  const sum = summarizeAttainment(orders)
+  const metrics = metricRows(s, date).filter(row => !projectId || row.projectId === projectId)
+  const sum = summarizeMetrics(metrics)
   const onlineCount = s.devices.filter((d) => online(d, s.now)).length
   const toOrder = () => edit({ type: 'order', date })
   const wait = waiting[0]
+  const blocked = metrics.find(r=>r.blocked && r.progress.target)
+  const underway = metrics.find(r=>r.running && r.progress.target)
   return (
     <div className="today">
       <header className="today-head">
@@ -381,16 +385,18 @@ export function Today() {
       <div className="kpi-strip kpi-4">
         <button type="button" className="kpi-card hero" onClick={() => setGoalFilter('all')}>
           <div className="kpi-top">
-            <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>今日综合达成率</span>
+            <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>{date===today?'今日':date}综合达成率</span>
             <span className="kpi-dot ok" />
           </div>
-          <div className="kpi-val">{sum.sumTarget > 0 ? sum.weightedPct + '%' : '—'}</div>
+          <div className="kpi-val">{sum.sumTarget > 0 ? sum.rate + '%' : '—'}</div>
           <div className="att-bar sm">
-            <span className="att-seg-done" style={{ width: sum.weightedPct + '%', background: 'var(--accent)' }} />
+            <span className="att-seg-done" style={{ width: Math.min(100,sum.rate) + '%', background: 'var(--accent)' }} />
           </div>
           <div className="kpi-foot">
             达标 {sum.metCount} / {sum.totalMetrics} 项
             {sum.sumTarget > 0 ? ` · ${sum.sumDone} / ${sum.sumTarget}` : ''}
+            {!!sum.sumGap && ' · 差 '+sum.sumGap}
+            {!!sum.sumExcess && ' · 超 +'+sum.sumExcess}
           </div>
         </button>
 
@@ -404,12 +410,12 @@ export function Today() {
             <span className="denom">项</span>
           </div>
           <div className="kpi-foot">
-            {wait ? `${orderAccountShort(s.devices, wait)} ${orderAttainment(wait).pct}%` : '当前无受阻指标'}
+            {blocked ? `${blocked.account} ${Math.round(blocked.progress.percent)}%` : '当前无受阻指标'}
             <span className="kpi-cta">筛出 →</span>
           </div>
         </button>
 
-        <button type="button" className="kpi-card" onClick={() => setGoalFilter('unmet')}>
+        <button type="button" className="kpi-card" onClick={() => setGoalFilter('running')}>
           <div className="kpi-top">
             <span>推进中指标</span>
             <span className="kpi-dot run" />
@@ -419,8 +425,8 @@ export function Today() {
             <span className="denom">项</span>
           </div>
           <div className="kpi-foot">
-            {running[0]
-              ? `${orderAccountShort(s.devices, running[0])} ${orderAttainment(running[0]).pct}%`
+            {underway
+              ? `${underway.account} ${Math.round(underway.progress.percent)}%`
               : '暂无进行中任务'}
           </div>
         </button>
@@ -439,7 +445,8 @@ export function Today() {
       </div>
 
       <AccountGoalBoard
-        orders={orders}
+        metrics={metrics}
+        date={date}
         selectedId={current?.id}
         onSelect={select}
         filter={goalFilter}
@@ -773,10 +780,10 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   const { s, edit, projectId: scope, scope: setScope, command, notify } = useApp()
   const plan = e.type === 'plan'
   const [existing] = useState(() => s.plans.find((p) => p.id === e.id))
-  const original = s.tasks.find((t) => t.id === (existing?.taskId || e.taskId))
+  const original = s.tasks.find((t) => !t.archived && t.id === (existing?.taskId || e.taskId))
   const [projectId, pickProject] = useState(original?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const project = s.projects.find((p) => p.id === projectId)
-  const tasks = s.tasks.filter((t) => t.projectId === projectId)
+  const tasks = s.tasks.filter((t) => !t.archived && t.projectId === projectId)
   const [taskId, pickTask] = useState(original?.id || (existing || e.taskId ? '' : tasks[0]?.id || ''))
   const task = tasks.find((t) => t.id === taskId)
   const dm = isCommentOutreach(task?.kind)
@@ -809,6 +816,12 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
       : e.time || (day(s.now + 10 * minute) === date ? time(s.now + 10 * minute) : '09:00'),
   )
   const [asap, immediate] = useState(!plan && (!e.date || e.date === day(s.now)))
+  const stages = task && !plan && (asap || date===day(s.now)) ? dyStages(task,channels) : []
+  const reminders = stages.length ? metricRows(s,day(s.now)).flatMap(({goal,progress})=>{
+    if(!goal || goal.canonicalTaskId!==(task?.canonicalTaskId??task?.id) || !ids.includes(goal.account)) return []
+    const stage=stages.find(t=>dailyChannel(t.kind)===goal.channel)
+    return stage?[{goal,progress,limit:stage.limit}]:[]
+  }) : []
   const [minutes, duration] = useState(existing?.minutes || 60)
   const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || (tender && plan ? 'daily' : 'once'))
   const [enabled, enable] = useState(existing?.enabled ?? true)
@@ -827,7 +840,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
   }
   function changeTask(id: string) {
     selectChannels(undefined)
-    const next = s.tasks.find((t) => t.id === id)
+    const next = s.tasks.find((t) => !t.archived && t.id === id)
     pickTask(id)
     chooseAccounts(initialAccounts(s.projects.find((p) => p.id === next?.projectId), next))
   }
@@ -895,7 +908,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
               required
               set={(p) => {
                 pickProject(p)
-                changeTask(s.tasks.find((t) => t.projectId === p)?.id || '')
+                changeTask(s.tasks.find((t) => !t.archived && t.projectId === p)?.id || '')
               }}
             />
           </Field>
@@ -954,6 +967,13 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                       '中台到点搜索，有新公告才使用本机模型额度。电脑需在执行窗口内在线，未领取的公告可在下一轮再次匹配。'}</small>
                   </> : <>
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
+                  {!!reminders.length && <div className="banner warn">
+                    <b>日指标不会覆盖单批上限，普通派单可能超额。</b>
+                    {reminders.map(({goal,progress,limit})=><div key={goal.id}>
+                      {goal.account} · {channelNames[goal.channel]} · 今日目标 {goal.target} · 已确认 {progress.completed} · 缺口 {progress.gap} · 单批上限 {limit}
+                    </div>)}
+                    只需补齐差额时，请到「今日现场」查看可分配余量。
+                  </div>}
                   <div className="banner">
                     {channels?<><Field label="本次执行渠道及顺序">
                       <select value={channels} onChange={event=>selectChannels(event.target.value as DyChannels)}>

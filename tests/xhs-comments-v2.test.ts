@@ -222,6 +222,24 @@ test('未处置首信与未决关注都占用单篇名额，全部处置但无�
   assert.match(g.o.message??'',/前置关注名额/)
 })
 
+test('平台打招呼达限后仅原单补证能结清最后一席，人工停止保留停因',()=>{
+  for(const manual of [false,true]) {
+    const f=make(dm,1)
+    f.follow()
+    const msg=f.intent('message')
+    f.reserve(msg)
+    f.prove(msg,{result:'unknown',receiptId:undefined})
+    assert.equal(f.o.stats.unresolved,1)
+    f.event(manual?{type:'incident',kind:'user',message:'手动停止'}:
+      {type:'incident',kind:'platform',greetingLimit:true,message:'当日已达打招呼上限'})
+    assert.equal(f.o.status,'stopped')
+    f.prove(msg)
+    assert.equal(f.o.stats.sent,1)
+    assert.equal(f.o.stats.unresolved,0)
+    assert.deepEqual([f.o.status,f.o.stopReason],manual?['stopped','user']:['done','greetingLimit'])
+    assert.deepEqual(f.status().allowed,[])
+  }
+})
 test('同账号跨小红书首信任务共享当日打招呼保护，最后一人达标优先结算完成',()=>{
   const f=make(dm,10)
   for(let n=0;n<10;n++){
@@ -233,6 +251,7 @@ test('同账号跨小红书首信任务共享当日打招呼保护，最后一�
   }
   assert.equal(f.o.stats.sent,10)
   assert.equal(f.o.status,'done')
+  assert.equal(f.o.stopReason,'greetingLimit')
   const g=make(dm,1,f.s)
   assert.equal(g.status().greetings?.remaining,0)
   assert.deepEqual(g.status().allowed,[])

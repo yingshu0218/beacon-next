@@ -714,7 +714,13 @@ main {
   align-items: center;
   border-bottom: 1px solid var(--border-default);
   margin-bottom: 14px;
+  padding-bottom: 1px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 .tabs button {
   padding: 7px 0 10px;
@@ -1196,7 +1202,8 @@ main {
   white-space: nowrap;
 }
 .goal-table td {
-  height: 54px;
+  height: auto;
+  max-width: none;
   padding: 9px 14px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
@@ -1470,19 +1477,36 @@ body:has(dialog[open]) {
 @media (max-width: 600px) {
   .crumb,
   .scope svg:first-child,
-  .topbar-sep {
+  .connection .topbar-sep {
     display: none;
   }
   .topbar {
-    padding: 0 12px;
-    gap: 6px;
+    padding: 0 8px;
+    gap: 4px;
   }
   .scope {
-    max-width: 38%;
+    flex: 1 1 auto;
+    margin-left: 0;
+    min-width: 96px;
+    max-width: 44%;
+    overflow: hidden;
   }
   .scope select {
+    width: 100%;
+    min-width: 0;
     padding-left: 8px;
     padding-right: 22px;
+  }
+  .connection {
+    gap: 4px;
+  }
+  .connection .conn-pill {
+    gap: 4px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .connection .primary {
+    padding: 0 7px;
   }
   .cols,
   .kpi-4,
@@ -1495,6 +1519,21 @@ body:has(dialog[open]) {
   .toast {
     width: max-content;
     bottom: 64px;
+  }
+}
+@media (max-width: 440px) {
+  .connection .primary {
+    width: 30px;
+    min-height: 30px;
+    padding: 0;
+  }
+  .connection .primary > span {
+    display: none;
+  }
+}
+@media (max-width: 359px) {
+  .connection .conn-pill i {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,9 +1,13 @@
 import { douyinWorkSnapshot } from './douyin-work.ts'
 import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
+import { canSupplement, currentGoal, dailyChannel, dailyGoalProgress, dayKey } from './daily-goals.ts'
+import { checkArchive, checkSupplement, dailyChannelSchema, dailySchema, executionTask,
+  orderBinding, organizeTasks, syncAvailability, syncDailyGoals, validateDaily, validateGovernance } from './task-governance.ts'
 import { unfollowCandidates, unfollowParams } from './unfollow.ts'
 import { directoryReady, isSocialTask, isUnfollow } from './model.ts'
-import { acceptMutual, canRecoverSession, greetingBudget, greetingStop, hasCurrentRecoveryResult, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
+import { acceptMutual, canRecoverSession, greetingBudget, hasCurrentRecoveryResult, isMutual, mutualParams, mutualHistory, mutualReceipt } from './mutual.ts'
+import { settleGreetings } from './settlement.ts'
 import { createHash } from 'node:crypto'
 import { normalizeWorkDir, overlaps, projectTaskDirectory, taskDirectory } from './workspace.ts'
 import { pendingCheck } from './diagnostics.ts'
@@ -85,6 +89,10 @@ export const projectSchema = z.object({
     .default([]),
 })
 const taskSchema = z.object({
+  daily: dailySchema.optional(),
+  archived: z.boolean().optional(),
+  archivedAt: z.number().optional(),
+  canonicalTaskId: key.optional(),
   policyIds:z.array(z.uuid()).max(100).optional(),
   workDir: z.string().max(200).optional(),
   id: str,
@@ -133,7 +141,7 @@ const deviceSchema = z.object({
   component: key.optional(),
 })
 const docSchema = z.object({ id: str, title: key, body: text, projectId: str, version: z.int().optional() })
-export const dateKey = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 10)
+export const dateKey = dayKey
 export const active = (o: Order) => ['running', 'queued', 'scheduled', 'paused', 'recovering'].includes(o.status)
 function need<T>(v: T | undefined | null | false, reason: string): T {
   if (!v) throw Error(reason)
@@ -174,6 +182,7 @@ const authorizationRequired = '此任务须在中台明确授权真实提交后�
 function snapshots(s: State, p: RunScope, now: number, planId?: string): Order[] {
   const task = find(s.tasks, p.taskId),
     project = find(s.projects, task.projectId)
+  need(!task.archived,'已归档任务不能派单')
   need(!requiresWrite(task.kind) || p.write === true, authorizationRequired)
   need(!task.migrationHold,task.migrationHold||'请先核对任务迁移条件')
   if (isCommentTask(task.kind)) {
@@ -337,7 +346,7 @@ function snapshot(
     protocol: 2 as const,
     ...(unified && {dyGenerated:true as const}),
     batchId,
-    task: { ...task, accountIds: [account.account], params,
+    task: { ...executionTask(task), accountIds: [account.account], params,
       ...(supportsDirectory && task.autoWorkDir ? {workDir:taskDirectory(task)} : {}) },
     // 只下发本次研判用到的客户资料，不携带其他平台的账号、话术或拓展词。
     project: tender ? {
@@ -370,6 +379,80 @@ function snapshot(
 }
 function paramsForMutual(p:Record<string,unknown>) {
   need(typeof p.criteria==='string' && p.criteria.trim() && typeof p.message==='string' && p.message.trim(), '请填写业务相关筛选要求和私信语义参考')
+}
+
+const limitedSchema=z.strictObject({
+  ...scope,op:z.literal('runLimited'),account:key.optional(),accountIds:z.tuple([key]).optional(),
+  channel:dailyChannelSchema,dyChannels:z.never().optional(),limit:z.int().positive(),
+  dailyGoalId:key,taskVersion:z.int().positive(),dailyGoalRevision:z.int().positive(),
+  expectedAllocatable:z.int().nonnegative().optional(),
+})
+function runLimited(s:State,body:Record<string,unknown>,now:number) {
+  const p=limitedSchema.parse({...body,start:body.start===undefined?now:body.start})
+  const account=need(p.account??p.accountIds?.[0],'请明确指定一个补量账号')
+  need(account!=='all' && !(p.account && p.accountIds),'请只指定一个补量账号')
+  const t=find(s.tasks,p.taskId)
+  need(canSupplement(t.kind),'取消关注、巡检和招投标任务不支持差额补量')
+  need(t.version===p.taskVersion,'任务已更新，请刷新后再补量')
+  need(dayKey(p.start)===dayKey(now),'仅可补当日指标，请刷新')
+  need(isDyCommentTask(t.kind)===(p.channel!=='primary'),'请核对补量渠道')
+  // 必须完整经过原模板的迁移锁、mutualParams、设备、账号及规范检查，不能先改小 limit。
+  const [o]=snapshots(s,{...p,accountIds:[account],dyChannels:p.channel==='primary'?undefined:p.channel},now)
+  need(p.limit<=o.task.limit,'补量超过本渠道单批上限')
+  const goal=need(currentGoal(s,t,dayKey(now),account,p.channel),'当日指标已失效，请刷新')
+  checkSupplement(s,t,account,p.channel)
+  need(goal.id===p.dailyGoalId && goal.revision===p.dailyGoalRevision,'指标已变化，请刷新')
+  const {allocatable}=dailyGoalProgress(s,goal)
+  const expected=p.expectedAllocatable??goal.allocatableAtRevision
+  need((expected===undefined || expected===allocatable) && p.limit<=allocatable,
+    '可补量已变化，请刷新。当前剩余 '+allocatable)
+  if(t.kind==='xhs_comment_dm') {
+    const budget=greetingBudget(s,o,now)!
+    need(p.limit<=budget.remaining,'新增关注上限等于本单私信目标，当日打招呼仅剩 '+budget.remaining+' 个名额，请刷新')
+    o.stats.followSlots=p.limit
+  }
+  o.task.limit=p.limit
+  composePolicy(s,o.task,o.write)
+  o.dailyLimited=true
+  return o
+}
+
+function checkReallocation(s:State,t:Task,o:Order,start:number,goalId:string|undefined,now:number) {
+  const channel=dailyChannel(o.task.kind)
+  const goal=currentGoal(s,t,dayKey(start),o.account.account,channel)
+  if(!goal || goal.id!==goalId || dayKey(start)<dayKey(now))
+    throw Error('目标日没有有效指标，不能重新安排补量单')
+  checkSupplement(s,t,o.account.account,channel,o.id)
+  need(o.task.limit<=dailyGoalProgress(s,goal,o.id).allocatable,'目标日剩余可补量不足，请刷新')
+  if(o.task.kind==='xhs_comment_dm' && !o.attempts.length)
+    need(o.task.limit<=greetingBudget(s,o,start)!.remaining,'目标日打招呼名额不足，请刷新')
+}
+
+function governTask(s:State,input:Record<string,unknown>,now:number) {
+  const t=find(s.tasks,key.parse(input.taskId??input.id))
+  if(input.taskVersion!==undefined) need(t.version===input.taskVersion,'任务已更新，请刷新')
+  const next={...t,version:t.version+1}
+  switch(input.op) {
+    case 'archiveTask':
+      if(t.archived) return
+      checkArchive(s,t)
+      next.archived=true
+      next.archivedAt=now
+      break
+    case 'restoreTask':
+      if(!t.archived) return
+      next.archived=false
+      next.archivedAt=undefined
+      break
+    case 'setCanonicalTask':
+      next.canonicalTaskId=key.nullable().parse(input.canonicalTaskId)??undefined
+      break
+    case 'setTaskDaily':
+      next.daily=dailySchema.parse(input.daily)
+      break
+  }
+  validateGovernance(s,next)
+  Object.assign(t,next)
 }
 export function command(s: State, body: unknown, now = Date.now()) {
   const input = z.looseObject({ op: key, id: str }).parse(body)
@@ -435,6 +518,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '其他项目的执行单仍在使用此账号',
         )
       }
+      for(const t of s.tasks) if(t.projectId===project.id && !t.archived && t.daily?.enabled) validateDaily(project,t)
       for (const d of s.devices) {
         const c = d.diagnostics?.[0]
         if (c?.kind === 'account' && c.projectId === project.id && pendingCheck(c))
@@ -447,6 +531,11 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const t = taskSchema.parse(input.task)
       const project = find(s.projects, t.projectId)
       const old = s.tasks.find((task) => task.id === t.id)
+      need(t.archived===undefined || t.archived===!!old?.archived,'请使用归档或恢复命令')
+      t.archived=old?.archived
+      t.archivedAt=old?.archivedAt
+      t.daily??=old?.daily
+      t.canonicalTaskId??=old?.canonicalTaskId
       need(t.mode !== 'external' || t.kind === 'tender_research', '外部线索回传仅适用于招投标线索收集')
       if (t.kind === 'tender_research') t.mode = t.mode === 'dsh' ? 'dsh' : 'external'
       need(externalTender(t) || t.limit > 0, '任务目标至少为 1')
@@ -552,7 +641,9 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '运行目录与其他任务重叠，请改用独立的子目录',
         )
       }
-      const preview=composeTaskPreview(s,{...t,version:prev+1},false)
+      const next={...t,version:prev+1}
+      validateGovernance(s,next)
+      const preview=composeTaskPreview(s,next,false)
       if(input.previewHash) need(input.previewHash===preview.hash,'适用规范或任务条件已变化，请重新预览差异')
       put(s.tasks, { ...t,migrationHold:undefined, dshModel: t.mode === 'dsh' ? t.dshModel : undefined,
         accountIds: t.accountIds, workDir, autoWorkDir, version: prev + 1 })
@@ -562,6 +653,19 @@ export function command(s: State, body: unknown, now = Date.now()) {
       }
       break
     }
+    case 'organizeTasks':
+      organizeTasks(s,body,now)
+      break
+    case 'archiveTask':
+    case 'restoreTask':
+    case 'setCanonicalTask':
+    case 'setTaskDaily':
+      governTask(s,input,now)
+      break
+    case 'runLimited':
+      created=[runLimited(s,body as Record<string,unknown>,now)]
+      s.orders.unshift(...created)
+      break
     case 'run':
       // 立即执行使用同一时刻，避免解析跨毫秒使本次派单意外进入排期。
       created = snapshots(
@@ -576,6 +680,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
       const previous = s.plans.find((plan) => plan.id === p.id)
       if (previous?.taskId === p.taskId) p.accountIds ??= previous.accountIds
       const planned=find(s.tasks,p.taskId)
+      need(!planned.archived,'已归档任务不能创建计划')
       if(isDyCommentTask(planned.kind)) {
         p.dyChannels??=previous?.taskId===p.taskId?(previous.dyChannels??(planned.kind==='dy_comment_dm'?'dm':'comment')):dyChannels(planned)
         dyStages(planned,p.dyChannels)
@@ -591,9 +696,14 @@ export function command(s: State, body: unknown, now = Date.now()) {
     case 'move': {
       const o = find(s.orders, ref)
       need(!missingWrite(o), authorizationRequired)
-      need(['scheduled', 'queued'].includes(o.status), '已领取，不能移动')
+      need(['scheduled', 'queued'].includes(o.status) && !o.attempts.length, '已领取，不能移动')
       const start = z.int().positive().parse(input.start)
       need(start + o.minutes * 60_000 > now, '这个时段已经结束')
+      const t=find(s.tasks,o.task.id)
+      need(!t.archived,'已归档任务不能改期')
+      const binding=orderBinding(s,t,o,start,now)
+      if(o.dailyLimited) checkReallocation(s,t,o,start,binding.dailyGoalId,now)
+      if(binding.dailyGoalId || o.dailyGoalId || o.businessDay) Object.assign(o,binding)
       o.start = start
       o.deadline = start + o.minutes * 60_000
       o.status = start > now ? 'scheduled' : 'queued'
@@ -610,6 +720,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         action = z.enum(['pause', 'resume', 'stop', 'retry']).parse(input.action)
       if (action === 'stop' || action === 'pause') {
         need(active(o) || (o.status === 'waiting' && o.attempts.at(-1)?.deliveryOnly), '该任务已结束')
+        if(action==='stop') o.stopReason='user'
         if (o.status === 'running') {
           if(o.control==='stop' && action==='pause') break
           o.control = action
@@ -624,8 +735,12 @@ export function command(s: State, body: unknown, now = Date.now()) {
           o.message = action === 'stop' ? '已停止' : '已暂停'
         }
       } else {
+        const task=s.tasks.find(t=>t.id===o.task.id)
+        need(!task?.archived,'已归档任务不能重派')
         need(!missingWrite(o), authorizationRequired)
         need(o.protocol===2 && !o.hold && now<o.deadline,'旧单、已过期或待核实的执行单不能重派')
+        if(o.dailyLimited && ['failed','stopped','skipped'].includes(o.status))
+          checkReallocation(s,need(task,'原模板不存在'),o,o.start,o.dailyGoalId,now)
         if (o.attempts.length) {
           need(now<o.deadline && !o.control && !o.hold && !o.stats.uncertain && !o.dyPending,
             '执行窗口已结束，或仍需核对停止原因与未决操作')
@@ -648,6 +763,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
           '当前状态不能执行这个操作',
         )
         o.control = undefined
+        delete o.stopReason
         o.status = o.start > now ? 'scheduled' : 'queued'
         o.message = externalTender(o.task) ? '等待下发给外部 Agent' :
           o.task.kind === 'tender_research' && !o.tenderNotices ? '等待中台搜索公告' : '等待客户端领取'
@@ -691,6 +807,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
 export function tick(s: State, now = Date.now()) {
   s.now = now
   expireOrders(s,now)
+  const goals=syncDailyGoals(s,now)
   for (const d of s.devices) {
     const current = d.diagnostics?.[0]
     if (current && pendingCheck(current) && now >= current.deadline)
@@ -727,7 +844,15 @@ export function tick(s: State, now = Date.now()) {
       p.enabled = false
     }
   }
+  const configured=new Set(s.tasks.filter(t=>t.daily?.enabled && !t.archived).map(t=>t.canonicalTaskId??t.id))
   for (const o of s.orders) {
+    if(configured.size && !o.dailyGoalId && !o.attempts.length && ['queued','scheduled'].includes(o.status)) {
+      const t=s.tasks.find(t=>t.id===o.task.id)
+      if(t && configured.has(t.canonicalTaskId??t.id) && dayKey(o.start)>=dateKey(now)) {
+        const binding=orderBinding(s,t,o,o.start,now)
+        if(binding.dailyGoalId) Object.assign(o,binding)
+      }
+    }
     // 旧单保留已结束的记录。未结单不再派发，运行中的客户端仍可回传收尾回执。
     if (missingWrite(o) && (active(o) || o.status === 'waiting')) {
       if (o.status === 'running') o.control = 'stop'
@@ -747,11 +872,10 @@ export function tick(s: State, now = Date.now()) {
     if (o.status === 'scheduled' && o.start <= now) o.status = 'queued'
     if(o.write && (o.task.kind==='xhs_mutual' || o.task.kind==='xhs_comment_dm') && o.start<=now &&
       ['running','queued','waiting','recovering'].includes(o.status) && greetingBudget(s,o,now)?.reached) {
-      if(o.status==='running') o.control='stop'
-      else o.status='stopped'
-      o.message=greetingStop
+      settleGreetings(o,now)
     }
   }
+  syncAvailability(s,goals,now)
 }
 // Windows 测试版随整包升级。只在交给客户端的副本上使用新版，原单保留创建时的版本。
 function executionComponent(s: State, o: Order, d: Device, deliveryOnly = s.deliveryOnly) {
@@ -890,6 +1014,8 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
 }
 export function forDevice(s: State, o: Order, device: Device) {
   if (missingWrite(o)) return
+  const {dailyGoalId,dailyLimited,businessDay,dailyChannel,stopReason,...delivery}=o
+  o={...delivery,task:executionTask(o.task)}
   if (o.protocol===2 && device.taskProtocol!==2) return
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。
   const deliveryOnly = (s.deliveryOnly && (o.task.kind !== 'tender_research' || externalTender(o.task))) || o.attempts.at(-1)?.deliveryOnly

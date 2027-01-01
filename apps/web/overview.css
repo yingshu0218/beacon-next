@@ -111,6 +111,7 @@ body:has(.overview.is-full) {
 }
 .trend-target-line {
   position: absolute;
+  z-index: 1;
   left: 0;
   right: 0;
   border-top: 1.5px dashed var(--status-done-dot);
@@ -119,6 +120,9 @@ body:has(.overview.is-full) {
 }
 .trend-target-line span {
   position: absolute;
+  padding: 0 4px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
   right: 0;
   bottom: 4px;
   font-size: 10.5px;
@@ -235,12 +239,18 @@ body:has(.overview.is-full) {
   width: 146px;
   justify-self: center;
   display: grid;
-  place-content: center;
   text-align: center;
+}
+.distribution-ring {
+  place-items: center;
 }
 .distribution-ring > div {
   background: var(--bg-surface);
   width: 68%;
+  place-content: center;
+}
+.distribution-ring small {
+  white-space: nowrap;
 }
 .distribution-ring strong {
   font-size: 24px;
@@ -413,4 +423,13 @@ body:has(.overview.is-full) {
   .distribution-body {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.gap-pill.gap-excess {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border: 1px solid var(--accent-border);
+}
+.overview-totals .kpi-val {
+  overflow-wrap: anywhere;
 }

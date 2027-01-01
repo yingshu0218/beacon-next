@@ -32,6 +32,31 @@ function setup(kind:Kind,params:Record<string,unknown>={},keywords:string[]=[]) 
   const task=s.tasks[0]
   return {s,task,device,run:(write=requiresWrite(kind),accountIds=['userA'])=>command(s,{op:'run',taskId:task.id,accountIds,write})}
 }
+test('日指标只留中台，派单和补发均剥离管理字段，领取仍按协议二签发单渠道规范',()=>{
+  const {s,task,device}=setup('dy_comment',{dyChannels:'comment_dm',dmLimit:8})
+  const version='2.0.49-wintest'
+  Object.assign(device,{windowsTest:true,version,component:version})
+  Object.assign(s.components[0],{windowsTest:true,version})
+  const daily={enabled:true,schedule:'daily',accountTargets:[
+    {account:'userA',channel:'dm',target:12},{account:'userB',channel:'dm',target:99}]}
+  command(s,{op:'setTaskDaily',taskId:task.id,daily})
+  const [o]=command(s,{op:'runLimited',taskId:task.id,write:true,accountIds:['userA'],channel:'dm',limit:4,
+    dailyGoalId:s.dailyGoals![0].id,dailyGoalRevision:1,taskVersion:task.version})
+  assert.ok(o.dailyGoalId)
+  assert.equal(o.task.limit,4)
+  for(const key of ['daily','archived','archivedAt','canonicalTaskId']) assert.ok(!(key in o.task))
+  const received=claim(s,device.id)!
+  const attempt=received.attempts[0].id
+  report(s,device.id,{id:o.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+  const claimed=manualClaim(s,device.id,{id:o.id,attempt,agent:'DSH',owner:'b'.repeat(64)})
+  assert.deepEqual(claimed.policy,composePolicy(s,o.task,true,o.id))
+  for(const order of [received,claimed,forDevice(s,o,device)!]) {
+    assert.equal(order.component,version)
+    assert.equal(order.protocol,2)
+    assert.deepEqual(order.task.accountIds,['userA'])
+    assert.doesNotMatch(JSON.stringify(order),/accountTargets|dailyGoalId|dailyLimited|dailyChannel|businessDay|canonicalTaskId|userB/)
+  }
+})
 test('抖音私信巡检按计划每账号只下发一次，旧版客户端等待升级',()=>{
   const {s,task,device}=setup('dy_inbox')
   const files=s.components[0].files

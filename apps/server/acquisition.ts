@@ -31,13 +31,13 @@ function project(s: State, projectId: string, expected?: string) {
   return p
 }
 function describe(s: State, p: Project) {
-  const first=s.tasks.find(t=>t.projectId===p.id && acquisitionCommentKind(t.kind))
+  const first=s.tasks.find(t=>!t.archived && t.projectId===p.id && acquisitionCommentKind(t.kind))
   const dy=first?isDyCommentTask(first.kind):p.accounts.some(a=>a.platform==='抖音') && !p.accounts.some(a=>a.platform==='小红书')
   return {
     project: { ...p, accounts: p.accounts.filter((a) => a.platform === '小红书' || a.platform === '抖音') },
     revision: revision(p),
     tasks: s.tasks
-      .filter((t) => t.projectId === p.id && acquisitionCommentKind(t.kind))
+      .filter((t) => !t.archived && t.projectId === p.id && acquisitionCommentKind(t.kind))
       .map(({ id, name, kind, version, accountIds, mode, limit, params }) => ({
         id,
         kind,

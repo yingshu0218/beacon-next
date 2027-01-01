@@ -1,7 +1,7 @@
 import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
 import { isDyCommentTask, mutualReview, mutualSkip, type Order, type State } from './model.ts'
 import { isMutual, xhsMessageId } from './mutual.ts'
-import { businessOutcome, openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
+import { businessOutcome, openOperation, pendingStats, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
 
 /** 对不完整的成功声明一律保留未决，不能让异常回执重新开放写入。 */
 function verdict(s:State,r:Operation,p:Proof):Outcome {
@@ -167,8 +167,11 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
       } else origin.stats.quota=p.quotaAfter
     }
     recalculate(s,origin)
-  } else if(archived && r.metric) {
-    archived.stats[r.metric]=Math.max(0,(archived.stats[r.metric]||0)+Number(decision==='confirmed')-Number(prior==='confirmed'))
+  } else if(archived) {
+    if(r.metric) archived.stats[r.metric]=Math.max(0,(archived.stats[r.metric]||0)+Number(decision==='confirmed')-Number(prior==='confirmed'))
+    const counts=pendingStats(s.operations!.filter(op=>op.orderId===r.orderId))
+    Object.assign(archived.stats,counts)
+    if(!counts.unresolved) archived.stats.uncertain=0
   }
   return r
 }

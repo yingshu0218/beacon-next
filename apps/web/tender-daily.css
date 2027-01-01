@@ -33,12 +33,12 @@
 .daily-watch {margin-top:.95rem}
 .daily-watch>summary {font-weight:550;color:var(--muted);padding:.7rem 1rem;border-radius:var(--radius);background:var(--soft)}
 .daily-watch[open]>summary {margin-bottom:.55rem}
-.daily-detail {padding:1rem 1.2rem 1.2rem;border-top:1px dashed var(--border)}
-.daily-detail .mining-tags {margin:0}
-.daily-detail dl>div {display:grid;grid-template-columns:4.6rem minmax(0,1fr);gap:.5rem;margin-top:.72rem}
-.daily-detail dt {color:var(--muted)}
-.daily-detail dd {white-space:pre-wrap}
-.daily-detail .tools a {color:var(--primary)}
+.daily-results .daily-detail {padding:1rem 1.2rem 1.2rem;border-top:1px dashed var(--border)}
+.daily-results .daily-detail .mining-tags {margin:0}
+.daily-results .daily-detail dl>div {display:grid;grid-template-columns:4.6rem minmax(0,1fr);gap:.5rem;margin-top:.72rem}
+.daily-results .daily-detail dt {color:var(--muted)}
+.daily-results .daily-detail dd {white-space:pre-wrap}
+.daily-results .daily-detail .tools a {color:var(--primary)}
 .daily-contacts>div {display:grid;gap:.32rem;padding:.75rem 0;border-bottom:1px solid var(--rule)}
 .daily-contacts .tools {flex-wrap:wrap;font-size:.95rem}
 .daily-contacts .tools a {font-size:.9rem}
@@ -54,7 +54,7 @@
   .daily-grid>svg {grid-row:1;grid-column:2}
   .daily-cell {grid-column:1/-1;display:grid;grid-template-columns:3.5rem minmax(0,1fr);gap:.5rem}
   .daily-key {display:block;color:var(--muted)}
-  .daily-detail {padding:.85rem 1rem 1rem}
+  .daily-results .daily-detail {padding:.85rem 1rem 1rem}
 }
 @media(max-width:600px){
   .daily-head .tools {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 2.8rem;gap:.45rem;width:100%}

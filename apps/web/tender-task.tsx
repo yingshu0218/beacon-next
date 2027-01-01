@@ -1,4 +1,6 @@
 import { usePolicyPreview } from './policy-preview'
+import { DailyFields, dailySelection } from './daily-settings'
+import { taskAccounts } from '../../packages/core/accounts'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { templates, type Project, type Task } from '../../packages/core/model'
 import { allTenderKinds, collectionFields, periods, provinces, tenderKinds, tenderResultFields, type TenderKind } from '../../packages/core/tenders'
@@ -47,6 +49,8 @@ export function TenderTaskForm({ project, original, selectors, close }: {
   project?: Project; original?: Task; selectors: ReactNode; close: () => void
 }) {
   const { s, scope, projectId, edit, command, notify } = useApp()
+  const [daily,setDaily]=useState(original?.daily)
+  const accounts=project?taskAccounts(project,{kind:'tender_research'}):[]
   const preview=usePolicyPreview("tender_research",project?.id||"",original)
   const p = original?.params || {}
   const external = !original || original.mode === 'external'
@@ -75,7 +79,9 @@ export function TenderTaskForm({ project, original, selectors, close }: {
     const params = { sector: value('sector'), province: value('province'), industry: value('industry'),
       ...(external && multi ? { stages, extraFields } : { stage }), period: value('period'), keywords,
       ...(external ? { requirements: value('requirements'), ...(value('maxReports') && { maxReports: Number(value('maxReports')) }) } : { pages: Number(value('pages')) }) }
-    const task={policyIds:preview.ids,
+    const targets=dailySelection(daily,accounts,'tender_research')
+    if(targets?.enabled && !targets.accountTargets.length) return notify('请勾选每日目标。')
+    const task={policyIds:preview.ids,daily:targets,
       id: original?.id || '', version: original?.version, projectId: project.id, name: value('name'),
       kind: 'tender_research', mode: external ? 'external' : 'dsh', params, ...(!external && { limit: Number(value('limit')) }),
     }
@@ -100,6 +106,7 @@ export function TenderTaskForm({ project, original, selectors, close }: {
             </div> : <small>旧版 DSH 自动研判任务。若要改由其他 Agent 采集，请新建任务。</small>}
             <Field label="任务名称"><input name="name" required maxLength={120}
               defaultValue={original?.name || suggested} /></Field>
+            <DailyFields daily={daily} change={setDaily} accounts={accounts} kind="tender_research"/>
             <div className="cols">
               <Field label="业务类型"><select name="sector" defaultValue={String(p.sector ?? (external ? '' : '02'))}>
                 {external && <option value="">不限</option>}

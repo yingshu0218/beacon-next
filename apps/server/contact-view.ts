@@ -21,6 +21,8 @@ export function publicContacts(state: State): State {
     xhsDmHistory: undefined,
     dyHistory: undefined,
     dyDmHistory: undefined,
-    orders: state.orders.map(order => ({ ...order,dyPending:undefined,attempts:order.attempts.map(a=>({...a,receipts:undefined,xhsReads:undefined,manual:a.manual&&{...a.manual,owner:""}})) })),
+    // 公开看板只需判断是否可补量，不下发旧版抖音待核作品编号。
+    orders: state.orders.map(order => ({ ...order,dyPending:undefined,...(order.dyPending && {hasPendingAction:true}),
+      attempts:order.attempts.map(a=>({...a,receipts:undefined,xhsReads:undefined,manual:a.manual&&{...a.manual,owner:""}})) })),
   }
 }

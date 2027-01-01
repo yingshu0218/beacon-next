@@ -59,7 +59,7 @@ export function orderBinding(s: OrderContext, o: Order) {
 }
 
 export function originalSelection(s: OrderContext, o: Order): string[] {
-  const task = s.tasks.find(t => t.id === o.task.id && t.projectId === o.project.id && t.kind === o.task.kind)
+  const task = s.tasks.find(t => !t.archived && t.id === o.task.id && t.projectId === o.project.id && t.kind === o.task.kind)
   const project = s.projects.find(p => p.id === o.project.id)
   if (!task || !project || bindingBlocked(s.devices, o.account, o.deviceId)) return []
   try {

@@ -120,7 +120,7 @@ function inspectComments(kind: CommentKind, s: State, project?: Project, task?: 
 }
 
 export function acquisitionSetup(s: State, project?: Project, tid = '', uid = '', did = '', kind: CommentKind = 'xhs_leads') {
-  const tasks = s.tasks.filter((t) => (t.kind===kind || kind==='dy_comment' && t.kind==='dy_comment_dm') && t.projectId === project?.id)
+  const tasks = s.tasks.filter((t) => !t.archived && (t.kind===kind || kind==='dy_comment' && t.kind==='dy_comment_dm') && t.projectId === project?.id)
   const task = tasks.find((t) => t.id === tid) ?? (tasks.length === 1 && !tid ? tasks[0] : undefined)
   const accounts = commentAccounts(project, task, kind)
   const account =

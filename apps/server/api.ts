@@ -10,7 +10,7 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { atomic, unpack, versionPattern } from '../client/updates.ts'
 import { accountSelection, claim, command, forDevice, manualClaim, manualReport, manualPermit, report } from '../../packages/core/domain.ts'
 import { taskAccounts } from '../../packages/core/accounts.ts'
-import { externalTender, requiresWrite, hasExecutor, nextManualAttempt, validDshModel, type State, type Asset } from '../../packages/core/model.ts'
+import { externalTender, requiresWrite, hasExecutor, nextManualAttempt, validDshModel, type State, type Task, type Asset } from '../../packages/core/model.ts'
 import {
   runbookKinds, type Runbook,
 } from '../../packages/core/runbook.ts'
@@ -20,7 +20,7 @@ import { appVersion } from '../client/version.ts'
 import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
-import {greetingBudget} from '../../packages/core/mutual.ts'
+import {greetingBudget, greetingBudgetForAccount, greetingDay} from '../../packages/core/mutual.ts'
 import { publicContacts } from './contact-view.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
@@ -93,12 +93,16 @@ export function makeServer(opts: Options) {
     const now=Date.now(), view=visible(r,state)
     const budgets=new Map<string,ReturnType<typeof greetingBudget>>()
     const orders=view.orders.map(o=>{
-      if(o.task.kind!=='xhs_comment_dm' || !o.write || o.status!=='running') return o
-      const account=o.account.account
-      if(!budgets.has(account)) budgets.set(account,greetingBudget(state,o,now))
-      return {...o,xhsGreetings:budgets.get(account)}
+      if(o.task.kind!=='xhs_comment_dm' || !o.write ||
+        o.status!=='running' && !(o.dailyLimited && ['queued','scheduled'].includes(o.status))) return o
+      const at=o.status==='scheduled'?o.start:now
+      const key=JSON.stringify([o.account.account,at])
+      if(!budgets.has(key)) budgets.set(key,greetingBudget(state,o,at))
+      return {...o,xhsGreetings:budgets.get(key)}
     })
-    return {...view,orders,now,publicDebug:publicDebug(r)}
+    const accounts=new Set(view.dailyGoals?.filter(g=>g.day===greetingDay(now) && g.kind==='xhs_comment_dm').map(g=>g.account))
+    const greetingBudgets=Object.fromEntries([...accounts].map(account=>[account,greetingBudgetForAccount(state,account,now)]))
+    return {...view,orders,greetingBudgets,now,publicDebug:publicDebug(r)}
   }
   // 测试站新发的凭据不带到正式站。此前配好的电脑仍使用原凭据。
   const tokenHash = (r: FastifyRequest, raw: string) =>
@@ -418,15 +422,21 @@ export function makeServer(opts: Options) {
         if (!t.sink) fail('请先设置同步地址')
         for (const l of s.leads) if (l.sync === 'failed' && (!input.id || l.id === input.id)) l.sync = 'pending'
       } else {
+        const prior=input.op==='organizeTasks'?new Map(s.tasks.map(t=>[t.id,t.version])):undefined
         const created = command(s, b)
         if (created.length) {
           const orderIds = created.map((order) => order.id)
           if (k) t.seen[hash(k)] = { at: Date.now(), orderIds }
           return { ...s, orderIds }
         }
-        if (input.op === 'task') {
-          const task = s.tasks.find((x) => x.id === (input.task as any)?.id) || s.tasks[0]
-          ;(t.versions[task.id] ??= []).unshift(structuredClone(task))
+        if(prior) {
+          for(const task of s.tasks) if(prior.get(task.id)!==task.version)
+            (t.versions[task.id]??=[]).unshift(structuredClone(task))
+        } else if (['task','archiveTask','restoreTask','setTaskDaily','setCanonicalTask'].includes(input.op)) {
+          const taskId=input.op==='task'?(input.task as Task).id:input.taskId??input.id
+          const task = s.tasks.find(x=>x.id===taskId) || s.tasks[0]
+          const versions=t.versions[task.id]??=[]
+          if(versions[0]?.version!==task.version) versions.unshift(structuredClone(task))
         }
       }
       return s
@@ -693,7 +703,7 @@ export function makeServer(opts: Options) {
     const d = s.devices.find((x) => x.id === id)!
     return s.tasks.flatMap((t) => {
       const p = s.projects.find((x) => x.id === t.projectId)
-      if (!p || requiresWrite(t.kind) || t.kind === 'tender_research' || !hasExecutor(d, t)) return []
+      if (!p || t.archived || requiresWrite(t.kind) || t.kind === 'tender_research' || !hasExecutor(d, t)) return []
       try {
         const accountIds = taskAccounts(p, t)
           .filter((a) => a.deviceId === id && d.profiles.includes(a.profile))

@@ -38,6 +38,27 @@ import { TenderFields, tenderSummary } from './tender-task'
 import { TenderReports } from './tender-reports'
 import { tenderKinds, type TenderKind } from '../../packages/core/tenders'
 
+const stopReasonLabels = new Map([
+  ['greetingLimit', '打招呼已达上限'],
+  ['user', '人工停止'],
+  ['followRollback', '关注回退'],
+  ['identity', '身份不符'],
+  ['workspace', '空间异常'],
+  ['platform', '平台限制'],
+  ['login', '登录失效'],
+  ['captcha', '安全验证'],
+  ['takeover', '人工接管'],
+])
+
+function OrderMarks({ o }: { o: Order }) {
+  return (
+    <>
+      {o.dailyLimited && <span className="plat-chip">补量单</span>}
+      {o.stopReason && <span className="plat-chip">{stopReasonLabels.get(o.stopReason) ?? '其他停因'}</span>}
+    </>
+  )
+}
+
 export function Orders() {
   const { s, projectId, route, edit, command } = useApp()
   const batch = route.tab?.startsWith('batch-') ? route.tab.slice(6) : ''
@@ -165,6 +186,7 @@ export function Orders() {
                     checked={selected.includes(o.id)} onChange={e=>choose(e.target.checked?[...chosen,o.id]:chosen.filter(id=>id!==o.id))}/></td>}
                   <td>
                     <a href={'#orders/' + o.id}><strong>{o.task.name}</strong></a>
+                    <OrderMarks o={o}/>
                     <small>{o.project.name} · {o.account.platform}{!externalTender(o.task) && ' · ' + accountLabel(s.devices, o.account)}</small>
                     {o.message && <small className="order-message">{o.message}</small>}
                     {o.batchId && !batch && <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a>}
@@ -356,6 +378,7 @@ function OrderDetail({ o }: { o: Order }) {
         sub={
           <>
             {o.project.name} · {external ? '招投标线索收集' : accountLabel(s.devices, o.account)} · <code>{o.id}</code>
+            <OrderMarks o={o}/>
             {o.batchId && <> · <a href={'#orders//batch-' + o.batchId}>查看同批执行单</a></>}
           </>
         }
@@ -402,6 +425,7 @@ function OrderDetail({ o }: { o: Order }) {
                 {dateTime(o.start)} – {time(o.deadline)} · 北京时间
               </span>
             </div>
+            {!missingWrite(o) && <AttainmentBar o={o}/>}
             {missingWrite(o) ? <p>历史只读记录，未授权对外提交。阅读量不计入业务达成率。</p> : o.attempts.at(-1)?.deliveryOnly && !o.attempts.at(-1)?.manual
               ? <p>{o.deadline <= s.now ? '本次授权时间已结束。' : external ?
                 '首次接入时，在客户端收件箱复制本任务 MCP 配置。外部 Agent 通过 beacon_task_list 查单后领取。' :

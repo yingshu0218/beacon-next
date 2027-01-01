@@ -36,7 +36,7 @@ export function TenderWorkspace({ project, saved }: { project: Project; saved: b
   const [loading, setLoading] = useState('')
   const [error, setError] = useState('')
   const rows = (s.tenders || []).filter(t => t.projectId === project.id)
-  const tasks = s.tasks.filter(t => t.projectId === project.id && t.kind === 'tender_research')
+  const tasks = s.tasks.filter(t => !t.archived && t.projectId === project.id && t.kind === 'tender_research')
   function change(patch: Partial<TenderQuery>) {
     setQuery({ ...q, ...patch, page: 1 })
     setResults(undefined)

@@ -1,6 +1,6 @@
 import { isUnfollow, isXhsCommentTask, xhsFollowExhausted, isDyCommentTask, externalTender, orderGoal, pendingDyHandoff, recoveryCount, recoveryLimit, type Order, type Status } from './model.ts'
 
-import { canRecoverSession } from './mutual.ts'
+import { canRecoverSession, greetingStop, isMutual } from './mutual.ts'
 export const stopReasons=['identity','workspace','platform','login','captcha','takeover','user'] as const
 export type RoundEnd = 'finish'|'temporary'|'failure'|'pause'|'stop'|'limit'|'review'
 const labels:Record<RoundEnd,string>={
@@ -11,6 +11,36 @@ export function achieved(o:Order) {
   if(externalTender(o.task)) return !!o.coverage
   if(o.task.kind==='tender_research') return !!o.tenderNotices?.length && o.tenderNotices.every(n=>o.tenderProcessed?.includes(n.url))
   return !orderGoal(o).remaining && !o.stats.invitations
+}
+
+function greetingCompleted(o:Order) {
+  return o.write && (o.task.kind==='xhs_mutual' || o.task.kind==='xhs_comment_dm') &&
+    o.stopReason==='greetingLimit' && !o.hold && !o.control && !o.attempts.at(-1)?.identityReview &&
+    !o.followRollbacks?.ended && achieved(o) && !o.stats.unresolved && !o.stats.uncertain &&
+    !o.stats.pending && !o.stats.pendingQuota && !o.stats.pendingFollows && !o.stats.unknownMessages
+}
+const greetingDone='本单已达标，当日打招呼名额已用完'
+
+/** 只在 confirmed 达限或平台明确提示时调用。运行中的单仍要等客户端回执再释放资源。 */
+export function settleGreetings(o:Order,now:number,acknowledged=false) {
+  if(!o.hold && !o.control && !o.windowClosed && !o.attempts.at(-1)?.identityReview && !o.followRollbacks?.ended)
+    o.stopReason??='greetingLimit'
+  if(o.status==='running') {
+    if(!acknowledged) {
+      if(!o.control) {
+        o.control='stop'
+        o.message=greetingStop
+      }
+      return
+    }
+    if(o.stopReason==='greetingLimit' && o.control==='stop') delete o.control
+    const done=greetingCompleted(o)
+    endRound(o,done?'finish':'stop',done?greetingDone:greetingStop,now)
+  } else if(o.stopReason==='greetingLimit') {
+    const done=greetingCompleted(o)
+    o.status=done?'done':'stopped'
+    o.message=done?greetingDone:greetingStop
+  }
 }
 
 function expired(o:Order):Status {
@@ -103,6 +133,16 @@ export function settleWindow(o:Order,now:number) {
 
 // 纠正只重新核算已有事实。不得因补证恢复写入、自动派发或延长窗口。
 export function afterEvidence(o:Order,now:number) {
+  if(o.stopReason==='greetingLimit' && !o.control && !o.hold && ['done','stopped','review'].includes(o.status)) {
+    if(o.status!=='stopped' && (o.stats.uncertain || o.stats.unresolved || o.dyPending ||
+      !isMutual(o.task.kind) && o.stats.pendingQuota || o.task.kind==='xhs_comment_dm' && o.stats.pendingFollows)) {
+      o.status='review'
+      o.message='打招呼已达上限，补证后仍有操作待核实'
+      return
+    }
+    settleGreetings(o,now)
+    return
+  }
   if (o.status==='running' || o.status==='stopped' || o.status==='paused') return
   if(o.stats.uncertain || o.dyPending || isXhsCommentTask(o.task.kind) && o.stats.unresolved &&
     (now>=o.deadline || achieved(o) || !['waiting','recovering'].includes(o.status))) o.status='review'
@@ -128,6 +168,7 @@ export function handleIncident(o:Order,kind:'home'|'author'|typeof stopReasons[n
     if(isXhsCommentTask(o.task.kind)||isDyCommentTask(o.task.kind)||o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual'||counters[kind]<3) return
     endRound(o,'limit','连续 3 个'+(kind==='home'?'用户主页':'作品作者')+'核实失败 · '+detail,now)
   } else {
+    o.stopReason=kind
     o.hold=detail
     endRound(o,'stop',detail,now)
   }

@@ -10,7 +10,7 @@ import { mutualRollbackEnabled } from './model.ts'
 import { followRollbackLimit, greetingBudget, greetingDay, greetingStop, hasCurrentRecoveryResult, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   businessOutcome, protectedActions, unfinishedInvitations } from './operations.ts'
-import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
+import { afterEvidence, endRound, handleIncident, settleGreetings, stopReasons } from './settlement.ts'
 import { acceptAgentTenders, acceptTender, agentTenders,tenderReceipt } from './tender-task.ts'
 import type { TenderReport } from './tenders.ts'
 import { proposeExperience } from './policy.ts'
@@ -619,16 +619,14 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+businessOutcome(op)+' · '+event.proof.detail)
-        if(rollbackStop) endRound(o,'stop',rollbackStop,now)
+        if(rollbackStop) {
+          o.stopReason='followRollback'
+          endRound(o,'stop',rollbackStop,now)
+        }
         else if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
-        else if(greetingBudget(s,o,now)?.reached) {
-          if((o.task.kind==='xhs_comment_dm'||o.task.kind==='xhs_mutual' && !o.stats.unresolved) &&
-            !orderGoal(o).remaining && !o.stats.invitations && !o.control && !o.hold)
-            endRound(o,'finish','已完成私信目标，当日打招呼名额已用完',now)
-          else endRound(o,'stop',greetingStop,now)
-        }
+        else if(greetingBudget(s,o,now)?.reached) settleGreetings(o,now,true)
       }
       break
     }
@@ -664,6 +662,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       }
       if(event.greetingLimit && (o.task.kind==='xhs_mutual'||o.task.kind==='xhs_comment_dm') && event.kind==='platform') {
         (s.xhsGreetingStops??={})[o.account.account]=greetingDay(now)
+        log(event.message)
+        settleGreetings(o,now,true)
+        break
       }
       if((event.kind==='home' || event.kind==='author') && event.key) {
         const digest=digestKey(a.id+'|'+event.kind+'|'+event.key)
@@ -748,6 +749,10 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         o.coverage='服务端指定清单已逐份核实 · '+o.tenderNotices.length
       }
       // 已失去执行条件时不借结束回报解锁下一阶段。
+      if(o.stopReason==='greetingLimit' || event.cause==='finish' && greetingBudget(s,o,now)?.reached) {
+        settleGreetings(o,now,true)
+        break
+      }
       const control=missingWrite(o)?'stop':isCommentTask(o.task.kind) && event.cause==='finish' && now<o.deadline ? currentPermit(s,o,now):undefined
       endRound(o,control??event.cause,event.message,now,event.roundOnly)
       break

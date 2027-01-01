@@ -5,7 +5,9 @@ import { composePolicy,editPolicy } from '../packages/core/policy.ts'
 import { actionCatalog,TaskTools,type Port } from '../packages/runtime/task-tools.ts'
 import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
-import {endRound,handleIncident} from '../packages/core/settlement.ts'
+import {afterEvidence,endRound,handleIncident} from '../packages/core/settlement.ts'
+import {clearOrders} from '../packages/core/history.ts'
+import {applyProof} from '../packages/core/evidence.ts'
 import {lookupIntent,taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
 import {protectionKeys,type Intent,digestKey,reserveOperation} from '../packages/core/operations.ts'
 import {greetingBudget,greetingDay} from '../packages/core/mutual.ts'
@@ -15,7 +17,7 @@ import {OperationJournal} from '../packages/runtime/operation-journal.ts'
 import {ManualDesk} from '../apps/client/manual.ts'
 import {saveDelivery} from '../apps/client/delivery.ts'
 import {prepareRun} from '../apps/client/workspace.ts'
-import {claim,command,manualClaim,report} from '../packages/core/domain.ts'
+import {claim,command,manualClaim,report,tick} from '../packages/core/domain.ts'
 import {realpathSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
@@ -248,6 +250,61 @@ test('互关目标与打招呼上限同时完成按完成结算',()=>{
   for(let i=0;i<10;i++)invite('u'+i)
   assert.equal(o.stats.sent,10)
   assert.equal(o.status,'done')
+  assert.equal(o.stopReason,'greetingLimit')
+})
+test('仅打招呼达限的等待单、运行单收尾和后续补证一致，人工或风控停止不翻案',()=>{
+  for(const kind of ['xhs_mutual','xhs_comment_dm'] as const) {
+    const {s,o,b}=prepare(kind)
+    o.task.limit=10
+    o.stats={followed:10,sent:10}
+    s.xhsGreetingStops={self:greetingDay(22)}
+    const waiting={...structuredClone(o),id:'waiting',status:'waiting' as const}
+    s.orders.push(waiting)
+    tick(s,22)
+    assert.deepEqual([waiting.status,waiting.stopReason],['done','greetingLimit'])
+    assert.deepEqual([o.status,o.control,o.stopReason],['running','stop','greetingLimit'])
+    reportTask(s,'pc',{...b,seq:1,event:{type:'end',cause:'stop',message:'收到停止'}},23)
+    assert.equal(o.status,'done')
+    assert.equal(o.attempts[0].status,'done')
+    for(const flag of ['uncertain','unresolved','invitations','pendingQuota','pendingFollows']) {
+      const pending={...o,stats:{...o.stats,[flag]:1}}
+      afterEvidence(pending,24)
+      const review=['uncertain','unresolved'].includes(flag) || kind==='xhs_comment_dm' && flag!=='invitations'
+      assert.equal(pending.status,review?'review':'stopped')
+      pending.stats[flag]=0
+      afterEvidence(pending,25)
+      assert.equal(pending.status,'done')
+    }
+    const disputed:Order={...o,status:'review',dyPending:'待核实'}
+    afterEvidence(disputed,25)
+    assert.equal(disputed.status,'review')
+    for(const extra of [{stopReason:'user'},{stopReason:undefined},{hold:'账号待核实'}]) {
+      const stopped:Order={...o,status:'stopped',...extra}
+      afterEvidence(stopped,26)
+      assert.equal(stopped.status,'stopped')
+    }
+    const risk=prepare(kind)
+    risk.o.stats={followed:1,sent:1}
+    risk.s.xhsGreetingStops={self:greetingDay(22)}
+    tick(risk.s,22)
+    handleIncident(risk.o,'login','登录已失效',23)
+    afterEvidence(risk.o,24)
+    assert.deepEqual([risk.o.status,risk.o.stopReason],['stopped','login'])
+  }
+})
+test('历史单清理后原操作补证释放未决占额，重放不重复计数',()=>{
+  const {s,o,intent}=prepare('dy_mutual')
+  const op=reserveOperation(s,o,intent,10)
+  const proof={operationId:op.id,eventId:crypto.randomUUID(),account:'self',target:intent.target,
+    result:'confirmed' as const,relation:'followed' as const,detail:'已核实关注',at:12}
+  endRound(o,'review','待核对',11)
+  clearOrders(s,new Set([o.id]),true)
+  const row=s.archivedResults![0]
+  assert.equal(row.stats.pendingQuota,1)
+  const source=prepare('dy_mutual').o
+  for(let i=0;i<2;i++) applyProof(s,source,proof,13)
+  assert.deepEqual([row.stats.followed,row.stats.pendingQuota,row.stats.unresolved,row.stats.uncertain],[1,0,0,0])
+  assert.equal(row.limit,1)
 })
 test('直接发送成功清除开聊和收件人异常，历史补证只清本条回执异常',()=>{
   const {o,s,b,invite}=dailyFixture()

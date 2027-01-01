@@ -1,5 +1,6 @@
 import { unfollowCandidates, summarizeUnfollows } from './unfollow.ts'
-import { writes, isSocialTask, isUnfollow } from './model.ts'
+import { writes, isSocialTask, isUnfollow, openOperation } from './model.ts'
+export { openOperation } from './model.ts'
 import { z } from 'zod'
 import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsFirstContactKey,xhsIntentKeys,xhsProtections,xhsReadKey,xhsSource} from './xhs-work.ts'
@@ -62,9 +63,6 @@ export const digestKey = (value:string) => createHash('sha256').update(value).di
 export class BusinessRuleError extends Error {}
 export function requireFact(ok:unknown, message:string):asserts ok {
   if (!ok) throw new BusinessRuleError(message)
-}
-export function openOperation(op:Operation) {
-  return ['pending','unknown','submitted'].includes(op.status)
 }
 // 保留实际提交且被平台拒收的底层回执用于去重。互关业务按收件人设置正常跳过。
 export function businessOutcome(op:Operation):Outcome {
@@ -352,6 +350,14 @@ export function skipInvitation(s:State,o:Order,id:string,reason:string,now:numbe
   if(row) Object.assign(row,{message:'skipped',messageDetail:reason,messageAt:now})
   recalculate(s,o)
 }
+// 历史补证同样要释放原单的占额，不再依赖已经清理的执行轮次。
+export function pendingStats(rows:Operation[]) {
+  const open=rows.filter(openOperation)
+  return {pendingQuota:open.filter(r=>r.primary).length,unresolved:open.length,
+    pendingFollows:open.filter(r=>r.intent.action==='follow').length,
+    unknownMessages:open.filter(r=>r.intent.action==='message').length,
+    invitations:unfinishedInvitations(rows).length}
+}
 export function recalculate(s:State,o:Order) {
   if (isUnfollow(o.task.kind)) return summarizeUnfollows(s,o)
   const rows=(s.operations||[]).filter(r=>r.orderId===o.id)
@@ -362,19 +368,17 @@ export function recalculate(s:State,o:Order) {
   if(o.task.kind==='xhs_comment_dm') o.stats.followSlots=followSlots(o,rows)
   if(isCommentTask(o.task.kind)||isMutual(o.task.kind)) {
     o.stats.notSubmitted=rows.filter(r=>r.status==='notSubmitted').length
-    o.stats.unknownMessages=rows.filter(r=>r.intent.action==='message' && openOperation(r)).length
     o.stats.failedFollows=rows.filter(r=>r.intent.action==='follow' && r.status==='failed').length
     if(isMutual(o.task.kind)) o.stats.skippedFollows=rows.filter(r=>r.intent.action==='follow' && r.status==='skipped').length
-    o.stats.pendingFollows=rows.filter(r=>r.intent.action==='follow' && openOperation(r)).length
   }
-  o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length
+  const {pendingFollows,unknownMessages,...counts}=pendingStats(rows)
+  Object.assign(o.stats,counts)
+  if(isCommentTask(o.task.kind)||isMutual(o.task.kind)) Object.assign(o.stats,{pendingFollows,unknownMessages})
   o.stats.uncertain=Number(rows.some(blocksOrder) ||
     // 支持只读补证的评论单中，已知对象的未决只占额度。即使占满也要允许在原窗口续领只读补证。
     (!isMutual(o.task.kind) && !isDyCommentTask(o.task.kind) && !xhsCommentReview(o) && o.stats.pendingQuota>0 && o.stats.pendingQuota>=orderGoal(o).remaining))
-  o.stats.unresolved=rows.filter(openOperation).length
   o.stats.skippedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='skipped').length
   o.stats.failedMessages=rows.filter(r=>r.intent.action==='message'&&businessOutcome(r)==='failed').length
-  o.stats.invitations=unfinishedInvitations(rows).length
   for(const a of o.attempts) if(a.manual) {
     a.accepted=rows.filter(r=>r.attemptId===a.id && r.primary && r.status==='confirmed').length
   }

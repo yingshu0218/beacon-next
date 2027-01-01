@@ -1,4 +1,7 @@
-import { ProjectGoalCards, summarizeAttainment } from './attainment'
+import { ProjectGoalCards } from './attainment'
+import { metricRows, summarizeMetrics } from './goal-data'
+import { DailyFields, DailySettings, dailySelection } from './daily-settings'
+import { TaskOrganization } from './task-organization'
 import { isMutual } from '../../packages/core/mutual'
 import { normalizeWorkDir } from '../../packages/core/workspace'
 import { dyProfileId, xhsProfileId } from '../../packages/core/acquisition'
@@ -32,6 +35,8 @@ import { api, localKey } from './api'
 import { AccountPicker, accountSummary, BindingStatus, ClientBindingSelect, formatCompanies, parseCompanies, verificationPath, CommentBindingFields } from './accounts'
 import { accountLabel, bindingBlocked, bindingFor, bindingKey, isLocal } from './bindings'
 import {
+  Confirm,
+  day,
   Empty,
   Field,
   go,
@@ -61,7 +66,8 @@ export function Projects() {
   const [query, setQuery] = useState('')
   const list = s.projects.filter((p) => (!projectId || p.id === projectId) && p.name.includes(query.trim()))
   const p = list.find((x) => x.id === route.id) || list[0]
-  const tasks = s.tasks.filter((t) => t.projectId === p?.id)
+  const tasks = s.tasks.filter((t) => !t.archived && t.projectId === p?.id)
+  const todayRows = metricRows(s,day(s.now))
   const orders = s.orders.filter((o) => o.project.id === p?.id)
   const tab = route.tab || 'overview'
   const counts = new Map<string, number>()
@@ -90,7 +96,7 @@ export function Projects() {
             onChange={(e) => setQuery(e.target.value)}
           />
           {list.map((x) => {
-            const xs = summarizeAttainment(s.orders.filter((o) => o.project.id === x.id))
+            const xs = summarizeMetrics(todayRows.filter(row=>row.projectId===x.id))
             const tier = xs.metCount === xs.totalMetrics && xs.totalMetrics > 0 ? 'done' : xs.blockedCount ? 'waiting' : 'running'
             return (
               <button key={x.id} aria-pressed={x.id === p?.id} onClick={() => go('projects', x.id)}>
@@ -98,11 +104,11 @@ export function Projects() {
                 <div>
                   <b>
                     {x.name}
-                    {xs.sumTarget > 0 && <span className={'proj-rail-pct t-' + tier}>{xs.weightedPct}%</span>}
+                    {xs.sumTarget > 0 && <span className={'proj-rail-pct t-' + tier} title={'今日缺口 '+xs.sumGap+' · 超额 '+xs.sumExcess}>{xs.rate}%</span>}
                   </b>
                   <small>
                     {x.purpose ? projectPurposes[x.purpose] + ' · ' : ''}
-                    {x.accounts.length} 个账号 · {s.tasks.filter((t) => t.projectId === x.id).length} 项任务
+                    {x.accounts.length} 个账号 · {s.tasks.filter((t) => !t.archived && t.projectId === x.id).length} 项任务
                   </small>
                 </div>
               </button>
@@ -139,7 +145,7 @@ export function Projects() {
             )}
             {tab === 'overview' && (
               <>
-                <ProjectGoalCards orders={orders} />
+                <ProjectGoalCards rows={todayRows.filter(row=>row.projectId===p.id)} />
                 <div className="bar">
                   <h3>项目任务</h3>
                   <button className="link" onClick={() => edit({ type: 'task', projectId: p.id })}>
@@ -556,8 +562,61 @@ export function ProjectForm({ editor: e, close }: FormProps) {
   )
 }
 
+function TaskActions({ task: t, onDaily }: { task: Task; onDaily: (t: Task) => void }) {
+  const { edit, command, busy } = useApp()
+  return (
+    <div className="tools">
+      {t.archived ? (
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() => command({ op: 'restoreTask', taskId: t.id, taskVersion: t.version }, '模板已恢复')}
+        >
+          恢复模板
+        </button>
+      ) : (
+        <>
+          <button className="link" onClick={() => onDaily(t)}>
+            日指标
+          </button>
+          <button className="link" onClick={() => edit({ type: 'task', id: t.id })}>
+            编辑任务
+          </button>
+          <button className="link" onClick={() => edit({ type: 'plan', taskId: t.id })}>
+            计划
+          </button>
+          <button className="btn" onClick={() => edit({ type: 'order', taskId: t.id })}>
+            新建执行单
+          </button>
+          <Confirm
+            title="归档模板"
+            label="归档"
+            action={() => command({ op: 'archiveTask', taskId: t.id, taskVersion: t.version }, '模板已归档')}
+          >
+            归档「{t.name}」后停止派单和生成新日指标。已执行的记录保留，可恢复模板。
+          </Confirm>
+        </>
+      )}
+      {t.canonicalTaskId && (
+        <Confirm
+          title="解除归属"
+          action={() =>
+            command(
+              { op: 'setCanonicalTask', taskId: t.id, taskVersion: t.version, canonicalTaskId: null },
+              '已解除归属',
+            )
+          }
+        >
+          「{t.name}」将独立统计。已绑定快照的历史成果不变。
+        </Confirm>
+      )}
+    </div>
+  )
+}
+
 export function Tasks() {
   const { s, edit, route, projectId } = useApp()
+  const [dailyTask,setDailyTask] = useState<Task>()
   const [filter, setFilter] = useState('')
   const [versionList, setVersions] = useState<Task[] | null>(null)
   const [history, setHistory] = useState<Task | null>(null)
@@ -578,11 +637,13 @@ export function Tasks() {
       active = false
     }
   }, [history])
-  const tasks = s.tasks.filter(
+  const scoped = s.tasks.filter(
     (t) => (!projectId || t.projectId === projectId) && (!filter || templates[t.kind].platform === filter),
   )
   if (route.tab === 'guide' && route.id === 'dy_comment') return <OperationGuide {...guide} />
   const isCatalog = route.tab === 'catalog'
+  const archived = route.tab === 'archived'
+  const tasks = scoped.filter(t=>!!t.archived===archived)
   return (
     <>
       <Heading title="任务与模板" sub="按项目配置可重复执行的工作">
@@ -592,8 +653,8 @@ export function Tasks() {
         </button>
       </Heading>
       <Tabs
-        items={{ tasks: '项目任务', catalog: '任务模板' }}
-        value={isCatalog ? 'catalog' : 'tasks'}
+        items={{ tasks:'活跃模板', archived:'已归档（'+scoped.filter(t=>t.archived).length+'）', organize:'存量任务整理', catalog:'模板目录' }}
+        value={isCatalog ? 'catalog' : archived?'archived':route.tab==='organize'?'organize':'tasks'}
         change={(v) => go('tasks', '', v)}
       />
       <div className="stack">
@@ -605,7 +666,7 @@ export function Tasks() {
             ))}
           </select>
         </div>
-        {isCatalog ? (
+        {route.tab==='organize'?<TaskOrganization tasks={scoped}/>:isCatalog ? (
           <div className="table-wrap">
             <table>
               <thead>
@@ -663,6 +724,9 @@ export function Tasks() {
                       <b>{t.name}</b>{t.migrationHold&&<small className="warn">{t.migrationHold}</small>}
                       <small>{s.projects.find((p) => p.id === t.projectId)?.name}</small>
                       {t.workDir && <small className="work-path">任务子目录　{t.workDir}</small>}
+                      {t.archivedAt && <small>归档于 {dateTime(t.archivedAt)}</small>}
+                      {t.canonicalTaskId && <small>归属 · {s.tasks.find(x=>x.id===t.canonicalTaskId)?.name}</small>}
+                      {t.daily?.enabled && <small>{t.daily.schedule==='daily'?'每天':'工作日'} · {t.daily.accountTargets.length} 项日指标</small>}
                     </td>
                     <td>
                       {templates[t.kind].platform}
@@ -679,17 +743,7 @@ export function Tasks() {
                       </button>
                     </td>
                     <td>
-                      <div className="tools">
-                        <button className="link" onClick={() => edit({ type: 'task', id: t.id })}>
-                          编辑任务
-                        </button>
-                        <button className="link" onClick={() => edit({ type: 'plan', taskId: t.id })}>
-                          计划
-                        </button>
-                        <button className="btn" onClick={() => edit({ type: 'order', taskId: t.id })}>
-                          新建执行单
-                        </button>
-                      </div>
+                      <TaskActions task={t} onDaily={setDailyTask} />
                     </td>
                   </tr>
                 ))}
@@ -699,6 +753,7 @@ export function Tasks() {
           </div>
         )}
       </div>
+      {dailyTask && <DailySettings task={dailyTask} close={()=>setDailyTask(undefined)}/>}
       {history && (
         <Sheet title={history.name + ' · 历史版本'} close={() => setHistory(null)}>
           <div className="pad stack">
@@ -786,6 +841,7 @@ function JobFields({ params }: { params: Record<string, unknown> }) {
 export function TaskForm({ editor: e, close }: FormProps) {
   const { s, command, edit, notify, projectId: scope } = useApp()
   const [initial] = useState(() => s.tasks.find((t) => t.id === e.id))
+  const [daily,setDaily] = useState(initial?.daily)
   const [projectId, project] = useState(initial?.projectId || e.projectId || scope || s.projects[0]?.id || '')
   const target = s.projects.find(p => p.id === projectId)
   const priorKind=initial?.kind || e.kind || 'xhs_leads'
@@ -905,7 +961,10 @@ export function TaskForm({ editor: e, close }: FormProps) {
     } catch (err) {
       return setError((err as Error).message)
     }
+    const value=dailySelection(daily,selected,kind,channels)
+    if(value?.enabled && !value.accountTargets.length) return notify('请至少勾选一项每日目标。')
     const task: Task = {
+      daily:value,
       workDir,
       accountIds: options.length ? selection : undefined,
       id: initial?.id || '',
@@ -932,7 +991,11 @@ export function TaskForm({ editor: e, close }: FormProps) {
   const selectors = <>
     <Field label="所属项目">
       {e.prepare ? <b>{target?.name}</b> :
-        <ProjectSelect value={projectId} set={id => { project(id); choose(defaultIds(id, kind)) }} required />}
+        <ProjectSelect value={projectId} set={id => {
+          project(id)
+          choose(defaultIds(id, kind))
+          if(daily) setDaily({...daily,accountTargets:[]})
+        }} required />}
     </Field>
     <Field label="任务模板">
       <select value={needsTemplate ? '' : kind} required disabled={!!initial || !!e.prepare}
@@ -940,6 +1003,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
           const k = event.target.value as Kind
           if(templates[k].platform!==t.platform) setHints({})
           setKind(k)
+          setDaily(undefined)
           choose(defaultIds(projectId, k))
           if ((isCommentTask(k) || isMutual(k)) && mode === 'script') setMode('hybrid')
           rename(templates[k].name)
@@ -1034,6 +1098,7 @@ export function TaskForm({ editor: e, close }: FormProps) {
                 />
               </Field>}
             </div>
+            <DailyFields daily={daily} change={setDaily} accounts={selected} kind={kind} channels={channels}/>
             {kind==='dy_inbox'?<div className="banner info">可手动下单或按计划下发。Agent 在线领取后，保存可见私信预览及未读标记，并检查「通知 → 互动消息 → 评论」中已加载的评论和回复。</div>:
               s.deliveryOnly && <div className="banner info">客户端收到任务后，由你选择 Agent。原有调度设置保留，不自动调用模型。</div>}
             {!s.deliveryOnly && mode === 'dsh' && (

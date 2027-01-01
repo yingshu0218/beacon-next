@@ -8,7 +8,7 @@ const keys = Object.keys(series) as Series[]
 function tickStep(max: number) {
   if (max <= 4) return 1
   const power = 10 ** Math.floor(Math.log10(max / 5))
-  return Math.ceil((max + 1) / (power * 5)) * power
+  return Math.ceil(max / (power * 5)) * power
 }
 
 export function Trend({ history }: Pick<Summary, 'history'>) {
@@ -19,8 +19,8 @@ export function Trend({ history }: Pick<Summary, 'history'>) {
   const rows = history.slice(-range)
   const isRate = mode === 'rate'
   const shown = keys.filter((key) => key !== hidden)
-  const max = isRate ? 100 : Math.max(...rows.flatMap((row) => shown.map((key) => row[key])))
-  const step = isRate ? 20 : tickStep(max)
+  const max = isRate ? Math.max(100,...rows.map(r=>r.rate)) : Math.max(...rows.flatMap((row) => shown.map((key) => row[key])))
+  const step = tickStep(max)
   const x = (i: number) => 5 + (i * 90) / (range - 1)
   const y = (n: number) => 100 - (n * 20) / step
   const selected = rows[index ?? range - 1]
@@ -109,8 +109,8 @@ export function Trend({ history }: Pick<Summary, 'history'>) {
           </div>
         ))}
         {isRate && (
-          <div className="trend-target-line" style={{ bottom: '80%' }}>
-            <span>目标基线 80%</span>
+          <div className="trend-target-line" style={{ top: y(100)+'%' }}>
+            <span>100% 达标线</span>
           </div>
         )}
         {Array.from({ length: 7 }, (_, tick) => {
@@ -193,6 +193,8 @@ export function Trend({ history }: Pick<Summary, 'history'>) {
                   <span>
                     已确认 <b>{selected.done} / {selected.target}</b>
                   </span>
+                  <span>达标 <b>{selected.metCount} / {selected.totalMetrics}</b></span>
+                  <span>缺口 {selected.sumGap} · 超额 {selected.sumExcess}</span>
                 </>
               ) : (
                 shown.map((key) => (

@@ -13,6 +13,63 @@ function testWorkspace() {
   return folder
 }
 
+test('日指标命令走同一事务与幂等键，归档状态对网页、MCP 和设备一致',async t=>{
+  const folder=testWorkspace(), origin='https://test.example'
+  const server=makeServer({folder,release:folder,origin,publicDebugOrigin:origin,password:''})
+  t.after(()=>server.close())
+  const headers={origin,host:'test.example','x-forwarded-proto':'https'}
+  const post=(url:string,payload:object,key='',token='')=>server.inject({method:'POST',url,payload,
+    headers:{...headers,'idempotency-key':key,authorization:'Bearer '+token}})
+  const cmd=async(payload:object,key='')=>{
+    const res=await post('/api/command',payload,key)
+    assert.equal(res.statusCode,200,res.body.slice(0,200))
+    return res.json()
+  }
+  const device=(await post('/api/pair',{name:'模拟',os:'Windows'})).json()
+  await post('/api/pair/status',{},'',device.token)
+  await post('/api/device/poll',{name:'模拟',os:'Windows',accept:false,profiles:['A'],bots:['default'],env:{},
+    taskProtocol:2,version:'1',canDeliver:true,canWorkspace:true,component:'1'},'',device.token)
+  const accounts=[{platform:'抖音',profile:'A',account:'alice',deviceId:device.id}]
+  const projectId=(await cmd({op:'project',project:{name:'测试',accounts}})).projects[0].id
+  const taskId=(await cmd({op:'task',task:{projectId,name:'采集',kind:'dy_leads'}})).tasks[0].id
+  const daily={enabled:true,schedule:'daily',accountTargets:[{account:'alice',channel:'primary',target:20}]}
+  const data=await cmd({op:'setTaskDaily',taskId,daily},'save')
+  assert.equal((await cmd({op:'setTaskDaily',taskId,daily},'save')).tasks[0].version,2)
+  const request={op:'runLimited',taskId,account:'alice',limit:3,channel:'primary',taskVersion:data.tasks[0].version,
+    dailyGoalId:data.dailyGoals[0].id,dailyGoalRevision:data.dailyGoals[0].revision}
+  const [first,repeat]=await Promise.all([cmd(request,'same'),cmd(request,'same')])
+  assert.deepEqual(first.orderIds,repeat.orderIds)
+  assert.equal(repeat.orders.length,1)
+  assert.equal((await post('/api/command',request,'another')).statusCode,400)
+  await cmd({op:'control',action:'stop',id:first.orderIds[0]})
+  await cmd({op:'clearOrders',ids:first.orderIds})
+  const assigned=async()=> (await server.inject({url:'/api/device/tasks',
+    headers:{...headers,authorization:'Bearer '+device.token}})).json()
+  assert.equal((await assigned())[0].id,taskId)
+  await cmd({op:'archiveTask',taskId})
+  assert.deepEqual(await assigned(),[])
+  const state=(await server.inject({url:'/api/state',headers})).json()
+  assert.equal(state.archivedResults[0].limit,3)
+  assert.equal(state.archivedResults[0].dailyGoalId,state.dailyGoals[0].id)
+  const call=async(name:string)=>(await post('/mcp',{id:1,method:'tools/call',params:{name,arguments:{taskId}}})).json().result
+  assert.equal(JSON.parse((await call('beacon_status')).content[0].text).tasks[0].archived,true)
+  assert.equal((await call('beacon_dispatch')).isError,true)
+  await cmd({op:'restoreTask',taskId})
+  assert.equal((await assigned())[0].id,taskId)
+  const versions=(await server.inject({url:'/api/tasks/'+taskId+'/versions',headers})).json()
+  assert.deepEqual(versions.map((row:{version:number})=>row.version),[4,3,2,1])
+  const copy=(await cmd({op:'task',task:{projectId,name:'采集 · 0101',kind:'dy_leads'}})).tasks[0]
+  const batch={op:'organizeTasks',main:{id:taskId,version:4,name:'长期采集'},copies:[{id:copy.id,version:1}]}
+  const organized=await cmd(batch,'organize')
+  assert.deepEqual((await cmd(batch,'organize')).tasks,organized.tasks)
+  assert.equal(organized.tasks[0].archived,true)
+  assert.equal(organized.tasks[0].canonicalTaskId,taskId)
+  const history=async(id:string)=>(await server.inject({url:'/api/tasks/'+id+'/versions',headers})).json()
+  assert.equal((await history(taskId))[0].name,'长期采集')
+  assert.equal((await history(copy.id))[0].version,2)
+  assert.equal((await post('/api/command',batch,'changed')).statusCode,400)
+})
+
 test('登录、审批、客户端领单、消息重放、管理工具和数据库重启', async (t) => {
   const folder = testWorkspace()
   const options = { folder, password: crypto.randomUUID(), release: folder }

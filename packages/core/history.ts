@@ -1,11 +1,12 @@
 import { orderGoal, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { settleWindow } from './settlement.ts'
+import { dayKey, resultOf } from './daily-goals.ts'
+export { dayKey } from './daily-goals.ts'
 
 export const closed = (o:Order) => ['done','stopped','failed','expired','partial','skipped'].includes(o.status)
 export const needsReview = (o:Order) => !!o.stats.uncertain || !!o.stats.unresolved || !!o.dyPending || o.status === 'review'
 export const currentOrder = (o:Order) => !closed(o) || needsReview(o)
-export const dayKey = (ms:number) => new Date(ms + 28800000).toISOString().slice(0,10)
 export const completedAt = (o:Order) => ['expired','partial'].includes(o.status) ? o.deadline :
   o.attempts.at(-1)?.end || o.created
 
@@ -24,10 +25,13 @@ export function clearOrders(s:State, ids:Set<string>, historical=false) {
     if (o.planId) (s.archivedPlans ??= {})[o.planId]=[s.archivedPlans?.[o.planId] || '',dayKey(o.start)].sort().at(-1)!
     if (needsReview(o)) (s.protectedOrders ??= []).push({id:o.id,kind:o.task.kind,account:o.account.account,
       platform:o.account.platform,projectId:o.project.id,noteId:o.dyPending,at:completedAt(o)})
-    if (Object.values(o.stats).some(Boolean) || s.operations?.some(r=>r.orderId===o.id) ||
-        s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id))
-      (s.archivedResults ??= []).push({id:o.id,projectId:o.project.id,account:o.account.account,platform:o.account.platform,
-        taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,stats:o.stats,created:o.created,write:o.write})
+    if (o.task.limit>0 || o.dailyGoalId || Object.values(o.stats).some(Boolean) || s.operations?.some(r=>r.orderId===o.id) ||
+        s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id)) {
+      const row=resultOf(o,s.tasks.find(t=>t.id===o.task.id))
+      const goal=o.dailyGoalId && s.dailyGoals?.find(g=>g.id===o.dailyGoalId)
+      if(goal) row.canonicalTaskId=goal.canonicalTaskId
+      ;(s.archivedResults ??= []).push(row)
+    }
     if (isMutual(o.task.kind)) for (const c of s.contacts) {
       if (c.orderId!==o.id || c.channel!=='dm' || s.mutualRecords?.some(r=>r.orderId===o.id && r.userId===c.userId)) continue
       // 仅已验证先关注再发送的评论来源回执可补录。时间未知时不猜测关注时间。
