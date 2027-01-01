@@ -269,7 +269,7 @@ export function reserveOperation(s:State,o:Order,i:Intent,now:number) {
     requireFact(!affected,'连续异常，须先只读复核受影响的操作')
   }
   const keySet=protectionKeys(o,i)
-  requireFact(!rows.some(r=>r.status!=='notSubmitted' && r.status!=='skipped' && r.keys.some(k=>keySet.includes(k))),
+  requireFact(!rows.some(r=>r.status!=='notSubmitted' && (r.status!=='skipped'||r.evidence.length>0) && r.keys.some(k=>keySet.includes(k))),
     '操作已经占用、提交或尚待核实')
   checkLegacy(o,s,i)
   if(o.policy?.xhsOutreach && isXhsCommentTask(o.task.kind)) {
@@ -326,7 +326,7 @@ export function protectedActions(s:State,o:Order,target:string) {
   const rows=(s.operations??[]).filter(r=>same(r)&&r.intent.target===target)
   const legacy=s.legacyMutualReceipts?.[platform+'|'+account]??[]
   const results=(action:'follow'|'message')=>{
-    const r=rows.findLast(x=>x.intent.action===action && !['notSubmitted','skipped'].includes(x.status))
+    const r=rows.findLast(x=>x.intent.action===action && x.status!=='notSubmitted' && (x.status!=='skipped'||x.evidence.length>0))
     if(r) return {blocked:true,status:businessOutcome(r),sameOrder:r.orderId===o.id}
     if(legacy.includes(digestKey(action+'|'+target))) return {blocked:true,status:'legacy'}
     const history=mutualHistory(s,o)
@@ -371,6 +371,7 @@ export function recalculate(s:State,o:Order) {
     o.stats.notSubmitted=rows.filter(r=>r.status==='notSubmitted').length
     o.stats.unknownMessages=rows.filter(r=>r.intent.action==='message' && openOperation(r)).length
     o.stats.failedFollows=rows.filter(r=>r.intent.action==='follow' && r.status==='failed').length
+    if(isMutual(o.task.kind)) o.stats.skippedFollows=rows.filter(r=>r.intent.action==='follow' && r.status==='skipped').length
     o.stats.pendingFollows=rows.filter(r=>r.intent.action==='follow' && openOperation(r)).length
   }
   o.stats.pendingQuota=rows.filter(r=>r.primary && openOperation(r)).length

@@ -205,6 +205,24 @@ test('小红书十人按账号跨单，互关豁免，最后一席在途锁定�
   assert.equal(greetingBudget(s,{...next,account:{...o.account,account:'other'}},22)?.remaining,10)
   assert.equal(greetingBudget(s,prepare().o,22),undefined)
 })
+test('新版第十封私信可能送达时跳过本目标，不占任务未决队列，仍保护跨单当日上限',()=>{
+  const {s,o,b,invite}=dailyFixture()
+  o.attempts[0].executorVersion='2.0.47-wintest'
+  for(let i=0;i<9;i++)invite('u'+i)
+  invite('last',{result:'unknown',code:'messageUnverified',outgoing:undefined,text:undefined,receiptId:undefined})
+  const status=taskStatus(s,'pc',b,22)
+  assert.equal(status.stats.followed,10)
+  assert.equal(status.stats.sent,9)
+  assert.equal(status.stats.skippedMessages,1)
+  assert.equal(status.stats.pendingQuota,0)
+  assert.deepEqual(status.pending,[])
+  assert.deepEqual(status.invitations,[])
+  assert.deepEqual(status.allowed,[])
+  assert.equal(status.greetings?.confirmed,9)
+  assert.equal(status.greetings?.remaining,0)
+  assert.equal(greetingBudget(s,prepare('xhs_comment_dm').o,22)?.remaining,0)
+  assert.equal(greetingBudget(s,o,16*3600000)?.remaining,10)
+})
 test('未提交不计人数，第十人只有临时编号也停止后续写入，保留待核实',()=>{
   const {s,o,b,invite}=dailyFixture()
   invite('draft',{result:'notSubmitted',outgoing:undefined,receiptId:undefined})
@@ -438,6 +456,82 @@ for(const kind of ['dy_mutual','xhs_mutual'] as const)test(kind+' 同一关注�
   assert.equal(o.status,'done')
 })
 for(const kind of ['dy_mutual','xhs_mutual'] as const) {
+  test(kind+' 仅实际新版原轮有效授权下的目标证据跳过，旧轮、错号、缺回执和暂停保留',()=>{
+    for(const scenario of ['legacy','missingVersion','missingProof','wrongIdentity','paused','late','verification','review','oldProof','valid']){
+      const {s,o,b,intent}=prepare(kind)
+      const a=o.attempts[0]
+      o.component=scenario==='valid'?'2.0.46-wintest':'2.0.47-wintest'
+      if(scenario!=='missingVersion')a.executorVersion=scenario==='legacy'?'2.0.46-wintest':'2.0.47-wintest'
+      taskIntent(s,'pc',{...b,intent},10)
+      if(scenario==='paused')o.control='pause'
+      if(scenario==='late')o.deadline=11
+      if(scenario==='review')a.identityReview=true
+      if(scenario==='oldProof')o.status='waiting'
+      const code=scenario==='missingProof'?undefined:scenario==='verification'?'captcha':
+        scenario==='wrongIdentity'?'accountMismatch':'followUnverified'
+      const event={type:'proof',proof:{eventId:crypto.randomUUID(),operationId:intent.operationId,target:intent.target,
+        account:'self',at:11,detail:'测试回执',result:'unknown',code}}
+      reportTask(s,'pc',{...b,seq:1,event},12)
+      const valid=scenario==='valid'
+      assert.equal(s.operations![0].status,valid?'skipped':'unknown',scenario)
+      assert.equal(o.stats.pendingQuota,valid?0:1,scenario)
+      assert.equal(o.stats.followed,0)
+    }
+  })
+  test(kind+' 未获本次消息回执时保留原操作，不能靠版本切换释放',()=>{
+    const {s,o,b,intent}=prepare(kind)
+    o.attempts[0].executorVersion='2.0.47-wintest'
+    taskIntent(s,'pc',{...b,intent},10)
+    const proof=(i:Intent,seq:number,extra:object)=>reportTask(s,'pc',{...b,seq,event:{type:'proof',proof:{
+      eventId:crypto.randomUUID(),operationId:i.operationId,target:i.target,account:i.account,at:10+seq,detail:'隔离',...extra}}},15+seq)
+    proof(intent,1,{result:'confirmed',relation:'followed'})
+    const msg:Intent={...intent,operationId:crypto.randomUUID(),action:'message',relation:'followed',text:'一起交流行业信息'}
+    taskIntent(s,'pc',{...b,intent:msg},16)
+    proof(msg,2,{result:'unknown'})
+    assert.equal(o.stats.unknownMessages,1)
+    assert.equal(taskStatus(s,'pc',b,17).pending.length,1)
+    proof(msg,3,{result:'unknown',code:'messageUnverified'})
+    assert.equal(o.stats.unknownMessages,1)
+    assert.equal(o.stats.sent,0)
+  })
+  test(kind+' 2.0.47 连续十个结果不明释放额度，去重仍有效，私信异常不跨目标累计',()=>{
+    for(const agent of ['DSH','Hermes'] as const){
+      const {s,o,b,intent}=prepare(kind)
+      o.attempts[0].executorVersion='2.0.47-wintest'
+      o.attempts[0].manual!.agent=agent
+      let seq=0
+      const reserve=(i:Intent)=>taskIntent(s,'pc',{...b,intent:i},10+seq)
+      const send=(event:object)=>reportTask(s,'pc',{...b,seq:++seq,event},10+seq)
+      const proof=(i:Intent,fields:object)=>send({type:'proof',proof:{eventId:crypto.randomUUID(),
+        operationId:i.operationId,target:i.target,account:'self',detail:'隔离测试',at:11+seq,...fields}})
+      const status=()=>taskStatus(s,'pc',b,10+seq)
+      for(let n=0;n<10;n++){
+        const candidate={...intent,target:'user'+n,operationId:crypto.randomUUID()}
+        reserve(candidate)
+        assert.equal(status().stats.pendingQuota,1)
+        proof(candidate,{result:'unknown',code:'followUnverified'})
+        assert.equal(status().stats.pendingQuota,0)
+        assert.equal(status().progress?.newTargets,1)
+        assert.deepEqual(status().pending,[])
+        assert.throws(()=>reserve({...candidate,operationId:crypto.randomUUID()}))
+        send({type:'diagnostic',kind:'chat',target:candidate.target,verified:false})
+      }
+      assert.equal(status().stats.skippedFollows,10)
+      reserve(intent)
+      proof(intent,{result:'confirmed',relation:'followed'})
+      assert.deepEqual(status().allowed,['message'])
+      const msg:Intent={...intent,action:'message',relation:'followed',text:'一起交流行业信息',operationId:crypto.randomUUID()}
+      reserve(msg)
+      proof(msg,{result:'unknown',code:'messageUnverified'})
+      if(kind==='xhs_mutual')assert.equal(status().greetings?.remaining,9)
+      assert.equal(status().stats.skippedMessages,1)
+      assert.equal(status().stats.sent,0)
+      assert.equal(status().stats.followed,1)
+      assert.deepEqual(status().pending,[])
+      assert.deepEqual(status().invitations,[])
+      assert.throws(()=>reserve({...msg,operationId:crypto.randomUUID()}))
+    }
+  })
   test(kind+' 单目标复核不明只占一格，禁止重复关注及私信，允许续领',()=>{
     for(const agent of ['DSH','Hermes'] as const)for(const code of ['restrictedTarget','targetPageMissing','followUnverified','followReverted',undefined]) {
       const {s,o,b,intent}=prepare(kind)

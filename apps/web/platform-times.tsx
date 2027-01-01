@@ -52,9 +52,10 @@ function breakdown(rows:TimingBatch[]){
   const groups=new Map<string,{ms:number,count:number}>()
   for(const row of rows){
     const until=new Map<string,number>()
-    for(const t of row.steps) {
-      if(!t.reason) continue
-      const key=['relationStable','chatReady','receiptPoll','receiptStable'].includes(t.reason)?'resultPoll':t.reason
+    for(const t of [...row.steps].sort((a,b)=>a.start-b.start)) {
+      const reason=t.reason??(t.method==='wait'?'actionInterval':undefined)
+      if(!reason)continue
+      const key=['relationStable','chatReady','receiptPoll','receiptStable'].includes(reason)?'resultPoll':reason
       const item=groups.get(key)??{ms:0,count:0}
       item.ms+=Math.max(0,t.end-Math.max(t.start,until.get(key)??0))
       item.count++
@@ -63,6 +64,31 @@ function breakdown(rows:TimingBatch[]){
     }
   }
   return [...groups].sort((a,b)=>b[1].ms-a[1].ms)
+}
+// 时间只按当前筛选的浏览器层汇总。工具层包含模型、调度和浏览器，不能再加一次。
+function Efficiency({rows}:{rows:TimingBatch[]}){
+  const browser=rows.filter(b=>b.layer!=='tool')
+  const tools=rows.filter(b=>b.layer==='tool')
+  const costs=new Map<string,{time:number,count:number}>()
+  let duration=0
+  for(const b of browser){
+    const cost=costs.get(b.op)??{time:0,count:0}
+    duration+=b.end-b.start
+    cost.time+=b.end-b.start
+    cost.count++
+    costs.set(b.op,cost)
+  }
+  const slow=[...costs].sort((a,b)=>b[1].time-a[1].time).slice(0,3)
+  const wait=breakdown(browser).find(([key])=>key==='actionInterval')?.[1]
+  const model=tools.flatMap(b=>b.steps.filter(t=>t.reason==='model' && t.status==='ok'))
+  const recent=rows.reduce((n,b)=>Math.max(n,b.end),0)
+  if(!rows.length)return null
+  return <div className="stack" aria-label="互关效率诊断">
+    <strong>执行效率诊断 · 试用</strong>
+    <small>当前筛选 · 最新计时 {at(recent)}{tools.length>0 && <> · 工具跳过 {tools.filter(b=>b.status==='skipped').length} 次 · 模型实测 {model.length?ms(model.reduce((n,t)=>n+t.end-t.start,0))+'（'+model.length+' 次）':'暂无'}</>}</small>
+    {!!duration && <small>浏览器累计 {ms(duration)} · 动作间隔 {wait?ms(wait.ms)+'（占 '+Math.round(100*wait.ms/duration)+'%）':'暂无记录'}</small>}
+    {!!slow.length && <div className="bar">{slow.map(([op,cost])=><span key={op}>{label(op)} · {cost.count} 次 · 累计 {ms(cost.time)} · 平均 {ms(Math.round(cost.time/cost.count))}</span>)}</div>}
+  </div>
 }
 function modelTime(b:TimingBatch){
   const hit=b.steps.find(t=>t.reason==='model' && t.status==='ok')
@@ -104,7 +130,10 @@ export function PlatformTimes({order}:{order:Order}){
         const data:TimePage=await api('orders/times',{id:order.id,before})
         for(const b of data.rows){
           const prior=calls.get(b.call)
-          if(prior)prior.steps.push(...b.steps)
+          if(prior){
+            const seen=new Set(prior.steps.map(t=>t.seq))
+            prior.steps.push(...b.steps.filter(t=>!seen.has(t.seq)))
+          }
           else calls.set(b.call,b)
         }
         before=data.before
@@ -147,11 +176,12 @@ export function PlatformTimes({order}:{order:Order}){
       </div>
       <small>工具请求 {rows.filter(b=>b.layer==='tool').length} 次 · 浏览器调用 {rows.filter(b=>b.layer!=='tool').length} 次 · {rows.reduce((n,b)=>n+b.steps.length,0)} 步 · 异常或中断 {rows.filter(b=>['error','interrupted'].includes(b.status)).length} 次
         {!!totals.length && <> · {toolOnly?'工具':'浏览器'}耗时 P50 {percentile(.5)} · P95 {percentile(.95)}</>}</small>
+      {['dy_mutual','xhs_mutual'].includes(order.task.kind) && <Efficiency rows={rows}/>}
       {!!groups.length && <div className="bar">{groups.map(([key,v])=><span key={key}>{label(key)} {ms(v.ms)} · {v.count} 步</span>)}</div>}
       <small>北京时间。模型请求含网络，取自 DSH 响应流或 Hermes 请求事件。同一响应仅计一次，缺少事件时不估算。工具调度已扣除浏览器调用和显式等待。两层耗时及并行步骤会重叠，请勿相加。旧记录无分类。</small>
       {rows.slice(page*15,page*15+15).map(b=>{
         const prev=all.slice(all.indexOf(b)+1).find(p=>p.attempt===b.attempt && (p.layer==='tool')===(b.layer==='tool'))
-        const wait=b.steps.filter(t=>t.reason==='actionInterval'||(!t.reason && t.method==='wait')).reduce((n,t)=>n+t.end-t.start,0)
+        const wait=breakdown([b]).find(([key])=>key==='actionInterval')?.[1].ms??0
         return <details key={b.call}>
           <summary>{b.layer==='tool'?'工具':'浏览器'} · {b.attempt===order.id?'中台检索':'第 '+number(b.attempt)+' 轮'} · {at(b.start)} · {label(b.op)} · {label(b.status)} {b.code} · {ms(b.end-b.start)} · 动作间隔 {ms(wait)}{b.layer==='tool' && <> · {order.attempts.find(a=>a.id===b.attempt)?.manual?.agent || '执行器未知'} · {modelTime(b)}</>}</summary>
           <small>结束 {at(b.end)} · {b.op} · 调用 {b.call.slice(0,8)} · 关联 {(b.parent||b.call).slice(0,8)} · {b.steps.length} 步 {prev?.attempt===b.attempt&&<> · 距上次调用结束 {ms(b.start-prev.end)}</>}</small>

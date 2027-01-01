@@ -419,6 +419,15 @@ export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
   return { metric, target, completed, remaining: Math.max(0, target - completed) }
 }
 // 主指标的差额与当前可新增的人数不同。续领只读原单已累计的数据。
+// 新轮次收到明确的单目标异常回执后直接跳过。旧端仍按原有未决协议对账。
+export function mutualSkip(o:Order,attempt?:Order['attempts'][number]) {
+  if(o.task.kind!=='dy_mutual' && o.task.kind!=='xhs_mutual')return false
+  // 只信领取时记录的实际执行器。排期单的组件版本可能与锁版设备不同。
+  const version=(attempt??o.attempts?.at(-1))?.executorVersion
+  if(!version || !/^\d+\.\d+\.\d+(?:-wintest)?$/.test(version))return false
+  const [major,minor,patch]=version.split('-')[0].split('.').map(Number)
+  return major>2 || major===2 && (minor>0 || minor===0 && patch>=47)
+}
 export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
   if(o.task.kind!=='dy_mutual' && o.task.kind!=='xhs_mutual') return false
   const [major,minor,patch]=(attempt?.executorVersion||o.component||'').split('-')[0].split('.').map(Number)
@@ -435,7 +444,7 @@ export function xhsFollowExhausted(o:Order) {
 }
 export function faultBlocks(o:Order,kind:string,action:string) {
   // 抖音评论任务的对象故障只作诊断。真实平台风险、身份和未决额度有独立的授权判断。
-  if(isDyCommentTask(o.task.kind)) return false
+  if(isDyCommentTask(o.task.kind)||mutualSkip(o)) return false
   if(kind==='reply' || kind==='receipt' && o.task.kind==='xhs_leads') return action==='comment'
   if(['receipt','chat','recipient','editor','control'].includes(kind) &&
     (o.task.kind==='dy_mutual'||o.task.kind==='xhs_mutual')) return action==='message'
@@ -450,7 +459,7 @@ export function socialProgress(o:Order,control?:string) {
   const followRemaining=pre?o.stats.followSlots??Math.max(0,target-(o.stats.followed||0)):undefined
   const repeated=Object.entries(o.attempts.at(-1)?.faults??{}).filter(([,ids])=>ids.length>=3).map(([name])=>name)
   const dy=isDyCommentTask(o.task.kind)
-  const faults=dy?[]:repeated
+  const faults=dy||mutualSkip(o)?[]:repeated
   const reviewing=isSocialTask(o.task.kind) && !!o.attempts.at(-1)?.identityReview
   const reason=cleanup && !reviewing && o.write && o.status==='running' && !control && !o.control && !o.hold && !o.stats.uncertain ?
     o.attempts.at(-1)?.unfollowBatch?.after!==undefined?'本轮已核对总数':!available?'已达取消上限，请核对总数':'':o.hold?'已触发安全停止':o.status==='done'?'已达目标':xhsFollowExhausted(o)?
@@ -468,7 +477,7 @@ export function socialProgress(o:Order,control?:string) {
     !faults.some(k=>faultBlocks(o,k,'follow')))?available:0
   const budget=pre?o.xhsGreetings:undefined
   const newTargets=Math.min(open,followRemaining??open,budget?Math.max(0,budget.remaining-(o.stats.invitations??0)-(o.stats.pendingFollows??0)):open)
-  return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite,...(dy && {advisories:repeated})}
+  return {remaining,held,available,newTargets,followRemaining,reason,faults,canWrite,...((dy||mutualSkip(o)) && {advisories:repeated})}
 }
 export type OrderGoal = ReturnType<typeof orderGoal>
 // 双渠道第一阶段达标后若在收尾前中断，原单还需要一次明确交接。不会增加可写额度。

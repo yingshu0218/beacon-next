@@ -12,7 +12,7 @@ import { createDyPacer } from './dy-pacing.js'
 import { readDouyinSearchPage, readDouyinSearchUsers, readDouyinSearchNotes, searchDouyinKeyword } from './dy-search.js'
 
 const BASE = 'https://www.douyin.com'
-import { sleep, feedback, targetPageIssue } from './step-clock.js'
+import { sleep, feedback, targetPageIssue, oncePerAction } from './step-clock.js'
 const norm = s => String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
 
 // 在主页新标签里读取：目标 ID、昵称、抖音号、简介、近期作品、我方关注状态和私信入口。
@@ -225,9 +225,10 @@ export async function douyinMutual(space, cfg) {
     sleep: mutualWait(cfg.waitFile, cfg.op==='dismiss_inbox'?'dismiss_inbox':undefined),
     stateFile: cfg.pacingStateFile || (cfg.workspace?.runDir ? join(cfg.workspace.runDir, 'dy-pacing-last.json') : ''),
   })
+  const waitForAction=oncePerAction(key=>pacer.wait(key))
   const pace = async key => {
     checkLive()
-    await pacer.wait(key)
+    await waitForAction(key)
     checkLive()
   }
   const alert=async(page,write=false)=>{
@@ -749,6 +750,7 @@ export async function douyinMutual(space, cfg) {
     const page = pages.find(p => p.label === cfg.label)
     if (!page) return { ok: true, target, alreadyClosed: true }
     if (page.spaceId !== space.spaceId || page.openedBy === 'unknown') throw Error('spaceUnavailable')
+    if(cfg.retire && page.openedBy!=='agent')return {ok:true,target,closed:false,skip:'checkChat'}
     await pageFor(space,cfg.label,target)
     const chatCfg={mutual:true,expectedUserId:target}
     if(cfg.reviewSnapshot){
@@ -775,17 +777,19 @@ export async function douyinMutual(space, cfg) {
     const before=await page.evaluate(readDouyinChat,{cfg:chatCfg})
     const initial=snapshotIssue(before)
     if(initial)return {ok:true,target,closed:false,skip:initial}
-    if(before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
+    if(before.draft || before.editor?.text || before.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
     await pace('profile_close')
     await guardPage(page)
-    await pageFor(space,cfg.label,target)
-    const panel=await page.evaluate(readDouyinChat,{cfg:chatCfg})
+    const closing=await pageFor(space,cfg.label,target)
+    if(cfg.retire && (closing.openedBy!=='agent' || !await cleanPage(closing,space)))
+      return {ok:true,target,closed:false,skip:'checkChat'}
+    const panel=await closing.evaluate(readDouyinChat,{cfg:chatCfg})
     const final=snapshotIssue(panel)
     if(final)return {ok:true,target,closed:false,skip:final}
     if(cfg.reviewOnly && (page.openedBy!=='agent' || (!cfg.reviewSnapshot && panel.ok) ||
         await cleanPage(page,space)!==true))return {ok:true,target,closed:false,skip:'checkChat'}
-    if(panel.editor?.text || panel.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
-    await page.close()
+    if(panel.draft || panel.editor?.text || panel.code==='chatIdentityUnknown') return {ok:true,target,closed:false,skip:'checkChat'}
+    await closing.close()
     return { ok: true, target }
   }
   if (op === 'verify_follow') {

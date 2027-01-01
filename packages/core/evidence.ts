@@ -1,5 +1,5 @@
 import { contactFor, contactReceipt, dyContactReceipt } from './contacts.ts'
-import { isDyCommentTask, mutualReview, type Order, type State } from './model.ts'
+import { isDyCommentTask, mutualReview, mutualSkip, type Order, type State } from './model.ts'
 import { isMutual, xhsMessageId } from './mutual.ts'
 import { businessOutcome, openOperation, recalculate, requireFact, type Operation, type Outcome, type Proof } from './operations.ts'
 
@@ -88,7 +88,7 @@ function projectContact(s:State,r:Operation,p:Proof,now:number) {
   else s.contacts.unshift(row)
 }
 
-export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:string) {
+export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:string,allowTargetSkip=false) {
   const r=s.operations?.find(x=>x.id===p.operationId)
   const a=source.attempts.at(-1)
   requireFact(r && a?.manual?.agent && r.projectId===source.project.id && r.platform===source.account.platform &&
@@ -99,7 +99,7 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
       duplicate.correction===correction,'同一证据编号内容不同')
     return r
   }
-  requireFact(r.status!=='skipped' && r.status!=='notSubmitted','没有实际提交的操作不能补记成功')
+  requireFact(r.status!=='skipped' && r.status!=='notSubmitted','已跳过或没有实际提交的操作不能补记成功')
   const origin=s.orders.find(x=>x.id===r.orderId)
   if((r.kind==='xhs_mutual' || (origin && mutualReview(origin,origin.attempts.find(a=>a.id===r.attemptId)))) &&
     r.intent.action==='message' && r.status==='unknown') {
@@ -116,7 +116,14 @@ export function applyProof(s:State,source:Order,p:Proof,now:number,correction?:s
   const prior=r.status
   if(p.peerFollows) requireFact((r.kind==='xhs_mutual'||r.kind==='xhs_comment_dm') && r.intent.action==='message' && prior==='pending' &&
     r.attemptId===a.id && r.deviceId===a.deviceId && r.orderId===source.id,'仅原操作首次回执可记录双方关系')
-  const decision=verdict(s,r,p)
+  // 只结清实际收到的原轮目标异常。缺回执、身份异常和授权冲突不能据此推定已跳过。
+  const verdictResult=verdict(s,r,p)
+  const skip=allowTargetSkip && prior==='pending' && !correction && source===origin && r.attemptId===a.id &&
+    r.deviceId===a.deviceId && mutualSkip(source,a) && p.result==='unknown' && verdictResult==='unknown' &&
+    !p.receiptId && !p.observed && !p.relation && !p.outgoing &&
+    (r.intent.action==='message' ? p.code==='messageUnverified' && p.noteId===r.intent.noteId && p.commentId===r.intent.commentId :
+      r.intent.action==='follow' && ['followUnverified','followReverted','restrictedTarget','targetPageMissing'].includes(p.code??''))
+  const decision=skip?'skipped':verdictResult
   if(correction) {
     requireFact(r.status!=='pending' && decision!=='notSubmitted' && decision!=='unknown','纠正需要明确证据')
     if(prior==='confirmed' && decision!=='confirmed')

@@ -7,6 +7,21 @@ export function feedback(fn,reason='resultPoll') {
   return file ? reasonScope.run(reason,fn) : fn()
 }
 let file, phase = '', serial = 0
+// 仅同一 EGO 调用内、同一动作尚未实际执行时共享等待。页面读取和截图不算新动作。
+let actionSerial=0
+export function oncePerAction(wait) {
+  let last
+  return key=>{
+    if(last?.key===key && last.serial===actionSerial)return last.pending
+    const current={key,serial:actionSerial}
+    last=current
+    current.pending=Promise.resolve().then(()=>wait(key)).catch(e=>{
+      if(last===current)last=undefined
+      throw e
+    })
+    return current.pending
+  }
+}
 export function setPhase(key) { phase=key }
 export function interval(ms,key) {
   return measure('wait',()=>new Promise(resolve=>setTimeout(resolve,ms)),Math.round(ms),key)
@@ -183,6 +198,9 @@ export function clockSpace(space, path, op='operation', started=false) {
         if(type==='page' && ['goto','reload','click','waitForURL','waitForSelector'].includes(key)) trackPage(proxy)
         if(type==='page' && key==='close') await closingPage(proxy).catch(()=>{})
         const event=key==='cdp' && ['Page.captureScreenshot','Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.insertText'].includes(args[0]) ? args[0] : key
+        if(type==='keyboard' || type==='mouse' && key!=='move' ||
+           ['goto','reload','click','close','newPage','press','type','fill','scroll','Input.dispatchKeyEvent','Input.insertText'].includes(event) ||
+           event==='Input.dispatchMouseEvent' && args[1]?.type!=='mouseMoved')actionSerial++
         const result = key==='waitForTimeout'
           ? await measure('sleep',()=>prop.apply(value,args),Math.round(args[0]),undefined,'resultPoll')
           : await measure(type+'.'+event,()=>prop.apply(value,args))

@@ -218,6 +218,54 @@ function fourAccounts(kind:'dy_mutual'|'xhs_mutual'){
   return {...f,profiles,accounts:task.accountIds}
 }
 for(const kind of ['dy_mutual','xhs_mutual'] as const) {
+  for(const agent of ['DSH','Hermes'])test(kind+' '+agent+' 领取按实际设备版本跳过，首信按用户关联，普通候选不留记录',async t=>{
+    const {s,device,run}=setup(kind,direct)
+    const version='2.0.47-wintest'
+    s.components[0].windowsTest=s.devices[0].windowsTest=true
+    s.components[0].version=device.version=device.component=version
+    run(true)
+    const folder=realpathSync.native(mkdtempSync(join(tmpdir(),'beacon-skip-')))
+    t.after(()=>rmSync(folder,{recursive:true,force:true}))
+    const d=claim(s,device.id)!,attempt=d.attempts.at(-1)!.id
+    report(s,device.id,{id:d.id,attempt,seq:1,step:0,status:'waiting',message:'收单'})
+    const cwd=join(folder,d.workDir!)
+    mkdirSync(cwd,{recursive:true})
+    const item=saveDelivery(d,prepareRun({cwd,orderId:d.id,taskId:d.task.id},attempt),cwd,version)
+    const desk=new ManualDesk({folder,version,config:{},state:{inbox:[item],outbox:[]},save(){},log(){},ensure:async()=>'',
+      request:async(path:string,input:any)=>{
+        if(path==='device/task/claim')return structuredClone(manualClaim(s,device.id,input))
+        if(path==='device/task/report')return reportTask(s,device.id,input).result
+        if(path==='device/task/status')return taskStatus(s,device.id,input)
+        if(path==='device/task/intent')return taskIntent(s,device.id,input)
+        if(path==='device/task/times'||path==='device/task/incidents')return {}
+        throw Error('意外请求 '+path)
+      }} as any)
+    const target='someone'
+    desk.makeTool=async o=>async(op,args={})=>{
+      const step=args.step||op
+      if(step==='check')return {ok:true,self_user_id:o.account.account,identity:o.account.account}
+      if(step==='open_home')return {ok:true,target,label:'p2',relation:'unfollowed',nickname:'测试'}
+      if(step==='follow_home'||step==='follow')return {ok:true,target,after:'followed'}
+      throw Error('意外动作 '+String(step))
+    }
+    desk.recover()
+    const invoke=(name:string,data={})=>desk.call('beacon_task_'+name,{orderId:d.id,attemptId:attempt,...data},{session:'isolate',agent,cwd}) as Promise<any>
+    await invoke('claim')
+    assert.equal(s.orders[0].attempts.at(-1)?.executorVersion,version)
+    await invoke('ego',{op:'check'})
+    const skip=(fields:object)=>invoke('record',{event:{type:'skip',reason:'当前目标无可用入口',...fields}})
+    assert.equal((await skip({target:'ordinary'})).result.recorded,false)
+    assert.equal(s.operations?.length||0,0)
+    await invoke('ego',{op:'open_home',args:{target,source:'指定名单'}})
+    const follow=await invoke('ego',{op:'follow',args:{target,reason:'行业相关'}})
+    assert.equal(follow.stats.followed,1)
+    await assert.rejects(()=>skip({target,followId:crypto.randomUUID()}),/不符/)
+    assert.equal((await skip(agent==='DSH'?{target}:{followId:target})).result.recorded,true)
+    assert.equal((await skip({target})).result.recorded,false)
+    assert.equal(s.operations!.length,2)
+    assert.equal(s.operations![1].linked,s.operations![0].id)
+    assert.equal(s.orders[0].stats.skippedMessages,1)
+  })
   for(const auto of [false,true])for(const conflict of ['queue','skip'])test(kind+' 计划缺项不禁用、不误判资源冲突、不追补过期单 '+conflict+' 自动匹配 '+auto,()=>{
     const {s,profiles,accounts,task,device}=fourAccounts(kind)
     // 保证次日过期 31 分钟时尚未跨到第三个排期日。

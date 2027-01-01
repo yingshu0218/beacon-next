@@ -344,7 +344,7 @@ function OrderDetail({ o }: { o: Order }) {
     mappedJobs: '已映射岗位',
     remainingJobs: '剩余岗位',
     uncertain: '需核实', unresolved:'未决操作',pendingQuota:'占用主目标额度', invitations:'待处置首信',
-    failedFollows:'关注失败',pendingFollows:'关注待核实',failedMessages:'私信失败',unknownMessages:'私信待核实',
+    skippedFollows:'关注跳过',failedFollows:'关注失败',pendingFollows:'关注待核实',failedMessages:'私信失败',unknownMessages:'私信待核实',
     notSubmitted:'明确未提交',skippedMessages:'跳过首信',followSlots:'前置关注剩余额度',
     explicitIntent:'明确意向',potentialIntent:'潜在意向',surveyedComments:'已调查评论',readComments:'去重已读评论',unreported:'已读未登记笔记',
     survey_partial:'部分调查',survey_done:'调查完成',survey_empty:'无有效目标',survey_technical:'调查异常',

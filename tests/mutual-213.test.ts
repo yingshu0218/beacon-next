@@ -19,7 +19,7 @@ const hooks=registerHooks({load(url,ctx,next){
     }
     export const humanClickLocator=humanClick`:
     url===ego('mutual-wait')?'export const mutualWait=file=>async(ms,key)=>file.push(key)':
-    url===ego('step-clock')?'export const clock={sleep:async()=>{}};export const sleep=(...args)=>clock.sleep(...args);export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn();export {targetPageIssue} from "./step-clock.js?real"':null
+    url===ego('step-clock')?'export const clock={sleep:async()=>{}};export const sleep=(...args)=>clock.sleep(...args);export const motionDelay=sleep,interval=sleep,setPhase=()=>{};export const feedback=fn=>fn();export {targetPageIssue,oncePerAction} from "./step-clock.js?real"':null
   return source?{format:'module',shortCircuit:true,source}:next(url,ctx)
 }})
 const {douyinMutual}=await import(ego('dy-mutual'))

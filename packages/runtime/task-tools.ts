@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { unfollowActions } from './unfollow-tools.ts'
-import { isSocialTask, isUnfollow } from '../core/model.ts'
+import { isSocialTask, mutualSkip, isUnfollow } from '../core/model.ts'
 import { dyMutualActions, xhsMutualActions } from './mutual-tools.ts'
 import { post } from './post-tools.ts'
 import { screen } from './screen-tools.ts'
@@ -34,6 +34,8 @@ export type ActionContext={
   order:Order
   evidenceAt:()=>number
   memory:Map<string,any>
+  preserve?:()=>void
+  localHistory?:(target:string)=>boolean
   onWait?:Port['onWait']
   read:Tool
   report:Port['report']
@@ -140,6 +142,10 @@ export class TaskTools {
   get unfollowVerified(){return this.memory.get('owner')===this.port.order.account.account && !this.identityIssue}
   get needsIdentityReview(){return !!this.identityIssue}
   preserve() { this.retained=true }
+  // record 只标记已结清的首信。下一次 EGO 切换目标时再核实页面并回收。
+  markSkipped(target:string) {
+    if(mutualSkip(this.port.order))this.memory.set('failed:'+target,true)
+  }
   updateWorkQuota({noteId,confirmed,pending}:{noteId:string;confirmed:number;pending:number}) {
     const key='work:'+noteId
     this.memory.set(key,{...this.memory.get(key),quota:{confirmed,pending}})
@@ -273,6 +279,8 @@ export class TaskTools {
       permit=await reserve(intent)
     } catch(e) {
       // 同机独占或异机登记可能先一步成功。只有提交前明确冲突才跳过，网络异常仍由日志对账。
+      if(mutualSkip(order) && e instanceof Error && (/本机已有私信或保护|本机存在历史或未决操作/.test(e.message) ||
+        (e.cause as {code?:string}|undefined)?.code==='EEXIST')) return skip('此目标已有历史，跳过并继续下一位')
       if(isXhsCommentTask(order.task.kind) && e instanceof Error && /本机或项目已有|本机已有私信或保护|本机存在历史或未决操作/.test(e.message)) return skip(e.message)
       if(query && e instanceof Error) {
         if((e.cause as {code?:string}|undefined)?.code==='EEXIST') return skip('本机已占用该对象，请继续下一位')
@@ -333,10 +341,18 @@ export class TaskTools {
         this.memory.get('self')===intent.account && home?.target===intent.target && home.label && home.label===args.label){
         observation.code='followIdentityPending'
         observation.detail+=' · 登录资料待核实，冻结写入。只读 check 后复核原关注，禁止补点'
-      } else if(this.stopping || this.identityIssue || !observing || this.port.signal.aborted) observation.code='followContextLost'
+      } else if(this.stopping || this.identityIssue || !observing || this.port.signal.aborted || mutualSkip(order) && raw.target && raw.target!==intent.target) observation.code='followContextLost'
       else {
         observation.code='followUnverified'
-        observation.detail+=' · 该目标关注未决占一格，禁止补点和发私信，继续其他目标'
+        observation.detail+=mutualSkip(order)?' · 跳过该目标，不补点、不发信':' · 该目标关注未决占一格，禁止补点和发私信，继续其他目标'
+      }
+    }
+    if(mutualSkip(order) && spec.action==='message' && observation.result==='unknown'){
+      if(this.stopping || this.identityIssue || this.port.signal.aborted || !observing || raw.target!==intent.target)
+        observation.code='messageContextLost'
+      else if(!observation.code){
+        observation.code='messageUnverified'
+        observation.detail=observation.detail.replace('保留未决','跳过该目标')
       }
     }
     const at=permit.at===undefined?this.evidenceAt():permit.at+Math.floor(performance.now()-registered)
@@ -346,7 +362,7 @@ export class TaskTools {
     const ack=await report({type:'proof',proof})
     if(ack.channel) this.memory.set('channelAvailable',ack.channel.available)
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
-      ...(ack.accepted==='skipped' && {skipped:true,continueNext:!this.stopping&&!this.identityIssue}),
+      ...(ack.accepted==='skipped' && {skipped:true,...(mutualSkip(order)&&{skipTarget:true}),continueNext:!this.stopping&&!this.identityIssue}),
       ...(spec.action==='unfollow' && ack.accepted!=='confirmed' && {skipTarget:true,continueNext:!this.stopping&&!this.identityIssue}),
       ...((raw.skipTarget && proof.result==='notSubmitted' || this.memory.has('restricted:'+intent.target) || issue==='targetPageMissing' || issue==='targetHomeChanged' || proof.observed==='rejected' ||
         proof.code==='followUnverified' && ack.accepted==='unknown') && {skipTarget:true})}
@@ -410,8 +426,11 @@ export class TaskTools {
       else if(/chatUnavailable|inboxOnly|timeout|SITE_CHANGED/i.test(issue)) await diagnostic('chat',false)
     }
     try {
-      const r=await tool.run({order,evidenceAt:()=>this.evidenceAt(),onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
-      if(reviewable && (r.draft || r.skip==='draft' || r.skip==='draftMismatch' || r.receipt?.entered && !r.receipt?.canceled ||
+      const r=await tool.run({order,preserve:()=>this.preserve(),localHistory:target=>{
+        const flags=this.port.journal.protection(order,target)
+        return !!(flags.follow||flags.message)
+      },evidenceAt:()=>this.evidenceAt(),onWait:this.port.onWait,memory:this.memory,read:this.read,write:this.write,report,status:this.port.check},data)
+      if((reviewable || mutualSkip(order)) && (r.draft || r.skip==='draft' || r.skip==='draftMismatch' || r.receipt?.entered && !r.receipt?.canceled ||
         ['draft','draftMismatch','historyAfterInput'].includes(r.receipt?.skip))) this.preserve()
       if(name==='check' && r.ok && (r.self_user_id||r.identity)===order.account.account) {
         if(this.identityPending || status.identityReview) await report({type:'progress',identityReview:false,message:'登录身份复核一致，已解除身份暂停'})

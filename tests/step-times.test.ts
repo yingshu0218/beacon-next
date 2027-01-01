@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseSteps, timingBatch } from '../packages/core/step-times.ts'
@@ -11,6 +11,43 @@ import { refreshWorker } from '../apps/client/dsh-setup.ts'
 const dir=()=>mkdtempSync(join(tmpdir(),'beacon-times-'))
 const batch=()=>({id:crypto.randomUUID(),attempt:crypto.randomUUID(),call:crypto.randomUUID(),part:0,
   op:'follow',start:10,end:16,status:'ok' as const,steps:[]})
+test('同一步重复请求只等待一次，下一次真实点击仍有独立等待',async()=>{
+  const {clockSpace,oncePerAction}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const p=clockSpace({page:()=>({evaluate:async()=>true,click:async()=>true})}).page('p1')
+  let count=0
+  const wait=oncePerAction(async()=>++count)
+  await Promise.all([wait('message_open'),wait('message_open')])
+  await p.evaluate()
+  await wait('message_open')
+  assert.equal(count,1)
+  await p.click()
+  await wait('message_open')
+  await wait('message_focus')
+  assert.equal(count,3)
+})
+test('有无计时文件都按实际操作分隔等待，鼠标移动与截图不额外计次',async t=>{
+  const {clockApi,oncePerAction}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)
+  const root=dir()
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  for(const trace of [join(root,'events'),undefined]){
+    const raw={pages:async()=>[{mouse:{wheel:async()=>{},move:async()=>{}},cdp:async()=>{}}]}
+    const api=clockApi({op:'mutual_user',step:'scroll_results',trace},async()=>[],async()=>raw)
+    const [page]=await (await api.open()).pages()
+    let count=0
+    const wait=oncePerAction(async()=>++count)
+    for(let n=0;n<3;n++){
+      await wait('scroll')
+      await page.mouse.move()
+      await page.cdp('Page.captureScreenshot')
+      await wait('scroll')
+      await page.mouse.wheel()
+    }
+    await wait('scroll')
+    await page.cdp('Input.dispatchMouseEvent',{type:'mousePressed'})
+    await wait('scroll')
+    assert.equal(count,5)
+  }
+})
 test('双平台计时保留原始对象、弹窗、等待与异常，排除输入内容',async()=>{
   const root=dir()
   const {clockSpace,measure}=await import(new URL('../components/ego/step-clock.js',import.meta.url).href)

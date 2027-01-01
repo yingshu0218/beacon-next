@@ -3,7 +3,7 @@ const cfg = __BEACON_OP__
 const SCRIPTS = '__BEACON_SCRIPTS_URL__'
 const evidence=cfg.evidence && await import(SCRIPTS+'/platform-evidence.js')
 async function action() {
-  const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
+  const api=cfg.trace || cfg.mutualPreview ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
   let space
   if(cfg.mutualPreview || cfg.dyBindingFile){
     if(cfg.op==='end' && !cfg.spaceId)return {ok:true,closed:false}

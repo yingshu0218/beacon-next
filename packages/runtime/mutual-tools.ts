@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { digestKey, requireFact } from '../core/operations.ts'
-import type { Order } from '../core/model.ts'
+import { mutualSkip, type Order } from '../core/model.ts'
 import { ActionFailure, type Result } from './ego.ts'
 import { action, type Actions, type ActionContext, type Observation } from './task-tools.ts'
 
@@ -112,6 +112,53 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     else h.keepPage=true
     await ctx.report({type:'progress',message:'旧目标页面未回收，保留现场 · '+error.code})
   }
+  // 异常已由中台结清后就地释放本轮页面。组件再次核对归属和草稿，不触碰独立复核页。
+  async function releaseSkipped(ctx:ActionContext,h:Result,result:Result){
+    if(!mutualSkip(ctx.order) || !result.skipTarget || result.continueNext===false ||
+      !['skipped','failed','requested','notSubmitted'].includes(result.result))return
+    const key=homeKey(h.target)
+    ctx.memory.set('failed:'+h.target,true)
+    result.scope='target'
+    result.advice='该目标已跳过，继续下一个用户，不重试或补发'
+    if(h.draft || h.ownDraft || h.checkedDraft || h.lostDraft || result.receipt?.draft ||
+       result.receipt?.preserveDraft || result.receipt?.entered && !result.receipt?.canceled && !result.receipt?.sent){
+      h.keepPage=true
+      ctx.preserve?.()
+      return
+    }
+    if(!h.label || h.label==='p1' || !h.args || h.args.label!==h.label || h.args.target!==h.target ||
+      ctx.memory.get(key)!==h || h.keepPage || h.chatNavigationPending ||
+      h.reviewChatId || h.chatLabel==='p1' || h.chatLabel===h.label ||
+      ctx.memory.get('note')?.label===h.label || [...ctx.memory].some(([k,p])=>k!==key &&
+        (k.startsWith('home:')||k.startsWith('review:')) &&
+        (p.label===h.label || p.chatLabel===h.label || h.chatLabel && (p.label===h.chatLabel || p.chatLabel===h.chatLabel))))return
+    const state=await ctx.status()
+    if(state.status!=='running' || state.control || state.identityReview ||
+      [...state.pending,...state.invitations].some(p=>p.target===h.target))return
+    try {
+      if(xhs && h.chatLabel){
+        const chat=await user(ctx,'close_chat',{...h.args,chatLabel:h.chatLabel,reviewOnly:true,reviewResolved:true})
+        if(!chat.closed && !chat.alreadyClosed){
+          if(chat.skip==='draft')h.keepPage=true
+          else deferRetire(h)
+          ctx.preserve?.()
+          return
+        }
+        forgetMissingChat(h)
+      }
+      const r=await user(ctx,'leave_home',{...h.args,retire:true,...(xhs && {reviewOnly:true})})
+      if(r.closed!==false && !r.skip){
+        ctx.memory.delete(key)
+        result.homeClosed=true
+      }else{
+        h.keepPage=true
+        ctx.preserve?.()
+      }
+    }catch(e){
+      await retireError(ctx,key,h,e)
+      if(h.keepPage)ctx.preserve?.()
+    }
+  }
   // 复核页按目标和原操作绑定。home() 不读取这个索引，因此不能凭补证页授权写入。
   async function reviewHome(ctx:ActionContext,target:string,operationId:string,keyword:string){
     const h=ctx.memory.get(homeKey(target))
@@ -206,7 +253,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     if(!xhs && noteLabel && noteLabel!=='p1')labels.add(noteLabel)
     const pressure=retryOnly || labels.size>=3
     if(await trimReviews(ctx,target,pressure,retryOnly))return true
-    if(xhs) return
+    if(mutualSkip(ctx.order) && !retryOnly){
+      for(const [key,h] of ctx.memory){
+        if(!key.startsWith('home:') || h.target===target || h.keepPage || h.retireAfter>Date.now() ||
+          !ctx.memory.has('failed:'+h.target) || !xhs && h.retryRetire)continue
+        await releaseSkipped(ctx,h,{result:'skipped',skipTarget:true})
+      }
+    }
+    if(xhs)return
     const homes=[...ctx.memory].filter(([key,h])=>key.startsWith('home:') && h?.label && h.label!=='p1' &&
       h.args?.label===h.label && h.args.target===h.target && key===homeKey(h.target))
     if(homes.length<2) return
@@ -392,6 +446,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       identity(ctx)
       const {order:o,memory:m}=ctx
       const limits=o.policy!.limits
+      if(mutualSkip(o) && m.has('failed:'+target))
+        return {skipped:true,skipTarget:true,scope:'target',continueNext:true,code:'alreadySkipped'}
       requireFact(target!==o.account.account && !limits.denyTargets?.includes(target) &&
         !m.has('failed:'+target) && !unavailable(o,'home',target),
         '该用户不符合范围或已跳过')
@@ -405,6 +461,10 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(comment) requireFact(commentId && n.comments?.some((r:Result)=>r.user_id===target && r.comment_id===commentId),'原评论与用户不符')
       const existing=await existingHome(ctx,target)
       if(existing)return existing
+      if(o.write && mutualSkip(o) && ctx.localHistory?.(target)){
+        m.set('failed:'+target,true)
+        return {skipped:true,skipTarget:true,scope:'target',continueNext:true,code:'history',detail:'本机已有历史，跳过该用户'}
+      }
       requireFact(!ctx.memory.has(reviewKey(target)),'本目标已有只读复核页，不能直接转为可写主页')
       const input=xhs?{target,direct,keyword:word,fromNote:n?.note_id}:comment?
         {target,keyword:word,note_id:n.note_id,label:n.label,comment_id:commentId}:
@@ -470,6 +530,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       return r
     }),
     follow:action('按行业相关性自主判断后，单独新增关注并核实',{target:uid,reason},async(ctx,{target,reason})=>{
+      if(mutualSkip(ctx.order) && ctx.memory.has('failed:'+target))
+        return {skipped:true,skipTarget:true,scope:'target',continueNext:true,code:'alreadySkipped'}
       const h=home(ctx,target)
       const profile=clean(h.info??h.infoText,1000),region=clean(h.ip,100)
       requireFact(h.relation==='unfollowed' && !/谢绝私信|拒绝私信|请勿私信|勿扰|不互关/.test(h.nickname+profile),'非可新增关注对象')
@@ -487,6 +549,8 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(result.result==='confirmed') h.relation='followed'
       if(result.result==='unknown') h.relation='unknown'
       if(result.result==='failed') { h.relation='failed';result.skipTarget=true }
+      if(mutualSkip(ctx.order) && (['skipped','requested'].includes(result.result) ||
+         result.result==='notSubmitted' && ['restrictedTarget','targetPageMissing','targetHomeChanged','followReverted','followUnverified'].includes(result.receipt?.code)))result.skipTarget=true
       if(result.result==='notSubmitted' && /^followProbe/.test(result.receipt?.code||'')) {
         result.skipTarget=true
         result.advice='未点击关注。核对独立复核页，关闭已处理且无草稿、无待办的本轮主页，保留所有未决现场。'
@@ -494,6 +558,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(result.skipTarget && (result.result==='failed'||result.result==='unknown')) {
         result.advice='只跳过本目标，不补点、不发信。连续回退或未决不能推断账号受限，按 allowed 继续。'
       }
+      await releaseSkipped(ctx,h,result)
       return result
     }),
     review_follow:action('只读核对本单 pending 的未决关注，按原 operationId 补证，绝不补点或发私信',
@@ -607,11 +672,19 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
     }),
     open_chat:action('在已关注的主页准备会话，只检查历史、草稿及编辑器',{target:uid},async(ctx,{target})=>{
       const h=home(ctx,target)
-      requireFact((await ctx.status()).invitations.some(r=>r.target===target),'本单无待发首信')
+      const pending=(await ctx.status()).invitations.find(r=>r.target===target)
+      requireFact(pending,'本单无待发首信')
       const r=await user(ctx,'open_chat',{...h.args,chatLabel:h.chatLabel})
       if(xhs && r.target===target && r.alreadyClosed)forgetMissingChat(h)
       if(r.target===target && r.chatLabel) h.chatLabel=r.chatLabel
       if(xhs)trackChatNavigation(h,r)
+      if(mutualSkip(ctx.order) && r.target===target && !r.opened && !r.draft && !r.risk && !r.stop &&
+        ['no_entry','alreadyAnswered','followReverted','followUnverified'].includes(r.skip)){
+        await ctx.report({type:'skip',followId:pending.operationId,reason:'目标无可用首信入口或关系变化 · '+r.skip})
+        const skipped={...r,result:'skipped',skipTarget:true,skipped:true,continueNext:true}
+        await releaseSkipped(ctx,h,skipped)
+        return skipped
+      }
       if(r.opened && r.target===target) {
         h.prepared=true
         h.readOnly=!!r.readOnly
@@ -648,13 +721,25 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       requireFact(pending && h.relation==='followed','须先核实本单新增关注和当前关系')
       requireFact(!h.lostDraft,'原聊天页已关闭且曾有草稿，仅可只读核实，禁止发送')
       requireFact(!h.chatNavigationPending,'聊天页导航中断，请只读核实原会话、目标与草稿，禁止直接发送')
-      if(h.readOnly) return {target,skip:'chatReadOnly',skipTarget:true,detail:'会话仅可读取，未核实可编辑输入框，禁止发送'}
+      if(h.readOnly){
+        const skip={target,skip:'chatReadOnly',skipTarget:true,detail:'会话仅可读取，未核实可编辑输入框，禁止发送'}
+        if(!mutualSkip(ctx.order))return skip
+        await ctx.report({type:'skip',followId:pending.operationId,reason:skip.detail})
+        const result={...skip,result:'skipped',skipped:true,continueNext:true}
+        await releaseSkipped(ctx,h,result)
+        return result
+      }
       const lim=ctx.order.policy!.limits
       const draft=text?.trim()
       if(rejected || !draft || draft.length>Math.min(300,lim.maxLength??300) || /[\r\n]/.test(draft) ||
         clean(draft,400)===clean(ctx.order.task.params.message,400) ||
         /https?:|www\.|微信|电话|手机号|加微|二维码|报价|折扣|优惠价|保收益|[0-9][\d -]{6,}|[¥￥]|私聊购买|加我|下单|QQ|vx\b|[a-z0-9-]+\.(com|cn|net|org|io)\b/i.test(draft) || lim.prohibited?.some(w=>draft.includes(w))) {
         await ctx.report({type:'draftRejected',followId:pending.operationId,reason:rejected||'首信未通过内容限制'})
+        if(mutualSkip(ctx.order) && pending.rejectedDrafts){
+          const result={result:'skipped',skipped:true,skipTarget:true,continueNext:true,regenerate:false}
+          await releaseSkipped(ctx,h,result)
+          return result
+        }
         return {regenerate:!pending.rejectedDrafts,skipped:!!pending.rejectedDrafts}
       }
       if(systemIds) requireFact(reviewReason?.trim() && h.inspection,'需要 read_chat 现场证据及提示判断理由')
@@ -672,6 +757,14 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
       if(xhs && result.result==='notSubmitted' && result.receipt?.target===target && result.receipt.alreadyClosed)forgetMissingChat(h)
       if(result.result==='notSubmitted' && result.receipt?.code==='identityUncertain') h.ownDraft=draft
       else delete h.ownDraft
+      if(mutualSkip(ctx.order) && result.result==='failed')result.skipTarget=true
+      if(mutualSkip(ctx.order) && result.result==='notSubmitted' &&
+          (result.skipTarget || ['history','no_entry','chatReadOnly','alreadyAnswered'].includes(result.receipt?.skip))){
+        await ctx.report({type:'skip',followId:pending.operationId,reason:'当前目标不能发送首信，跳过且不重试'})
+        result.skipTarget=true
+        await releaseSkipped(ctx,h,result)
+        return result
+      }
       // 提交前拦截保留待办。只有智能体明确放弃或达到内容重写上限才登记跳过。
       if(result.result==='notSubmitted') {
         result.reviewFirst=true
@@ -687,6 +780,7 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
           }
         }
       }
+      await releaseSkipped(ctx,h,result)
       return result
     }),
   }

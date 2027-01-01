@@ -38,7 +38,9 @@ export function greetingBudget(s:State,o:Order,now:number) {
     if(r.evidence[0]?.peerFollows===true)continue
     if(r.status==='confirmed') used.add(r.intent.target)
     else if(r.status==='pending') pending.add(r.intent.target)
-    else if(r.status==='unknown'||r.status==='submitted') held.add(r.intent.target)
+    // 目标跳过不占任务额度，但可能已经送达的首信仍计入账号当天的安全上限。
+    else if(r.status==='unknown'||r.status==='submitted'||r.status==='skipped' &&
+      r.evidence[0]?.result==='unknown') held.add(r.intent.target)
   }
   const platform=s.xhsGreetingStops?.[account]===day
   const occupied=new Set([...used,...held])

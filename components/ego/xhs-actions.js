@@ -1890,8 +1890,10 @@ export async function previewMutual(page, cfg, ctx) {
         const risk=await verify(home);
         if(risk) return stop(risk);
         if(!(await home.evaluate(readMutualHome,choice)).ok) return stop('SITE_CHANGED');
-        if(cfg.reviewOnly && (home.openedBy!=='agent' || !await cleanPage(home,ctx.task)))return {ok:true,target:cfg.target,closed:false,skip:'reviewRequired'};
-        await measured('back',()=>home.close());
+        const closing=cfg.reviewOnly?await ownedHome(cfg.label):home;
+        if(cfg.reviewOnly && (!closing || closing.openedBy!=='agent' || !await cleanPage(closing,ctx.task) ||
+          !(await closing.evaluate(readMutualHome,choice)).ok))return {ok:true,target:cfg.target,closed:false,skip:'reviewRequired'};
+        await measured('back',()=>closing.close());
         return {ok:true,target:cfg.target,timing};
       }
       if (state.relation!=='unfollowed' || !state.loc) return stop('SITE_CHANGED');

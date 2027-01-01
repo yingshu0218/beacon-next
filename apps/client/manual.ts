@@ -1,6 +1,6 @@
 import { ToolTimes, pluginClock } from './tool-times.ts'
 import { isMutual, mutualAgent, canRecoverSession, mutualRiskRule, inferredMutualStop } from '../../packages/core/mutual.ts'
-import { completeDirectory, isSocialTask, isUnfollow, profileSampleLifetime } from '../../packages/core/model.ts'
+import { completeDirectory, isSocialTask, isUnfollow, mutualSkip, profileSampleLifetime } from '../../packages/core/model.ts'
 import type { TimingBatch } from '../../packages/core/step-times.ts'
 import { evidenceUpload, type EvidenceUpload } from '../../packages/core/platform-evidence.ts'
 import { sealEvidence } from './evidence.ts'
@@ -627,7 +627,7 @@ export class ManualDesk {
           requireFact(!proof.followLabel && !isUnfollow(live?.order.task.kind),'取消关注由本机组件直接回传')
           requireFact(!proof.peerFollows,'仅执行组件能确认发送时的互关状态')
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
-          requireFact(!['restrictedTarget','targetPageMissing','recipientRejected'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
+          requireFact(!['restrictedTarget','targetPageMissing','recipientRejected','messageUnverified','followUnverified','followReverted'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
           result=await this.report(item,{type:'proof',proof,correction:args.correction})
         } else {
           if(!item.collection && !ongoing(item) && ['finish','interrupt','progress'].includes(action)) {
@@ -684,7 +684,25 @@ export class ManualDesk {
               requireFact(!live.tools?.needsIdentityReview,'登录身份待核实，只允许只读复核或主动停止')
               requireFact(args.event?.type!=='candidate' || !handlesOnWork(live.order.task.kind),'评论区获客不暂存候选，请在原作品处理')
               requireFact(['skip','experience','candidate'].includes(args.event?.type),'不允许的记录类型')
-              await this.report(item,args.event)
+              if(args.event.type==='skip' && mutualSkip(live.order)){
+                const {target,followId,reason}=args.event
+                requireFact((typeof target==='string' && !!target.trim() || typeof followId==='string' && !!followId.trim()) &&
+                  typeof reason==='string' && !!reason.trim(),'跳过首信须指定用户和原因')
+                const invitation=ack.invitations.find(p=>target!==undefined?p.target===target:
+                  p.operationId===followId || p.target===followId)
+                if(followId!==undefined && target!==undefined)
+                  requireFact(invitation && (followId===invitation.operationId || followId===target),'首信跳过的用户和关注编号不符')
+                if(!invitation){
+                  // 普通候选未产生业务操作，不建首信记录，也不保存目标编号。
+                  result={skipped:true,continueNext:true,recorded:false,detail:'该用户没有本单首信待办，未登记'}
+                  skipped=true
+                  break
+                }
+                await this.report(item,{type:'skip',followId:invitation.operationId,reason})
+                live.tools?.markSkipped(invitation.target)
+                result={skipped:true,continueNext:true,recorded:true}
+                skipped=true
+              }else await this.report(item,args.event)
               break
             case 'progress':
             case 'finish':

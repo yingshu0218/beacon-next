@@ -86,8 +86,75 @@ function setup(kind:string) {
   const run=(name:string,args:Result={})=>tools.execute(name,args)
   const open=async()=>{await run('check');await run('open_home',{target,source:'指定名单'})}
   const follow=()=>run('follow',{target,reason:'行业相关'})
-  return {tools,run,open,follow,mock,events,calls,state}
+  return {tools,run,open,follow,mock,events,calls,state,port}
 }
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 历史目标打开前跳过，不发起主页操作或登记多余事件',async()=>{
+  const {port,run,calls}=setup(kind)
+  port.order.attempts=[{executorVersion:'2.0.47-wintest'} as typeof port.order.attempts[number]]
+  port.journal.protection=()=>({follow:'legacy'})
+  await run('check')
+  for(let i=0;i<2;i++)assert.equal((await run('open_home',{target,source:'指定名单'})).skipTarget,true)
+  assert.equal(calls.filter(x=>x.step==='open_home').length,0)
+})
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 已结清的跳过目标立即释放主页，不再要求模型关闭',async()=>{
+  const {port,open,follow,state,calls,mock}=setup(kind)
+  port.order.attempts=[{executorVersion:'2.0.47-wintest'} as typeof port.order.attempts[number]]
+  port.journal.protection=()=>({})
+  state.invitations=[]
+  const report=port.report
+  port.report=async event=>({...await report(event),...(event.type==='proof' && {accepted:'skipped'})})
+  await open()
+  mock.after='unknown'
+  const tool=port.tool
+  port.tool=async(op,args)=>{
+    if(['follow','follow_home'].includes(String(args?.step||op)))return {ok:true,target,after:'unknown'}
+    return tool(op,args)
+  }
+  const result=await follow()
+  assert.equal(result.skipTarget,true)
+  assert.equal(result.homeClosed,true)
+  assert.equal(calls.filter(x=>x.step==='leave_home').length,1)
+})
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 7 个目标连续跳过并释放页面，保留第 8 个草稿现场',async()=>{
+  const {port,run,state}=setup(kind)
+  port.order.attempts=[{executorVersion:'2.0.47-wintest'} as typeof port.order.attempts[number]]
+  port.journal.protection=()=>({})
+  const targets=Array.from({length:8},(_,i)=>'test_user_'+i)
+  port.order.policy!.limits.targets=targets
+  state.invitations=[]
+  const labels=new Set(['p1','probe'])
+  let clicks=0
+  port.report=async event=>({...state,accepted:event.type==='proof'?'skipped':undefined}) as any
+  port.tool=async(op,args={})=>{
+    const step=String(args.step||op)
+    if(step==='check')return {ok:true,self_user_id:'me'}
+    const target=String(args.target)
+    if(step==='open_home'){
+      assert.ok(labels.size<5)
+      const label='p'+(targets.indexOf(target)+2)
+      labels.add(label)
+      return {ok:true,target,label,relation:'unfollowed',nickname:'测试'}
+    }
+    if(step==='leave_home'){
+      assert.equal(args.retire,true)
+      if(target===targets.at(-1))return {ok:true,target,closed:false,skip:'draft'}
+      assert.ok(labels.delete(String(args.label)))
+      return {ok:true,target,closed:true}
+    }
+    if(['follow','follow_home'].includes(step))clicks++
+    return {ok:true,target,after:'unknown'}
+  }
+  await run('check')
+  for(const target of targets){
+    await run('open_home',{target,source:'指定名单'})
+    const result=await run('follow',{target,reason:'行业相关'})
+    assert.equal(result.skipTarget,true)
+    assert.equal(!!result.homeClosed,target!==targets.at(-1))
+    assert.equal((await run('follow',{target,reason:'行业相关'})).code,'alreadySkipped')
+  }
+  assert.equal(clicks,8)
+  assert.deepEqual([...labels],['p1','probe','p9'])
+})
 test('复核页已满需指定已有标签，只报容量不足，不改变已核实的登录身份',async()=>{
   const {open,run,mock,tools,events}=setup('dy_mutual')
   await open()

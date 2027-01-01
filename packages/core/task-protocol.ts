@@ -5,7 +5,7 @@ import {isXhsCommentTask,xhsCommentReview} from './model.ts'
 import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys} from './xhs-work.ts'
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
-import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
+import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualSkip, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
 import { greetingBudget, greetingDay, greetingStop, hasCurrentRecoveryResult, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   businessOutcome, protectedActions, unfinishedInvitations } from './operations.ts'
@@ -534,7 +534,7 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       if(event.verified) groups[event.kind]=[]
       else if(!ids.includes(event.target)&&ids.length<3) {
         ids.push(event.target)
-        if(ids.length===3) log(isDyCommentTask(o.task.kind)?
+        if(ids.length===3) log(mutualSkip(o)?'多个目标出现同类异常，仅记录诊断，继续其他目标 · '+event.kind:isDyCommentTask(o.task.kind)?
           '多个对象出现同类现象 · '+event.kind+'。建议核实页面或调整方向，未决对象不重发，其他对象按剩余额度处理':isMutual(o.task.kind)?
           '连续三个对象私信技术异常，仅暂停私信，按授权继续关注并只读复核 · '+event.kind:
           '连续三个不同对象出现同类异常，暂停新增操作并只读诊断 · '+event.kind)
@@ -555,7 +555,9 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
         (live && !currentPermit(s,o,now) && original.kind===o.task.kind)),'补证需要同一授权范围内的执行会话')
       const wasOpen=openOperation(original)
       const currentSubmission=original.status==='pending' && original.attemptId===a.id
-      const op=applyProof(s,o,event.proof,now,event.correction)
+      const allowTargetSkip=live && currentSubmission && mutualSkip(o,a) && !a.identityReview &&
+        o.write && !currentPermit(s,o,now) && !o.hold && a.deviceId===deviceId
+      const op=applyProof(s,o,event.proof,now,event.correction,allowTargetSkip)
       if(live && currentSubmission && op.orderId===o.id && isMutual(o.task.kind) && op.intent.action==='follow' &&
         event.proof.code==='followIdentityPending' && op.status==='unknown' && op.targetHold)a.identityReview=true
       // 只看原操作从未决到验收的转换。旧轮补证、历史纠正和重传不能扩大自动恢复空间。

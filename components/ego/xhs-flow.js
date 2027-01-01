@@ -94,7 +94,7 @@ if (OP === 'end' && !state.spaceId && !cfg.spaceId) {
 
 if (!cfg.profileId || !cfg.spaceName || !cfg.accountId) throw Error('missing account binding');
 const checkOp = OP === 'check' || (OP === 'mutual_user' && cfg.step === 'check');
-const api=cfg.trace ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
+const api=cfg.trace || cfg.mutual ? (await import(SCRIPTS+'/step-clock.js')).clockApi(cfg,listTaskSpaces,taskSpace) : {list:listTaskSpaces,open:taskSpace}
 let task;
 if (cfg.mutual) {
   try {
@@ -231,10 +231,13 @@ const ctx = {
   spaceId: task.spaceId,
 };
 if (pacing) {
+  const waitForAction=cfg.mutual
+    ? (await import(SCRIPTS+'/step-clock.js')).oncePerAction(key=>pacing.wait(key))
+    : key=>pacing.wait(key)
   ctx.pace = async key => {
     if (await ctx.stopped()) throw Error('stopped');
     if (Date.now() >= cfg.deadline) throw Error('expired');
-    const result = await pacing.wait(key);
+    const result = await waitForAction(key);
     const issue=restrictions && await restrictions(task);
     if(issue) throw Object.assign(Error('interrupted'),{code:issue});
     if (await ctx.stopped()) throw Error('stopped');
