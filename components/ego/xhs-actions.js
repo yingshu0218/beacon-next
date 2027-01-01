@@ -1915,7 +1915,6 @@ export async function previewMutual(page, cfg, ctx) {
           if(!primary || primary.spaceId!==ctx.task.spaceId || primary.openedBy==='unknown' || primary.openedBy!==page.openedBy)return stop('SPACE_UNAVAILABLE');
           if(!original)throw error;
           if(original.spaceId!==ctx.task.spaceId || original.openedBy!==home.openedBy)return stop('SPACE_UNAVAILABLE');
-          if(pages.some(p=>p.label===cfg.chatLabel))return stop('technicalTimeout');
           const rootUrl=await primary.url();
           if(['about:blank','chrome-error://chromewebdata/'].includes(rootUrl))return stop('primaryNavigationPending');
           if(new URL(rootUrl).origin!==ORIGIN)return stop('wrongSite');
@@ -1923,8 +1922,18 @@ export async function previewMutual(page, cfg, ctx) {
           if(issue)return stop(issue);
           const state=await original.evaluate(readMutualHome,{target,action:'chat'});
           if(!state.ok)return stop(state.code||'targetHomeChanged');
-          return cfg.op==='close_chat'?{ok:true,target,closed:true,alreadyClosed:true}:
+          const retained=pages.filter(p=>p.label===cfg.chatLabel);
+          if(!retained.length)return cfg.op==='close_chat'?{ok:true,target,closed:true,alreadyClosed:true}:
             {...await skip('chatNotOpen'),alreadyClosed:true,beforeSubmit:true};
+          // targetPageIssue 已重新列页并有限重读。仍在的标签只能重新核对会话，不能继续之前的写入或关页。
+          chat=retained[0];
+          if(retained.length!==1 || chat.spaceId!==ctx.task.spaceId || chat.openedBy!=='agent' ||
+            chat.label===label || chat.label==='p1')return stop('SPACE_UNAVAILABLE');
+          const url=await chat.url();
+          const loading=['about:blank','chrome-error://chromewebdata/'].includes(url);
+          if(!loading && new URL(url).origin!==ORIGIN)return stop('wrongSite');
+          if(loading || !['read_chat','open_chat'].includes(cfg.op))
+            return {...await skip('chatNavigationPending'),beforeSubmit:true,reviewOnly:true};
         }
         if(!chat || chat.label===label) return stop('SPACE_UNAVAILABLE');
         const issue=await verify(chat);

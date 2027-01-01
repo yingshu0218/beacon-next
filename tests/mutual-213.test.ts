@@ -578,6 +578,61 @@ test('小红书普通聊天页自行消失不丢主页或待办，不自动重�
     assert.equal(opened,1)
   }
 })
+for(const url of ['about:blank','chrome-error://chromewebdata/'])test('小红书三人原会话导航中断只限制各自目标 '+url,async()=>{
+  const site='https://www.xiaohongshu.com'
+  const page={...base,label:'p1',url:async()=>site+'/'}
+  const events:Row[]=[],pages:Row[]=[page],invitations=Array.from({length:4},(_,i)=>({target:'user'+i,operationId:crypto.randomUUID()}))
+  const ctx={mutual:true,task:{spaceId:'s',pages:async()=>pages},expectedAccount:'me',selfUserId:'me',
+    human:{profiles:{browse:{}}},stopped:async()=>false}
+  let opens=0,inspects=0,restored=false,draft='',reads=0
+  const tools=new TaskTools({signal:new AbortController().signal,
+    order:{account:{account:'me',profile:'p'},write:true,policy:{allowed:['message'],limits:{}},task:{kind:'xhs_mutual',params:{}},attempts:[],deadline:Date.now()+60000},
+    check:async()=>({status:'running',allowed:['message'],stats:{},pending:[],invitations}),
+    local:()=>{},report:async(e:Row)=>{events.push(e);return {}},
+    tool:async(op:string,args:Row={})=>{
+      const {target,step}=args
+      if(step==='check')return {ok:true,self_user_id:'me'}
+      const chat=step==='open_chat'
+      if(step==='open_home'||chat && !args.chatLabel){
+        if(chat)opens++
+        const label='p'+(pages.length+1)
+        pages.push({...base,label,title:async()=>'',
+          url:async()=>!chat?site+'/user/profile/'+target:(++reads,restored?site+'/chat/'+target:url),
+          evaluate:async(fn:Function)=>{
+            if(fn.name==='xhsRestriction')return null
+            if(fn.name==='readMutualHome')return {ok:true,relation:'followed'}
+            if(fn.name==='readMutualChat'){inspects++;return {matched:true,draft,messages:[]}}
+            return {readyState:'complete'}
+          }})
+        return chat?{ok:true,target,opened:true,chatLabel:label}:{ok:true,target,label,relation:'followed'}
+      }
+      assert.ok(['open_chat','read_chat','close_chat'].includes(step))
+      const r=await ACTIONS.mutual_user(page,args,ctx)
+      if(!r.ok)throw new ActionFailure(r.code)
+      return r
+    }} as unknown as Port)
+  await tools.execute('check',{})
+  for(const [i,{target}] of invitations.entries()){
+    await tools.execute('resume_home',{target})
+    await tools.execute('open_chat',{target})
+    if(i===3)break
+    const r=await tools.execute('open_chat',{target})
+    assert.equal(r.skip,'chatNavigationPending')
+    await assert.rejects(tools.execute('message',{target,text:'不发送'}),/导航中断/)
+  }
+  assert.equal(inspects,0)
+  assert.equal(opens,4)
+  assert.ok(reads<=12)
+  assert.ok(!events.some(e=>['diagnostic','incident','proof'].includes(e.type)))
+  restored=true
+  draft='旧草稿'
+  assert.equal((await tools.execute('read_chat',{target:'user0'})).draft,draft)
+  await assert.rejects(tools.execute('message',{target:'user0',text:'不发送'}),/导航中断/)
+  draft=''
+  for(const {target} of invitations)assert.ok((await tools.execute('read_chat',{target})).matched)
+  assert.equal(opens,4)
+  assert.equal(inspects,5)
+})
 test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未决或关闭草稿',async()=>{
   const pending=Array.from({length:7},(_,i)=>({target:'target'+i,operationId:crypto.randomUUID(),status:'unknown',action:'message',text:'原消息'}))
   const pages=new Map<string,Row>(),closed:string[]=[],messages=new Map<string,Row[]>(),events:Row[]=[]
@@ -615,13 +670,15 @@ test('抖音旧聊天快照变化后须重新取证，七人复核不覆盖未�
     assert.equal((await review(i)).result,'unknown')
     messages.set(pending[i].target,[{text:'新到消息',id:'1'}])
   }
-  await assert.rejects(review(4),/满页/)
-  assert.deepEqual(closed,[])
-  for(let i=0;i<4;i++)assert.equal((await review(i)).result,'unknown')
   draft=pending[0].target
+  // 关前新增消息即使与本方原文完全相符也只更新快照，不能借回收自动结算。
+  messages.set(pending[1].target,[{text:'原消息',fromMe:true,id:'1234567'}])
   for(let i=4;i<7;i++)assert.equal((await review(i)).result,'unknown')
   assert.ok(pages.has(draft))
   assert.ok(closed.length>=3)
+  assert.ok(closed.includes(pending[1].target))
+  assert.equal(pending.length,7)
+  assert.ok(events.filter(e=>e.message?.includes(pending[1].operationId) && e.message.includes('会话快照')).length>=2)
   assert.equal(events.filter(e=>e.type==='proof').length,0)
 })
 for(const slots of [4,2])for(const mode of ['settled','ambiguous','temporary','closed','no_entry','chatNotStable','interrupted','identityLoading','drawerGone'])test('抖音七人只读复核快照与验收分离 '+mode+' 可用页数 '+slots,async()=>{
