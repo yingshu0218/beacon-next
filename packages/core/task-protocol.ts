@@ -6,7 +6,8 @@ import {xhsCoverage,xhsFirstContactKey,xhsMessageKey,xhsProtections,xhsReplyKeys
 import { taskAccounts } from './accounts.ts'
 import { applyProof } from './evidence.ts'
 import { componentFor, externalTender, handlesOnWork, faultBlocks, mutualSkip, mutualReview, isCommentOutreach, isCommentTask, isDyCommentTask, online, orderGoal, pendingDyHandoff, nextManualAttempt, socialProgress, type Order, type State } from './model.ts'
-import { greetingBudget, greetingDay, greetingStop, hasCurrentRecoveryResult, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
+import { mutualRollbackEnabled } from './model.ts'
+import { followRollbackLimit, greetingBudget, greetingDay, greetingStop, hasCurrentRecoveryResult, isMutual, mutualAgent, inferredMutualStop, mutualRiskRule } from './mutual.ts'
 import { commentQuota, dyWorkAccess, digestKey, intentSchema, openOperation, proofSchema, protectionKeys, requireFact, reserveOperation, skipInvitation,
   businessOutcome, protectedActions, unfinishedInvitations } from './operations.ts'
 import { afterEvidence, endRound, handleIncident, stopReasons } from './settlement.ts'
@@ -247,6 +248,7 @@ export function taskStatus(s:State,deviceId:string,input:unknown,now=Date.now())
   const recoverable=recovering && now<(o.recoverUntil||0) && nextManualAttempt(o,now) && !a.identityReview &&
     !ops.some(op=>op.status==='pending')
   return {serverAt:now,status:o.status,phase:a.manual!.phase,stats:o.stats,goal:orderGoal(o),control,
+    ...(o.followRollbacks && {followRollbacks:{...o.followRollbacks,limit:followRollbackLimit}}),
     ...(successorWait && {successorWait:true}),...(successor && !permit && {successorAttempt:successor}),
     ...(recovering && {recoveryReady:!!recoverable && !currentPermit(s,o,now),
       recoveryWait:!!recoverable && ['profileProbeUnavailable','heartbeatStale','protocolUnavailable'].includes(socialIssue(s,o,now)??'')}),
@@ -558,6 +560,27 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
       const allowTargetSkip=live && currentSubmission && mutualSkip(o,a) && !a.identityReview &&
         o.write && !currentPermit(s,o,now) && !o.hold && a.deviceId===deviceId
       const op=applyProof(s,o,event.proof,now,event.correction,allowTargetSkip)
+      // 在原写入首次结算时计数，同单续领沿用。补证、纠正、旧轮及重传均不产生新的关注动作。
+      let rollbackStop=''
+      if(allowTargetSkip && !event.correction && mutualRollbackEnabled(o,a) && op.orderId===o.id &&
+        op.intent.action==='follow' && op.intent.relation==='unfollowed'){
+        const proof=event.proof
+        const divergent=o.task.kind==='dy_mutual' && op.status==='skipped' && proof.code==='followUnverified' &&
+          proof.followRollback==='divergent'
+        const reverted=op.status==='failed' && proof.result==='failed' && proof.relation==='unfollowed' &&
+          proof.followRollback==='reverted'
+        if(op.status==='confirmed' && o.followRollbacks) o.followRollbacks.consecutive=0
+        if(divergent || reverted){
+          const count=o.followRollbacks??={consecutive:0,total:0,divergent:0}
+          count.total++
+          if(divergent)count.divergent++
+          if(++count.consecutive>=followRollbackLimit){
+            count.ended=true
+            rollbackStop='当前账号连续 '+count.consecutive+' 次关注操作出现回退，本单累计 '+count.total+
+              ' 次（其中 '+count.divergent+' 次原页已关注、独立页复核仍未关注）。已结束本单，不自动续领。'
+          }
+        }
+      }
       if(live && currentSubmission && op.orderId===o.id && isMutual(o.task.kind) && op.intent.action==='follow' &&
         event.proof.code==='followIdentityPending' && op.status==='unknown' && op.targetHold)a.identityReview=true
       // 只看原操作从未决到验收的转换。旧轮补证、历史纠正和重传不能扩大自动恢复空间。
@@ -595,7 +618,8 @@ export function reportTask(s:State,deviceId:string,input:unknown,now=Date.now())
           op.status==='failed' && a.faults?.receipt)
           a.faults.receipt=a.faults.receipt.filter(id=>id!==op.intent.target)
         log(op.intent.action+' · '+businessOutcome(op)+' · '+event.proof.detail)
-        if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
+        if(rollbackStop) endRound(o,'stop',rollbackStop,now)
+        else if(op.attemptId===a.id && op.status==='unknown' && op.intent.action==='follow' && !op.targetHold)
           endRound(o,'review','关注重新核实后结果仍不明',now)
         else if(!isDyCommentTask(o.task.kind) && o.stats.quotaUnknown) endRound(o,'review','已开聊，剩余额度待核实',now)
         else if(greetingBudget(s,o,now)?.reached) {

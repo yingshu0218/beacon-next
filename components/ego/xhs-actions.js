@@ -1882,7 +1882,7 @@ export async function previewMutual(page, cfg, ctx) {
       if (cfg.op==='verify_follow') {
         const again=await home.evaluate(readMutualHome,choice);
         if(!again.ok && again.code) return stop(again.code);
-        return {ok:true,target:cfg.target,after:again.ok?again.relation:'unknown'};
+        return {ok:true,target:cfg.target,previous:state.relation,after:again.ok?again.relation:'unknown'};
       }
       if (cfg.op==='leave_home') {
         stage='return';

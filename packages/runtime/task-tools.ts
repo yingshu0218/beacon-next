@@ -361,6 +361,9 @@ export class TaskTools {
     row.result(proof)
     const ack=await report({type:'proof',proof})
     if(ack.channel) this.memory.set('channelAvailable',ack.channel.available)
+    if(spec.action==='follow' && ack.followRollbacks?.ended && ack.status==='stopped')
+      return {operationId:proof.operationId,result:ack.accepted,receipt:raw,detail:proof.detail,
+        followRollbacks:ack.followRollbacks,scope:'order',stopped:true,continueNext:false,advice:ack.message}
     return {operationId:proof.operationId,result:ack.accepted,detail:proof.detail,receipt:raw,
       ...(ack.accepted==='skipped' && {skipped:true,...(mutualSkip(order)&&{skipTarget:true}),continueNext:!this.stopping&&!this.identityIssue}),
       ...(spec.action==='unfollow' && ack.accepted!=='confirmed' && {skipTarget:true,continueNext:!this.stopping&&!this.identityIssue}),

@@ -1170,3 +1170,52 @@ test('重启后清理按有摘要的收单账号隔离坏回执，摘要异常�
   assert.deepEqual(state.inbox.map(item=>item.workspace.orderId),['same','tampered'])
   assert.equal(readFileSync(path,'utf8'),'{')
 })
+
+for(const kind of ['dy_mutual','xhs_mutual'] as const)for(const agent of ['DSH','Hermes'] as const){
+  test(kind+' '+agent+' 回退按原操作计数，成功清零、重复不计，第三次只结束当前单',()=>{
+    const {s,o,b,intent}=prepare(kind)
+    const a=o.attempts[0]
+    a.executorVersion='2.0.48-wintest'
+    a.manual!.agent=agent
+    o.task.limit=50
+    const other=structuredClone(o)
+    other.id='other'
+    other.account.account='other'
+    s.orders.push(other)
+    let seq=0
+    const submit=(proof:object)=>{
+      const i={...intent,operationId:crypto.randomUUID(),target:'user'+seq}
+      taskIntent(s,'pc',{...b,intent:i},10+seq)
+      const event={type:'proof',proof:{eventId:crypto.randomUUID(),operationId:i.operationId,
+        target:i.target,account:i.account,at:11+seq,detail:'隔离验证',...proof}}
+      const body={...b,seq:++seq,event}
+      const result=reportTask(s,'pc',body,10+seq).result
+      assert.deepEqual(reportTask(s,'pc',body,10+seq).result.followRollbacks,result.followRollbacks)
+      return result
+    }
+    const rollback=kind==='dy_mutual'?{result:'unknown',code:'followUnverified',followRollback:'divergent'}:
+      {result:'failed',relation:'unfollowed',followRollback:'reverted'}
+    a.executorVersion='2.0.47-wintest'
+    assert.equal(submit(rollback).followRollbacks,undefined)
+    a.executorVersion='2.0.48-wintest'
+    assert.equal(submit(rollback).followRollbacks?.consecutive,1)
+    assert.equal(submit({result:'confirmed',relation:'followed'}).followRollbacks?.consecutive,0)
+    assert.equal(submit(rollback).followRollbacks?.consecutive,1)
+    for(const code of ['followUnverified','targetPageMissing','restrictedTarget']){
+      assert.equal(submit({result:'unknown',code,detail:'followReverted 关注回退'}).followRollbacks?.total,2)
+    }
+    assert.ok(submit(rollback).allowed.includes('follow'))
+    const end=submit(rollback)
+    assert.equal(end.status,'stopped')
+    assert.match(end.message,/连续 3 次关注操作出现回退，本单累计 4 次/)
+    assert.equal(end.followRollbacks?.divergent,kind==='dy_mutual'?4:0)
+    assert.ok(end.followRollbacks?.ended)
+    assert.deepEqual(end.allowed,[])
+    assert.equal(end.nextAttempt,undefined)
+    assert.equal(end.stats.followed,1)
+    assert.equal(end.stats.pendingQuota,0)
+    assert.equal(o.hold,undefined)
+    assert.equal(other.status,'running')
+    assert.throws(()=>taskIntent(s,'pc',{...b,intent},50))
+  })
+}

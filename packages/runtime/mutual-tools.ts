@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { digestKey, requireFact } from '../core/operations.ts'
-import { mutualSkip, type Order } from '../core/model.ts'
+import { mutualRollbackEnabled, mutualSkip, type Order } from '../core/model.ts'
 import { ActionFailure, type Result } from './ego.ts'
 import { action, type Actions, type ActionContext, type Observation } from './task-tools.ts'
 
@@ -65,13 +65,18 @@ function relationLabel(home:Result) {
   if(home.followLabel==='已关注') return 'no'
   if(home.relation==='unfollowed') return 'lost'
 }
-export async function followProof(target:string,r:Result,verify:()=>Promise<Result>):Promise<Observation> {
+export async function followProof(target:string,r:Result,verify:()=>Promise<Result>,track=false):Promise<Observation> {
+  const clicked=track && r.target===target && !r.beforeSubmit && !r.platformAlert
+  const seen=clicked && (r.code==='followReverted'||r.code==='followUnverified')
   if(r.target!==target || !['followed','requested','unfollowed'].includes(r.after)) r=await verify()
   const trace=r.target===target && r.source && r.independent?
     ' · 原页 '+clean(r.source,16)+' / 独立页 '+clean(r.independent,16):''
   if(r.target===target && r.after==='followed') return {result:'confirmed',relation:'followed',detail:'核实本次新增关注'+trace}
   if(r.target===target && r.after==='requested') return {result:'requested',relation:'requested',detail:'已申请，等待批准'}
-  if(r.target===target && r.after==='unfollowed') return {result:'failed',relation:'unfollowed',detail:'复核仍未关注'+trace}
+  if(r.target===target && r.after==='unfollowed') return {result:'failed',relation:'unfollowed',detail:'复核仍未关注'+trace,
+    ...(clicked && (seen || r.previous==='followed') && {followRollback:'reverted' as const})}
+  if(seen && r.target===target && r.after==='unknown' && r.source==='followed' && r.independent==='unfollowed')
+    return {result:'unknown',followRollback:'divergent',detail:'复核后仍无法确认关注结果'+trace}
   return {result:'unknown',detail:'复核后仍无法确认关注结果'+trace}
 }
 export function messageProof(r:Result,target:string,text:string):Observation {
@@ -542,10 +547,11 @@ function mutual(xhs:boolean,user:Advanced,open:Advanced):Actions {
             const check=await verify(ctx,h)
             if(check.target && check.target!==target) throw new ActionFailure('ownershipMismatch')
             return check
-          })
+          },mutualRollbackEnabled(ctx.order))
           if(r.code) proof.detail=clean(r.code,80)+' · 同一主页只读复核 · '+proof.detail
           return {...proof,profile,region}
         })
+      if(result.followRollbacks?.ended)return result
       if(result.result==='confirmed') h.relation='followed'
       if(result.result==='unknown') h.relation='unknown'
       if(result.result==='failed') { h.relation='failed';result.skipTarget=true }

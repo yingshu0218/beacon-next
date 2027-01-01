@@ -40,6 +40,7 @@ export const proofSchema = z.strictObject({
   eventId:z.uuid(), operationId:z.uuid(), account:z.string().min(1).max(200), target:ref,
   result:z.enum(['confirmed','failed','unknown','requested','submitted','notSubmitted']),
   detail:plain, at:z.int().positive(), code:ref.optional(),
+  followRollback:z.enum(['reverted','divergent']).optional(),
   receiptId:ref.optional(), text:z.string().max(4000).optional(), outgoing:z.boolean().optional(),
   peerFollows:z.literal(true).optional(),
   followLabel:z.enum(['关注','+关注','回关']).optional(),

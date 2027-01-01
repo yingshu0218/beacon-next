@@ -705,3 +705,36 @@ for(const kind of ['dy_mutual','xhs_mutual']){
     assert.equal(calls.filter(c=>c.step==='message').length,1)
   })
 }
+
+for(const kind of ['dy_mutual','xhs_mutual'])test(kind+' 回退证据只来自同目标复核，收到中台结束回执不再提示下一人',async()=>{
+  for(const mode of ['rollback','timeout','unknown','success']){
+    const {port,open,follow,events,calls,mock}=setup(kind)
+    port.order.attempts=[{executorVersion:'2.0.48-wintest'} as typeof port.order.attempts[number]]
+    port.journal.protection=()=>({})
+    const original=port.tool
+    port.tool=async(op,args)=>{
+      if((args?.step||op)==='verify_follow'){
+        if(mode==='success')return {ok:true,target,after:'followed'}
+        if(mode==='unknown')return {ok:true,target,after:'unknown'}
+        if(mode==='timeout')return {ok:true,target,after:'unfollowed'}
+        return kind==='dy_mutual'?{ok:true,target,after:'unknown',source:'followed',independent:'unfollowed'}:
+          {ok:true,target,previous:'followed',after:'unfollowed'}
+      }
+      return original(op,args)
+    }
+    const report=port.report
+    port.report=async e=>({...await report(e),...(e.type==='proof' && e.proof.followRollback &&
+      {status:'stopped',accepted:kind==='dy_mutual'?'skipped':'failed',message:'连续 3 次关注回退',
+        followRollbacks:{consecutive:3,total:3,divergent:0,limit:3,ended:true as const}})})
+    await open()
+    mock.fault=mode==='timeout'?'technicalTimeout':kind==='dy_mutual'?'followUnverified':'followReverted'
+    const result=await follow()
+    const proof=events.find(e=>e.proof)?.proof
+    if(mode!=='rollback'){assert.equal(proof.followRollback,undefined);continue}
+    assert.equal(proof.followRollback,kind==='dy_mutual'?'divergent':'reverted')
+    assert.equal(result.continueNext,false)
+    assert.equal(result.stopped,true)
+    assert.match(result.advice,/3 次关注回退/)
+    assert.equal(calls.some(c=>c.step==='leave_home'),false)
+  }
+})

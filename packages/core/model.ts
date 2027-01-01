@@ -328,6 +328,7 @@ export type Order = {
   hold?: string
   windowClosed?: boolean
   failures?: { home: number; author: number }
+  followRollbacks?: { consecutive:number; total:number; divergent:number; ended?:true }
   candidates?: {target:string;noteId?:string;commentId?:string;reason:string;source?:string;keyword?:string}[]
   surveys?: Record<string,{state:string;reason:string;comments:number;at:number}>
   coverage?: string
@@ -420,14 +421,16 @@ export function orderGoal(o: Pick<Order, 'task' | 'write' | 'stats'>) {
 }
 // 主指标的差额与当前可新增的人数不同。续领只读原单已累计的数据。
 // 新轮次收到明确的单目标异常回执后直接跳过。旧端仍按原有未决协议对账。
-export function mutualSkip(o:Order,attempt?:Order['attempts'][number]) {
+function mutualExecutor(o:Order,attempt:Order['attempts'][number]|undefined,minPatch:number) {
   if(o.task.kind!=='dy_mutual' && o.task.kind!=='xhs_mutual')return false
   // 只信领取时记录的实际执行器。排期单的组件版本可能与锁版设备不同。
   const version=(attempt??o.attempts?.at(-1))?.executorVersion
   if(!version || !/^\d+\.\d+\.\d+(?:-wintest)?$/.test(version))return false
   const [major,minor,patch]=version.split('-')[0].split('.').map(Number)
-  return major>2 || major===2 && (minor>0 || minor===0 && patch>=47)
+  return major>2 || major===2 && (minor>0 || minor===0 && patch>=minPatch)
 }
+export const mutualSkip=(o:Order,a?:Order['attempts'][number])=>mutualExecutor(o,a,47)
+export const mutualRollbackEnabled=(o:Order,a?:Order['attempts'][number])=>mutualExecutor(o,a,48)
 export function mutualReview(o:Order, attempt=o.attempts.at(-1)) {
   if(o.task.kind!=='dy_mutual' && o.task.kind!=='xhs_mutual') return false
   const [major,minor,patch]=(attempt?.executorVersion||o.component||'').split('-')[0].split('.').map(Number)

@@ -17,7 +17,8 @@ export function hasCurrentRecoveryResult(s:State,o:Order,now:number) {
 }
 export const canRecoverSession = (o:Order,agent?:string) =>
   agent==='DSH'||(agent==='Hermes' && o.protocol===2 && isMutual(o.task.kind))
-export const mutualRiskRule='关注回退、复核未关注或结果不明，无论连续多少人，都不能推断账号受限。仅跳过该对象，不补点、不发信，按 allowed 继续。平台限制由 EGO 根据可见提示上报，禁止自行上报 platform 或据此中断、结束整单。'
+export const followRollbackLimit=3
+export const mutualRiskRule='关注回退或结果不明不能推断账号受限，不补点、不发信。2.0.48 起由中台按本单关注操作计数，连续 '+followRollbackLimit+' 次回退（含复核后原页已关注而独立页仍未关注）只结束当前账号本单。新关注确认后连续次数清零。收到 followRollbacks.ended 时原样报告 message 和次数，禁止续领。未达到时按 allowed 继续，不自行上报 platform 或据此结束。平台限制由 EGO 根据可见提示上报。'
 // 工具与中台共用。人工停止、接管、登录与身份等独立保护不受关注结果影响。
 export function inferredMutualStop(message:string) {
   return /followReverted|followUnverified|复核仍未关注|关注[^，。；\n]{0,14}(回退|不明|无效|不成功|未生效|未确认|受限|限制|频繁)|关注(?:操作|结果|回读|复核|验证|点击|连续|多次|一直|均|仍|都|已|了|\s|\d+次){0,6}(失败|异常)|掉关|账号.{0,10}(限制|受限|被封|风控)|限频|rate.?limit|restrictedSelf/i.test(message)

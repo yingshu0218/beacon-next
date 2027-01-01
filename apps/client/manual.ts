@@ -627,6 +627,7 @@ export class ManualDesk {
           requireFact(!proof.followLabel && !isUnfollow(live?.order.task.kind),'取消关注由本机组件直接回传')
           requireFact(!proof.peerFollows,'仅执行组件能确认发送时的互关状态')
           requireFact(proof.result!=='notSubmitted','只有本机组件可以核实未提交')
+          requireFact(!proof.followRollback,'关注回退仅由组件现场核实')
           requireFact(!['restrictedTarget','targetPageMissing','recipientRejected','messageUnverified','followUnverified','followReverted'].includes(proof.code??''),'对象级保护范围仅由组件现场判定')
           result=await this.report(item,{type:'proof',proof,correction:args.correction})
         } else {
