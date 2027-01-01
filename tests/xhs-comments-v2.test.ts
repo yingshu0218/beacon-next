@@ -67,7 +67,7 @@ function make(kind:typeof channels[number], limit=4, s:State=emptyState(), accou
 }
 
 for(const k of channels) {
-  test(k+' 只读、授权、原评与实际阅读绑定，调查与阅读分开，未联系者只存摘要',()=>{
+  test(k+' 旧单拒绝执行，授权、原评与实际阅读绑定，调查与阅读分开，未联系者只存摘要',()=>{
     const f=make(k), action=k===dm?'follow':'comment', i=f.intent(action)
     assert.ok(monitoredKind(k))
     assert.throws(()=>f.reserve(i),/未核实/)
@@ -89,12 +89,14 @@ for(const k of channels) {
     assert.equal(f.o.stats.unreported,0)
     assert.equal(f.o.stats.surveyedComments,1)
     assert.throws(()=>f.reserve({...i,draft:undefined,text:'规格是20厘米',action:k===dm?'message':'comment'}),/参数/)
-    const preview=make(k,4,undefined,self,false)
-    preview.read()
-    assert.deepEqual(preview.status().allowed,[])
-    const catalog=actionCatalog(preview.o)
-    assert.ok(!catalog.follow&&!catalog.message&&!catalog.comment&&!catalog.processed)
-    assert.throws(()=>preview.reserve(preview.intent(action)))
+    const legacy=make(k,4,undefined,self,false)
+    assert.throws(()=>legacy.read(),/仅可收尾或补证/)
+    assert.deepEqual(legacy.status().allowed,[])
+    assert.equal(legacy.status().control,'stop')
+    assert.deepEqual(actionCatalog(legacy.o),{})
+    assert.throws(()=>legacy.reserve(legacy.intent(action)))
+    legacy.end()
+    assert.equal(legacy.o.status,'stopped')
     assert.ok(orderConflicts(f.o,{...f.o.account,account:author,profile:'Q'},'pc','p'))
   })
   test(k+' 换词可恢复，真正的平台风险强停，区别交班与按实结束',async t=>{
