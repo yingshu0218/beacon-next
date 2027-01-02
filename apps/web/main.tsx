@@ -1,5 +1,5 @@
 import { api, HttpError, localKey } from './api'
-import { useState, useRef, useEffect, useLayoutEffect } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import {
@@ -167,7 +167,7 @@ function readRoute(): Route {
   return { page: Object.hasOwn(pages, page) ? (page as Page) : 'today', id, tab }
 }
 
-function Notice({ message }: { message: string }) {
+function Notice({ message }: { message: ReactNode }) {
   const [parent, setParent] = useState<Element>(document.body)
   useLayoutEffect(() => {
     setParent(document.querySelector('dialog[open]') || document.body)
@@ -190,7 +190,7 @@ function App() {
     [fetching, setFetching] = useState(false)
   const [collapsed, toggle] = useState(false),
     [menu, openMenu] = useState(false)
-  const [msg, flash] = useState('')
+  const [msg, flash] = useState<ReactNode>('')
   const reading = useRef(false),
     seq = useRef(0),
     timer = useRef<number>(0),
@@ -202,7 +202,7 @@ function App() {
     (route.page === 'projects' && route.tab === 'guide-dy')
   const inOrderDetail = route.page === 'orders' && !!route.id
 
-  function notify(text: string) {
+  function notify(text: ReactNode) {
     window.clearTimeout(timer.current)
     flash(text)
     timer.current = window.setTimeout(() => flash(''), 4200)
@@ -283,7 +283,9 @@ function App() {
       if (seq.current !== token) return null
       lastRun.current = null
       setState(next)
-      notify(success)
+      notify(cmd.op === 'runLimited' && next.orderIds?.length
+        ? <>{success} · <a href={'#orders/' + next.orderIds[0]}>查看执行单</a></>
+        : success)
       return next
     } catch (e) {
       if (!accessDenied(e)) notify(e instanceof HttpError ? e.message : '操作结果未确认，请刷新后核对')

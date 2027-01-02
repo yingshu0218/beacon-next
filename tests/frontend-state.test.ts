@@ -222,8 +222,8 @@ function goalScene() {
       stats: { followed: completed },
     } as unknown as Order
   }
-  function render(element: React.ReactElement, tab?: string) {
-    const ctx = { s, route: { page: 'tasks', tab }, projectId: '', busy: false, problem: '' } as AppContext
+  function render(element: React.ReactElement, tab?: string, id?: string) {
+    const ctx = { s, route: { page: 'tasks', tab, id }, projectId: '', busy: false, problem: '' } as AppContext
     return renderToStaticMarkup(createElement(Context.Provider, { value: ctx }, element))
   }
   return { s, project, task, order, render }
@@ -344,6 +344,8 @@ test('补余量按确认时的模板、渠道、快照版本和可分配数提�
   assert.equal(defaultDispatchMinutes('xhs_mutual'), 360)
   assert.equal(defaultDispatchMinutes('dy_comment'), 180)
   assert.equal(defaultDispatchMinutes('xhs_leads'), 180)
+  for (const kind of ['dy_leads', 'dy_comment_dm', 'xhs_comment_dm', 'chat', 'screen'] as const)
+    assert.equal(defaultDispatchMinutes(kind), 60)
   const { metricRows } = await import('../apps/web/goal-data.ts')
   const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
   const { s, task, order } = goalScene()
@@ -360,6 +362,8 @@ test('补余量按确认时的模板、渠道、快照版本和可分配数提�
     channel: 'primary',
     dailyGoalId: goal.id,
     dailyGoalRevision: 1,
+    expectedDeviceId: 'pc',
+    expectedProfile: 'alice',
     expectedAllocatable: 3,
     limit: 3,
     minutes: 420,
@@ -368,7 +372,10 @@ test('补余量按确认时的模板、渠道、快照版本和可分配数提�
   assert.equal(supplementRequest(current(), task, 3, 240).minutes, 240)
   for (const status of ['queued', 'paused', 'review', 'recovering', 'waiting'] as const) {
     o.status = status
-    assert.match(supplementOptions(s, current())!.reason, /续领原单/)
+    const row = current()
+    assert.equal(row.blocked, status === 'review' || status === 'paused')
+    assert.equal(row.dispatch?.blockedBy, o.id)
+    assert.equal(row.dispatch?.reason, { queued: '已派单待领', paused: '原单已暂停', review: '原单未决待核', recovering: '执行中', waiting: '已派单待领' }[status])
   }
   o.status = 'done'
   o.stats.uncertain = 1
@@ -402,12 +409,27 @@ test('活跃模板、派单与计划默认隐藏归档任务，整理页提供�
   s.tasks.push(
     { ...task, id: 'copy', name: '长期互关 · 0107', daily: undefined },
     { ...task, id: 'test', name: '历史测试', params: { criteria: '不同' }, daily: undefined },
-    { ...task, id: 'archived', name: '隐藏旧模板', archived: true, daily: undefined },
+    { ...task, id: 'archived', name: '隐藏旧模板', archived: true },
   )
   const active = render(createElement(Tasks))
   assert.match(active, /活跃模板.*已归档（1）.*存量任务整理.*模板目录/)
   assert.doesNotMatch(active, /隐藏旧模板/)
-  assert.match(render(createElement(Tasks), 'archived'), /隐藏旧模板.*恢复模板/)
+  const old = order('old', 2)
+  old.task.id = 'archived'
+  old.protocol = 2
+  old.status = 'review'
+  old.stats.invitations = 1
+  old.dailyLimited = true
+  old.dailyKind = 'initial'
+  s.orders.push(old)
+  const archived = render(createElement(Tasks), 'archived')
+  assert.match(archived, /隐藏旧模板.*已归档 · 日指标已停止 · 历史未决 1 单.*恢复模板/)
+  assert.doesNotMatch(archived, /每天/)
+  const { Orders } = await import('../apps/web/results.tsx')
+  const detail = render(createElement(Orders), '', old.id)
+  assert.match(detail, /日指标首单.*disabled="">新建执行单.*模板已归档/)
+  assert.doesNotMatch(detail, />恢复原单<|>重派</)
+  s.orders.pop()
   const organize = render(createElement(Tasks), 'organize')
   assert.match(organize, /待核定.*长期互关 · 0108（建议）.*去掉日期后缀.*归并并归档副本/)
   assert.match(organize, /一次性任务（1）.*历史测试/)
@@ -424,6 +446,109 @@ test('活跃模板、派单与计划默认隐藏归档任务，整理页提供�
     assert.doesNotMatch(form, /隐藏旧模板/)
     if (type === 'order') assert.match(form, /日指标不会覆盖单批上限.*今日目标 10.*已确认 0.*单批上限 10/)
   }
+})
+
+test('派单表单跨行、绑定、目标修订、可派状态变化时换键，撤销指标时卸载', async () => {
+  const { dispatchKey } = await import('../apps/web/supplement.tsx')
+  const { metricRows } = await import('../apps/web/goal-data.ts')
+  const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
+  const { s, task, project, order } = goalScene()
+  const [goal] = syncDailyGoals(s, s.now)
+  const key = (index = 0) => {
+    const row = metricRows(s)[index]
+    return row.dispatch && dispatchKey(row, row.dispatch)
+  }
+  const original = key()
+  assert.ok(original)
+  s.now += 5000
+  assert.equal(key(), original)
+  assert.notEqual(key(1), original)
+  const binding = project.accounts[0]
+  for (const field of ['profile', 'deviceId'] as const) {
+    const saved = binding[field]
+    binding[field] = 'changed'
+    assert.notEqual(key(), original)
+    binding[field] = saved
+  }
+  goal.revision++
+  assert.notEqual(key(), original)
+  goal.revision--
+  s.orders.push({ ...order('busy', 0), status: 'queued' })
+  assert.notEqual(key(), original)
+  task.archived = true
+  assert.equal(key(), undefined)
+})
+
+test('执行窗口按北京时间显示完整日期，午夜切日，快捷截止至少保留十分钟', async () => {
+  const { dispatchWindow } = await import('../apps/web/supplement.tsx')
+  const at = Date.parse('2027-01-08T23:00:00+08:00')
+  assert.deepEqual(dispatchWindow(at, 420), {
+    start: '2027-01-08 23:00', end: '2027-01-09 06:00', overnight: true, untilTonight: 59,
+  })
+  assert.equal(dispatchWindow(at, 60).overnight, true)
+  assert.equal(dispatchWindow(at, 59).overnight, false)
+  const seconds = at + 15000
+  assert.equal(dispatchWindow(seconds, dispatchWindow(seconds, 60).untilTonight).end, '2027-01-08 23:59')
+  assert.equal(dispatchWindow(at + 49*60000, 10).untilTonight, 10)
+  assert.ok(dispatchWindow(at + 50*60000, 10).untilTonight < 10)
+})
+
+test('今日看板区分待派、零成果可补、续领、跨日和缺失原单，普通派单冲突须独立确认', async () => {
+  const { Today, RunForm } = await import('../apps/web/calendar.tsx')
+  const { metricRows } = await import('../apps/web/goal-data.ts')
+  const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
+  const { dayKey, resultOf } = await import('../packages/core/daily-goals.ts')
+  const { s, task, order, render } = goalScene()
+  const [goal] = syncDailyGoals(s, s.now)
+  const row = () => metricRows(s, goal.day)[0]
+  const regular = () => render(createElement(RunForm, { editor: { type:'order', taskId:task.id, accountIds:['alice'] }, close() {} }))
+  assert.equal(row().dispatch?.status, '待派单')
+  assert.doesNotMatch(regular(), /我确认额外派单/)
+  const o = order('original', 0)
+  s.orders.push(o)
+  o.status = 'failed'
+  assert.deepEqual([row().dispatch?.status, row().blocked], ['可补余量', false])
+  const html = render(createElement(Today))
+  assert.match(html, /已派 1 \/ 2 项日指标.*待派单 \(1\).*可补量 \(1\)/)
+  o.stats.followed = 1
+  assert.match(regular(), /我确认额外派单/)
+  o.stats.followed = 0
+  o.status = 'waiting'
+  assert.match(regular(), /已派单待领.*我确认额外派单/)
+  o.attempts = [{ manual: { nextAttempt: 'next' }, status:'done', logs:[] } as unknown as Order['attempts'][number]]
+  assert.equal(row().dispatch?.status, '可续领原单')
+  o.status = 'running'
+  o.businessDay = dayKey(s.now - 86400000)
+  assert.equal(row().dispatch?.status, '跨日执行中')
+  assert.match(render(createElement(Today)), /href="#orders\/original">查看原单/)
+  o.status = 'review'
+  assert.equal(row().dispatch?.status, '历史未决待核')
+  s.archivedResults = [resultOf(o)]
+  s.orders = []
+  assert.match(render(createElement(Today)), /历史未决待核.*无原单详情/)
+  assert.ok(row().blocked)
+})
+
+test('小红书互关展示实际打招呼余量和待核，目标不裁剪，过日、达限、占满均阻止',async()=>{
+  const { metricRows } = await import('../apps/web/goal-data.ts')
+  const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
+  const { greetingBudgetForAccount } = await import('../packages/core/mutual.ts')
+  const { Today } = await import('../apps/web/calendar.tsx')
+  const { s,task,render } = goalScene()
+  task.kind='xhs_mutual'
+  s.projects[0].accounts.forEach(a=>a.platform='小红书')
+  syncDailyGoals(s,s.now)
+  const row=()=>metricRows(s)[0]
+  assert.ok(row().blocked)
+  s.greetingBudgets={alice:greetingBudgetForAccount(s,'alice',s.now-86400000)}
+  assert.match(row().dispatch!.reason,/待核实/)
+  const budget=s.greetingBudgets.alice={...greetingBudgetForAccount(s,'alice',s.now),held:2,pending:1,confirmed:6,remaining:1}
+  assert.deepEqual([row().blocked,row().dispatch?.cap],[false,10])
+  assert.match(render(createElement(Today)),/打招呼剩余 1 · 待核 3/)
+  budget.remaining=0
+  assert.ok(row().blocked)
+  budget.reached=true
+  assert.match(render(createElement(Today)),/今日额度用尽.*已达限/)
 })
 
 test('每日配置仅提交所选账号和抖音允许的渠道，切换目标不改变单批上限', async () => {

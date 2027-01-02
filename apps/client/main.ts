@@ -102,7 +102,7 @@ export function start(folder: string, version: string, ready: () => void, macTes
         if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('未知窗口')
         if (action === 'connect') await agent.connect(macTest || bundle ? testEndpoint(String(body)) : String(body))
         if (action === 'open')
-          await shell.openExternal(config.url + (body === 'downloads' ? '#downloads' : '#devices'))
+          await shell.openExternal(config.url + (body === 'today' ? '#today' : body === 'downloads' ? '#downloads' : '#devices'))
         if (action === 'pause') {
           config.pause = !config.pause
           persist()

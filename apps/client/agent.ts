@@ -8,6 +8,7 @@ import { hostname } from 'node:os'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { externalTender, type Order } from '../../packages/core/model.ts'
+import { dayKey, type DeviceDailyGoal } from '../../packages/core/daily-goals.ts'
 import type { ManualEvent, Report } from '../../packages/core/domain.ts'
 import { ManualDesk, ongoing } from './manual.ts'
 import { taskEvent,type TaskEvent } from '../../packages/core/task-protocol.ts'
@@ -177,6 +178,7 @@ export class Agent {
     return !!this.config.dshDefault && this.dsh.models.includes(this.config.dshDefault)
   }
   tenderProjects: { id: string; name: string }[] = []
+  dailyGoals: DeviceDailyGoal[] = []
   private get tenderAccess() {
     const access = this.config.tenderAccess
     return access?.projects.length && this.dsh.models.includes(access.model) ? access : undefined
@@ -275,6 +277,7 @@ export class Agent {
       this.tenderProjects = []
     }
     this.config.url = next
+    this.dailyGoals = []
     this.config.approved = false
     this.config.pair = undefined
     this.config.pair = await this.request('pair', { name: hostname(), os })
@@ -673,6 +676,7 @@ export class Agent {
         accept: !this.inspecting && !this.checking && !this.config.pause && (this.env.profiles.length > 0 || !!this.tenderAccess),
       })
       this.tenderProjects = result.tenderProjects || []
+      this.dailyGoals = Array.isArray(result.dailyGoals) ? result.dailyGoals : []
       if (typeof result.deliveryOnly === 'boolean' && result.deliveryOnly !== this.state.deliveryOnly) {
         this.state.deliveryOnly = result.deliveryOnly
         this.lastProbe = 0
@@ -741,6 +745,7 @@ export class Agent {
     } catch (e) {
       const error = (e as Error).message
       if (error.includes('申请已失效') || error.includes('设备尚未授权')) {
+        this.dailyGoals = []
         this.config.pair = undefined
         this.config.approved = false
         this.persist()
@@ -754,8 +759,18 @@ export class Agent {
   }
   view() {
     const { pair, approved, model, url, ego, pause, startup } = this.config
+    const day = dayKey(Date.now())
+    const dailyGoals = approved ? this.dailyGoals.filter(g => g.day === day) : []
+    const dailySummary = { day, count: dailyGoals.length, metCount: 0, totalTarget: 0, totalCompleted: 0 }
+    for (const g of dailyGoals) {
+      dailySummary.metCount += Number(g.met)
+      dailySummary.totalTarget += g.target
+      dailySummary.totalCompleted += g.completed
+    }
     return {
       url,
+      dailyGoals,
+      dailySummary,
       name: this.name,
       code: approved ? undefined : pair?.code,
       approved,

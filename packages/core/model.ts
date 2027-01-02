@@ -354,6 +354,9 @@ export type Attempt = {
 }
 export type Order = {
   dailyLimited?: true
+  dailyKind?: 'initial'|'supplement'
+  /** 仅供中台追溯本次核额时已过窗、仍保留对象保护的原单。 */
+  dailyHistory?: {orderId:string;unknown:number;invitations:number}[]
   dailyGoalId?: string
   dailyChannel?: DailyChannel
   businessDay?: string
@@ -564,6 +567,7 @@ type OperationView=Pick<import('./operations.ts').Operation,'id'|'orderId'|'atte
     evidence:Pick<import('./operations.ts').Operation['evidence'][number],'eventId'|'accepted'|'detail'|'agent'|'attemptId'|'orderId'|'recorded'|'correction'|'receiptId'>[]
   }
 export type ArchivedResult = {
+  dailyKind?: Order['dailyKind']; dailyHistory?: Order['dailyHistory']
   id: string; projectId: string; account: string; platform: Platform
   taskId: string; taskName: string; kind: Kind; stats: Record<string,number>; created: number; write: boolean
   start?: number; limit?: number; status?: Status; channel?: DailyChannel

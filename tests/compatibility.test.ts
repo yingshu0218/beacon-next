@@ -54,7 +54,7 @@ test('日指标只留中台，派单和补发均剥离管理字段，领取仍�
     assert.equal(order.component,version)
     assert.equal(order.protocol,2)
     assert.deepEqual(order.task.accountIds,['userA'])
-    assert.doesNotMatch(JSON.stringify(order),/accountTargets|dailyGoalId|dailyLimited|dailyChannel|businessDay|canonicalTaskId|userB/)
+    assert.doesNotMatch(JSON.stringify(order),/accountTargets|dailyGoalId|dailyLimited|dailyKind|dailyHistory|dailyChannel|businessDay|canonicalTaskId|userB/)
   }
 })
 test('抖音私信巡检按计划每账号只下发一次，旧版客户端等待升级',()=>{

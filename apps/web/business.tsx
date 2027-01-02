@@ -1,5 +1,6 @@
 import { ProjectGoalCards } from './attainment'
 import { metricRows, summarizeMetrics } from './goal-data'
+import { needsReview, openOrderIds, unsettled } from '../../packages/core/history'
 import { DailyFields, DailySettings, dailySelection } from './daily-settings'
 import { TaskOrganization } from './task-organization'
 import { isMutual } from '../../packages/core/mutual'
@@ -644,6 +645,13 @@ export function Tasks() {
   const isCatalog = route.tab === 'catalog'
   const archived = route.tab === 'archived'
   const tasks = scoped.filter(t=>!!t.archived===archived)
+  const pending = new Map<string,number>()
+  if (archived) {
+    const open = openOrderIds(s)
+    const count = (id:string) => pending.set(id,(pending.get(id)??0)+1)
+    for (const o of s.orders) if (needsReview(o,open)) count(o.task.id)
+    for (const r of s.archivedResults??[]) if (r.status==='review' || unsettled(r.stats) || open.has(r.id)) count(r.taskId)
+  }
   return (
     <>
       <Heading title="任务与模板" sub="按项目配置可重复执行的工作">
@@ -726,7 +734,8 @@ export function Tasks() {
                       {t.workDir && <small className="work-path">任务子目录　{t.workDir}</small>}
                       {t.archivedAt && <small>归档于 {dateTime(t.archivedAt)}</small>}
                       {t.canonicalTaskId && <small>归属 · {s.tasks.find(x=>x.id===t.canonicalTaskId)?.name}</small>}
-                      {t.daily?.enabled && <small>{t.daily.schedule==='daily'?'每天':'工作日'} · {t.daily.accountTargets.length} 项日指标</small>}
+                      {t.archived ? <small>已归档 · 日指标已停止 · 历史未决 {pending.get(t.id)??0} 单</small> :
+                        t.daily?.enabled && <small>{t.daily.schedule==='daily'?'每天':'工作日'} · {t.daily.accountTargets.length} 项日指标</small>}
                     </td>
                     <td>
                       {templates[t.kind].platform}

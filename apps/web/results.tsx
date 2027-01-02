@@ -1,5 +1,5 @@
 import {PolicyDetails,actions} from './policy-preview'
-import { currentOrder } from '../../packages/core/history'
+import { currentOrder, openOrderIds } from '../../packages/core/history'
 import { isMutual } from '../../packages/core/mutual'
 import { PlatformIncidents } from './platform-incidents'
 import { PlatformTimes } from './platform-times'
@@ -53,7 +53,7 @@ const stopReasonLabels = new Map([
 function OrderMarks({ o }: { o: Order }) {
   return (
     <>
-      {o.dailyLimited && <span className="plat-chip">补量单</span>}
+      {o.dailyLimited && <span className="plat-chip">{o.dailyKind==='initial'?'日指标首单':o.dailyKind==='supplement'?'补量单':'日指标派单'}</span>}
       {o.stopReason && <span className="plat-chip">{stopReasonLabels.get(o.stopReason) ?? '其他停因'}</span>}
     </>
   )
@@ -72,9 +72,10 @@ export function Orders() {
   const [manage,setManage]=useState(false)
   const [chosen,choose]=useState<string[]>([])
   const [days,changeDays]=useState(s.retentionDays ?? 30)
+  const open = openOrderIds(s)
   const list = s.orders.filter(
     (o) =>
-      (!today || day(o.start) === day(s.now) || currentOrder(o)) &&
+      (!today || day(o.start) === day(s.now) || currentOrder(o,open)) &&
       (!projectId || o.project.id === projectId) &&
       (!batch || o.batchId === batch) &&
       (!date || day(o.start) === date) &&
@@ -84,7 +85,7 @@ export function Orders() {
       [o.task.name, o.project.name, o.id, accountLabel(s.devices, o.account), o.batchId].some((v) => v?.includes(q.trim())),
   )
   const referenced = new Set([...s.plans.map(p=>p.dependsOn), ...s.orders.map(o=>o.dependsOn)])
-  const removable = list.filter(o=>!currentOrder(o) && !referenced.has(o.id) && !o.control && o.attempts.at(-1)?.status!=='running').map(o=>o.id)
+  const removable = list.filter(o=>!currentOrder(o,open) && !referenced.has(o.id)).map(o=>o.id)
   const selected = removable.filter(id=>chosen.includes(id))
   const order = s.orders.find((o) => o.id === route.id)
   if (order) return <OrderDetail key={order.id} o={order} />
@@ -325,11 +326,13 @@ function OrderDetail({ o }: { o: Order }) {
   const goal=orderGoal(o)
   const metric=metricDisplay(o)
   const quota=['抖音','小红书'].includes(o.account.platform) && o.write ? socialProgress(o) : undefined
-  const resume = nextManualAttempt(o, s.now)
+  const template = s.tasks.find(t=>t.id===o.task.id)
+  const unavailable = !template || !!template.archived
+  const resume = !unavailable && nextManualAttempt(o, s.now)
   const waiting = o.status === 'waiting' && latest?.deliveryOnly && o.deadline > s.now
   const canStop = waiting || o.status==='recovering' || ['running', 'paused', 'scheduled', 'queued'].includes(o.status)
-  const handoff=pendingDyHandoff(o) && !o.hold && o.deadline>s.now
-  const retry = !missingWrite(o) && o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && (!!goal.remaining || handoff) && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
+  const handoff=!unavailable && pendingDyHandoff(o) && !o.hold && o.deadline>s.now
+  const retry = !unavailable && !missingWrite(o) && o.protocol===2 && s.now<o.deadline && !o.hold && !resume && !external && (!!goal.remaining || handoff) && ['failed','review'].includes(o.status) && o.task.kind!=='tender_research'
   const rounds = o.attempts.filter(a => a.manual?.number)
   const issues = o.attempts.flatMap((a, i) => attemptIssues(a).map(entry => ({
     ...entry, attemptId: a.id, round: a.manual?.number ? '第 ' + a.manual.number + ' 轮' : '第 ' + (i + 1) + ' 次',
@@ -386,7 +389,7 @@ function OrderDetail({ o }: { o: Order }) {
         {canStop && !o.control && (
           <>
             {o.status === 'paused' ? (
-              <button className="btn" disabled={busy || uncertain || blocked} onClick={() => change('resume')}>
+              <button className="btn" disabled={unavailable || busy || uncertain || blocked} onClick={() => change('resume')}>
                 {handoff?'恢复交接':'恢复执行'}
               </button>
             ) : (
@@ -407,11 +410,20 @@ function OrderDetail({ o }: { o: Order }) {
         )}
         <button
           className="btn"
+          disabled={unavailable}
           onClick={() => edit({ type: 'order', taskId: o.task.id, accountIds: originalSelection(s, o) })}
         >
           新建执行单
         </button>
       </Heading>
+      {unavailable && <div className="banner">{template ? '模板已归档' : '原模板已移除'}，无法恢复原单或重派。历史成果和证据保留。</div>}
+      {!!o.dailyHistory?.length && <details className="banner">
+        <summary>派单时已过窗，保留对象保护的历史单（{o.dailyHistory.length}）</summary>
+        {o.dailyHistory.map(r=><div key={r.orderId}>
+          {s.orders.some(x=>x.id===r.orderId) ? <a href={'#orders/'+r.orderId}>{r.orderId.slice(0,8)}</a> : '已归档成果'}
+          {' · 结果不明 '+r.unknown+' · 待处置首信 '+r.invitations}
+        </div>)}
+      </details>}
       {blocked && <div className="banner warn" role="alert">
         原猎聘绑定已不可用，旧单不会改派。请在「{verificationPath}」核对原账号。
         换号或换机后请<a href={'#projects/' + o.project.id + '/accounts'}>复核项目绑定</a>、岗位和日程。
@@ -630,7 +642,7 @@ function OrderDetail({ o }: { o: Order }) {
             })}
             <a href={'#data/'+o.id+'/evidence'}>查看取消关注操作与证据</a>
           </section>}
-          {isCommentTask(o.task.kind) && <CommentWorkResults key={o.id} order={o} />}
+          {isCommentTask(o.task.kind) && <CommentWorkResults key={'work-'+o.id} order={o} />}
           {isMutual(o.task.kind) ? <a href={'#data/'+o.id+'/mutual'}>查看互关记录 · 关注 {o.stats.followed || 0} 人，私信 {o.stats.sent || 0} 条</a> :
             isCommentTask(o.task.kind) && <OrderContacts order={o} />}
         </div>

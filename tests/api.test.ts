@@ -36,10 +36,15 @@ test('日指标命令走同一事务与幂等键，归档状态对网页、MCP �
   const data=await cmd({op:'setTaskDaily',taskId,daily},'save')
   assert.equal((await cmd({op:'setTaskDaily',taskId,daily},'save')).tasks[0].version,2)
   const request={op:'runLimited',taskId,account:'alice',limit:3,channel:'primary',taskVersion:data.tasks[0].version,
-    dailyGoalId:data.dailyGoals[0].id,dailyGoalRevision:data.dailyGoals[0].revision}
+    dailyGoalId:data.dailyGoals[0].id,dailyGoalRevision:data.dailyGoals[0].revision,expectedDeviceId:device.id,expectedProfile:'A'}
+  const stale=await post('/api/command',{...request,expectedProfile:'B'},'stale')
+  assert.equal(stale.statusCode,400)
+  assert.match(stale.body,/账号绑定已变化/)
   const [first,repeat]=await Promise.all([cmd(request,'same'),cmd(request,'same')])
   assert.deepEqual(first.orderIds,repeat.orderIds)
   assert.equal(repeat.orders.length,1)
+  assert.equal(first.dailyGuards[request.dailyGoalId].blockedBy,first.orderIds[0])
+  assert.equal(first.orders[0].dailyKind,'initial')
   assert.equal((await post('/api/command',request,'another')).statusCode,400)
   await cmd({op:'control',action:'stop',id:first.orderIds[0]})
   await cmd({op:'clearOrders',ids:first.orderIds})
@@ -68,6 +73,12 @@ test('日指标命令走同一事务与幂等键，归档状态对网页、MCP �
   assert.equal((await history(taskId))[0].name,'长期采集')
   assert.equal((await history(copy.id))[0].version,2)
   assert.equal((await post('/api/command',batch,'changed')).statusCode,400)
+  const xhs=await cmd({op:'project',project:{name:'小红书',purpose:'acquisition',
+    accounts:[{platform:'小红书',profile:'A',account:'alice',deviceId:device.id}]}})
+  const mutual=await cmd({op:'task',task:{projectId:xhs.projects[0].id,kind:'xhs_mutual',name:'互关',
+    params:{criteria:'同行',message:'交流经验'},daily}})
+  assert.equal(mutual.greetingBudgets.alice.remaining,10)
+  assert.equal(mutual.greetingBudgets.alice.reached,false)
 })
 
 test('登录、审批、客户端领单、消息重放、管理工具和数据库重启', async (t) => {

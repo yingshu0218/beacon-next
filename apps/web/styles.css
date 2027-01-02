@@ -1394,6 +1394,15 @@ body:has(dialog[open]) {
   pointer-events: none;
   overflow-wrap: anywhere;
 }
+.toast:has(a) {
+  top: 24px;
+  bottom: auto;
+}
+.toast a {
+  color: inherit;
+  text-decoration: underline;
+  pointer-events: auto;
+}
 .spin {
   animation: spin 0.9s linear infinite;
 }

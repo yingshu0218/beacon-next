@@ -1,30 +1,40 @@
-import { orderGoal, type Order, type State } from './model.ts'
+import { openOperation, orderGoal, type Order, type State } from './model.ts'
 import { isMutual } from './mutual.ts'
 import { settleWindow } from './settlement.ts'
 import { dayKey, resultOf } from './daily-goals.ts'
 export { dayKey } from './daily-goals.ts'
 
 export const closed = (o:Order) => ['done','stopped','failed','expired','partial','skipped'].includes(o.status)
-export const needsReview = (o:Order) => !!o.stats.uncertain || !!o.stats.unresolved || !!o.dyPending || o.status === 'review'
-export const currentOrder = (o:Order) => !closed(o) || needsReview(o)
+export function openOrderIds(s:State) {
+  const ids=new Set<string>()
+  for(const rows of [s.operations,s.businessRecords]) for(const r of rows??[]) if(openOperation(r)) ids.add(r.orderId)
+  return ids
+}
+export function unsettled(stats:Order['stats']) {
+  return !!(stats.uncertain || stats.unresolved || stats.pendingQuota || stats.pending || stats.pendingFollows ||
+    stats.unknownMessages || stats.invitations)
+}
+export function needsReview(o:Order & {hasPendingAction?:boolean},open?:ReadonlySet<string>) {
+  return o.status==='review' || unsettled(o.stats) || !!o.dyPending || !!o.hasPendingAction || !!o.hold ||
+    !!o.control || o.attempts.some(a=>a.identityReview || a.status==='running') || !!open?.has(o.id)
+}
+export const currentOrder = (o:Order,open?:ReadonlySet<string>) => !closed(o) || needsReview(o,open)
 export const completedAt = (o:Order) => ['expired','partial'].includes(o.status) ? o.deadline :
   o.attempts.at(-1)?.end || o.created
 
 // 只清理过程数据。每张历史单保留最小成果索引，联系、互关、线索和去重数据独立保存。
-export function clearOrders(s:State, ids:Set<string>, historical=false) {
+export function clearOrders(s:State, ids:Set<string>) {
   const selected=s.orders.filter(o=>ids.has(o.id))
+  const open=openOrderIds(s)
   const blocked=new Set([...s.plans.map(p=>p.dependsOn),...s.orders.filter(o=>!ids.has(o.id)).map(o=>o.dependsOn)])
-  if (selected.length!==ids.size || selected.some(o=>blocked.has(o.id) || o.control ||
-    (!closed(o) && !(historical && o.status==='review')) || (!historical && needsReview(o)) ||
-    o.attempts.at(-1)?.status==='running')) throw Error('仅可清理已结束、没有待核实操作和前置依赖的执行单')
+  if (selected.length!==ids.size || selected.some(o=>blocked.has(o.id) || currentOrder(o,open)))
+    throw Error('仅可清理已结束、没有待核实操作和前置依赖的执行单')
   for (const o of selected) {
     for (const device of new Set(o.attempts.filter(a=>a.deliveryOnly).map(a=>a.deviceId))) {
       const removed=(s.clearedDeliveries ??= {})
       ;(removed[device] ??= []).push(o.id)
     }
     if (o.planId) (s.archivedPlans ??= {})[o.planId]=[s.archivedPlans?.[o.planId] || '',dayKey(o.start)].sort().at(-1)!
-    if (needsReview(o)) (s.protectedOrders ??= []).push({id:o.id,kind:o.task.kind,account:o.account.account,
-      platform:o.account.platform,projectId:o.project.id,noteId:o.dyPending,at:completedAt(o)})
     if (o.task.limit>0 || o.dailyGoalId || Object.values(o.stats).some(Boolean) || s.operations?.some(r=>r.orderId===o.id) ||
         s.contacts.some(c=>c.orderId===o.id) || s.tenders?.some(t=>t.orderId===o.id)) {
       const row=resultOf(o,s.tasks.find(t=>t.id===o.task.id))
@@ -54,6 +64,7 @@ export function expireOrders(s:State,now:number) {
   const days=s.retentionDays ?? 30
   const referenced=new Set([...s.plans.map(p=>p.dependsOn),...s.orders.map(o=>o.dependsOn)])
   const remove=new Set<string>()
+  const open=days?openOrderIds(s):undefined
   for (const o of s.orders) {
     if (o.protocol===2) settleWindow(o,now)
     else if (o.status==='recovering' && (o.recoverUntil ?? 0)<=now) o.status='waiting'
@@ -63,8 +74,7 @@ export function expireOrders(s:State,now:number) {
       o.status=goal.completed ? (goal.remaining?'partial':'done') : 'expired'
       o.message='执行窗口已结束，保留已有成果'
     }
-    if (days && closed(o) && !needsReview(o) && !referenced.has(o.id) && !o.control &&
-        o.attempts.at(-1)?.status!=='running' && completedAt(o)<=now-days*86400000) remove.add(o.id)
+    if (days && !currentOrder(o,open) && !referenced.has(o.id) && completedAt(o)<=now-days*86400000) remove.add(o.id)
   }
   if (remove.size) clearOrders(s,remove)
 }

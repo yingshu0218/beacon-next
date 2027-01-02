@@ -1,16 +1,21 @@
 import {
+  canSupplement,
+  currentGoal,
   dailyChannel,
   dailyGoalKey,
   dailyProgress,
   dailyProgressIndex,
   dailyScheduled,
   dayKey,
+  inFlight,
   resultOf,
   summarizeDailyGoals,
 } from '../../packages/core/daily-goals'
 import {
+  dyStages,
   goalMetric,
   missingWrite,
+  nextManualAttempt,
   requiresWrite,
   templates,
   type ArchivedResult,
@@ -18,6 +23,10 @@ import {
   type Order,
   type State,
 } from '../../packages/core/model'
+import { supplementGuard } from '../../packages/core/task-governance'
+import { unsettled } from '../../packages/core/history'
+import { bindingBlocked } from './bindings'
+import type { WebState } from './ui'
 
 export const channelNames = { primary: '主指标', comment: '留言', dm: '私信' }
 export const recordDay = (r: ArchivedResult) => r.businessDay ?? dayKey(r.start ?? r.created)
@@ -35,6 +44,53 @@ export type MetricRow = {
   progress: Progress
   blocked: boolean
   running: boolean
+  dispatch?: ReturnType<typeof supplementOptions>
+}
+
+type DispatchState = State & Pick<WebState, 'greetingBudgets' | 'dailyGuards'>
+
+function blockingStatus(o: Order | undefined, now: number) {
+  if (!o) return '历史未决待核'
+  const prior = (o.businessDay ?? dayKey(o.start)) < dayKey(now)
+  if (o.control || o.hold || o.attempts.at(-1)?.identityReview) return prior ? '历史未决待核' : '原单待核对'
+  if (nextManualAttempt(o, now)) return '可续领原单'
+  if (prior && inFlight(o.status)) return '跨日执行中'
+  if (o.status === 'running' || o.status === 'recovering') return '执行中'
+  if (o.status === 'paused') return '原单已暂停'
+  if (['scheduled', 'queued', 'waiting'].includes(o.status)) return '已派单待领'
+  return prior ? '历史未决待核' : '原单未决待核'
+}
+
+export function supplementOptions(s: DispatchState, row: Pick<MetricRow, 'goal' | 'progress' | 'records'>) {
+  const g = row.goal
+  if (!g || g.day !== dayKey(s.now) || !canSupplement(g.kind)) return
+  const task = s.tasks.find((t) => t.id === g.taskId)
+  if (!task || task.archived || !task.daily?.enabled) return
+  const stage = dyStages(task).find((t) => dailyChannel(t.kind) === g.channel)
+  if (!stage) return
+  const account = s.projects.find((p) => p.id === g.projectId)
+    ?.accounts.find((a) => a.account === g.account && a.platform === g.platform)
+  const greetings = g.kind === 'xhs_comment_dm' || g.kind === 'xhs_mutual'
+  const budget = greetings ? s.greetingBudgets?.[g.account] : undefined
+  const cap = Math.min(stage.limit, row.progress.allocatable, g.kind === 'xhs_comment_dm' ? budget?.remaining ?? 0 : Infinity)
+  const guard = s.dailyGuards ? s.dailyGuards[g.id] : supplementGuard(s, task, g.account, g.channel)
+  const blockedBy = guard?.blockedBy
+  const original = blockedBy ? s.orders.find((o) => o.id === blockedBy) : undefined
+  const history = guard?.history ?? []
+  let reason = task.migrationHold || ''
+  if (blockedBy) reason = blockingStatus(original, s.now)
+  else if (row.progress.met) return
+  else if (!g.revision || currentGoal(s, task, g.day, g.account, g.channel)?.id !== g.id)
+    reason = '指标尚未生效或已撤销，请刷新'
+  else if (!account || bindingBlocked(s.devices, account)) reason = '请核对账号绑定'
+  else if (greetings && (!budget || budget.day !== g.day || !Number.isSafeInteger(budget.remaining)))
+    reason = '打招呼余量待核实，请刷新'
+  else if (budget && (budget.reached || budget.remaining <= 0)) reason = budget.reached ? '今日额度用尽' : '今日打招呼额度已被占用'
+  else if (!cap) reason = '暂无可分配余量'
+  const status = reason || (row.records.length ? '可补余量' : '待派单')
+  // 正常排队和执行会占用授权，但无需人工排障。
+  const alert = !!reason && status !== '已派单待领' && status !== '执行中'
+  return { task, stage, cap, budget, reason, account, blockedBy, original, status, history, alert }
 }
 
 function snapshots(s: State, date?: string) {
@@ -85,14 +141,13 @@ function metric(
     (r) =>
       r.status === 'waiting' ||
       r.status === 'review' ||
-      r.status === 'failed' ||
-      !!(r.stats.unresolved || r.stats.uncertain || r.stats.pendingQuota),
+      r.status === 'failed' || unsettled(r.stats),
   )
   return { id, day, projectId, taskName, account, platform, records, progress, goal, running, blocked }
 }
 
 // 一次匹配供看板、项目和趋势共用。没有日快照的临时单保留单批分母。
-export function metricRows(s: State, date?: string) {
+export function metricRows(s: DispatchState, date?: string) {
   const goals = snapshots(s, date)
   const orders = s.orders.filter((o) => !missingWrite(o) && (!date || (o.businessDay ?? dayKey(o.start)) === date))
   const archivedResults = (s.archivedResults ?? []).filter(
@@ -118,6 +173,12 @@ export function metricRows(s: State, date?: string) {
       g,
     ),
   )
+  for (const row of rows) {
+    const dispatch = row.dispatch = supplementOptions(s, row)
+    if (!dispatch) continue
+    row.blocked = dispatch.alert
+    if (dispatch.original && ['running', 'recovering'].includes(dispatch.original.status)) row.running = true
+  }
   function add(r: ArchivedResult, p: Progress) {
     if (!bound.has(r.id)) rows.push(metric(r.id, recordDay(r), r.projectId, r.taskName, [r], p))
   }

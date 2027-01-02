@@ -40,6 +40,20 @@
           </div>
           <span class="grow"></span><button id="pause">暂停接单</button>
         </div>
+        <article id="daily" aria-labelledby="dailyTitle">
+          <div class="bar">
+            <h2 id="dailyTitle">今日任务指标</h2>
+            <small id="dailyDay"></small>
+            <span class="grow"></span>
+            <button class="text" data-go="today">中台今日现场 ↗</button>
+          </div>
+          <div class="bar" id="dailyStats">
+            <span>已达标 <b id="dailyMet"></b> 项</span>
+            <span>完成 <b id="dailyTotal"></b></span>
+            <small>只读 · 不自动派单</small>
+          </div>
+          <div id="dailyRows" role="list" aria-label="本机今日指标" tabindex="0"></div>
+        </article>
         <div class="columns">
           <article>
             <h2 id="jobTitle">执行任务</h2>

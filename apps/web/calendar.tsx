@@ -372,7 +372,7 @@ export function Today() {
             </span>
           </h1>
           <div className="summary">
-            {onlineCount} 台在线 <i /> {running.length} 项推进中 <i /> {waiting.length} 项受阻 <i /> 新增{' '}
+            {onlineCount} 台在线 <i /> {running.length} 项推进中 <i /> {sum.blockedCount} 项受阻 <i /> 新增{' '}
             {leads.length + tenders.length} 条线索
           </div>
         </div>
@@ -816,17 +816,26 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
       : e.time || (day(s.now + 10 * minute) === date ? time(s.now + 10 * minute) : '09:00'),
   )
   const [asap, immediate] = useState(!plan && (!e.date || e.date === day(s.now)))
-  const stages = task && !plan && (asap || date===day(s.now)) ? dyStages(task,channels) : []
-  const reminders = stages.length ? metricRows(s,day(s.now)).flatMap(({goal,progress})=>{
+  const runDay = asap ? day(s.now) : date
+  const stages = task && !plan && runDay ? dyStages(task,channels) : []
+  const reminders = stages.length ? metricRows(s,runDay).flatMap(({goal,progress,dispatch,blocked})=>{
     if(!goal || goal.canonicalTaskId!==(task?.canonicalTaskId??task?.id) || !ids.includes(goal.account)) return []
     const stage=stages.find(t=>dailyChannel(t.kind)===goal.channel)
-    return stage?[{goal,progress,limit:stage.limit}]:[]
+    if(!stage) return []
+    const risk=stage.limit>progress.allocatable || !!progress.outstanding || !!progress.pendingQuota ||
+      !!dispatch?.blockedBy || !!dispatch?.history.length || blocked
+    return [{goal,progress,limit:stage.limit,risk,reason:dispatch?.reason,original:dispatch?.blockedBy,history:dispatch?.history}]
   }) : []
   const [minutes, duration] = useState(existing?.minutes || 60)
   const [repeat, setRepeat] = useState<Plan['repeat']>(existing?.repeat || (tender && plan ? 'daily' : 'once'))
   const [enabled, enable] = useState(existing?.enabled ?? true)
   const [authorization, authorize] = useState('')
   const signature = JSON.stringify([taskId, channels, task?.version, deviceId, group, accounts.map((a) => [a.account, a.deviceId, a.profile])])
+  const [extra, confirmExtra] = useState('')
+  const risk = reminders.some(r=>r.risk)
+  const extraSignature = JSON.stringify([signature, runDay, asap, clock, minutes, reminders])
+  const needsExtra = risk && extra !== extraSignature
+  if (extra && (!risk || needsExtra)) confirmExtra('')
   const blocked = accounts.some(a => bindingBlocked(s.devices, a, deviceId))
   const write = !blocked && authorization === signature
   if (authorization && !write) authorize('')
@@ -865,6 +874,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
     const fd = new FormData(event.currentTarget)
     if (!asap && start < s.now && enabled && (!existing || repeat === 'once')) return notify('请选择未来的时间')
     if (needSetup) return notify(external ? '请选择支持外部 Agent 回传的客户端' : tender ? '请选择授权研判的客户端' : blocked ? '请先核验绑定或取消选择异常账号' : '请确认任务和执行账号')
+    if (needsExtra) return notify('请单独确认额外派单风险')
     if (needsAuthorization) return notify('请先确认真实提交授权')
     if (write && task.kind.endsWith('mutual') && !task.params.message)
       return notify('请先编辑任务，填写私信语义参考')
@@ -969,10 +979,16 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
                   <AccountPicker options={options} ids={ids} change={chooseAccounts} screen={task.kind === 'screen'} deviceId={device} />
                   {!!reminders.length && <div className="banner warn">
                     <b>日指标不会覆盖单批上限，普通派单可能超额。</b>
-                    {reminders.map(({goal,progress,limit})=><div key={goal.id}>
-                      {goal.account} · {channelNames[goal.channel]} · 今日目标 {goal.target} · 已确认 {progress.completed} · 缺口 {progress.gap} · 单批上限 {limit}
+                    {reminders.map(({goal,progress,limit,reason,history})=><div key={goal.id}>
+                      {goal.account} · {channelNames[goal.channel]} · {runDay===day(s.now)?'今日':runDay}目标 {goal.target} · 已确认 {progress.completed} · 可分配 {progress.allocatable} · 单批上限 {limit}
+                      {reason && ' · '+reason}
+                      {!!history?.length && ' · 历史保护 '+history.length+' 单'}
                     </div>)}
                     只需补齐差额时，请到「今日现场」查看可分配余量。
+                    {risk && <label className="check">
+                      <input type="checkbox" required checked={!needsExtra} onChange={event=>confirmExtra(event.target.checked?extraSignature:'')}/>
+                      我确认额外派单，了解可能超额或与在途、未决操作冲突
+                    </label>}
                   </div>}
                   <div className="banner">
                     {channels?<><Field label="本次执行渠道及顺序">
@@ -1194,7 +1210,7 @@ export function RunForm({ editor: e, close }: { editor: Editor; close: () => voi
             </>
           )}
         </div>
-        <Submit cancel={close} disabled={needSetup || needsAuthorization}>{button}</Submit>
+        <Submit cancel={close} disabled={needSetup || needsAuthorization || needsExtra}>{button}</Submit>
       </form>
     </Sheet>
   )

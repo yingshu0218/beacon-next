@@ -15,6 +15,7 @@ function tool(name: string, description: string, properties: Record<string, obje
 }
 const tools = [
   tool('beacon_queue', '查看本机授权队列和进度'),
+  tool('beacon_daily_goals', '只读查看中台最近同步给本机的今日任务指标与达标进度'),
   tool('beacon_emergency_stop', '停止本机任务并暂停接单'),
   tool('beacon_sync', '请求中台同步已授权的执行单与签名更新'),
   tool('beacon_tasks', '列出明确绑定本机的业务任务'),
@@ -80,6 +81,11 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
         } else if (agent.deliveryOnly && ['beacon_request'].includes(params.name)) {
           isError = true
           data = { error: '当前仅接收中台下发的任务，不开放 Agent 接单' }
+        } else if (params.name === 'beacon_daily_goals' || params.name === 'beacon_queue') {
+          const { jobs, dailySummary, dailyGoals } = agent.view()
+          data = params.name === 'beacon_daily_goals'
+            ? { ...dailySummary, goals: dailyGoals }
+            : { jobs, version: agent.version, status: agent.message, dailySummary, dailyGoals }
         } else if (params.name === 'beacon_tasks') data = await agent.request('device/tasks')
         else if (params.name === 'beacon_request')
           data = await agent.request('device/request', {
@@ -87,7 +93,7 @@ export function startLocal(agent: Agent, folder: string, port = 19601) {
           })
         else if (params.name === 'beacon_emergency_stop') agent.stop()
         else if (params.name === 'beacon_sync') await agent.cycle()
-        else if (params.name !== 'beacon_queue') throw Error()
+        else throw Error()
         result = {
           isError,
           content: [

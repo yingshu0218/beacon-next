@@ -32,6 +32,7 @@ export type Page =
 export type Route = { page: Page; id?: string; tab?: string }
 export type Command = { op: string; [key: string]: unknown }
 export type WebState = State & { publicDebug: boolean; orderIds?: string[]
+  dailyGuards?: Record<string,import('../../packages/core/task-governance').DailyGuard>
   greetingBudgets?: Record<string,ReturnType<typeof import('../../packages/core/mutual').greetingBudgetForAccount>> }
 export type Editor = {
   prepare?: 'name' | 'description' | 'keywords' | 'xhsReplies' | 'dyReplies' | 'accounts' | 'task'

@@ -175,6 +175,30 @@ function renderDsh(d, reset = false) {
   f.dshAuto.disabled = !models.length && !f.dshAuto.checked
   f.dshModel.disabled = !models.length && !value
 }
+let dailyKey
+function renderDaily({ dailySummary, dailyGoals }) {
+  const key = JSON.stringify([dailySummary, dailyGoals])
+  if (key === dailyKey) return
+  const { day, count, metCount, totalTarget, totalCompleted } = dailySummary
+  label('dailyDay', day + ' · 北京时间')
+  label('dailyMet', metCount + ' / ' + count)
+  label('dailyTotal', totalCompleted + ' / ' + totalTarget)
+  const rows = dailyGoals.map(g => {
+    const row = el('div', '', 'dailyRow')
+    row.setAttribute('role', 'listitem')
+    const prefix = g.projectName + ' · '
+    const name = el('div', g.taskName.startsWith(prefix) ? g.taskName.slice(prefix.length) : g.taskName)
+    name.prepend(el('b', prefix))
+    const channel = g.channel === 'primary' ? '' : g.channel === 'dm' ? ' · 私信' : ' · 留言'
+    const info = el('small', g.platform + ' · ' + g.profile + channel)
+    const state = el('span', g.status, 'dailyStatus')
+    state.dataset.status = g.status
+    row.append(name, info, el('b', g.completed + ' / ' + g.target), el('small', Math.round(g.pct * 10) / 10 + '%'), state)
+    return row
+  })
+  get('dailyRows').replaceChildren(...(count ? rows : [el('p', '本机暂未收到今日指标。')]))
+  dailyKey = key
+}
 function render(d) {
   if (!current) get('url').value = d.url
   current = d
@@ -203,6 +227,7 @@ function render(d) {
   label('sync', d.message + (online ? ' · ' + new Date(d.lastSeen).toLocaleTimeString('zh-CN') : ''))
   get('sync').className = online ? 'online' : ''
   get('desk').hidden = !d.approved
+  renderDaily(d)
   get('pair').hidden = !!d.approved
   get('codeArea').hidden = !d.code
   label('code', d.code || '')

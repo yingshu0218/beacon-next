@@ -1,40 +1,28 @@
 import { useState } from 'react'
-import { canSupplement, currentGoal, dailyChannel, dayKey } from '../../packages/core/daily-goals'
-import { supplementBlock } from '../../packages/core/task-governance'
-import { dyStages, requiresWrite, type Task } from '../../packages/core/model'
-import { bindingBlocked } from './bindings'
+import { dayKey } from '../../packages/core/daily-goals'
+import { profileLabel, requiresWrite, type Task } from '../../packages/core/model'
 import { channelNames, type MetricRow } from './goal-data'
-import { Field, go, Sheet, Submit, useApp, type WebState } from './ui'
+import { Field, Sheet, stamp, Submit, time, useApp } from './ui'
+export { supplementOptions } from './goal-data'
 
-export function supplementOptions(s: WebState, row: MetricRow) {
-  const g = row.goal
-  if (!g || row.progress.met || g.day !== dayKey(s.now) || !canSupplement(g.kind)) return
-  const task = s.tasks.find((t) => t.id === g.taskId)
-  if (!task || task.archived || !task.daily?.enabled) return
-  const channel = g.channel
-  const stage = dyStages(task).find((t) => dailyChannel(t.kind) === channel)
-  if (!stage) return
-  const account = s.projects
-    .find((p) => p.id === g.projectId)
-    ?.accounts.find((a) => a.account === g.account && a.platform === g.platform)
-  const budget = g.kind === 'xhs_comment_dm' ? s.greetingBudgets?.[g.account] : undefined
-  const cap = Math.min(stage.limit, row.progress.allocatable, budget?.remaining ?? Infinity)
-  let reason = task.migrationHold || ''
-  if (!g.revision || currentGoal(s, task, g.day, g.account, channel)?.id !== g.id)
-    reason = '指标尚未生效或已撤销，请刷新'
-  else if (!account || bindingBlocked(s.devices, account)) reason = '请核对账号绑定'
-  else if (g.kind === 'xhs_comment_dm' && (!budget || budget.day !== g.day)) reason = '打招呼余量待核实，请刷新'
-  else if (budget && !budget.remaining) reason = '今日打招呼名额已用尽或被占用'
-  else if (!cap) reason = '暂无可分配余量'
-  const blockedBy = supplementBlock(s, task, g.account, channel)
-  if (blockedBy !== undefined) reason = '有在途或待核操作，请查看或续领原单'
-  return { task, stage, cap, budget, reason, account, blockedBy }
+export function dispatchWindow(now: number, minutes: number) {
+  const date = dayKey(now)
+  const deadline = now + minutes * 60000
+  const remaining = (stamp(date, '23:59') - now) / 60000
+  const untilTonight = remaining >= 10 ? Math.ceil(remaining) : 0
+  return {
+    start: date + ' ' + time(now),
+    end: dayKey(deadline) + ' ' + time(deadline),
+    overnight: date !== dayKey(deadline),
+    untilTonight,
+  }
 }
 
 export function defaultDispatchMinutes(kind: Task['kind']) {
   if (kind === 'dy_mutual') return 420
   if (kind === 'xhs_mutual') return 360
-  return 180
+  if (kind === 'dy_comment' || kind === 'xhs_leads') return 180
+  return 60
 }
 
 export function supplementRequest(
@@ -52,6 +40,8 @@ export function supplementRequest(
     channel: g.channel,
     dailyGoalId: g.id,
     dailyGoalRevision: g.revision,
+    expectedDeviceId: row.dispatch?.account?.deviceId ?? '',
+    expectedProfile: row.dispatch?.account?.profile ?? '',
     expectedAllocatable: row.progress.allocatable,
     limit,
     minutes,
@@ -59,27 +49,39 @@ export function supplementRequest(
   }
 }
 
+export function dispatchKey(row: MetricRow, options: NonNullable<MetricRow['dispatch']>) {
+  const { account, task, budget, cap, reason, history } = options
+  return JSON.stringify([row.id, row.goal?.revision, task.id, task.version, account?.deviceId, account?.profile,
+    row.progress, row.records.length, budget, cap, reason, history])
+}
+
 export function Supplement({ row }: { row: MetricRow }) {
+  const options = row.dispatch
+  // 轮询中任一授权条件改变即卸载旧表单，即使下一次又恢复原值也须重新确认。
+  return options ? <DispatchForm key={dispatchKey(row, options)} row={row} options={options} /> : null
+}
+
+function DispatchForm({ row, options }: { row: MetricRow; options: NonNullable<MetricRow['dispatch']> }) {
   const { s, command, refresh } = useApp()
   const [amount, setAmount] = useState<string>()
   const [minutesText, setMinutesText] = useState('')
   const [authorization, authorize] = useState('')
-  const options = supplementOptions(s, row)
-  if (!options) return null
-  const { task, stage, cap, reason, budget, account, blockedBy } = options
+  const { task, stage, cap, reason, budget, account, blockedBy, original, history } = options
+  const device = s.devices.find((d) => d.id === account?.deviceId)
   const first = row.records.length === 0
   const limit = Number(amount),
     minutes = Number(minutesText),
     g = row.goal!
   const request = supplementRequest(row, task, limit, minutes)
-  const signature = JSON.stringify([request, account?.deviceId, account?.profile, budget?.remaining])
+  const windowValid = Number.isSafeInteger(minutes) && minutes >= 10 && minutes <= 1440
+  const preview = dispatchWindow(s.now, windowValid ? minutes : 0)
+  const signature = JSON.stringify([request, budget, history, preview.overnight])
+  if (authorization && authorization !== signature) authorize('')
   const valid =
     Number.isSafeInteger(limit) &&
     limit > 0 &&
     limit <= cap &&
-    Number.isSafeInteger(minutes) &&
-    minutes >= 10 &&
-    minutes <= 1440 &&
+    windowValid &&
     !reason
   const close = () => {
     setAmount(undefined)
@@ -88,19 +90,23 @@ export function Supplement({ row }: { row: MetricRow }) {
   }
   return (
     <div className="supplement" onClick={(e) => e.stopPropagation()}>
-      <button
+      {!blockedBy && <button
         className="btn btn-sm"
         disabled={!!reason}
         title={reason}
         onClick={() => {
+          authorize('')
           setAmount(String(cap))
           setMinutesText(String(defaultDispatchMinutes(task.kind)))
         }}
       >
         {first ? '手动派单' : '补余量'}
-      </button>
-      {reason && <small>{reason}</small>}
-      {blockedBy && s.orders.some((o) => o.id === blockedBy) && <a href={'#orders/' + blockedBy}>查看原单</a>}
+      </button>}
+      {budget && budget.day === g.day && (
+        <small>打招呼剩余 {budget.remaining} · 待核 {budget.held + budget.pending}{budget.reached ? ' · 已达限' : !budget.remaining ? ' · 已占满' : ''}</small>
+      )}
+      {blockedBy && (original ? <a href={'#orders/' + blockedBy}>查看原单</a> : <small>仅保留历史记录，无原单详情</small>)}
+      {!!history.length && <a href={'#orders/' + history[0].orderId}>历史保护 {history.length} 单</a>}
       {amount !== undefined && (
         <Sheet title={first ? '确认手动派单' : '确认补余量'} compact close={close}>
           <form
@@ -108,9 +114,8 @@ export function Supplement({ row }: { row: MetricRow }) {
               e.preventDefault()
               if (!valid || authorization !== signature) return
               const next = await command(request, first ? '已创建执行单' : '已创建补量单')
-              if (!next?.orderIds?.length) return refresh()
               close()
-              go('orders', next.orderIds[0])
+              if (!next?.orderIds?.length) refresh()
             }}
           >
             <div className="pad stack">
@@ -118,8 +123,13 @@ export function Supplement({ row }: { row: MetricRow }) {
                 {s.projects.find((p) => p.id === g.projectId)?.name} · {task.name}
               </b>
               <div>
-                {g.platform} · {g.account} · {channelNames[g.channel]} · {g.day}
+                {g.platform}账号 ID · {g.account} · {channelNames[g.channel]}
+                <br />
+                设备 · {device?.name || account?.deviceId || '按可用设备分配'} · Profile · {profileLabel(device, account?.profile ?? '')}
               </div>
+              {!!history.length && <div className="banner warn">
+                {history.length} 张历史单已过窗，原对象继续防重。仅授权其他合规对象，原单仍可补证。
+              </div>}
               <div className="banner">
                 日目标 {g.target} · 已确认 {row.progress.completed} · 待核 {row.progress.pendingQuota}
                 <br />
@@ -148,7 +158,7 @@ export function Supplement({ row }: { row: MetricRow }) {
                   required
                   min={10}
                   max={1440}
-                  step={10}
+                  step={1}
                   value={minutesText}
                   onChange={(e) => {
                     setMinutesText(e.target.value)
@@ -156,15 +166,23 @@ export function Supplement({ row }: { row: MetricRow }) {
                   }}
                 />
               </Field>
+              {windowValid && <div>
+                预计执行（北京时间）<br />{preview.start} → {preview.end}
+                {preview.overnight && <p className="warn">跨午夜，成果计入下单当日（{g.day}）。小红书打招呼额度按实际操作的北京时间自然日计算。</p>}
+              </div>}
+              {preview.untilTonight >= 10 && (
+                <button type="button" className="btn" onClick={() => {
+                  setMinutesText(String(preview.untilTonight))
+                  authorize('')
+                }}>截至今日 23:59</button>
+              )}
               {budget && (
                 <div className="banner warn">
-                  今日打招呼剩余 {budget.remaining} / {budget.limit}。 本次同步授权等量前置关注，最多新增关注{' '}
-                  {valid ? limit : 0} 人。首信按实际发送成功计数。
+                  今日打招呼剩余 {budget.remaining} / {budget.limit} · 待核 {budget.held + budget.pending}。
+                  {g.kind === 'xhs_mutual'
+                    ? '互关按新增关注人数计量，未回关对象的首信占打招呼额度，达限后停止。'
+                    : <>本次同步授权等量前置关注，最多新增关注 {valid ? limit : 0} 人。首信按实际发送成功计数。</>}
                 </div>
-              )}
-              {reason && <div className="banner warn">{reason}</div>}
-              {authorization && authorization !== signature && (
-                <small className="warn">指标或授权条件已变化，请重新核对。</small>
               )}
               <label className="check">
                 <input

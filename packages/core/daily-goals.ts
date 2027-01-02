@@ -1,4 +1,4 @@
-import { goalMetric, requiresWrite, isUnfollow, type ArchivedResult, type DailyChannel, type DailyGoal, type Kind, type Order,
+import { goalMetric, requiresWrite, isUnfollow, templates, type ArchivedResult, type DailyChannel, type DailyGoal, type Kind, type Order,
   type State, type Status, type Task } from './model.ts'
 
 export const dayKey = (ms:number) => new Date(ms + 8 * 3600_000).toISOString().slice(0,10)
@@ -12,15 +12,18 @@ export function dailyScheduled(t:Task,day:string) {
   return !t.archived && !!t.daily?.enabled && (t.daily.schedule==='daily' || ![0,6].includes(new Date(day).getUTCDay()))
 }
 
+function activeSource(t:Task,g:DailyGoal) {
+  return dailyScheduled(t,g.day) && t.version===g.taskVersion && (t.canonicalTaskId??t.id)===g.canonicalTaskId &&
+    t.daily?.accountTargets.some(a=>a.account===g.account && a.channel===g.channel && a.target===g.target)
+}
+
 // 停用、移除账号或改归属后仍保留历史快照，但不再允许据此新增补量。
 export function currentGoal(s:Pick<State,'tasks'|'dailyGoals'>,t:Task,day:string,account:string,channel:DailyChannel) {
   if(t.archived) return
   const key=dailyGoalKey({projectId:t.projectId,canonicalTaskId:t.canonicalTaskId??t.id,day,account,channel})
   const goal=s.dailyGoals?.find(g=>g.day===day && dailyGoalKey(g)===key)
   const source=goal && s.tasks.find(x=>x.id===goal.taskId)
-  if(goal && source && source.kind===t.kind && source.projectId===t.projectId && dailyScheduled(source,day) &&
-    source.version===goal.taskVersion && (source.canonicalTaskId??source.id)===goal.canonicalTaskId &&
-    source.daily?.accountTargets.some(a=>a.account===account && a.channel===channel && a.target===goal.target)) return goal
+  if(goal && source && source.kind===t.kind && source.projectId===t.projectId && activeSource(source,goal)) return goal
 }
 
 // 渠道取执行阶段，不能从双渠道模板的默认顺序推断。
@@ -60,7 +63,7 @@ export function resultOf(o:Order,task?:Task):ArchivedResult {
   return {id:o.id,projectId:o.project.id,account:o.account.account,platform:o.account.platform,
     taskId:o.task.id,taskName:o.task.name,kind:o.task.kind,stats:o.stats,created:o.created,write:o.write,
     start:o.start,limit:o.task.limit,status:o.status,channel:o.dailyChannel??dailyChannel(o.task.kind),
-    dailyGoalId:o.dailyGoalId,canonicalTaskId:task?.canonicalTaskId??o.task.id,
+    dailyGoalId:o.dailyGoalId,dailyKind:o.dailyKind,dailyHistory:o.dailyHistory,canonicalTaskId:task?.canonicalTaskId??o.task.id,
     businessDay:o.businessDay??dayKey(o.start)}
 }
 
@@ -102,4 +105,45 @@ export function dailyProgressIndex(s:DailyState,goals:DailyGoal[]=s.dailyGoals??
 
 export function dailyGoalProgress(s:DailyState,goal:DailyGoal,exceptId?:string) {
   return dailyProgressIndex(s,[goal],exceptId).get(goal.id)!
+}
+
+export type DeviceDailyGoal = Pick<DailyGoal,'id'|'day'|'projectId'|'taskId'|'kind'|'platform'|'account'|'channel'> &
+  Pick<ReturnType<typeof dailyProgress>,'target'|'completed'|'pendingQuota'|'gap'|'excess'|'met'> & {
+    projectName:string; taskName:string; profile:string; pct:number; orders:number
+    status:'已达标'|'执行中'|'已派单待领'|'待核对'|'可补余量'|'待派单'
+  }
+
+// 当前绑定决定可见性。保留用于对账的历史快照不等于仍在执行的指标。
+export function deviceDailyGoals(s:State,deviceId:string,now:number):DeviceDailyGoal[] {
+  const day=dayKey(now)
+  const today=s.dailyGoals?.filter(g=>g.day===day)??[]
+  if(!deviceId || !today.length) return []
+  const tasks=new Map(s.tasks.map(t=>[t.id,t]))
+  const projects=new Map(s.projects.map(p=>[p.id,p]))
+  const visible=today.flatMap(g=>{
+    const task=tasks.get(g.taskId), project=projects.get(g.projectId)
+    if(!task || !project || task.projectId!==g.projectId || task.kind!==g.kind || templates[task.kind].platform!==g.platform ||
+      !activeSource(task,g) || Array.isArray(task.accountIds) && !task.accountIds.includes(g.account)) return []
+    const bindings=project.accounts.filter(a=>a.platform===g.platform && a.account===g.account)
+    if(bindings.length!==1 || bindings[0].deviceId!==deviceId) return []
+    return [{goal:g,profile:bindings[0].profile,projectName:project.name,taskName:task.name,
+      orders:0,running:false,queued:false,review:false}]
+  })
+  if(!visible.length) return []
+  const rows=new Map(visible.map(row=>[row.goal.id,row]))
+  const progress=dailyProgressIndex(s,visible.map(row=>row.goal),undefined,(goal,r)=>{
+    const row=rows.get(goal.id)!
+    row.orders++
+    row.running ||= r.status==='running' || r.status==='recovering'
+    row.queued ||= r.status==='scheduled' || r.status==='queued' || r.status==='waiting'
+    row.review ||= r.status==='review' || r.status==='paused' || !!(r.stats.uncertain || r.stats.unresolved ||
+      r.stats.pending || r.stats.pendingFollows || r.stats.unknownMessages || r.stats.invitations)
+  })
+  return visible.map(({goal,projectName,taskName,profile,orders,running,queued,review})=>{
+    const {id,projectId,taskId,kind,platform,account,channel}=goal
+    const {target,completed,pendingQuota,gap,excess,percent,met}=progress.get(id)!
+    const status=met?'已达标':running?'执行中':queued?'已派单待领':review || pendingQuota?'待核对':orders?'可补余量':'待派单'
+    return {id,day,projectId,projectName,taskId,taskName,kind,platform,account,profile,channel,
+      target,completed,pendingQuota,gap,excess,pct:percent,met,status,orders}
+  })
 }

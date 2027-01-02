@@ -21,6 +21,8 @@ import { profileChecks } from './profile-check.ts'
 import { linkSchema, receipt } from '../../packages/core/profile-check.ts'
 import { rpc } from './mcp.ts'
 import {greetingBudget, greetingBudgetForAccount, greetingDay} from '../../packages/core/mutual.ts'
+import { dailyGuards } from '../../packages/core/daily-history.ts'
+import { deviceDailyGoals } from '../../packages/core/daily-goals.ts'
 import { publicContacts } from './contact-view.ts'
 import { tenderProject } from '../../packages/core/tender-save.ts'
 import { detailInput, readNotice, searchInput, searchTenders } from '../../packages/runtime/tender-search.ts'
@@ -93,16 +95,18 @@ export function makeServer(opts: Options) {
     const now=Date.now(), view=visible(r,state)
     const budgets=new Map<string,ReturnType<typeof greetingBudget>>()
     const orders=view.orders.map(o=>{
-      if(o.task.kind!=='xhs_comment_dm' || !o.write ||
+      if((o.task.kind!=='xhs_comment_dm' && o.task.kind!=='xhs_mutual') || !o.write ||
         o.status!=='running' && !(o.dailyLimited && ['queued','scheduled'].includes(o.status))) return o
       const at=o.status==='scheduled'?o.start:now
       const key=JSON.stringify([o.account.account,at])
       if(!budgets.has(key)) budgets.set(key,greetingBudget(state,o,at))
       return {...o,xhsGreetings:budgets.get(key)}
     })
-    const accounts=new Set(view.dailyGoals?.filter(g=>g.day===greetingDay(now) && g.kind==='xhs_comment_dm').map(g=>g.account))
-    const greetingBudgets=Object.fromEntries([...accounts].map(account=>[account,greetingBudgetForAccount(state,account,now)]))
-    return {...view,orders,greetingBudgets,now,publicDebug:publicDebug(r)}
+    const today=greetingDay(now)
+    const accounts=new Set(view.dailyGoals?.filter(g=>g.day===today && ['xhs_comment_dm','xhs_mutual'].includes(g.kind)).map(g=>g.account))
+    const greetingBudgets=Object.fromEntries([...accounts].map(account=>[account,
+      budgets.get(JSON.stringify([account,now]))??greetingBudgetForAccount(state,account,now)]))
+    return {...view,orders,greetingBudgets,dailyGuards:dailyGuards(state,now),now,publicDebug:publicDebug(r)}
   }
   // 测试站新发的凭据不带到正式站。此前配好的电脑仍使用原凭据。
   const tokenHash = (r: FastifyRequest, raw: string) =>
@@ -598,6 +602,7 @@ export function makeServer(opts: Options) {
             prev && prev.manual?.nextAttempt === current.id ? [{ previous: prev.id, next: current.id, recovering:true }] : []
         }),
         deliveryOnly: s.deliveryOnly,
+        dailyGoals: deviceDailyGoals(s, id, Date.now()),
         profilePermit,
         diagnostic,
         publicDebug: !!debugOrigin,

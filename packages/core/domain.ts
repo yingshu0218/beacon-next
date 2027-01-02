@@ -1,8 +1,9 @@
 import { douyinWorkSnapshot } from './douyin-work.ts'
 import { xhsProtections } from './xhs-work.ts'
 import { clearOrders, expireOrders } from './history.ts'
-import { canSupplement, currentGoal, dailyChannel, dailyGoalProgress, dayKey } from './daily-goals.ts'
-import { checkArchive, checkSupplement, dailyChannelSchema, dailySchema, executionTask,
+import { canSupplement, currentGoal, dailyChannel, dailyGoalProgress, dailyProgressIndex, dayKey } from './daily-goals.ts'
+import { checkSupplement } from './daily-history.ts'
+import { checkArchive, dailyChannelSchema, dailySchema, executionTask,
   orderBinding, organizeTasks, syncAvailability, syncDailyGoals, validateDaily, validateGovernance } from './task-governance.ts'
 import { unfollowCandidates, unfollowParams } from './unfollow.ts'
 import { directoryReady, isSocialTask, isUnfollow } from './model.ts'
@@ -385,6 +386,8 @@ const limitedSchema=z.strictObject({
   ...scope,op:z.literal('runLimited'),account:key.optional(),accountIds:z.tuple([key]).optional(),
   channel:dailyChannelSchema,dyChannels:z.never().optional(),limit:z.int().positive(),
   dailyGoalId:key,taskVersion:z.int().positive(),dailyGoalRevision:z.int().positive(),
+  minutes:z.int().min(10).max(1440).default(60),
+  expectedDeviceId:z.string().max(200).optional(),expectedProfile:z.string().max(200).optional(),
   expectedAllocatable:z.int().nonnegative().optional(),
 })
 function runLimited(s:State,body:Record<string,unknown>,now:number) {
@@ -396,24 +399,36 @@ function runLimited(s:State,body:Record<string,unknown>,now:number) {
   need(t.version===p.taskVersion,'任务已更新，请刷新后再补量')
   need(dayKey(p.start)===dayKey(now),'仅可补当日指标，请刷新')
   need(isDyCommentTask(t.kind)===(p.channel!=='primary'),'请核对补量渠道')
+  const binding=find(s.projects,t.projectId).accounts.find(a=>a.platform===templates[t.kind].platform && a.account===account)
+  if(p.expectedDeviceId!==undefined || p.expectedProfile!==undefined)
+    need(binding && (p.expectedDeviceId===undefined || p.expectedDeviceId===(binding.deviceId??'')) &&
+      (p.expectedProfile===undefined || p.expectedProfile===binding.profile),'账号绑定已变化，请刷新后重新确认')
   // 必须完整经过原模板的迁移锁、mutualParams、设备、账号及规范检查，不能先改小 limit。
   const [o]=snapshots(s,{...p,accountIds:[account],dyChannels:p.channel==='primary'?undefined:p.channel},now)
   need(p.limit<=o.task.limit,'补量超过本渠道单批上限')
   const goal=need(currentGoal(s,t,dayKey(now),account,p.channel),'当日指标已失效，请刷新')
-  checkSupplement(s,t,account,p.channel)
+  const history=checkSupplement(s,t,account,p.channel,now)
   need(goal.id===p.dailyGoalId && goal.revision===p.dailyGoalRevision,'指标已变化，请刷新')
-  const {allocatable}=dailyGoalProgress(s,goal)
+  let initial=true
+  const {allocatable}=dailyProgressIndex(s,[goal],undefined,()=>{initial=false}).get(goal.id)!
   const expected=p.expectedAllocatable??goal.allocatableAtRevision
   need((expected===undefined || expected===allocatable) && p.limit<=allocatable,
     '可补量已变化，请刷新。当前剩余 '+allocatable)
-  if(t.kind==='xhs_comment_dm') {
-    const budget=greetingBudget(s,o,now)!
-    need(p.limit<=budget.remaining,'新增关注上限等于本单私信目标，当日打招呼仅剩 '+budget.remaining+' 个名额，请刷新')
-    o.stats.followSlots=p.limit
+  if(t.kind==='xhs_comment_dm' || t.kind==='xhs_mutual') {
+    const budget=need(greetingBudget(s,o,now),'今日打招呼额度不可用，请刷新')
+    need(budget.day===goal.day,'今日打招呼额度不可用，请刷新')
+    if(t.kind==='xhs_mutual') need(!budget.reached && budget.remaining>0,
+      budget.reached?'今日打招呼已达限':'今日打招呼额度已被占满，请先核对待核私信')
+    else {
+      need(p.limit<=budget.remaining,'新增关注上限等于本单私信目标，当日打招呼仅剩 '+budget.remaining+' 个名额，请刷新')
+      o.stats.followSlots=p.limit
+    }
   }
   o.task.limit=p.limit
   composePolicy(s,o.task,o.write)
   o.dailyLimited=true
+  o.dailyKind=initial?'initial':'supplement'
+  if(history.length) o.dailyHistory=history
   return o
 }
 
@@ -422,10 +437,12 @@ function checkReallocation(s:State,t:Task,o:Order,start:number,goalId:string|und
   const goal=currentGoal(s,t,dayKey(start),o.account.account,channel)
   if(!goal || goal.id!==goalId || dayKey(start)<dayKey(now))
     throw Error('目标日没有有效指标，不能重新安排补量单')
-  checkSupplement(s,t,o.account.account,channel,o.id)
+  const history=checkSupplement(s,t,o.account.account,channel,now,o.id)
   need(o.task.limit<=dailyGoalProgress(s,goal,o.id).allocatable,'目标日剩余可补量不足，请刷新')
   if(o.task.kind==='xhs_comment_dm' && !o.attempts.length)
     need(o.task.limit<=greetingBudget(s,o,start)!.remaining,'目标日打招呼名额不足，请刷新')
+  if(o.task.kind==='xhs_mutual') need(greetingBudget(s,o,Math.max(start,now))?.remaining,'目标日打招呼名额不足，请刷新')
+  if(history.length) o.dailyHistory=history
 }
 
 function governTask(s:State,input:Record<string,unknown>,now:number) {
@@ -435,8 +452,7 @@ function governTask(s:State,input:Record<string,unknown>,now:number) {
   switch(input.op) {
     case 'archiveTask': {
       if(t.archived) return
-      const allowUnsettledHistory=z.boolean().optional().parse(input.allowUnsettledHistory)??false
-      checkArchive(s,t,allowUnsettledHistory)
+      checkArchive(s,t)
       next.archived=true
       next.archivedAt=now
       break
@@ -453,12 +469,14 @@ function governTask(s:State,input:Record<string,unknown>,now:number) {
       next.daily=dailySchema.parse(input.daily)
       break
   }
-  validateGovernance(s,next)
+  validateGovernance(s,next,input.op==='restoreTask')
   Object.assign(t,next)
 }
-export function command(s: State, body: unknown, now = Date.now()) {
+export function command(s: State, body: unknown, now = Date.now(), mode?: 'offline-task') {
   const input = z.looseObject({ op: key, id: str }).parse(body)
   const { op, id: ref } = input
+  // 仅离线迁移可跳过调度。模式来自调用方，不读请求体。
+  if (mode === 'offline-task') need(op === 'task', '离线迁移只允许新建模板')
   let created: Order[] = []
   switch (op) {
     case 'xhsFollowUp': {
@@ -531,6 +549,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
     }
     case 'task': {
       const t = taskSchema.parse(input.task)
+      if (mode === 'offline-task') need(!t.id, '离线迁移只允许新建模板')
       const project = find(s.projects, t.projectId)
       const old = s.tasks.find((task) => task.id === t.id)
       need(t.archived===undefined || t.archived===!!old?.archived,'请使用归档或恢复命令')
@@ -738,7 +757,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
         }
       } else {
         const task=s.tasks.find(t=>t.id===o.task.id)
-        need(!task?.archived,'已归档任务不能重派')
+        need(task && !task.archived, '原模板已归档或移除，不能重派')
         need(!missingWrite(o), authorizationRequired)
         need(o.protocol===2 && !o.hold && now<o.deadline,'旧单、已过期或待核实的执行单不能重派')
         if(o.dailyLimited && ['failed','stopped','skipped'].includes(o.status))
@@ -803,7 +822,7 @@ export function command(s: State, body: unknown, now = Date.now()) {
     default:
       throw Error('未知操作')
   }
-  tick(s, now)
+  if (mode !== 'offline-task') tick(s, now)
   return created
 }
 export function tick(s: State, now = Date.now()) {
@@ -1016,7 +1035,7 @@ export function claim(s: State, deviceId: string, now = Date.now(), onlyExternal
 }
 export function forDevice(s: State, o: Order, device: Device) {
   if (missingWrite(o)) return
-  const {dailyGoalId,dailyLimited,businessDay,dailyChannel,stopReason,...delivery}=o
+  const {dailyGoalId,dailyLimited,dailyKind,dailyHistory,businessDay,dailyChannel,stopReason,...delivery}=o
   o={...delivery,task:executionTask(o.task)}
   if (o.protocol===2 && device.taskProtocol!==2) return
   // 补发沿用该批次的限制。只收单时不给会自动运行的旧版客户端下发。

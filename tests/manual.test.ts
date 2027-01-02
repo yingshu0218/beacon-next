@@ -6,7 +6,7 @@ import { actionCatalog,TaskTools,type Port } from '../packages/runtime/task-tool
 import {ActionFailure,type Result} from '../packages/runtime/ego.ts'
 import {taskTools} from '../apps/client/dsh-manual.mjs'
 import {afterEvidence,endRound,handleIncident} from '../packages/core/settlement.ts'
-import {clearOrders} from '../packages/core/history.ts'
+import {resultOf} from '../packages/core/daily-goals.ts'
 import {applyProof} from '../packages/core/evidence.ts'
 import {lookupIntent,taskEvent,taskIntent,reportTask,taskStatus,taskHistory} from '../packages/core/task-protocol.ts'
 import {protectionKeys,type Intent,digestKey,reserveOperation} from '../packages/core/operations.ts'
@@ -298,7 +298,9 @@ test('历史单清理后原操作补证释放未决占额，重放不重复计�
   const proof={operationId:op.id,eventId:crypto.randomUUID(),account:'self',target:intent.target,
     result:'confirmed' as const,relation:'followed' as const,detail:'已核实关注',at:12}
   endRound(o,'review','待核对',11)
-  clearOrders(s,new Set([o.id]),true)
+  // 模拟旧版已清理的快照。当前版本禁止清理未决单。
+  s.archivedResults=[resultOf(o)]
+  s.orders=[]
   const row=s.archivedResults![0]
   assert.equal(row.stats.pendingQuota,1)
   const source=prepare('dy_mutual').o

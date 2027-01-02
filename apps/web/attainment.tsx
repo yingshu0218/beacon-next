@@ -140,7 +140,7 @@ export function AttainmentBar({ o, compact = false }: { o: Order; compact?: bool
   return <Meter p={a} tier={a.tier} compact={compact} unlimited={a.unlimited} />
 }
 
-export type GoalFilter = 'all' | 'unmet' | 'blocked' | 'met' | 'running'
+export type GoalFilter = 'all' | 'unmet' | 'blocked' | 'met' | 'running' | 'initial' | 'supplement'
 const tierOf = (r: MetricRow): AttainmentTier =>
   r.progress.met ? 'done' : r.blocked ? 'waiting' : r.running ? 'running' : 'scheduled'
 function accountName(s: State, row: MetricRow) {
@@ -164,7 +164,7 @@ function DetailRows({ row, onSelect }: { row: MetricRow; onSelect: (id: string) 
             <span>
               {r.taskName}{' '}
               <span className="daily-channel">
-                · {recordChannel(r)}{o?.dailyLimited ? ' · 补量单' : ''}
+                · {recordChannel(r)}{r.dailyKind === 'initial' ? ' · 手动派单' : r.dailyKind === 'supplement' ? ' · 补量单' : o?.dailyLimited ? ' · 日指标派单' : ''}
               </span>
             </span>
             <span>
@@ -181,7 +181,7 @@ function DetailRows({ row, onSelect }: { row: MetricRow; onSelect: (id: string) 
                 </a>
               </div>
             ) : (
-              <small>保留成果</small>
+              <small>已归档成果，无原单详情</small>
             )}
           </div>
         )
@@ -234,7 +234,7 @@ function MetricLine({
         </td>
         <td>
           {!records.length ? (
-            <span className="plat-chip">待派单</span>
+            <span className="plat-chip">{row.dispatch?.status ?? '未派单'}</span>
           ) : g ? (
             <button
               className="link"
@@ -253,7 +253,7 @@ function MetricLine({
           )}
           {g && !!records.length && (
             <small>
-              {row.running ? '执行中' : row.blocked ? '待核对' : p.outstanding ? '在途 ' + p.outstanding : '已结算'}
+              {row.dispatch?.status ?? (row.running ? '执行中' : row.blocked ? '待核对' : p.outstanding ? '在途 ' + p.outstanding : '已结算')}
             </small>
           )}
         </td>
@@ -290,8 +290,11 @@ export function AccountGoalBoard({
   const { s } = useApp()
   const [sort, setSort] = useState<'gap' | 'pct'>('gap')
   const [query, setQuery] = useState('')
+  const daily = metrics.filter((r) => r.goal)
   const counts = {
     all: metrics.length,
+    initial: metrics.filter((r) => r.dispatch?.status === '待派单').length,
+    supplement: metrics.filter((r) => r.dispatch?.status === '可补余量').length,
     unmet: metrics.filter((r) => !r.progress.met).length,
     running: metrics.filter((r) => r.running).length,
     blocked: metrics.filter((r) => r.blocked).length,
@@ -301,6 +304,8 @@ export function AccountGoalBoard({
   const rows = metrics
     .filter((r) => {
       if (
+        (filter === 'initial' && r.dispatch?.status !== '待派单') ||
+        (filter === 'supplement' && r.dispatch?.status !== '可补余量') ||
         (filter === 'running' && !r.running) ||
         (filter === 'unmet' && r.progress.met) ||
         (filter === 'blocked' && !r.blocked) ||
@@ -329,7 +334,7 @@ export function AccountGoalBoard({
     <section className="box goal-board" aria-label={title}>
       <div className="card-head">
         <h2>
-          {title} <span className="pill-count pill-neutral">{metrics.filter((r) => r.goal).length} 项日指标</span>
+          {title} <span className="pill-count pill-neutral">已派 {daily.filter((r) => r.records.length).length} / {daily.length} 项日指标</span>
         </h2>
         <div className="att-legend">
           <span>
@@ -357,6 +362,8 @@ export function AccountGoalBoard({
           {(
             [
               ['all', `全部 (${counts.all})`],
+              ['initial', `待派单 (${counts.initial})`],
+              ['supplement', `可补量 (${counts.supplement})`],
               ['unmet', `未达标 (${counts.unmet})`],
               ['running', `推进中 (${counts.running})`],
               ['blocked', `受阻预警 (${counts.blocked})`],
@@ -459,17 +466,20 @@ export function ProjectGoalCards({ rows }: { rows: MetricRow[] }) {
                 {row.progress.completed} / {row.progress.target || '不限额'}
               </span>
               {row.records.length ? (
-                <a
-                  href={
-                    row.records.length === 1 && s.orders.some((o) => o.id === row.records[0].id)
-                      ? '#orders/' + row.records[0].id
-                      : '#today'
-                  }
-                >
-                  含 {row.records.length} 单
-                </a>
+                <>
+                  <a
+                    href={
+                      row.records.length === 1 && s.orders.some((o) => o.id === row.records[0].id)
+                        ? '#orders/' + row.records[0].id
+                        : '#today'
+                    }
+                  >
+                    含 {row.records.length} 单
+                  </a>
+                  {row.dispatch?.reason && <span>{row.dispatch.reason}</span>}
+                </>
               ) : (
-                <span>待派单</span>
+                <span>{row.dispatch?.status ?? '未派单'}</span>
               )}
               <Supplement row={row} />
             </div>

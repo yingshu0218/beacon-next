@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { taskAccounts } from './accounts.ts'
+import { needsReview, openOrderIds, unsettled } from './history.ts'
 import { currentGoal, dailyChannel, dailyGoalKey, dailyProgressIndex, dailyScheduled, dayKey, inFlight } from './daily-goals.ts'
-import { dyChannels, isDyCommentTask, openOperation, templates, type DailyChannel, type DailyGoal, type Order,
+import { dyChannels, isDyCommentTask, openOperation, templates, type DailyChannel, type DailyGoal, type Kind, type Order,
   type Project, type State, type Task } from './model.ts'
 
 export const dailyChannelSchema=z.enum(['primary','comment','dm'])
@@ -32,7 +33,9 @@ export function validateDaily(project:Project,t:Task) {
   }
 }
 
-export function validateGovernance(s:State,t:Task) {
+const family=(kind:Kind)=>isDyCommentTask(kind)?'dy_comment':kind
+
+export function validateGovernance(s:State,t:Task,restoring=false) {
   const children=s.tasks.filter(x=>x.canonicalTaskId===t.id)
   if(t.canonicalTaskId) {
     const root=s.tasks.find(x=>x.id===t.canonicalTaskId)
@@ -47,60 +50,60 @@ export function validateGovernance(s:State,t:Task) {
   if(!project) throw Error('日指标所属项目不存在')
   validateDaily(project,t)
   if(t.archived || !t.daily.enabled) return
-  // 一个账号渠道只能有一个生效的目标来源，不能让 tick 按数组顺序互相覆盖。
+  // 平时核对同一主模板，恢复时还要核对同类业务的其他主模板。
   for(const other of s.tasks) {
-    if(other.id===t.id || other.archived || !other.daily?.enabled ||
-      (other.canonicalTaskId??other.id)!==(t.canonicalTaskId??t.id)) continue
+    if(other.id===t.id || other.archived || !other.daily?.enabled || other.projectId!==t.projectId ||
+      family(other.kind)!==family(t.kind) ||
+      !restoring && (other.canonicalTaskId??other.id)!==(t.canonicalTaskId??t.id)) continue
     if(other.daily.accountTargets.some(a=>t.daily!.accountTargets.some(b=>a.account===b.account && a.channel===b.channel)))
-      throw Error('归属下已有相同账号和渠道的日指标，请先核定目标')
+      throw Error('项目已有相同账号和渠道的日指标，请先核定目标')
   }
 }
 
-function unsettled(stats:Order['stats']) {
-  return !!(stats.uncertain || stats.unresolved || stats.pendingQuota || stats.pending || stats.pendingFollows ||
-    stats.unknownMessages || stats.invitations)
-}
-function busy(o:Order & {hasPendingAction?:boolean}) {
-  return inFlight(o.status) || o.status==='review' || !!o.control || !!o.dyPending || !!o.hasPendingAction ||
-    o.attempts.at(-1)?.status==='running' || unsettled(o.stats)
+function busy(o:Order,open:ReadonlySet<string>) {
+  return inFlight(o.status) || needsReview(o,open)
 }
 
-export function checkArchive(s:State,t:Task,allowUnsettledHistory=false) {
+export function checkArchive(s:State,t:Task) {
   const mine=s.orders.filter(o=>o.task.id===t.id)
-  const ids=new Set(mine.map(o=>o.id))
+  const archived=s.archivedResults?.filter(r=>r.taskId===t.id)??[]
+  const ids=new Set([...mine,...archived].map(o=>o.id))
+  const open=openOrderIds(s)
   if(s.plans.some(p=>p.enabled && (p.taskId===t.id || p.dependsOn && ids.has(p.dependsOn))))
     throw Error('请先停用关联计划再归档')
-  const activeOnly=(o:Order)=>inFlight(o.status) || !!o.control || o.attempts.at(-1)?.status==='running'
-  if(mine.some(activeOnly)) throw Error(allowUnsettledHistory?'仍有在途执行单，不能归档':'仍有在途或待核实的执行单，不能归档')
-  if(!allowUnsettledHistory && (mine.some(busy) || s.operations?.some(r=>(r.taskId===t.id || ids.has(r.orderId)) && openOperation(r)) ||
-    s.businessRecords?.some(r=>ids.has(r.orderId) && openOperation(r)) ||
-    s.archivedResults?.some(r=>r.taskId===t.id && unsettled(r.stats))))
+  if(mine.some(o=>busy(o,open)) || s.operations?.some(r=>r.taskId===t.id && openOperation(r)) ||
+    archived.some(r=>r.status==='review' || unsettled(r.stats) || open.has(r.id)))
     throw Error('仍有在途或待核实的执行单，不能归档')
-  const depBusy=allowUnsettledHistory?activeOnly:busy
-  if(s.orders.some(o=>o.dependsOn && ids.has(o.dependsOn) && depBusy(o)) ||
-    mine.some(o=>o.dependsOn && !s.orders.some(p=>p.id===o.dependsOn && !depBusy(p))))
+  if(s.orders.some(o=>o.dependsOn && ids.has(o.dependsOn) && busy(o,open)) ||
+    mine.some(o=>o.dependsOn && !s.orders.some(p=>p.id===o.dependsOn && !busy(p,open))))
     throw Error('执行单仍有未完成的依赖，不能归档')
 }
 
-// 不按日期放宽。昨日的在途授权、跨日续领和清理后仍未核实的原操作同样要先结清。
-export function supplementBlock(s:State,t:Task,account:string,channel:DailyChannel,exceptId?:string) {
+export type DailyGuard={blockedBy?:string;history:NonNullable<Order['dailyHistory']>}
+// 只有服务端完整操作账本能核定对象保护。没有核定结果的视图一律按未决处理。
+export function supplementGuard(s:State,t:Task,account:string,channel:DailyChannel,exceptId?:string,
+  verified=new Map<string,DailyGuard['history'][number]>(),open=openOrderIds(s)):DailyGuard {
   const root=t.canonicalTaskId??t.id
   const ids=new Set(s.tasks.filter(x=>(x.canonicalTaskId??x.id)===root).map(x=>x.id))
   const goals=new Set(s.dailyGoals?.filter(g=>g.canonicalTaskId===root && g.account===account && g.channel===channel).map(g=>g.id))
   const same=(taskId:string,owner:string,c:DailyChannel,goalId?:string)=>
     owner===account && c===channel && (ids.has(taskId) || !!goalId && goals.has(goalId))
   const related=s.orders.filter(o=>o.id!==exceptId && same(o.task.id,o.account.account,o.dailyChannel??dailyChannel(o.task.kind),o.dailyGoalId))
-  const orders=new Set(related.map(o=>o.id))
-  return related.find(busy)?.id ??
-    s.businessRecords?.find(r=>orders.has(r.orderId) && openOperation(r))?.orderId ??
-    s.operations?.find(r=>r.orderId!==exceptId && openOperation(r) &&
-      (orders.has(r.orderId) || same(r.taskId,r.account,dailyChannel(r.kind))))?.orderId ??
-    s.archivedResults?.find(r=>same(r.taskId,r.account,r.channel??dailyChannel(r.kind),r.dailyGoalId) && unsettled(r.stats))?.id
-}
-
-export function checkSupplement(s:State,t:Task,account:string,channel:DailyChannel,exceptId?:string) {
-  if(supplementBlock(s,t,account,channel,exceptId)!==undefined)
-    throw Error('同一账号和渠道仍有在途或未决操作，请先核对或续领原单，刷新后再补量')
+  const history:DailyGuard['history']=[]
+  for(const o of related) {
+    const proof=verified.get(o.id)
+    if(proof) history.push(proof)
+    else if(busy(o,open)) return {blockedBy:o.id,history}
+  }
+  const archived=s.archivedResults?.find(r=>same(r.taskId,r.account,r.channel??dailyChannel(r.kind),r.dailyGoalId) &&
+    (r.status==='review' || unsettled(r.stats) || open.has(r.id)))
+  const orphan=s.operations?.find(r=>r.orderId!==exceptId && openOperation(r) && !verified.has(r.orderId) &&
+    same(r.taskId,r.account,dailyChannel(r.kind)))
+  const kind=channel==='dm'?'dy_comment_dm':t.kind
+  // 已归档的抖音留言由领取和授权环节继续锁定原作品。缺少归档结果时，单凭作品锁无法核实整单已结清。
+  const legacy=s.protectedOrders?.find(r=>r.projectId===t.projectId && r.kind===kind && r.account===account &&
+    !s.archivedResults?.some(x=>x.id===r.id))
+  return {blockedBy:archived?.id??orphan?.orderId??legacy?.id,history}
 }
 
 const versioned=z.strictObject({id:z.string().min(1),version:z.int().positive()})
