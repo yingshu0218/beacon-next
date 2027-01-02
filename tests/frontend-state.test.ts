@@ -312,6 +312,7 @@ test('日指标归并主单、补量和归档成果，区分未派账号、临�
   const html = render(createElement(Today))
   assert.match(html, /含 2 单/)
   assert.match(html, /0 \/ 10.*0%.*待派单/)
+  assert.match(html, /手动派单/)
   assert.match(html, /补余量/)
   assert.match(html, /未纳入日指标的执行单 · 1 单.*临时任务/)
   s.orders.shift()
@@ -338,7 +339,11 @@ test('近七日达成率纵轴扩至 150%，100% 达标线位于图高三分之�
 })
 
 test('补余量按确认时的模板、渠道、快照版本和可分配数提交，在途和未决操作前置禁用', async () => {
-  const { supplementRequest, supplementOptions } = await import('../apps/web/supplement.tsx')
+  const { defaultDispatchMinutes, supplementRequest, supplementOptions } = await import('../apps/web/supplement.tsx')
+  assert.equal(defaultDispatchMinutes('dy_mutual'), 420)
+  assert.equal(defaultDispatchMinutes('xhs_mutual'), 360)
+  assert.equal(defaultDispatchMinutes('dy_comment'), 180)
+  assert.equal(defaultDispatchMinutes('xhs_leads'), 180)
   const { metricRows } = await import('../apps/web/goal-data.ts')
   const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
   const { s, task, order } = goalScene()
@@ -357,8 +362,10 @@ test('补余量按确认时的模板、渠道、快照版本和可分配数提�
     dailyGoalRevision: 1,
     expectedAllocatable: 3,
     limit: 3,
+    minutes: 420,
     write: true,
   })
+  assert.equal(supplementRequest(current(), task, 3, 240).minutes, 240)
   for (const status of ['queued', 'paused', 'review', 'recovering', 'waiting'] as const) {
     o.status = status
     assert.match(supplementOptions(s, current())!.reason, /续领原单/)

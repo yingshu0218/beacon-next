@@ -65,17 +65,20 @@ function busy(o:Order & {hasPendingAction?:boolean}) {
     o.attempts.at(-1)?.status==='running' || unsettled(o.stats)
 }
 
-export function checkArchive(s:State,t:Task) {
+export function checkArchive(s:State,t:Task,allowUnsettledHistory=false) {
   const mine=s.orders.filter(o=>o.task.id===t.id)
   const ids=new Set(mine.map(o=>o.id))
   if(s.plans.some(p=>p.enabled && (p.taskId===t.id || p.dependsOn && ids.has(p.dependsOn))))
     throw Error('请先停用关联计划再归档')
-  if(mine.some(busy) || s.operations?.some(r=>(r.taskId===t.id || ids.has(r.orderId)) && openOperation(r)) ||
+  const activeOnly=(o:Order)=>inFlight(o.status) || !!o.control || o.attempts.at(-1)?.status==='running'
+  if(mine.some(activeOnly)) throw Error(allowUnsettledHistory?'仍有在途执行单，不能归档':'仍有在途或待核实的执行单，不能归档')
+  if(!allowUnsettledHistory && (mine.some(busy) || s.operations?.some(r=>(r.taskId===t.id || ids.has(r.orderId)) && openOperation(r)) ||
     s.businessRecords?.some(r=>ids.has(r.orderId) && openOperation(r)) ||
-    s.archivedResults?.some(r=>r.taskId===t.id && unsettled(r.stats)))
+    s.archivedResults?.some(r=>r.taskId===t.id && unsettled(r.stats))))
     throw Error('仍有在途或待核实的执行单，不能归档')
-  if(s.orders.some(o=>o.dependsOn && ids.has(o.dependsOn) && busy(o)) ||
-    mine.some(o=>o.dependsOn && !s.orders.some(p=>p.id===o.dependsOn && !busy(p))))
+  const depBusy=allowUnsettledHistory?activeOnly:busy
+  if(s.orders.some(o=>o.dependsOn && ids.has(o.dependsOn) && depBusy(o)) ||
+    mine.some(o=>o.dependsOn && !s.orders.some(p=>p.id===o.dependsOn && !depBusy(p))))
     throw Error('执行单仍有未完成的依赖，不能归档')
 }
 

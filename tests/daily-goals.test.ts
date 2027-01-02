@@ -389,3 +389,33 @@ test('孤立任务批量归档，旧表单传入或省略归档时间均不能�
     assert.deepEqual([task.archived,task.archivedAt,task.canonicalTaskId],[true,friday,undefined])
   }
 })
+
+test('archiveTask 默认拒绝历史未决单，allowUnsettledHistory 仅放行已结束的历史未决并保留记录',()=>{
+  const {s,send,taskId,run,t}=setup()
+  const [o]=send(run)
+  o.status='review'
+  o.stats={unresolved:1}
+  s.operations=[{taskId,orderId:o.id,kind:t.kind,account:'alice',status:'pending'} as NonNullable<typeof s.operations>[number]]
+  assert.throws(()=>send({op:'archiveTask',taskId}),/待核实/)
+  assert.ok(!t.archived)
+  for(const status of ['queued','scheduled','paused','waiting','recovering','running'] as Status[]) {
+    o.status=status
+    assert.throws(()=>send({op:'archiveTask',taskId,allowUnsettledHistory:true}),/在途/)
+    assert.ok(!t.archived)
+  }
+  o.status='review'
+  o.control='stop'
+  assert.throws(()=>send({op:'archiveTask',taskId,allowUnsettledHistory:true}),/在途/)
+  delete o.control
+  const plan={taskId,start:friday+day,accountIds:['alice'],repeat:'daily'}
+  send({op:'plan',plan})
+  assert.throws(()=>send({op:'archiveTask',taskId,allowUnsettledHistory:true}),/计划/)
+  s.plans[0].enabled=false
+  s.orders.push({...o,id:'dep',task:{...o.task,id:'dep'},dependsOn:o.id,status:'waiting'})
+  assert.throws(()=>send({op:'archiveTask',taskId,allowUnsettledHistory:true}),/依赖/)
+  s.orders.pop()
+  send({op:'archiveTask',taskId,allowUnsettledHistory:true})
+  assert.equal(t.archived,true)
+  assert.equal(s.orders.length,1)
+  assert.equal(s.operations.length,1)
+})

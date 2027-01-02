@@ -31,7 +31,18 @@ export function supplementOptions(s: WebState, row: MetricRow) {
   return { task, stage, cap, budget, reason, account, blockedBy }
 }
 
-export function supplementRequest(row: MetricRow, task: Task, limit: number) {
+export function defaultDispatchMinutes(kind: Task['kind']) {
+  if (kind === 'dy_mutual') return 420
+  if (kind === 'xhs_mutual') return 360
+  return 180
+}
+
+export function supplementRequest(
+  row: MetricRow,
+  task: Task,
+  limit: number,
+  minutes = defaultDispatchMinutes(task.kind),
+) {
   const g = row.goal!
   return {
     op: 'runLimited',
@@ -43,6 +54,7 @@ export function supplementRequest(row: MetricRow, task: Task, limit: number) {
     dailyGoalRevision: g.revision,
     expectedAllocatable: row.progress.allocatable,
     limit,
+    minutes,
     write: requiresWrite(task.kind),
   }
 }
@@ -50,33 +62,52 @@ export function supplementRequest(row: MetricRow, task: Task, limit: number) {
 export function Supplement({ row }: { row: MetricRow }) {
   const { s, command, refresh } = useApp()
   const [amount, setAmount] = useState<string>()
+  const [minutesText, setMinutesText] = useState('')
   const [authorization, authorize] = useState('')
   const options = supplementOptions(s, row)
   if (!options) return null
   const { task, stage, cap, reason, budget, account, blockedBy } = options
+  const first = row.records.length === 0
   const limit = Number(amount),
+    minutes = Number(minutesText),
     g = row.goal!
-  const request = supplementRequest(row, task, limit)
+  const request = supplementRequest(row, task, limit, minutes)
   const signature = JSON.stringify([request, account?.deviceId, account?.profile, budget?.remaining])
-  const valid = Number.isSafeInteger(limit) && limit > 0 && limit <= cap && !reason
+  const valid =
+    Number.isSafeInteger(limit) &&
+    limit > 0 &&
+    limit <= cap &&
+    Number.isSafeInteger(minutes) &&
+    minutes >= 10 &&
+    minutes <= 1440 &&
+    !reason
   const close = () => {
     setAmount(undefined)
+    setMinutesText('')
     authorize('')
   }
   return (
     <div className="supplement" onClick={(e) => e.stopPropagation()}>
-      <button className="btn btn-sm" disabled={!!reason} title={reason} onClick={() => setAmount(String(cap))}>
-        补余量
+      <button
+        className="btn btn-sm"
+        disabled={!!reason}
+        title={reason}
+        onClick={() => {
+          setAmount(String(cap))
+          setMinutesText(String(defaultDispatchMinutes(task.kind)))
+        }}
+      >
+        {first ? '手动派单' : '补余量'}
       </button>
       {reason && <small>{reason}</small>}
       {blockedBy && s.orders.some((o) => o.id === blockedBy) && <a href={'#orders/' + blockedBy}>查看原单</a>}
       {amount !== undefined && (
-        <Sheet title="确认补余量" compact close={close}>
+        <Sheet title={first ? '确认手动派单' : '确认补余量'} compact close={close}>
           <form
             onSubmit={async (e) => {
               e.preventDefault()
               if (!valid || authorization !== signature) return
-              const next = await command(request, '已创建补量单')
+              const next = await command(request, first ? '已创建执行单' : '已创建补量单')
               if (!next?.orderIds?.length) return refresh()
               close()
               go('orders', next.orderIds[0])
@@ -94,7 +125,7 @@ export function Supplement({ row }: { row: MetricRow }) {
                 <br />
                 剩余可分配 {request.expectedAllocatable} · 单批上限 {stage.limit}
               </div>
-              <Field label="本次补量" hint={'立即下发单账号执行单，执行窗口 60 分钟。最多可补 ' + cap + '。'}>
+              <Field label={first ? '本次目标数量' : '本次补量'} hint={'立即下发单账号执行单，最多可下发 ' + cap + '。'}>
                 <input
                   type="number"
                   required
@@ -104,6 +135,23 @@ export function Supplement({ row }: { row: MetricRow }) {
                   value={amount}
                   onChange={(e) => {
                     setAmount(e.target.value)
+                    authorize('')
+                  }}
+                />
+              </Field>
+              <Field
+                label="执行窗口（分钟）"
+                hint="建议抖音互关 420 分钟、小红书互关 360 分钟、留言 180 分钟（范围 10–1440 分钟）。"
+              >
+                <input
+                  type="number"
+                  required
+                  min={10}
+                  max={1440}
+                  step={10}
+                  value={minutesText}
+                  onChange={(e) => {
+                    setMinutesText(e.target.value)
                     authorize('')
                   }}
                 />
@@ -130,7 +178,7 @@ export function Supplement({ row }: { row: MetricRow }) {
               </label>
             </div>
             <Submit cancel={close} disabled={!valid || authorization !== signature}>
-              确认下发补量单
+              {first ? '确认下发执行单' : '确认下发补量单'}
             </Submit>
           </form>
         </Sheet>

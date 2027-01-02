@@ -433,12 +433,14 @@ function governTask(s:State,input:Record<string,unknown>,now:number) {
   if(input.taskVersion!==undefined) need(t.version===input.taskVersion,'任务已更新，请刷新')
   const next={...t,version:t.version+1}
   switch(input.op) {
-    case 'archiveTask':
+    case 'archiveTask': {
       if(t.archived) return
-      checkArchive(s,t)
+      const allowUnsettledHistory=z.boolean().optional().parse(input.allowUnsettledHistory)??false
+      checkArchive(s,t,allowUnsettledHistory)
       next.archived=true
       next.archivedAt=now
       break
+    }
     case 'restoreTask':
       if(!t.archived) return
       next.archived=false
