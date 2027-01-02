@@ -4,13 +4,16 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { DeviceEnvironment } from '../apps/web/resources.tsx'
+import 'tsx'
 import { registerHooks } from 'node:module'
-import { Context, type AppContext } from '../apps/web/ui.tsx'
+import type { AppContext } from '../apps/web/ui.tsx'
 import { emptyState } from '../packages/core/model.ts'
 import { composePolicy } from '../packages/core/policy.ts'
-import { metricDisplay, quantity } from '../apps/web/ui.tsx'
 import { recoveryLimit, type Device, type Order } from '../packages/core/model.ts'
+
+// 直接用 node --test 运行时，等 tsx 注册后再加载前端组件。
+const { Context, metricDisplay, quantity } = await import('../apps/web/ui.tsx')
+const { DeviceEnvironment } = await import('../apps/web/resources.tsx')
 
 test('执行详情分别显示互关连续次数、授权上限和历史累计',async t=>{
   const css=registerHooks({load:(url,ctx,next)=>url.endsWith('.css')?{format:'module',shortCircuit:true,source:''}:next(url,ctx)})
@@ -228,6 +231,113 @@ function goalScene() {
   }
   return { s, project, task, order, render }
 }
+
+test('首页看板隐藏原始账号 ID、Profile 编号和执行单号，默认按项目分组并展示中文账号名与停因提醒', async (t) => {
+  const css = registerHooks({
+    load: (url, ctx, next) => url.endsWith('.css') ? { format: 'module', shortCircuit: true, source: '' } : next(url, ctx),
+  })
+  t.after(() => css.deregister())
+  const { Today, Schedule } = await import('../apps/web/calendar.tsx')
+  const { s, project, task, order, render } = goalScene()
+  const dy = 'MS4wLjABAAAAd2DS0DHb_bYTpF4ucmdfrPLZGz1f5kyPojsJTBKBvz8'
+  const xhs = '6354e6fe000000001901f931'
+  const profileNames = { 'Profile 3': '路永泰护栏', 'Profile 1': '八闽', 'Profile 11': '易工企业号' }
+  s.devices.push({
+    id: 'pc', name: '工作站', lastSeen: s.now, profiles: Object.keys(profileNames), profileNames,
+    os: 'win32', version: 'test', paused: false, group: '', autoUpdate: false, component: '', env: {}, bots: [],
+  })
+  s.tasks = []
+  project.accounts = []
+  const running = order('abcde123-4567-4321-8777-123456789abc', 8)
+  running.account = { platform: '抖音', account: dy, profile: 'Profile 3', deviceId: 'pc' }
+  running.status = 'running'
+  running.task.name = '示例项目 · 路永泰护栏 抖音私信互关 · 每日'
+  running.message = 'follow · confirmed · 已核实目标主页'
+  const done = order('2345abcd-4567-4321-8777-123456789abc', 10)
+  done.account = { platform: '小红书', account: xhs, profile: 'Profile 1' }
+  done.task = { ...task, kind: 'xhs_leads', name: '示例项目 - 小红书评论区留言 · 工作日' }
+  done.message = '已完成 · Profile 1 · ' + xhs + ' · ID 2345abcd'
+  done.stats = { sent: 10 }
+  const stopped = order('deadbeef-4567-4321-8777-123456789abc', 4)
+  stopped.project = { ...project, id: 'other', name: '易工企业号' }
+  stopped.account = { platform: '抖音', account: 'MS4wLjABAAAAanother', profile: 'Profile 11', deviceId: 'pc' }
+  stopped.task.name = '易工企业号 · 易工企业号 抖音私信互关 · 每天'
+  stopped.status = 'stopped'
+  stopped.stopReason = 'followRollback'
+  stopped.stats.unresolved = 1
+  stopped.message = '强制停止 · 当前账号连续 3 次关注操作出现回退，本单累计 3 次'
+  const at = Date.parse('2027-01-08T17:24:00+08:00')
+  stopped.attempts.push({ id: 'one', status: 'stopped', start: s.now, deviceId: 'pc', logs: [{ at, step: 0, message: stopped.message }] })
+  s.now = at
+  s.orders.push(running, done, stopped)
+  const html = render(createElement(Today))
+  assert.match(html, /需关注提醒.*易工企业号.*关注回退.*17:24 连续 3 次关注回退停单 · 含 1 条未决/)
+  assert.ok(html.includes('title="' + stopped.message + '"'))
+  assert.ok(html.includes('href="#orders/' + stopped.id + '"'))
+  assert.match(html, /aria-pressed="true">按项目.*project-group-row.*易工企业号.*project-group-row.*路永泰护栏.*八闽/)
+  assert.match(html, /10:00 已核实目标主页/)
+  assert.match(html, /展开时间轴/)
+  assert.doesNotMatch(html, /选中指标详情|最新线索|待人工|class="tracks"|易工企业号 · 易工企业号/)
+  for (const page of [html, render(createElement(Schedule))]) {
+    assert.doesNotMatch(page, /MS4w|6354e6fe|Profile (3|1|11)|ID (abcde123|2345abcd|deadbeef)/)
+    assert.doesNotMatch(page.replace(/href="[^"]*"/g, ''), /abcde123|2345abcd|deadbeef/)
+    assert.match(page, /抖音私信互关/)
+    assert.match(page, /小红书评论区留言/)
+  }
+  s.orders.pop()
+  assert.doesNotMatch(render(createElement(Today)), /attention-strip|需关注提醒/)
+})
+
+test('看板账号优先取绑定设备，缺失时隐藏机器标识，清理任务名保留业务语义', async () => {
+  const { humanAccountName, cleanTaskTitle } = await import('../apps/web/bindings.ts')
+  const devices = ['八闽', '太极'].map((name, i) =>
+    ({ id: String(i), profileNames: { 'Profile 1': name } } as unknown as Device))
+  const account = { platform: '抖音' as const, account: 'private', profile: 'Profile 1', deviceId: '1' }
+  assert.equal(humanAccountName(devices, account), '太极')
+  assert.equal(humanAccountName(devices, { ...account, deviceId: 'missing' }), '八闽')
+  assert.equal(humanAccountName([], { ...account, platform: '公开公告' }), '招投标研判')
+  for (const profile of ['', 'Profile 1', 'MS4wLjABAAAAx', '6354e6fe000000001901f931'])
+    assert.equal(humanAccountName([], { ...account, profile }), '未命名账号')
+  assert.equal(humanAccountName([], { ...account, profile: 'alice' }), 'alice')
+  assert.equal(cleanTaskTitle('获客 - 获客 · 易工企业号 抖音私信互关 · 每日', '获客', '易工企业号'), '抖音私信互关')
+  assert.equal(cleanTaskTitle('获客 易工企业号 抖音私信互关 · 工作日', '获客'), '易工企业号 抖音私信互关')
+  assert.equal(cleanTaskTitle('太极 · 抖音 · 每天', '太极'), '太极 · 抖音')
+  assert.equal(cleanTaskTitle('临时任务', '临时任务'), '临时任务')
+})
+
+test('现场优先采用最新原单，归档时退回记录，未达标失败可补量且需关注', async () => {
+  const { metricRows } = await import('../apps/web/goal-data.ts')
+  const { rowInsight } = await import('../apps/web/attainment.tsx')
+  const { syncDailyGoals } = await import('../packages/core/task-governance.ts')
+  const { resultOf } = await import('../packages/core/daily-goals.ts')
+  const { s, order } = goalScene()
+  const [goal] = syncDailyGoals(s, s.now)
+  const insight = () => rowInsight(s, metricRows(s, goal.day)[0])
+  assert.equal(insight().headline, '尚未派单')
+  const first = order('first', 2)
+  const second = order('second', 0)
+  second.start += 7200000
+  second.deadline += 7200000
+  second.created = second.start
+  second.status = 'failed'
+  s.orders = [second, first]
+  s.archivedResults = [{ ...resultOf(first), id: 'archive', start: second.start + 60000, created: second.start + 60000 }]
+  const result = insight()
+  assert.equal(result.latestOrder, second)
+  assert.equal(result.windowText, '10:00–13:00')
+  assert.equal(result.row.dispatch?.status, '可补余量')
+  assert.equal(result.row.blocked, false)
+  assert.equal(result.abnormal, true)
+  second.status = 'stopped'
+  second.stats.followed = 6
+  assert.equal(insight().abnormal, false)
+  second.stats.followed = 0
+  s.archivedResults = [resultOf(first), resultOf(second)]
+  s.orders = []
+  assert.equal(insight().latestOrder, undefined)
+  assert.equal(insight().latestRecord?.id, second.id)
+  assert.equal(insight().abnormal, true)
+})
 
 test('执行单停因显示中文，未知原因和悬停提示不暴露原始代码', async (t) => {
   const css = registerHooks({

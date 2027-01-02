@@ -1,5 +1,21 @@
 import type { Attempt, Log } from '../../packages/core/model'
 
+const stopReasonLabels = new Map([
+  ['greetingLimit', '打招呼已达上限'],
+  ['user', '人工停止'],
+  ['followRollback', '关注回退'],
+  ['identity', '身份不符'],
+  ['workspace', '空间异常'],
+  ['platform', '平台限制'],
+  ['login', '登录失效'],
+  ['captcha', '安全验证'],
+  ['takeover', '人工接管'],
+])
+
+export function stopReasonLabel(reason?: string): string | undefined {
+  return reason ? stopReasonLabels.get(reason) ?? '其他停因' : undefined
+}
+
 // 老客户端只上报文字。只识别执行器已有的固定消息，避免在用户评论或 DSH 终稿里猜测异常。
 const retryPrompt = /^(?:未提交.*等待选择重试或跳过|[\w-]+，(?:等待选择重试或跳过|按操作手册重试一次|重试仍未成功|按操作手册跳过|按操作手册结束|跳过本篇|结束当前排序))/
 const skipped = /^(?:输入未稳定，已取消并跳过本条|原评论已变化，跳过本条|发送前检查未通过，未提交)/

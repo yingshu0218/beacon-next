@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { dayKey } from '../../packages/core/daily-goals'
-import { profileLabel, requiresWrite, type Task } from '../../packages/core/model'
+import { requiresWrite, type Task } from '../../packages/core/model'
+import { cleanTaskTitle, displayText, humanAccountName } from './bindings'
 import { channelNames, type MetricRow } from './goal-data'
 import { Field, Sheet, stamp, Submit, time, useApp } from './ui'
 export { supplementOptions } from './goal-data'
@@ -68,6 +69,8 @@ function DispatchForm({ row, options }: { row: MetricRow; options: NonNullable<M
   const [authorization, authorize] = useState('')
   const { task, stage, cap, reason, budget, account, blockedBy, original, history } = options
   const device = s.devices.find((d) => d.id === account?.deviceId)
+  const projectName = displayText(s.projects.find(p => p.id === row.projectId)?.name ?? '') || '未命名项目'
+  const accountName = account ? humanAccountName(s.devices, account) : '未命名账号'
   const first = row.records.length === 0
   const limit = Number(amount),
     minutes = Number(minutesText),
@@ -93,7 +96,7 @@ function DispatchForm({ row, options }: { row: MetricRow; options: NonNullable<M
       {!blockedBy && <button
         className="btn btn-sm"
         disabled={!!reason}
-        title={reason}
+        title={displayText(reason)}
         onClick={() => {
           authorize('')
           setAmount(String(cap))
@@ -108,7 +111,7 @@ function DispatchForm({ row, options }: { row: MetricRow; options: NonNullable<M
       {blockedBy && (original ? <a href={'#orders/' + blockedBy}>查看原单</a> : <small>仅保留历史记录，无原单详情</small>)}
       {!!history.length && <a href={'#orders/' + history[0].orderId}>历史保护 {history.length} 单</a>}
       {amount !== undefined && (
-        <Sheet title={first ? '确认手动派单' : '确认补余量'} compact close={close}>
+        <Sheet title={projectName + ' · ' + cleanTaskTitle(task.name, projectName, accountName)} compact close={close}>
           <form
             onSubmit={async (e) => {
               e.preventDefault()
@@ -119,13 +122,11 @@ function DispatchForm({ row, options }: { row: MetricRow; options: NonNullable<M
             }}
           >
             <div className="pad stack">
-              <b>
-                {s.projects.find((p) => p.id === g.projectId)?.name} · {task.name}
-              </b>
-              <div>
-                {g.platform}账号 ID · {g.account} · {channelNames[g.channel]}
-                <br />
-                设备 · {device?.name || account?.deviceId || '按可用设备分配'} · Profile · {profileLabel(device, account?.profile ?? '')}
+              <div className="dispatch-heading">
+                <strong>{accountName}</strong>
+                <span className="plat-chip">{g.platform}</span>
+                <span className="plat-chip">{channelNames[g.channel]}</span>
+                <small>{first ? '确认手动派单' : '确认补余量'} · {displayText(device?.name ?? '') || '按可用设备分配'}</small>
               </div>
               {!!history.length && <div className="banner warn">
                 {history.length} 张历史单已过窗，原对象继续防重。仅授权其他合规对象，原单仍可补证。

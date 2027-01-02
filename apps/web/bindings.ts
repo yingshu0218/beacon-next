@@ -47,6 +47,38 @@ export function accountLabel(devices: Device[], a: Account) {
   return (d?.name || '设备已移除') + ' · ' + profileLabel(d, a.profile)
 }
 
+// 仅用于工作台展示。任务名、回执原文和悬停提示也可能带有账号或单号。
+export function displayText(text = '') {
+  return text
+    .replace(/[（(]?\bProfile\s*(?:\d+|X)\b[）)]?/gi, '')
+    .replace(/\bID\b\s*[:：]?\s*[\w.…-]+|MS4w[\w.…-]*|\blp_[\w-]+/gi, '')
+    .replace(/[a-f0-9]{20,}|[a-f0-9]{4,8}…[a-f0-9]{3,}/gi, '')
+    .replace(/\b[a-f0-9]{8}(?:(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\b/gi, '')
+    .replace(/^[\s·-]+|[\s·-]+$/g, '')
+}
+
+export function humanAccountName(devices: Device[], account: Account): string {
+  if (account.platform === '公开公告') return '招投标研判'
+  const { profile, deviceId } = account
+  const device = (deviceId ? devices.find(d => d.id === deviceId) : undefined)
+    ?? devices.find(d => d.profileNames?.[profile]?.trim())
+  const name = displayText(device?.profileNames?.[profile])
+  return name && name !== profile ? name : displayText(profile) || '未命名账号'
+}
+
+export function cleanTaskTitle(taskName: string, projectName?: string, accountDisplay?: string): string {
+  let title = displayText(taskName).replace(/(?:\s*·\s*(?:每日|工作日|每天))+$/, '').trim()
+  const prefixes = [projectName, accountDisplay].filter((p): p is string => !!p).sort((a, b) => b.length - a.length)
+  while (title) {
+    const prefix = prefixes.find(p => title.startsWith(p) && /^[\s·-]/.test(title.slice(p.length)))
+    if (!prefix) break
+    const rest = title.slice(prefix.length).replace(/^[\s·-]+/, '')
+    if (!rest || /^(抖音|小红书|诚猎通|公开公告)$/.test(rest)) break
+    title = rest
+  }
+  return title || '临时任务'
+}
+
 type OrderContext = Pick<State, 'projects' | 'tasks' | 'devices'>
 
 export function orderBinding(s: OrderContext, o: Order) {

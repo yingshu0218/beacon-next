@@ -1,10 +1,11 @@
 import { Fragment, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
-import { externalTender, missingWrite, type Order, type State } from '../../packages/core/model'
+import { externalTender, missingWrite, type Device, type Order, type State } from '../../packages/core/model'
 import { dailyProgress, dayKey, summarizeDailyGoals } from '../../packages/core/daily-goals'
-import { accountLabel, isLocal } from './bindings'
+import { cleanTaskTitle, displayText, humanAccountName } from './bindings'
+import { stopReasonLabel } from './order-issues'
 import { metricDisplay, statuses, StatusTag, time, unit, useApp } from './ui'
-import { channelNames, orderProgress, recordChannel, recordDone, summarizeMetrics, type MetricRow } from './goal-data'
+import { channelNames, orderProgress, recordDone, summarizeMetrics, type MetricRow } from './goal-data'
 import { Supplement } from './supplement'
 
 export type AttainmentTier = 'done' | 'running' | 'waiting' | 'failed' | 'scheduled'
@@ -64,11 +65,8 @@ export function summarizeAttainment(orders: Order[]) {
 }
 export type AttainmentSummary = ReturnType<typeof summarizeAttainment>
 
-export function orderAccountShort(devices: Parameters<typeof accountLabel>[0], o: Order) {
-  if (externalTender(o.task)) return '外部 Agent'
-  if (isLocal(o.account)) return o.account.profile
-  const full = accountLabel(devices, o.account)
-  return full.length > 14 ? full.slice(0, 5) + '…' + full.slice(-4) : full
+export function orderAccountShort(devices: Device[], o: Order) {
+  return humanAccountName(devices, o.account)
 }
 
 function Badges({ p }: { p: Progress }) {
@@ -103,6 +101,21 @@ export function CompletionReadout({ o }: { o: Order }) {
   )
 }
 
+function ProgressBar({ barPct, heldPct, held, tier, compact }: {
+  barPct: number
+  heldPct: number
+  held: number
+  tier: AttainmentTier
+  compact?: boolean
+}) {
+  return (
+    <div className={'att-bar' + (compact ? ' sm' : '')}>
+      <span className={'att-seg-done t-' + tier} style={{ width: barPct + '%' }} />
+      {!!heldPct && <span className="att-seg-held" style={{ width: heldPct + '%' }} title={'待核 ' + held} />}
+    </div>
+  )
+}
+
 function Meter({
   p,
   tier,
@@ -124,12 +137,7 @@ function Meter({
           {!!p.pendingQuota && ' · 待核 ' + p.pendingQuota}
         </span>
       </div>
-      <div className={'att-bar' + (compact ? ' sm' : '')}>
-        <span className={'att-seg-done t-' + tier} style={{ width: barPct + '%' }} />
-        {!!heldPct && (
-          <span className="att-seg-held" style={{ width: heldPct + '%' }} title={'待核 ' + p.pendingQuota} />
-        )}
-      </div>
+      <ProgressBar barPct={barPct} heldPct={heldPct} held={p.pendingQuota} tier={tier} compact={compact} />
     </div>
   )
 }
@@ -140,147 +148,233 @@ export function AttainmentBar({ o, compact = false }: { o: Order; compact?: bool
   return <Meter p={a} tier={a.tier} compact={compact} unlimited={a.unlimited} />
 }
 
-export type GoalFilter = 'all' | 'unmet' | 'blocked' | 'met' | 'running' | 'initial' | 'supplement'
-const tierOf = (r: MetricRow): AttainmentTier =>
-  r.progress.met ? 'done' : r.blocked ? 'waiting' : r.running ? 'running' : 'scheduled'
-function accountName(s: State, row: MetricRow) {
-  const a = s.projects
-    .find((p) => p.id === row.projectId)
-    ?.accounts.find((a) => a.platform === row.platform && a.account === row.account)
-  return a ? accountLabel(s.devices, a) : row.account
+export type GoalFilter = 'all' | 'unmet' | 'blocked' | 'met' | 'running' | 'initial' | 'supplement' | 'attention'
+type GoalView = 'project' | 'gap' | 'pct'
+
+function windowLabel(start: number, end?: number) {
+  if (!end || end <= start) return time(start)
+  return time(start) + '–' + (dayKey(start) !== dayKey(end) ? '次日 ' : '') + time(end)
 }
 
-function DetailRows({ row, onSelect }: { row: MetricRow; onSelect: (id: string) => void }) {
-  const { s } = useApp()
+function sceneText(message: string, order?: Order) {
+  const detail = message.replace(/^(?:(?:(?:EGO 已)?强制停止|结束本轮|[a-zA-Z_]+)\s*·\s*)+/, '').replace(/\s+/g, ' ').trim()
+  if (order?.stopReason === 'followRollback') {
+    const count = order.followRollbacks?.consecutive || detail.match(/连续\s*(\d+)\s*次关注/)?.[1]
+    if (count) return '连续 ' + count + ' 次关注回退停单'
+  }
+  return detail
+}
+
+function rowStatus(row: MetricRow, status: Order['status'] | undefined, stopLabel?: string) {
+  if (row.progress.met && !row.blocked) return '已达标'
+  if (status === 'stopped') return stopLabel ?? '已停单'
+  if (status === 'failed') return stopLabel ?? '执行失败'
+  if (row.dispatch) return displayText(row.dispatch.status)
+  if (row.blocked) return '待核对'
+  if (row.running) return '执行中'
+  if (status === 'scheduled' || status === 'queued') return '已派单待领'
+  return status ? statuses[status][0] : row.records.length ? '已归档' : '待派单'
+}
+
+// 现场提醒独立于派单保护。失败单仍可补余量，归档成果没有原单的停因和截止时间。
+export function rowInsight(s: State, row: MetricRow, orders = new Map(s.orders.map(o => [o.id, o]))) {
+  const batches = row.records.map(record => {
+    const order = orders.get(record.id)
+    const start = order?.start ?? record.start ?? record.created
+    const end = order?.deadline ?? (order?.minutes ? start + order.minutes * 60000 : undefined)
+    const attempt = order?.attempts.at(-1)
+    const log = attempt?.logs.at(-1)
+    const updated = Math.max(log?.at ?? 0, attempt?.end ?? 0, attempt?.manual?.updated ?? 0, attempt?.start ?? 0)
+      || order?.created || record.created || start
+    return { record, order, start, end, log, updated }
+  })
+  let latest: typeof batches[number] | undefined
+  let first = Infinity, last = 0
+  for (const batch of batches) {
+    first = Math.min(first, batch.start)
+    last = Math.max(last, batch.end ?? batch.start)
+    if (latest?.order && !batch.order) continue
+    if (!latest || (batch.order && !latest.order) || batch.updated > latest.updated ||
+      (batch.updated === latest.updated && batch.start > latest.start)) latest = batch
+  }
+  const latestOrder = latest?.order
+  const latestRecord = latest?.record
+  const status = latestOrder?.status ?? latestRecord?.status
+  const abnormal = row.blocked || (!row.progress.met && (status === 'stopped' || status === 'failed'))
+  const stopLabel = stopReasonLabel(latestOrder?.stopReason)
+  const statusLabel = rowStatus(row, status, stopLabel)
+  const message = displayText(latestOrder?.message || latest?.log?.message || '')
+  const unresolved = (latestOrder ?? latestRecord)?.stats.unresolved ?? 0
+  let detail = sceneText(message, latestOrder)
+  if (!detail) {
+    if (statusLabel === '已派单待领') detail = '已下发，待本机领取'
+    else if (row.progress.met) detail = '已完成今日目标'
+    else if (!latest) detail = row.dispatch?.original ? '请先核对原单' : '尚未派单'
+    else if (!latestOrder) detail = '成果已归档'
+    else if (row.running) detail = '正在执行任务'
+    else detail = statusLabel === '可补余量' ? '本批已结束，目标未达标' : statusLabel
+  }
+  if (unresolved && !detail.includes('未决')) detail += ' · 含 ' + unresolved + ' 条未决'
+  const headline = (latest ? time(latest.updated) + ' ' : '') + detail
+  const windowText = batches.length ? windowLabel(first, last) : ''
+  return { row, batches, latestOrder, latestRecord, abnormal, stopLabel, statusLabel, headline, message, windowText }
+}
+
+function rowNames(s: State, row: MetricRow, order?: Order) {
+  const project = s.projects.find(p => p.id === row.projectId) ?? order?.project
+  const account = row.dispatch?.account ?? project?.accounts.find(a => a.platform === row.platform && a.account === row.account)
+    ?? order?.account
+  const projectName = displayText(project?.name ?? '') || '未命名项目'
+  const accountName = account ? humanAccountName(s.devices, account) : '未命名账号'
+  const taskTitle = cleanTaskTitle(row.taskName, projectName, accountName)
+  return { projectName, accountName, taskTitle, profile: account?.profile }
+}
+
+export function boardRows(s: State, metrics: MetricRow[]) {
+  const orders = new Map(s.orders.map(o => [o.id, o]))
+  return metrics.map(row => {
+    const insight = rowInsight(s, row, orders)
+    return { ...insight, ...rowNames(s, row, insight.latestOrder) }
+  })
+}
+
+type BoardRow = ReturnType<typeof boardRows>[number]
+
+function DetailRows({ item, onSelect }: { item: BoardRow; onSelect: (id: string) => void }) {
   return (
     <div className="daily-children">
-      {row.records.map((r) => {
-        const o = s.orders.find((o) => o.id === r.id)
-        return (
-          <div key={r.id} className="daily-child">
-            <span className="mono">
-              {time(r.start ?? r.created)} · {r.id.slice(0, 8)}
-            </span>
-            <span>
-              {r.taskName}{' '}
-              <span className="daily-channel">
-                · {recordChannel(r)}{r.dailyKind === 'initial' ? ' · 手动派单' : r.dailyKind === 'supplement' ? ' · 补量单' : o?.dailyLimited ? ' · 日指标派单' : ''}
-              </span>
-            </span>
-            <span>
-              已确认 {recordDone(r)} / {r.limit || '—'} · 待核 {r.stats.pendingQuota ?? 0}
-            </span>
-            {o ? <StatusTag order={o} /> : <span>{r.status ? statuses[r.status][0] : ''} · 已清理</span>}
-            {o ? (
-              <div className="tools">
-                <button className="link" onClick={() => onSelect(r.id)}>
-                  定位
-                </button>
-                <a href={'#orders/' + r.id}>
-                  {['waiting', 'paused', 'recovering'].includes(o.status) ? '查看续领' : '详情'}
-                </a>
-              </div>
-            ) : (
-              <small>已归档成果，无原单详情</small>
-            )}
-          </div>
-        )
-      })}
+      {item.batches.map(({ record: r, order, start, end }) => (
+        <div key={r.id} className="daily-child">
+          <span className="num">{windowLabel(start, end)}</span>
+          <span>{r.dailyKind === 'supplement' ? '补量单' : order?.planId ? '计划派单' : '手动派单'}</span>
+          <span>已确认 {recordDone(r)} / {r.limit || '不限额'}（待核 {r.stats.pendingQuota ?? 0}）</span>
+          <span>
+            {order ? <StatusTag order={order} /> : r.status && statuses[r.status][0]}
+            {order?.stopReason && <> · {stopReasonLabel(order.stopReason)}</>}
+          </span>
+          {order ? (
+            <div className="tools">
+              <button type="button" className="link" onClick={() => onSelect(r.id)}>定位</button>
+              <a href={'#orders/' + r.id}>查看详情</a>
+            </div>
+          ) : <small>已归档成果，无原单详情</small>}
+        </div>
+      ))}
     </div>
   )
 }
 
-function MetricLine({
-  row,
-  onSelect,
-  selectedId,
-}: {
-  row: MetricRow
+function MetricLine({ item, grouped, onSelect, selectedId }: {
+  item: BoardRow
+  grouped: boolean
   onSelect: (id: string) => void
   selectedId?: string
 }) {
-  const { s } = useApp()
   const [open, toggle] = useState(false)
-  const { goal: g, progress: p, records } = row
-  const order = s.orders.find((o) => records.some((r) => r.id === o.id))
-  const project = s.projects.find((x) => x.id === row.projectId)
-  const select = () => {
-    if (order) onSelect(order.id)
-    if (records.length && g) toggle(!open)
-  }
-  const chosen = records.some((r) => r.id === selectedId)
+  const { row, accountName, projectName, taskTitle, latestOrder, latestRecord, abnormal, statusLabel } = item
+  const { goal, progress: p, records } = row
+  const channel = goal?.channel ?? latestRecord?.channel
+  const kind = goal?.kind ?? latestRecord?.kind
+  const tier: AttainmentTier = abnormal ? 'waiting' : p.met ? 'done' : p.pendingQuota ? 'waiting'
+    : row.running || p.completed ? 'running' : 'scheduled'
+  const { pct, barPct, heldPct } = percentages(p)
+  const chosen = records.some(r => r.id === selectedId)
+  const select = () => toggle(value => !value)
+  const dispatch = displayText(row.dispatch?.status ?? '')
   return (
     <>
-      <tr className={['clickable', chosen ? 'chosen' : '', row.blocked ? 'row-alert' : ''].join(' ')} onClick={select}>
+      <tr
+        className={['metric-line', records.length ? 'clickable' : '', chosen ? 'chosen' : '', abnormal ? 'row-alert' : ''].join(' ')}
+        onClick={records.length ? select : undefined}
+      >
         <td>
           <div className="goal-title">
-            <strong>{accountName(s, row)}</strong>
+            <strong>{accountName}</strong>
             <span className="plat-chip">{row.platform}</span>
-            {g && g.channel !== 'primary' && <span className="plat-chip">{channelNames[g.channel]}</span>}
+            {channel && channel !== 'primary' && <span className="plat-chip">{channelNames[channel]}</span>}
           </div>
           <div className="goal-sub">
-            {project?.name} · {row.taskName}
+            {!grouped && projectName !== accountName && projectName + ' · '}{taskTitle}
           </div>
         </td>
-        <td className="mono goal-target">
-          <span>
-            {p.target ? p.completed + ' / ' + p.target : p.completed + ' · 不限额'}
-            {g && <small>{unit(g.kind)}</small>}
-          </span>
-        </td>
-        <td>{p.target ? <Badges p={p} /> : <span>不限额</span>}</td>
         <td>
-          <Meter p={p} tier={tierOf(row)} unlimited={!p.target} />
+          <div className="goal-progress num">
+            <strong>{p.completed} / {p.target ? p.target + ' ' + (kind ? unit(kind) : '') : '不限额'}</strong>
+            {!!p.target && <span className={'att-pct t-' + tier}>{pct}%</span>}
+            <Badges p={p} />
+          </div>
+          {!!p.target && <ProgressBar barPct={barPct} heldPct={heldPct} held={p.pendingQuota} tier={tier} />}
         </td>
         <td>
-          {!records.length ? (
-            <span className="plat-chip">{row.dispatch?.status ?? '未派单'}</span>
-          ) : g ? (
-            <button
-              className="link"
-              aria-expanded={open}
-              onClick={(e) => {
+          <div className="goal-title">
+            <span className={'scene-status t-' + tier}>{statusLabel}</span>
+            {item.stopLabel && item.stopLabel !== statusLabel && <span className="plat-chip">{item.stopLabel}</span>}
+            {dispatch && dispatch !== statusLabel && <span className="plat-chip">{dispatch}</span>}
+          </div>
+          <small className="scene-summary" title={item.message || item.headline}>{item.headline}</small>
+        </td>
+        <td>
+          {records.length ? (
+            <>
+              <button type="button" className="link" aria-expanded={open} onClick={e => {
                 e.stopPropagation()
                 select()
-              }}
-            >
-              <ChevronRight size={14} />含 {records.length} 单
-            </button>
-          ) : order ? (
-            <StatusTag order={order} />
-          ) : (
-            <small>已清理 · 保留成果</small>
-          )}
-          {g && !!records.length && (
-            <small>
-              {row.dispatch?.status ?? (row.running ? '执行中' : row.blocked ? '待核对' : p.outstanding ? '在途 ' + p.outstanding : '已结算')}
-            </small>
-          )}
+              }}>
+                <ChevronRight />含 {records.length} 单
+              </button>
+              <small className="num">{item.windowText}</small>
+            </>
+          ) : <span className="plat-chip">未派单</span>}
         </td>
-        <td className="col-num">
-          {g ? <Supplement row={row} /> : order ? <a href={'#orders/' + order.id}>详情</a> : null}
+        <td className="col-num" onClick={e => e.stopPropagation()}>
+          {goal && <Supplement row={row} />}
+          {!row.dispatch && latestOrder && <a href={'#orders/' + latestOrder.id}>查看详情</a>}
+          {!latestOrder && records.length > 0 && !row.dispatch && <small>无原单详情</small>}
         </td>
       </tr>
-      {open && (
+      {open && records.length > 0 && (
         <tr className="daily-detail">
-          <td colSpan={6}>
-            <DetailRows row={row} onSelect={onSelect} />
-          </td>
+          <td colSpan={5}><DetailRows item={item} onSelect={onSelect} /></td>
         </tr>
       )}
     </>
   )
 }
 
-export function AccountGoalBoard({
-  metrics,
-  date,
-  selectedId,
-  onSelect,
-  filter,
-  onFilterChange: setFilter,
-}: {
-  metrics: MetricRow[]
+const filters: [GoalFilter, string, (item: BoardRow) => boolean][] = [
+  ['all', '全部', () => true],
+  ['initial', '待派单', ({ row }) => row.dispatch?.status === '待派单'],
+  ['supplement', '可补量', ({ row }) => row.dispatch?.status === '可补余量'],
+  ['unmet', '未达标', ({ row }) => !row.progress.met],
+  ['running', '推进中', ({ row }) => row.running],
+  ['blocked', '受阻预警', ({ row }) => row.blocked],
+  ['met', '已达标', ({ row }) => row.progress.met],
+  ['attention', '需关注', item => item.abnormal],
+]
+const views = [['project', '按项目'], ['gap', '缺口优先'], ['pct', '达成率']] as const
+const natural = new Intl.Collator('zh-CN', { numeric: true }).compare
+
+function projectGroups(items: BoardRow[]) {
+  const grouped = new Map<string, BoardRow[]>()
+  for (const item of items) {
+    const id = item.row.projectId
+    const group = grouped.get(id)
+    if (group) group.push(item)
+    else grouped.set(id, [item])
+  }
+  return Array.from(grouped, ([id, rows]) => {
+    const sum = summarizeMetrics(rows.map(item => item.row))
+    const alerts = rows.filter(item => item.abnormal).length
+    const priority = alerts ? 2 : rows.some(item => item.row.running) ? 1 : 0
+    rows.sort((a, b) => natural(a.row.platform, b.row.platform) ||
+      Number(b.taskTitle.includes('互关')) - Number(a.taskTitle.includes('互关')) ||
+      natural(a.taskTitle, b.taskTitle) || natural(a.accountName, b.accountName))
+    return { id, name: rows[0].projectName, sum, alerts, priority, rows }
+  }).sort((a, b) => b.priority - a.priority || natural(a.name, b.name))
+}
+
+export function AccountGoalBoard({ items, date, selectedId, onSelect, filter, onFilterChange }: {
+  items: BoardRow[]
   date: string
   selectedId?: string
   onSelect: (id: string) => void
@@ -288,142 +382,92 @@ export function AccountGoalBoard({
   onFilterChange: (f: GoalFilter) => void
 }) {
   const { s } = useApp()
-  const [sort, setSort] = useState<'gap' | 'pct'>('gap')
+  const [view, setView] = useState<GoalView>('project')
   const [query, setQuery] = useState('')
-  const daily = metrics.filter((r) => r.goal)
-  const counts = {
-    all: metrics.length,
-    initial: metrics.filter((r) => r.dispatch?.status === '待派单').length,
-    supplement: metrics.filter((r) => r.dispatch?.status === '可补余量').length,
-    unmet: metrics.filter((r) => !r.progress.met).length,
-    running: metrics.filter((r) => r.running).length,
-    blocked: metrics.filter((r) => r.blocked).length,
-    met: metrics.filter((r) => r.progress.met).length,
-  }
+  const daily = items.filter(item => item.row.goal)
   const q = query.trim().toLowerCase()
-  const rows = metrics
-    .filter((r) => {
-      if (
-        (filter === 'initial' && r.dispatch?.status !== '待派单') ||
-        (filter === 'supplement' && r.dispatch?.status !== '可补余量') ||
-        (filter === 'running' && !r.running) ||
-        (filter === 'unmet' && r.progress.met) ||
-        (filter === 'blocked' && !r.blocked) ||
-        (filter === 'met' && !r.progress.met)
-      )
-        return false
-      return (
-        !q ||
-        [
-          r.taskName,
-          r.account,
-          r.platform,
-          accountName(s, r),
-          s.projects.find((p) => p.id === r.projectId)?.name,
-          ...r.records.map((x) => x.id),
-        ].some((x) => x?.toLowerCase().includes(q))
-      )
-    })
-    .sort((x, y) =>
-      sort === 'gap'
-        ? Number(y.blocked) - Number(x.blocked) || y.progress.gap - x.progress.gap
-        : y.progress.percent - x.progress.percent,
-    )
+  const matches = filters.find(([key]) => key === filter)![2]
+  const visible = items.filter(matches).filter(({ row, projectName, accountName, taskTitle, profile, batches }) =>
+    !q || [projectName, accountName, taskTitle, row.taskName, row.account, row.platform, profile,
+      ...batches.flatMap(({ record, order }) => [record.id, record.taskName, order?.account.profile]),
+    ].some(value => value?.toLowerCase().includes(q)),
+  )
   const title = date === dayKey(s.now) ? '今日账号指标达成看板' : date + ' 账号指标达成看板'
+  const line = (item: BoardRow) => (
+    <MetricLine key={item.row.id} item={item} grouped={view === 'project'} onSelect={onSelect} selectedId={selectedId} />
+  )
   return (
     <section className="box goal-board" aria-label={title}>
       <div className="card-head">
-        <h2>
-          {title} <span className="pill-count pill-neutral">已派 {daily.filter((r) => r.records.length).length} / {daily.length} 项日指标</span>
-        </h2>
-        <div className="att-legend">
-          <span>
-            <i className="att-lg-done" />
-            已确认
-          </span>
-          <span>
-            <i className="att-lg-held" />
-            待核占用（不计完成）
-          </span>
+        <h2>{title} <small>已派 {daily.filter(item => item.row.records.length).length} / {daily.length} 项日指标</small></h2>
+        <div className="segmented" role="group" aria-label="排序方式">
+          {views.map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>
+          ))}
         </div>
       </div>
       <div className="filter-bar">
         <div className="search-wrap">
           <Search />
-          <input
-            type="search"
-            aria-label="搜索账号或指标"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索账号、平台或指标项…"
-          />
+          <input type="search" aria-label="搜索账号或指标" value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="搜索账号、任务或项目" />
         </div>
         <div className="chip-filters" role="group" aria-label="指标筛选">
-          {(
-            [
-              ['all', `全部 (${counts.all})`],
-              ['initial', `待派单 (${counts.initial})`],
-              ['supplement', `可补量 (${counts.supplement})`],
-              ['unmet', `未达标 (${counts.unmet})`],
-              ['running', `推进中 (${counts.running})`],
-              ['blocked', `受阻预警 (${counts.blocked})`],
-              ['met', `已达标 (${counts.met})`],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              className="filter-chip"
-              aria-pressed={filter === k}
-              onClick={() => setFilter(k)}
-            >
-              {label}
+          {filters.map(([key, label, test]) => (
+            <button key={key} type="button" className="filter-chip" aria-pressed={filter === key}
+              onClick={() => onFilterChange(key)}>
+              {label} ({items.filter(test).length})
             </button>
           ))}
         </div>
-        <div className="segmented" style={{ marginLeft: 'auto' }} role="group" aria-label="排序方式">
-          <button type="button" aria-pressed={sort === 'gap'} onClick={() => setSort('gap')}>
-            缺口优先
-          </button>
-          <button type="button" aria-pressed={sort === 'pct'} onClick={() => setSort('pct')}>
-            达成率降序
-          </button>
-        </div>
       </div>
-
       <div className="goal-table-wrap">
         <table className="goal-table">
           <thead>
             <tr>
-              <th>账号 · 项目 · 模板</th>
-              <th>完成 / 目标</th>
-              <th>达标情况</th>
-              <th>达成率</th>
-              <th>执行单</th>
+              <th>账号与任务</th>
+              <th>完成进度</th>
+              <th>状态与最新现场</th>
+              <th>今日批次</th>
               <th className="col-num">操作</th>
             </tr>
           </thead>
           <tbody>
-            {[true, false].map((daily) => {
-              const group = rows.filter((row) => !!row.goal === daily)
-              if (!group.length) return null
+            {[true, false].map(isDaily => {
+              const rows = visible.filter(item => !!item.row.goal === isDaily)
+              if (!rows.length) return null
               return (
-                <Fragment key={String(daily)}>
-                  {!daily && (
+                <Fragment key={String(isDaily)}>
+                  {!isDaily && (
                     <tr className="daily-divider">
-                      <td colSpan={6}>未纳入日指标的执行单 · {group.length} 单</td>
+                      <td colSpan={5}>未纳入日指标的执行单 · {rows.length} 单</td>
                     </tr>
                   )}
-                  {group.map((row) => (
-                    <MetricLine key={row.id} row={row} onSelect={onSelect} selectedId={selectedId} />
-                  ))}
+                  {view === 'project' ? projectGroups(rows).map(({ id, name, sum, alerts, rows }) => (
+                    <Fragment key={id}>
+                      <tr className="project-group-row">
+                        <td colSpan={5}>
+                          <div className="project-summary num">
+                            <strong>{name}</strong>
+                            <span>达标 {sum.metCount} / {sum.totalMetrics}</span>
+                            <span>{sum.sumDone} / {sum.sumTarget}</span>
+                            <b>{sum.sumTarget ? sum.rate + '%' : '—'}</b>
+                            {!!alerts && <span className="scene-status t-waiting">{alerts} 项需关注</span>}
+                          </div>
+                        </td>
+                      </tr>
+                      {rows.map(line)}
+                    </Fragment>
+                  )) : rows.sort((a, b) => view === 'gap'
+                    ? b.row.progress.gap - a.row.progress.gap
+                    : b.row.progress.percent - a.row.progress.percent).map(line)}
                 </Fragment>
               )
             })}
-            {!rows.length && (
+            {!visible.length && (
               <tr>
-                <td colSpan={6} className="goal-empty">
-                  {metrics.length ? '当前筛选条件下没有账号指标' : '当天暂无指标或执行单'}
+                <td colSpan={5} className="goal-empty">
+                  {items.length ? '当前筛选条件下没有账号指标' : '当天暂无指标或执行单'}
                 </td>
               </tr>
             )}
@@ -449,37 +493,32 @@ export function ProjectGoalCards({ rows }: { rows: MetricRow[] }) {
         </small>
       </div>
       <div className="proj-goal-grid">
-        {rows.map((row) => (
+        {boardRows(s, rows).map(({ row, accountName, taskTitle, latestOrder }) => (
           <div
             key={row.id}
             className={'proj-goal-card ' + (row.progress.met ? 'is-done' : row.blocked ? 'is-blocked' : '')}
           >
             <strong>
-              {accountName(s, row)} · {row.platform}
+              {accountName} · {row.platform}
             </strong>
             <div className="goal-card-sub">
-              {row.taskName} {row.goal && channelNames[row.goal.channel]}
+              {taskTitle} {row.goal && channelNames[row.goal.channel]}
             </div>
-            <Meter p={row.progress} tier={tierOf(row)} compact unlimited={!row.progress.target} />
+            <Meter p={row.progress} compact unlimited={!row.progress.target}
+              tier={row.progress.met ? 'done' : row.blocked ? 'waiting' : row.running ? 'running' : 'scheduled'} />
             <div className="bar goal-card-foot">
               <span>
                 {row.progress.completed} / {row.progress.target || '不限额'}
               </span>
               {row.records.length ? (
                 <>
-                  <a
-                    href={
-                      row.records.length === 1 && s.orders.some((o) => o.id === row.records[0].id)
-                        ? '#orders/' + row.records[0].id
-                        : '#today'
-                    }
-                  >
+                  <a href={row.records.length === 1 && latestOrder ? '#orders/' + latestOrder.id : '#today'}>
                     含 {row.records.length} 单
                   </a>
-                  {row.dispatch?.reason && <span>{row.dispatch.reason}</span>}
+                  {row.dispatch?.reason && <span>{displayText(row.dispatch.reason)}</span>}
                 </>
               ) : (
-                <span>{row.dispatch?.status ?? '未派单'}</span>
+                <span>{displayText(row.dispatch?.status ?? '未派单')}</span>
               )}
               <Supplement row={row} />
             </div>

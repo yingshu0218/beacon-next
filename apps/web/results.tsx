@@ -32,29 +32,17 @@ import { BindingStatus, verificationPath } from './accounts'
 import { accountLabel, isLocal, orderBinding, originalSelection } from './bindings'
 import { orderGroup } from './overview-data'
 import { Contacts, DataTabs, NoteLink, OrderContacts } from './contacts'
-import { attemptIssues, issueMeaning } from './order-issues'
+import { attemptIssues, issueMeaning, stopReasonLabel } from './order-issues'
 import { TenderData } from './tenders'
 import { TenderFields, tenderSummary } from './tender-task'
 import { TenderReports } from './tender-reports'
 import { tenderKinds, type TenderKind } from '../../packages/core/tenders'
 
-const stopReasonLabels = new Map([
-  ['greetingLimit', '打招呼已达上限'],
-  ['user', '人工停止'],
-  ['followRollback', '关注回退'],
-  ['identity', '身份不符'],
-  ['workspace', '空间异常'],
-  ['platform', '平台限制'],
-  ['login', '登录失效'],
-  ['captcha', '安全验证'],
-  ['takeover', '人工接管'],
-])
-
 function OrderMarks({ o }: { o: Order }) {
   return (
     <>
       {o.dailyLimited && <span className="plat-chip">{o.dailyKind==='initial'?'日指标首单':o.dailyKind==='supplement'?'补量单':'日指标派单'}</span>}
-      {o.stopReason && <span className="plat-chip">{stopReasonLabels.get(o.stopReason) ?? '其他停因'}</span>}
+      {o.stopReason && <span className="plat-chip">{stopReasonLabel(o.stopReason)}</span>}
     </>
   )
 }
